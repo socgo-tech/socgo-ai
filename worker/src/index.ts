@@ -1,0 +1,789 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { workerApi, type WorkerSettings } from './api.js';
+import {
+  detectInstalledTools,
+  killAllActiveCliProcesses,
+  runCli,
+  runImageExecutorPoC,
+  type CliName,
+  type DetectedTool,
+} from './cliRunner.js';
+import { workerConfig } from './config.js';
+import {
+  buildCeoBatchReviewPrompt,
+  buildCeoMonitorPrompt,
+  buildCeoPlanPrompt,
+  buildReviewPrompt,
+  buildTaskExecutionPrompt,
+  extractJson,
+} from './prompts.js';
+
+function log(msg: string, meta?: Record<string, unknown>) {
+  const ts = new Date().toISOString();
+  const extra = meta ? ` ${JSON.stringify(meta)}` : '';
+  console.log(`[${ts}] [WORKER] ${msg}${extra}`);
+}
+
+let workerId = '';
+let detectedTools: DetectedTool[] = [];
+let lastToolsDetectAt = 0;
+let currentSettings: WorkerSettings = {
+  worker_enabled: true,
+  auto_ceo: true,
+  max_rework: 2,
+  max_concurrency: 3,
+};
+
+// Map of currently running tasks: taskId -> taskCode
+const activeTasks = new Map<string, string>();
+let ceoBusy = false;
+let ceoReviewBusy = false;
+let monitorBusy = false;
+let pollInProgress = false;
+let shuttingDown = false;
+
+type ClaimedTaskPayload = NonNullable<Awaited<ReturnType<typeof workerApi.claimTask>>['data']>;
+
+function refreshToolsIfStale(force = false) {
+  const now = Date.now();
+  if (force || detectedTools.length === 0 || now - lastToolsDetectAt > 60_000) {
+    detectedTools = detectInstalledTools();
+    lastToolsDetectAt = now;
+  }
+}
+
+function readyClis(): CliName[] {
+  return detectedTools.filter((t) => t.installed && t.authenticated).map((t) => t.name);
+}
+
+function installedToolLabels(): string[] {
+  return detectedTools
+    .filter((t) => t.installed)
+    .map((t) => `${t.name}${t.authenticated ? '' : ' (chưa đăng nhập)'}`);
+}
+
+function normalizeVi(input: string): string {
+  return input
+    .toLocaleLowerCase('vi')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/^\[[^\]]+\]\s*/g, '')
+    .trim();
+}
+
+/**
+ * Classifies tasks that Worker MUST NOT execute via CLI:
+ * - 'browser': requires Facebook/Zalo or user account (tìm nhóm, đăng bài, nhắn tin, gọi điện, executor='browser')
+ *              -> BLOCKED with reason 'Giao AI CEO làm bằng trình duyệt'
+ * - 'manual':  other red external actions (chi tiền, chạy quảng cáo, deploy)
+ *              -> BLOCKED with reason 'Cần thực hiện thủ công (AI CEO cùng Giám đốc)'
+ * - null:      safe to execute via CLI (including drafting/writing scripts, templates, posts, code, QA)
+ */
+function classifyNonWorkerTask(task: {
+  executor?: string | null;
+  autonomy: string;
+  title: string;
+  goal: string;
+}): 'browser' | 'manual' | null {
+  const exec = (task.executor || '').toLowerCase().trim();
+  if (exec === 'browser') return 'browser';
+
+  const titleNorm = normalizeVi(task.title || '');
+  const fullNorm = normalizeVi(`${task.title || ''} ${task.goal || ''}`);
+
+  // Pure drafting / writing / building / testing tasks should NOT be blocked even if their topic mentions Facebook/Zalo/gọi tư vấn
+  const draftingPrefixes = [
+    'viet ',
+    'soan ',
+    'thiet ke ',
+    'lap kich ban',
+    'xay dung kich ban',
+    'tao mau ',
+    'mau tra loi',
+    'brief',
+    'tong hop',
+    'kiem thu',
+    'dung form',
+    'phan tich',
+    'de xuat',
+  ];
+  const isDraftingTitle = draftingPrefixes.some((p) => titleNorm.startsWith(p));
+
+  const browserKeywords = [
+    'tim nhom',
+    'lap danh sach nhom',
+    'nhom facebook',
+    'nhom zalo',
+    'dang bai',
+    'nhan tin',
+    'gui tin nhan',
+    'goi dien',
+    'goi tu van',
+    'tai khoan nguoi dung',
+    'trinh duyet',
+  ];
+
+  // Check title first (strictest signal)
+  if (!isDraftingTitle) {
+    if (browserKeywords.some((kw) => titleNorm.includes(kw))) {
+      return 'browser';
+    }
+    if (
+      (titleNorm.includes('facebook') || titleNorm.includes('zalo')) &&
+      (titleNorm.includes('nhom') ||
+        titleNorm.includes('dang') ||
+        titleNorm.includes('nhan') ||
+        titleNorm.includes('tim') ||
+        titleNorm.includes('gui') ||
+        titleNorm.includes('tham gia') ||
+        titleNorm.includes('comment') ||
+        titleNorm.includes('binh luan'))
+    ) {
+      return 'browser';
+    }
+  }
+
+  // Red autonomy tasks must never execute autonomously
+  if (task.autonomy === 'red') {
+    if (
+      browserKeywords.some((kw) => fullNorm.includes(kw)) ||
+      fullNorm.includes('facebook') ||
+      fullNorm.includes('zalo')
+    ) {
+      return 'browser';
+    }
+    return 'manual';
+  }
+
+  const otherExternalKeywords = ['chay quang cao', 'chi tien', 'deploy', 'phat hanh cong khai'];
+  if (!isDraftingTitle && otherExternalKeywords.some((kw) => titleNorm.includes(kw))) {
+    return 'manual';
+  }
+
+  return null;
+}
+
+function pickExecutor(explicit: string | null | undefined, deptCode?: string): CliName | 'image' | null {
+  const ready = readyClis();
+  const normalized = (explicit || '').toLowerCase().trim();
+  if (normalized === 'image') return 'image';
+  if (normalized === 'claude' || normalized === 'codex' || normalized === 'gemini') {
+    if (ready.includes(normalized)) return normalized;
+    if (ready.includes('claude')) {
+      log(`CLI "${normalized}" chưa đăng nhập -> tự động chuyển sang claude`);
+      return 'claude';
+    }
+  }
+  const preference: CliName[] =
+    deptCode === 'tech' ? ['codex', 'claude', 'gemini'] : ['claude', 'codex', 'gemini'];
+  for (const c of preference) {
+    if (ready.includes(c)) return c;
+  }
+  return null;
+}
+
+function pickReviewer(): CliName | null {
+  const ready = readyClis();
+  // Prefer claude with fast haiku model for quick JSON review
+  if (ready.includes('claude')) return 'claude';
+  return ready[0] || null;
+}
+
+function listWorkspaceFiles(dir: string): string[] {
+  if (!fs.existsSync(dir)) return [];
+  const files: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isFile() && !entry.name.startsWith('.')) {
+      files.push(path.join(dir, entry.name));
+    }
+  }
+  return files;
+}
+
+async function sendHeartbeat(extraStatus?: string) {
+  if (!workerId) return;
+  const ids = Array.from(activeTasks.keys());
+  const res = await workerApi.heartbeat(workerId, {
+    tools: installedToolLabels(),
+    currentTaskId: ids[0] || null,
+    currentTaskIds: ids,
+    ...(extraStatus ? { status: extraStatus } : {}),
+  });
+  currentSettings = {
+    ...res.settings,
+    max_concurrency: Math.min(10, Math.max(1, Number(res.settings.max_concurrency) || 3)),
+  };
+}
+
+async function handleAutoCeo(): Promise<void> {
+  if (ceoBusy || shuttingDown || !currentSettings.worker_enabled || !currentSettings.auto_ceo) return;
+  const ceoCli = pickExecutor('claude') || readyClis()[0] || null;
+  if (!ceoCli || ceoCli === 'image') return;
+
+  ceoBusy = true;
+  try {
+    const claimed = await workerApi.claimCeoMessage();
+    if (!claimed.data) return;
+
+    const { message, context } = claimed.data;
+    log('Auto-CEO nhận tin nhắn mới từ Giám đốc', { messageId: message.id, cli: ceoCli });
+
+    const ceoDir = path.join(workerConfig.workspaceDir, '_ceo');
+    const prompt = buildCeoPlanPrompt(message, context);
+    const res = await runCli(ceoCli, prompt, ceoDir, workerConfig.execTimeoutMs, {
+      model: workerConfig.execModel,
+      maxTurns: 4,
+    });
+
+    if (!res.ok) {
+      log('Auto-CEO CLI lỗi', { stderr: res.stderr.slice(0, 300) });
+      await workerApi.replyCeo({
+        text: `Em đã nhận yêu cầu nhưng CLI ${ceoCli} gặp lỗi khi lập kế hoạch: ${res.stderr.slice(0, 200) || 'Không rõ lỗi'}. Anh kiểm tra lại trạng thái đăng nhập CLI nhé.`,
+        projectId: message.project_id,
+        plan: null,
+      });
+      return;
+    }
+
+    const parsed = extractJson<{
+      reply_text?: string;
+      plan?: Record<string, unknown>;
+    }>(res.stdout);
+
+    if (parsed?.plan) {
+      await workerApi.replyCeo({
+        text:
+          parsed.reply_text ||
+          'Em đã lập xong kế hoạch triển khai chi tiết. Mời anh duyệt để đội ngũ AI tự động thực thi.',
+        projectId: message.project_id,
+        plan: parsed.plan,
+      });
+      log('Auto-CEO đã gửi thẻ kế hoạch & tạo phê duyệt mức đỏ thành công');
+    } else {
+      await workerApi.replyCeo({
+        text: res.stdout.slice(0, 4000) || 'Em đã tiếp nhận yêu cầu của anh.',
+        projectId: message.project_id,
+        plan: null,
+      });
+      log('Auto-CEO trả lời dạng văn bản (không có JSON plan)');
+    }
+  } catch (err) {
+    log('Lỗi Auto-CEO', { error: err instanceof Error ? err.message : String(err) });
+  } finally {
+    ceoBusy = false;
+  }
+}
+
+async function handleCeoBatchReview(): Promise<void> {
+  if (ceoReviewBusy || shuttingDown || !currentSettings.worker_enabled) return;
+  const ceoCli = pickExecutor('claude') || readyClis()[0] || null;
+  if (!ceoCli || ceoCli === 'image') return;
+
+  ceoReviewBusy = true;
+  try {
+    const claimed = await workerApi.claimCeoBatchReview();
+    if (!claimed.data) return;
+
+    const batch = claimed.data;
+    log(`AI CEO kiểm tra tổng thể đợt ${batch.planCode || batch.groupKey}`, {
+      reviewTasks: batch.tasks.map((t) => t.code),
+    });
+
+    const ceoDir = path.join(workerConfig.workspaceDir, '_ceo_review');
+    const prompt = buildCeoBatchReviewPrompt(batch);
+    const res = await runCli(ceoCli, prompt, ceoDir, workerConfig.execTimeoutMs, {
+      model: workerConfig.execModel,
+      maxTurns: 2,
+    });
+
+    const parsed = res.ok
+      ? extractJson<{
+          decisions?: { task_id: string; decision: 'approve' | 'rework'; reason?: string }[];
+          director_report?: string;
+          retrospective?: {
+            title: string;
+            summary: string;
+            department_code?: string | null;
+            tags?: string[];
+            upgrades?: {
+              title: string;
+              category?: 'prompt' | 'criteria' | 'routing' | 'process' | 'executor';
+              department_code?: string | null;
+              current_behavior?: string;
+              proposed_change: string;
+              expected_impact?: string;
+            }[];
+          } | null;
+        }>(res.stdout)
+      : null;
+
+    const decisionMap = new Map((parsed?.decisions || []).map((d) => [d.task_id, d]));
+    const normalizedDecisions = batch.tasks.map((t) => {
+      const d = decisionMap.get(t.id);
+      const canRework = (t.ceo_rework_count ?? 0) < 1;
+      const decision: 'approve' | 'rework' =
+        d?.decision === 'rework' && canRework ? 'rework' : 'approve';
+      return {
+        task_id: t.id,
+        decision,
+        reason: d?.reason || 'AI CEO đã kiểm tra và nghiệm thu tổng thể.',
+      };
+    });
+
+    const fallbackReport = [
+      `📊 **Báo cáo hoàn thành ${batch.planCode ? `kế hoạch ${batch.planCode}` : 'đợt công việc'}**`,
+      `• Tổng số phiếu AI đã kiểm tra: ${batch.tasks.length} phiếu (${batch.tasks.map((t) => t.code).join(', ')}).`,
+      batch.siblingTasks.some((s) => s.status === 'WAITING_ANTIGRAVITY')
+        ? `• Phiếu chờ Antigravity xử lý code: ${batch.siblingTasks
+            .filter((s) => s.status === 'WAITING_ANTIGRAVITY')
+            .map((s) => `${s.code} (${s.antigravity_doc_path || 'docs/tasks/' + s.code + '.md'})`)
+            .join(', ')}.`
+        : '',
+      batch.siblingTasks.some((s) => s.status === 'BLOCKED')
+        ? `• Phiếu cần thao tác trình duyệt / duyệt thủ công: ${batch.siblingTasks
+            .filter((s) => s.status === 'BLOCKED')
+            .map((s) => s.code)
+            .join(', ')}.`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    await workerApi.submitCeoBatchReview({
+      groupKey: batch.groupKey,
+      planCode: batch.planCode,
+      projectId: batch.project?.id || null,
+      decisions: normalizedDecisions,
+      director_report: parsed?.director_report || fallbackReport,
+      retrospective: parsed?.retrospective || null,
+    });
+    log(`AI CEO hoàn tất kiểm tra & báo cáo Giám đốc cho ${batch.groupKey}`);
+  } catch (err) {
+    log('Lỗi AI CEO Batch Review', { error: err instanceof Error ? err.message : String(err) });
+  } finally {
+    ceoReviewBusy = false;
+  }
+}
+
+async function handlePeriodicMonitor(): Promise<void> {
+  if (monitorBusy || shuttingDown) return;
+  monitorBusy = true;
+  try {
+    const res = await workerApi.checkMonitor(false);
+    const { due, check } = res.data;
+    if (!due || !check) return;
+
+    if (!check.shouldInvokeLlm) {
+      await workerApi.submitMonitorLog({
+        status: check.status,
+        incidents_count: check.incidents.length,
+        used_llm: false,
+        summary: check.summary,
+        action_taken: 'Kiểm tra định kỳ bằng mã nguồn (0 token LLM) — không phát hiện sự cố cần can thiệp.',
+        raw_findings: check.incidents,
+      });
+      return;
+    }
+
+    const ceoCli = pickExecutor('claude') || readyClis()[0] || null;
+    if (!ceoCli || ceoCli === 'image') {
+      await workerApi.submitMonitorLog({
+        status: 'incident',
+        incidents_count: check.incidents.length,
+        used_llm: false,
+        summary: check.summary,
+        action_taken: 'Phát hiện sự cố nhưng chưa có CLI sẵn sàng để gọi CEO.',
+        raw_findings: check.incidents,
+      });
+      return;
+    }
+
+    const monDir = path.join(workerConfig.workspaceDir, '_ceo_monitor');
+    const prompt = buildCeoMonitorPrompt(check.incidents);
+    const cliRes = await runCli(ceoCli, prompt, monDir, workerConfig.reviewTimeoutMs, {
+      model: workerConfig.reviewModel,
+      maxTurns: 1,
+    });
+    const parsed = cliRes.ok
+      ? extractJson<{
+          summary?: string;
+          action_taken?: string;
+          actions?: {
+            type: 'requeue_task' | 'switch_executor' | 'escalate_director';
+            task_id?: string;
+            executor?: string;
+            note?: string;
+          }[];
+        }>(cliRes.stdout)
+      : null;
+
+    const actions = parsed?.actions || [];
+    const hasEscalation = actions.some((a) => a.type === 'escalate_director');
+    await workerApi.submitMonitorLog({
+      status: hasEscalation ? 'escalated' : 'resolved',
+      incidents_count: check.incidents.length,
+      used_llm: true,
+      summary: parsed?.summary || check.summary,
+      action_taken: parsed?.action_taken || 'AI CEO đã xem xét sự cố và ghi nhận hướng xử lý.',
+      raw_findings: check.incidents,
+      actions,
+    });
+    log('Hoàn tất vòng giám sát CEO có sự cố', { incidents: check.incidents.length, usedLlm: true });
+  } catch (err) {
+    log('Lỗi vòng giám sát định kỳ CEO', { error: err instanceof Error ? err.message : String(err) });
+  } finally {
+    monitorBusy = false;
+  }
+}
+
+async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
+  const { task, run, logs, knowledge } = claimedData;
+  const startedAt = Date.now();
+  const taskDir = path.join(workerConfig.workspaceDir, task.code);
+  fs.mkdirSync(taskDir, { recursive: true });
+
+  log(`Bắt đầu thực thi song song phiếu ${task.code}: ${task.title}`, {
+    attempt: run.attempt,
+    executor: task.executor || 'auto',
+    autonomy: task.autonomy,
+    activeCount: activeTasks.size,
+    maxConcurrency: currentSettings.max_concurrency,
+  });
+
+  try {
+    // Guardrail: Browser / Facebook / Zalo / User-account tasks or other red manual actions
+    const guardType = classifyNonWorkerTask(task);
+    if (guardType) {
+      const reason =
+        guardType === 'browser'
+          ? 'Giao AI CEO làm bằng trình duyệt'
+          : 'Cần thực hiện thủ công (AI CEO cùng Giám đốc)';
+      await workerApi.updateRun(run.id, {
+        executor: guardType === 'browser' ? 'browser-guard' : 'manual-guard',
+        prompt: `Dừng tự động thực thi (${guardType}): ${reason}`,
+      });
+      await workerApi.finishRun(run.id, {
+        status: 'succeeded',
+        output: reason,
+      });
+      await workerApi.blockTask(task.id, {
+        reason,
+        actor: workerConfig.workerName,
+        createApproval: guardType === 'manual',
+        approvalTitle:
+          guardType === 'manual' ? `Cần thực hiện thủ công: ${task.code} – ${task.title}` : undefined,
+        workerId,
+      });
+      log(`Phiếu ${task.code} -> BLOCKED (${reason})`);
+      return;
+    }
+
+    // Special case: image executor PoC
+    if ((task.executor || '').toLowerCase() === 'image') {
+      await workerApi.updateRun(run.id, { executor: 'image-poc', prompt: `PoC tạo ảnh cho ${task.code}` });
+      const poc = await runImageExecutorPoC(task, taskDir);
+      let uploadedNames: string[] = [];
+      if (poc.generatedFiles.length > 0) {
+        try {
+          const uploaded = await workerApi.uploadWorkspaceFiles(poc.generatedFiles);
+          uploadedNames = uploaded.map((u) => u.name);
+        } catch (upErr) {
+          log('Upload file PoC lỗi (bỏ qua)', { err: String(upErr) });
+        }
+      }
+
+      if (!poc.supported) {
+        await workerApi.finishRun(run.id, {
+          status: 'failed',
+          output: uploadedNames.length ? `Đã tạo file prompt mẫu: ${uploadedNames.join(', ')}` : '',
+          error: poc.manualReason,
+        });
+        await workerApi.blockTask(task.id, {
+          reason: poc.manualReason,
+          actor: workerConfig.workerName,
+          createApproval: true,
+          approvalTitle: `Cần làm thủ công qua ChatGPT: ${task.code} – ${task.title}`,
+          workerId,
+        });
+        log(`Phiếu ảnh ${task.code} -> BLOCKED (cần làm thủ công qua ChatGPT)`);
+        return;
+      }
+    }
+
+    let executor = pickExecutor(task.executor, task.department?.code);
+    if (!executor || executor === 'image') {
+      const reason =
+        'Chưa có CLI AI nào đã đăng nhập trên máy Worker (Claude Code / Codex / Gemini). Anh vui lòng hoàn tất đăng nhập CLI để Worker thực thi.';
+      await workerApi.finishRun(run.id, { status: 'failed', output: '', error: reason });
+      await workerApi.releaseTask(task.id, { reason, workerId });
+      return;
+    }
+
+    const prompt = buildTaskExecutionPrompt(task, logs, knowledge);
+    const execLabel = executor === 'claude' ? `claude (${workerConfig.execModel})` : executor;
+    await workerApi.updateRun(run.id, { executor: execLabel, prompt });
+
+    const beforeFiles = new Set(listWorkspaceFiles(taskDir));
+    const maxTurnsForTask =
+      task.department?.code === 'tech'
+        ? Math.max(workerConfig.execMaxTurns, 15)
+        : Math.min(workerConfig.execMaxTurns, 8);
+    let execResult = await runCli(executor, prompt, taskDir, workerConfig.execTimeoutMs, {
+      model: workerConfig.execModel,
+      maxTurns: maxTurnsForTask,
+    });
+
+    // If non-claude CLI fails and claude is authenticated, automatically fall back to claude sonnet
+    if (!execResult.ok && executor !== 'claude' && readyClis().includes('claude')) {
+      log(`CLI "${executor}" lỗi (${execResult.stderr.slice(0, 120)}), tự động fallback sang claude (${workerConfig.execModel})`, {
+        task: task.code,
+      });
+      executor = 'claude';
+      await workerApi.updateRun(run.id, { executor: `claude (${workerConfig.execModel} fallback)` });
+      execResult = await runCli('claude', prompt, taskDir, workerConfig.execTimeoutMs, {
+        model: workerConfig.execModel,
+        maxTurns: maxTurnsForTask,
+      });
+    }
+
+    if (!execResult.ok) {
+      const errDetail = execResult.stderr || execResult.stdout.slice(0, 300);
+      const errMsg = execResult.timedOut
+        ? `Quá thời gian thực thi tối đa (${Math.round(workerConfig.execTimeoutMs / 60000)} phút).`
+        : errDetail || `CLI ${executor} thoát với mã ${execResult.exitCode}`;
+      await workerApi.finishRun(run.id, {
+        status: 'failed',
+        output: execResult.stdout,
+        error: errMsg,
+      });
+      await workerApi.blockTask(task.id, {
+        reason: `Thực thi bằng ${executor} thất bại: ${errMsg}`,
+        actor: workerConfig.workerName,
+        createApproval: true,
+        workerId,
+      });
+      log(`Phiếu ${task.code} thất bại -> BLOCKED`, { errMsg });
+      return;
+    }
+
+    const execSec = Math.round((Date.now() - startedAt) / 1000);
+    const outputFile = path.join(taskDir, `${task.code}-output-v${run.attempt}.md`);
+    fs.writeFileSync(outputFile, execResult.stdout || '(Không có nội dung text)', 'utf8');
+    const afterFiles = listWorkspaceFiles(taskDir).filter((f) => !beforeFiles.has(f));
+
+    let uploadedNames: string[] = [];
+    try {
+      const uploaded = await workerApi.uploadWorkspaceFiles(afterFiles);
+      uploadedNames = uploaded.map((u) => u.name);
+    } catch (upErr) {
+      log('Upload file kết quả lỗi', { task: task.code, err: String(upErr) });
+      uploadedNames = afterFiles.map((f) => path.basename(f));
+    }
+
+    await workerApi.finishRun(run.id, {
+      status: 'succeeded',
+      output: execResult.stdout,
+    });
+
+    await workerApi.submitTaskOutput(task.id, {
+      text: execResult.stdout || 'Đã hoàn thành và đính kèm tệp kết quả.',
+      files: uploadedNames,
+      actor: task.assignee?.name || executor,
+      workerId,
+    });
+
+    // Fast review step using Claude Haiku (max 1 turn, 3 min timeout, concise JSON prompt)
+    const reviewerCli = pickReviewer();
+    if (reviewerCli) {
+      const revStart = Date.now();
+      const reviewModel = reviewerCli === 'claude' ? workerConfig.reviewModel : undefined;
+      log(`Chạy kiểm tra nhanh phiếu ${task.code}`, {
+        reviewerCli,
+        model: reviewModel || 'default',
+        execSec,
+      });
+      const reviewPrompt = buildReviewPrompt(task, execResult.stdout, uploadedNames);
+      const revRes = await runCli(reviewerCli, reviewPrompt, taskDir, workerConfig.reviewTimeoutMs, {
+        model: reviewModel,
+        maxTurns: workerConfig.reviewMaxTurns,
+      });
+      const revSec = Math.round((Date.now() - revStart) / 1000);
+      const parsedRev = extractJson<{
+        pass?: boolean;
+        note?: string;
+        lesson?: { title?: string; content?: string; tags?: string[] };
+      }>(revRes.stdout);
+
+      const pass = typeof parsedRev?.pass === 'boolean' ? parsedRev.pass : revRes.ok;
+      const note =
+        parsedRev?.note ||
+        (pass
+          ? `AI Reviewer (${reviewerCli}/${reviewModel || 'default'}) xác nhận đạt tiêu chí.`
+          : revRes.timedOut
+          ? 'AI Reviewer quá thời gian kiểm tra (3 phút).'
+          : revRes.stdout.slice(0, 400));
+
+      await workerApi.reviewTask(task.id, {
+        pass,
+        note,
+        actor: `AI Reviewer (${reviewerCli}${reviewModel ? `/${reviewModel}` : ''})`,
+        requeueOnRework: true,
+        lesson:
+          pass && parsedRev?.lesson?.title && parsedRev?.lesson?.content
+            ? {
+                title: parsedRev.lesson.title,
+                content: parsedRev.lesson.content,
+                tags: parsedRev.lesson.tags || ['worker', task.code.toLowerCase()],
+              }
+            : undefined,
+      });
+      log(`Nghiệm thu ${task.code}: ${pass ? 'ĐẠT -> CEO_REVIEW' : 'KHÔNG ĐẠT -> REWORK'}`, {
+        execSec,
+        revSec,
+        totalSec: Math.round((Date.now() - startedAt) / 1000),
+        note: note.slice(0, 140),
+      });
+    }
+  } catch (err) {
+    log(`Lỗi không mong muốn khi xử lý phiếu ${task.code}`, {
+      error: err instanceof Error ? err.message : String(err),
+    });
+    await workerApi
+      .releaseTask(task.id, {
+        reason: `Lỗi Worker nội bộ: ${err instanceof Error ? err.message : String(err)}`,
+        workerId,
+      })
+      .catch(() => {});
+  } finally {
+    activeTasks.delete(task.id);
+    await sendHeartbeat().catch(() => {});
+    // Immediately try to claim next eligible task when a slot frees up!
+    if (!shuttingDown) {
+      setTimeout(() => void pollTick(), 250);
+    }
+  }
+}
+
+async function pollTick() {
+  if (pollInProgress || shuttingDown) return;
+  pollInProgress = true;
+  try {
+    refreshToolsIfStale(false);
+    await sendHeartbeat();
+
+    if (!currentSettings.worker_enabled) {
+      return;
+    }
+
+    // Launch Auto-CEO and CEO Batch Review concurrently if idle
+    void handleAutoCeo();
+    void handleCeoBatchReview();
+
+    // Claim up to max_concurrency eligible tasks atomically and run each in its own child process
+    const maxConcurrency = Math.min(10, Math.max(1, Number(currentSettings.max_concurrency) || 3));
+    while (activeTasks.size < maxConcurrency && !shuttingDown) {
+      const claimed = await workerApi.claimTask(workerId);
+      if (!claimed.data) break;
+      const { task } = claimed.data;
+      if (activeTasks.has(task.id)) break;
+      activeTasks.set(task.id, task.code);
+      void runClaimedTask(claimed.data);
+    }
+  } catch (err) {
+    log('Lỗi trong vòng poll', { error: err instanceof Error ? err.message : String(err) });
+  } finally {
+    pollInProgress = false;
+  }
+}
+
+async function gracefulShutdown(signal: string) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  log(`Nhận tín hiệu ${signal}, dừng Worker và toàn bộ tiến trình CLI con...`, {
+    releasingTasks: Array.from(activeTasks.values()),
+  });
+  killAllActiveCliProcesses();
+  try {
+    const taskIds = Array.from(activeTasks.keys());
+    for (const tid of taskIds) {
+      await workerApi
+        .releaseTask(tid, {
+          reason: `Worker dừng (${signal}) — trả phiếu về QUEUED an toàn.`,
+          workerId,
+        })
+        .catch(() => {});
+    }
+    activeTasks.clear();
+    if (workerId) {
+      await workerApi
+        .heartbeat(workerId, { status: 'offline', currentTaskId: null, currentTaskIds: [] })
+        .catch(() => {});
+    }
+  } catch {
+    // best-effort
+  }
+  process.exit(0);
+}
+
+async function main() {
+  fs.mkdirSync(workerConfig.workspaceDir, { recursive: true });
+  refreshToolsIfStale(true);
+  log('Phát hiện công cụ CLI', {
+    tools: detectedTools.map((t) => ({
+      name: t.name,
+      installed: t.installed,
+      version: t.version,
+      authenticated: t.authenticated,
+    })),
+    execModel: workerConfig.execModel,
+    reviewModel: workerConfig.reviewModel,
+    execTimeoutMin: Math.round(workerConfig.execTimeoutMs / 60000),
+    reviewTimeoutMin: Math.round(workerConfig.reviewTimeoutMs / 60000),
+    execMaxTurns: workerConfig.execMaxTurns,
+  });
+
+  const reg = await workerApi.register(workerConfig.workerName, installedToolLabels());
+  workerId = reg.data.id;
+  currentSettings = {
+    ...reg.settings,
+    max_concurrency: Math.min(10, Math.max(1, Number(reg.settings.max_concurrency) || 3)),
+  };
+  log(`Đã đăng ký Worker "${workerConfig.workerName}" thành công`, {
+    workerId,
+    worker_enabled: currentSettings.worker_enabled,
+    auto_ceo: currentSettings.auto_ceo,
+    max_concurrency: currentSettings.max_concurrency,
+    workspace: workerConfig.workspaceDir,
+  });
+
+  process.on('SIGINT', () => void gracefulShutdown('SIGINT'));
+  process.on('SIGTERM', () => void gracefulShutdown('SIGTERM'));
+
+  // Heartbeat loop (30s)
+  setInterval(() => {
+    if (shuttingDown) return;
+    refreshToolsIfStale(false);
+    sendHeartbeat().catch((err) => log('Heartbeat lỗi', { error: String(err) }));
+  }, workerConfig.heartbeatIntervalMs);
+
+  // Poll loop (5s)
+  setInterval(() => {
+    void pollTick();
+  }, workerConfig.pollIntervalMs);
+
+  // Periodic CEO health monitor check (polls due flag every 60s without spending LLM tokens unless incident found)
+  setInterval(() => {
+    void handlePeriodicMonitor();
+  }, 60_000);
+  setTimeout(() => void handlePeriodicMonitor(), 10_000);
+
+  // Immediate first tick
+  await pollTick();
+}
+
+main().catch((err) => {
+  console.error('[WORKER FATAL]', err);
+  process.exit(1);
+});

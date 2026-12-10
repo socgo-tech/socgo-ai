@@ -1,0 +1,174 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { repo } from '../db/index.js';
+import { AppError } from '../utils/errors.js';
+import { broadcastRealtime } from '../utils/realtime.js';
+
+export const projectsRouter = Router();
+
+const createProjectSchema = z.object({
+  code: z.string().trim().min(1).optional(),
+  name: z.string().trim().min(1, 'Tên dự án không được để trống.'),
+  goal: z.string().optional().default(''),
+  status: z.enum(['active', 'paused', 'done']).optional().default('active'),
+  pm_agent_id: z.string().uuid().nullable().optional(),
+  pmAgentId: z.string().uuid().nullable().optional(),
+  start_date: z.string().nullable().optional(),
+  startDate: z.string().nullable().optional(),
+  due_date: z.string().nullable().optional(),
+  dueDate: z.string().nullable().optional(),
+});
+
+const updateProjectSchema = createProjectSchema.partial();
+
+projectsRouter.get('/', async (_req, res, next) => {
+  try {
+    const [projects, tasks, agents, approvals] = await Promise.all([
+      repo.listProjects(),
+      repo.listTasks(),
+      repo.listAgents(),
+      repo.listApprovals(),
+    ]);
+    const agentMap = new Map(agents.map((a) => [a.id, a]));
+
+    const enriched = projects.map((p) => {
+      const pTasks = tasks.filter((t) => t.project_id === p.id);
+      const completed = pTasks.filter((t) => t.status === 'COMPLETED').length;
+      const progress = pTasks.length > 0 ? Math.round((completed / pTasks.length) * 100) : 0;
+      const pendingApprovals = approvals.filter((a) => a.project_id === p.id && a.status === 'pending').length;
+      const assigneeIds = new Set(pTasks.map((t) => t.assignee_agent_id).filter(Boolean));
+      return {
+        ...p,
+        pm_agent: p.pm_agent_id ? agentMap.get(p.pm_agent_id) || null : null,
+        task_count: pTasks.length,
+        completed_count: completed,
+        progress,
+        pending_approvals: pendingApprovals,
+        agent_count: assigneeIds.size,
+      };
+    });
+
+    res.json({ data: enriched });
+  } catch (err) {
+    next(err);
+  }
+});
+
+projectsRouter.get('/:id', async (req, res, next) => {
+  try {
+    const project = await repo.getProject(req.params.id);
+    if (!project) throw new AppError('Không tìm thấy dự án.', 404, 'NOT_FOUND');
+
+    const [tasks, agents, approvals, knowledge, messages] = await Promise.all([
+      repo.listTasks({ projectId: project.id }),
+      repo.listAgents(),
+      repo.listApprovals({ projectId: project.id }),
+      repo.listKnowledge({ projectId: project.id }),
+      repo.listCeoMessages(project.id),
+    ]);
+
+    const agentMap = new Map(agents.map((a) => [a.id, a]));
+    const completed = tasks.filter((t) => t.status === 'COMPLETED').length;
+    const progress = tasks.length > 0 ? Math.round((completed / tasks.length) * 100) : 0;
+    const involvedIds = new Set<string>();
+    if (project.pm_agent_id) involvedIds.add(project.pm_agent_id);
+    tasks.forEach((t) => {
+      if (t.assignee_agent_id) involvedIds.add(t.assignee_agent_id);
+    });
+
+    const documents = [
+      ...tasks.flatMap((t) =>
+        t.output_files.map((file) => ({
+          name: file,
+          source: `${t.code} · ${t.title}`,
+          status: t.status === 'COMPLETED' ? 'Đã duyệt' : 'Bản nháp',
+        }))
+      ),
+      ...messages.flatMap((m) =>
+        m.attachments.map((file) => ({
+          name: file,
+          source: m.sender === 'director' ? 'Giám đốc đính kèm' : 'AI CEO đính kèm',
+          status: 'Tài liệu chat',
+        }))
+      ),
+    ];
+
+    res.json({
+      data: {
+        ...project,
+        pm_agent: project.pm_agent_id ? agentMap.get(project.pm_agent_id) || null : null,
+        task_count: tasks.length,
+        completed_count: completed,
+        progress,
+        pending_approvals: approvals.filter((a) => a.status === 'pending').length,
+        tasks: tasks.map((t) => ({
+          ...t,
+          assignee: t.assignee_agent_id ? agentMap.get(t.assignee_agent_id) || null : null,
+        })),
+        agents: agents.filter((a) => involvedIds.has(a.id)),
+        approvals,
+        knowledge,
+        documents,
+        messages,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+projectsRouter.post('/', async (req, res, next) => {
+  try {
+    const body = createProjectSchema.parse(req.body);
+    const project = await repo.createProject({
+      code: body.code || '',
+      name: body.name,
+      goal: body.goal,
+      status: body.status,
+      pm_agent_id: body.pm_agent_id ?? body.pmAgentId ?? null,
+      start_date: body.start_date ?? body.startDate ?? new Date().toISOString().slice(0, 10),
+      due_date: body.due_date ?? body.dueDate ?? null,
+    });
+    broadcastRealtime('projects', 'INSERT', project.id);
+    res.status(201).json({ data: project });
+  } catch (err) {
+    next(err);
+  }
+});
+
+projectsRouter.patch('/:id', async (req, res, next) => {
+  try {
+    const body = updateProjectSchema.parse(req.body);
+    const patch: Record<string, unknown> = {};
+    if (body.code !== undefined) patch.code = body.code;
+    if (body.name !== undefined) patch.name = body.name;
+    if (body.goal !== undefined) patch.goal = body.goal;
+    if (body.status !== undefined) patch.status = body.status;
+    if (body.pm_agent_id !== undefined || body.pmAgentId !== undefined) {
+      patch.pm_agent_id = body.pm_agent_id ?? body.pmAgentId ?? null;
+    }
+    if (body.start_date !== undefined || body.startDate !== undefined) {
+      patch.start_date = body.start_date ?? body.startDate ?? null;
+    }
+    if (body.due_date !== undefined || body.dueDate !== undefined) {
+      patch.due_date = body.due_date ?? body.dueDate ?? null;
+    }
+    const project = await repo.updateProject(req.params.id, patch);
+    broadcastRealtime('projects', 'UPDATE', project.id);
+    res.json({ data: project });
+  } catch (err) {
+    next(err);
+  }
+});
+
+projectsRouter.delete('/:id', async (req, res, next) => {
+  try {
+    await repo.deleteProject(req.params.id);
+    broadcastRealtime('projects', 'DELETE', req.params.id);
+    broadcastRealtime('tasks', 'UPDATE');
+    broadcastRealtime('approvals', 'UPDATE');
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});

@@ -1,0 +1,172 @@
+/* SocGO AI · Design Tokens v2.1 (Nhận diện mới) */
+:root {
+  --blue-50: #eff7ff;
+  --blue-100: #dceeff;
+  --blue-200: #b9dfff;
+  --blue-300: #79c6ff;
+  --blue-400: #07a2fe;
+  --blue-500: #176bf1;
+  --blue-600: #0056e0;
+  --blue-700: #0045cb;
+  --blue-800: #0034bb;
+  --blue-900: #0023b1;
+
+  --orange-50: #fff8e8;
+  --orange-100: #fff0cd;
+  --orange-200: #ffe1a0;
+  --orange-300: #ffcd65;
+  --orange-400: #ffb932;
+  --orange-500: #f9a10b;
+  --orange-600: #d98105;
+  --orange-700: #b56304;
+  --orange-800: #914b08;
+  --orange-900: #743b0a;
+
+  --gray-50: #f8fafc;
+  --gray-100: #f1f5f9;
+  --gray-200: #e2e8f0;
+  --gray-300: #cbd5e1;
+  --gray-400: #94a3b8;
+  --gray-500: #64748b;
+  --gray-600: #475569;
+  --gray-700: #334155;
+  --gray-800: #1e293b;
+  --gray-900: #0f172a;
+
+  --green-50: #f0fdf4;
+  --green-100: #dcfce7;
+  --green-200: #bbf7d0;
+  --green-300: #86efac;
+  --green-400: #4ade80;
+  --green-500: #22c55e;
+  --green-600: #16a34a;
+  --green-700: #15803d;
+  --green-800: #166534;
+  --green-900: #14532d;
+
+  --amber-50: #fffbeb;
+  --amber-100: #fef3c7;
+  --amber-200: #fde68a;
+  --amber-300: #fcd34d;
+  --amber-400: #fbbf24;
+  --amber-500: #f59e0b;
+  --amber-600: #d97706;
+  --amber-700: #b45309;
+  --amber-800: #92400e;
+  --amber-900: #78350f;
+
+  --red-50: #fef2f2;
+  --red-100: #fee2e2;
+  --red-200: #fecaca;
+  --red-300: #fca5a5;
+  --red-400: #f87171;
+  --red-500: #ef4444;
+  --red-600: #dc2626;
+  --red-700: #b91c1c;
+  --red-800: #991b1b;
+  --red-900: #7f1d1d;
+
+  /* Semantic Light Tokens */
+  --navy: #0024a0;
+  --brand-blue: #0056e0;
+  --brand-orange: #f9a10b;
+  --brand-navy: #0024a0;
+  --brand-gradient: linear-gradient(135deg, #07a2fe 0%, #176bf1 50%, #0023b1 100%);
+  --action-gradient: linear-gradient(135deg, #0056e0, #0023b1);
+
+  --canvas: #f6f8fc;
+  --surface: #ffffff;
+  --surface-subtle: #f8fafc;
+  --surface-hover: #f1f5f9;
+  --ink: #0024a0;
+  --text: #334155;
+  --muted: #526277;
+  --border: #e2e8f0;
+  --border-strong: #cbd5e1;
+
+  --primary: var(--blue-600);
+  --primary-hover: var(--blue-700);
+  --primary-soft: var(--blue-50);
+  --primary-text: var(--blue-700);
+  --on-primary: #ffffff;
+  --accent: var(--orange-500);
+  --accent-soft: var(--orange-50);
+  --accent-text: var(--orange-800);
+
+  --success: var(--green-700);
+  --success-soft: var(--green-50);
+  --warning: var(--amber-800);
+  --warning-soft: var(--amber-50);
+  --danger: var(--red-700);
+  --danger-soft: var(--red-50);
+  --focus: #0056e0;
+
+  --font: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 12px;
+  --r-card: 16px;
+  --r-pill: 999px;
+
+  --shadow-sm: 0 1px 2px #0f172a08;
+  --shadow-md: 0 4px 16px #0f172a0d;
+  --shadow-lg: 0 16px 48px #0f172a24;
+
+  --sidebar: 248px;
+  --sidebar-mini: 72px;
+  --topbar: 64px;
+  --bottom: 64px;
+
+  /* Backward-compatible aliases for all existing pages */
+  --brand: var(--primary);
+  --brand-hover: var(--primary-hover);
+  --brand-tint: var(--primary-soft);
+  --orange: var(--accent);
+  --bg: var(--canvas);
+  --line: var(--border);
+  --green: var(--success);
+  --yellow: var(--warning);
+  --red: var(--danger);
+  --shadow: var(--shadow-sm);
+  --radius: var(--r-card);
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+  --canvas: #101725;
+  --surface: #172233;
+  --surface-subtle: #1b293c;
+  --surface-hover: #223249;
+  --ink: #f1f5f9;
+  --text: #d5deea;
+  --muted: #a9b7ca;
+  --border: #2c3b50;
+  --border-strong: #43546d;
+  --primary: #0056e0;
+  --primary-hover: #0045cb;
+  --primary-soft: #1c3558;
+  --primary-text: #a5cbff;
+  --accent-soft: #3d2b13;
+  --accent-text: #ffcd65;
+  --success: #86efac;
+  --success-soft: #18392c;
+  --warning: #fcd34d;
+  --warning-soft: #3d321b;
+  --danger: #fca5a5;
+  --danger-soft: #45272d;
+  --focus: #93c5fd;
+  --shadow-sm: 0 1px 2px #0002;
+  --shadow-md: 0 4px 16px #0003;
+  --shadow-lg: 0 16px 48px #0006;
+
+  --brand: var(--primary);
+  --brand-hover: var(--primary-hover);
+  --brand-tint: var(--primary-soft);
+  --orange: var(--accent);
+  --bg: var(--canvas);
+  --line: var(--border);
+  --green: var(--success);
+  --yellow: var(--warning);
+  --red: var(--danger);
+  --shadow: var(--shadow-sm);
+}

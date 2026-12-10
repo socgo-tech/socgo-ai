@@ -1,0 +1,24 @@
+import crypto from 'node:crypto';
+import type { Request, Response, NextFunction } from 'express';
+import { config } from '../config.js';
+import { AppError } from '../utils/errors.js';
+
+export function requireWorkerAuth(req: Request, _res: Response, next: NextFunction) {
+  try {
+    const provided = String(req.headers['x-worker-token'] || '').trim();
+    if (!config.workerToken) {
+      throw new AppError('WORKER_TOKEN chưa được cấu hình trên backend.', 503, 'WORKER_NOT_CONFIGURED');
+    }
+    if (!provided) {
+      throw new AppError('Thiếu header x-worker-token.', 401, 'WORKER_UNAUTHORIZED');
+    }
+    const a = Buffer.from(provided);
+    const b = Buffer.from(config.workerToken);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      throw new AppError('x-worker-token không hợp lệ.', 401, 'WORKER_UNAUTHORIZED');
+    }
+    next();
+  } catch (err) {
+    next(err);
+  }
+}

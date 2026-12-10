@@ -1,0 +1,12 @@
+{
+  "name": "socgo-ai-monorepo",
+  "version": "2.0.0",
+  "private": true,
+  "scripts": {
+    "backend": "npm --prefix backend run dev",
+    "frontend": "npm --prefix frontend run dev",
+    "worker": "npm --prefix worker run start",
+    "worker:dev": "npm --prefix worker run dev",
+    "build": "npm --prefix backend run build && npm --prefix frontend run build && npm --prefix worker run build"
+  }
+}

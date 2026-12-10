@@ -1,0 +1,433 @@
+import crypto from 'node:crypto';
+import nodemailer from 'nodemailer';
+import { ImapFlow } from 'imapflow';
+import { simpleParser } from 'mailparser';
+import { config } from '../config.js';
+import { AppError } from '../utils/errors.js';
+import { logInfo, logWarn } from '../utils/logger.js';
+import { emailRepo } from './emailRepo.js';
+import type { EmailAccount } from './types.js';
+
+export function buildTemplateVariables(params: {
+  email: string;
+  name?: string;
+  customVars?: Record<string, string>;
+}): Record<string, string> {
+  const fullName = (params.name || '').trim() || params.email.split('@')[0] || 'Anh/Chị';
+  const parts = fullName.split(/\s+/);
+  const firstName = parts[parts.length - 1] || fullName;
+  return {
+    email: params.email,
+    ten: firstName,
+    ho_ten: fullName,
+    name: fullName,
+    cong_ty: params.customVars?.company || params.customVars?.cong_ty || '',
+    sdt: params.customVars?.phone || params.customVars?.sdt || '',
+    ...(params.customVars || {}),
+  };
+}
+
+export function renderTemplateString(template: string, vars: Record<string, string>): string {
+  return (template || '').replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_m, key) => {
+    const val = vars[key];
+    return val !== undefined && val !== '' ? val : key === 'ten' ? 'Anh/Chị' : '';
+  });
+}
+
+export function ensureHtmlBody(rawBody: string): string {
+  const trimmed = (rawBody || '').trim();
+  if (!trimmed) return '<p></p>';
+  if (/<(p|div|br|table|ul|ol|h[1-6]|html|body)\b/i.test(trimmed)) {
+    return trimmed;
+  }
+  const escaped = trimmed
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+  return escaped
+    .split(/\n{2,}/)
+    .map((para) => `<p style="margin:0 0 12px 0;line-height:1.6;">${para.replace(/\n/g, '<br/>')}</p>`)
+    .join('');
+}
+
+export function stripHtmlToText(html: string): string {
+  return (html || '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/p>/gi, '\n\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+export function resolvePublicTrackingBase(savedBaseUrl?: string): string {
+  const clean = (savedBaseUrl || '').trim().replace(/\/+$/, '');
+  if (clean) return clean;
+  return (config.corsOrigin || 'http://localhost:5175').replace(/\/+$/, '');
+}
+
+export function injectTrackingIntoHtml(params: {
+  html: string;
+  signatureHtml?: string;
+  trackingToken: string;
+  trackingBaseUrl: string;
+  trackOpens: boolean;
+  trackClicks: boolean;
+  includeUnsubscribe?: boolean;
+}): string {
+  let body = params.html;
+
+  if (params.trackClicks && params.trackingBaseUrl) {
+    body = body.replace(
+      /(<a\b[^>]*\bhref\s*=\s*["'])(https?:\/\/[^"']+)(["'][^>]*>)/gi,
+      (_match, prefix, url, suffix) => {
+        if (url.includes('/api/email/t/')) return `${prefix}${url}${suffix}`;
+        const trackedUrl = `${params.trackingBaseUrl}/api/email/t/c/${encodeURIComponent(
+          params.trackingToken
+        )}?url=${encodeURIComponent(url)}`;
+        return `${prefix}${trackedUrl}${suffix}`;
+      }
+    );
+  }
+
+  const sig = params.signatureHtml?.trim()
+    ? `<div style="margin-top:20px;padding-top:12px;border-top:1px solid #e2e8f0;color:#475569;font-size:13px;">${ensureHtmlBody(
+        params.signatureHtml
+      )}</div>`
+    : '';
+
+  const unsub =
+    params.includeUnsubscribe && params.trackingBaseUrl
+      ? `<p style="margin:18px 0 0 0;font-size:11px;color:#94a3b8;">Nếu anh/chị không muốn tiếp tục nhận email từ chúng tôi, vui lòng <a href="${params.trackingBaseUrl}/api/email/t/u/${encodeURIComponent(
+          params.trackingToken
+        )}" style="color:#64748b;text-decoration:underline;">hủy đăng ký tại đây</a>.</p>`
+      : '';
+
+  const pixel =
+    params.trackOpens && params.trackingBaseUrl
+      ? `<img src="${params.trackingBaseUrl}/api/email/t/o/${encodeURIComponent(
+          params.trackingToken
+        )}.gif" width="1" height="1" alt="" style="display:block;width:1px;height:1px;border:0;opacity:0;" />`
+      : '';
+
+  return `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#0f172a;">${body}${sig}${unsub}${pixel}</div>`;
+}
+
+export async function verifyEmailCredentials(opts: {
+  email: string;
+  password: string;
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecure: boolean;
+  imapHost: string;
+  imapPort: number;
+  imapSecure: boolean;
+}): Promise<{ smtpOk: boolean; imapOk: boolean; message: string }> {
+  const transporter = nodemailer.createTransport({
+    host: opts.smtpHost,
+    port: opts.smtpPort,
+    secure: opts.smtpSecure,
+    auth: {
+      user: opts.email,
+      pass: opts.password,
+    },
+    connectionTimeout: 12000,
+    greetingTimeout: 10000,
+    socketTimeout: 15000,
+  });
+
+  await transporter.verify();
+
+  const imap = new ImapFlow({
+    host: opts.imapHost,
+    port: opts.imapPort,
+    secure: opts.imapSecure,
+    auth: {
+      user: opts.email,
+      pass: opts.password,
+    },
+    logger: false,
+  });
+
+  await imap.connect();
+  try {
+    await imap.mailboxOpen('INBOX');
+  } finally {
+    await imap.logout().catch(() => {});
+  }
+
+  return {
+    smtpOk: true,
+    imapOk: true,
+    message: 'Đã xác thực thành công cả SMTP (gửi) và IMAP (nhận phản hồi).',
+  };
+}
+
+export async function sendAccountEmail(params: {
+  account: EmailAccount;
+  to: string;
+  subject: string;
+  html: string;
+  text?: string;
+  inReplyTo?: string | null;
+  references?: string[];
+  messageId?: string;
+}): Promise<{ messageId: string }> {
+  const creds = emailRepo.getDecryptedCredentials(params.account);
+  if (!creds?.password) {
+    throw new AppError(
+      `Tài khoản ${params.account.email} chưa có mật khẩu ứng dụng (App Password).`,
+      400,
+      'EMAIL_CREDENTIALS_MISSING'
+    );
+  }
+
+  const transporter = nodemailer.createTransport({
+    host: params.account.smtp_host,
+    port: params.account.smtp_port,
+    secure: params.account.smtp_secure,
+    auth: {
+      user: creds.email,
+      pass: creds.password,
+    },
+    connectionTimeout: 15000,
+    socketTimeout: 20000,
+  });
+
+  const domain = creds.email.split('@')[1] || 'socgo.vn';
+  const msgId =
+    params.messageId ||
+    `<socgo.${Date.now()}.${crypto.randomBytes(5).toString('hex')}@${domain}>`;
+
+  const info = await transporter.sendMail({
+    from: `"${params.account.display_name || 'SocGO AI'}" <${creds.email}>`,
+    to: params.to,
+    subject: params.subject,
+    html: params.html,
+    text: params.text || stripHtmlToText(params.html),
+    messageId: msgId,
+    ...(params.inReplyTo ? { inReplyTo: params.inReplyTo } : {}),
+    ...(params.references && params.references.length > 0
+      ? { references: params.references }
+      : params.inReplyTo
+      ? { references: [params.inReplyTo] }
+      : {}),
+  });
+
+  return { messageId: info.messageId || msgId };
+}
+
+export interface SyncedInboundItem {
+  accountId: string;
+  threadId: string;
+  campaignId: string | null;
+  fromEmail: string;
+  fromName: string;
+  subject: string;
+  bodyText: string;
+  messageId: string;
+  inReplyTo: string | null;
+  isAutoSystemMessage: boolean;
+  isBounce: boolean;
+}
+
+function isAutomatedHeaders(headers: Map<string, unknown>, fromEmail: string): {
+  isAutoSystem: boolean;
+  isBounce: boolean;
+} {
+  const lowerFrom = fromEmail.toLowerCase();
+  const isBounce =
+    lowerFrom.includes('mailer-daemon') ||
+    lowerFrom.includes('postmaster@') ||
+    lowerFrom.includes('noreply') ||
+    lowerFrom.includes('no-reply');
+
+  const autoSubmitted = String(headers.get('auto-submitted') || '').toLowerCase();
+  const xAutoResp = headers.get('x-autoreply') || headers.get('x-auto-response-suppress');
+  const isAutoHeader = Boolean(
+    (autoSubmitted && autoSubmitted !== 'no') || xAutoResp
+  );
+
+  return { isAutoSystem: isBounce || isAutoHeader, isBounce };
+}
+
+export async function syncAccountInboxReplies(account: EmailAccount): Promise<{
+  checked: number;
+  newInbound: SyncedInboundItem[];
+}> {
+  const creds = emailRepo.getDecryptedCredentials(account);
+  if (!creds?.password) return { checked: 0, newInbound: [] };
+
+  const imap = new ImapFlow({
+    host: account.imap_host,
+    port: account.imap_port,
+    secure: account.imap_secure,
+    auth: {
+      user: creds.email,
+      pass: creds.password,
+    },
+    logger: false,
+  });
+
+  const newInbound: SyncedInboundItem[] = [];
+  let highestUid = account.last_imap_uid || 0;
+  let checked = 0;
+
+  try {
+    await imap.connect();
+    const lock = await imap.getMailboxLock('INBOX');
+    try {
+      const mailboxTotal = imap.mailbox ? imap.mailbox.exists : 0;
+      const uidNext = imap.mailbox ? imap.mailbox.uidNext : 1;
+
+      // On first sync, only inspect last 15 emails OR uid > last_imap_uid
+      let searchCriteria: Record<string, unknown>;
+      if (account.last_imap_uid && account.last_imap_uid > 0) {
+        searchCriteria = { uid: `${account.last_imap_uid + 1}:*` };
+      } else {
+        const sinceDate = new Date(Date.now() - 3 * 24 * 3600 * 1000);
+        searchCriteria = { since: sinceDate };
+      }
+
+      if (mailboxTotal === 0) {
+        await emailRepo.updateAccount(account.id, {
+          last_synced_at: new Date().toISOString(),
+        });
+        return { checked: 0, newInbound: [] };
+      }
+
+      const uids = await imap.search(searchCriteria, { uid: true });
+      const recentUids = (Array.isArray(uids) ? uids : [])
+        .filter((u) => u > (account.last_imap_uid || 0))
+        .slice(-25);
+
+      for await (const msg of imap.fetch(recentUids, { uid: true, source: true })) {
+        if (msg.uid > highestUid) highestUid = msg.uid;
+        checked += 1;
+        if (!msg.source) continue;
+
+        const parsed = await simpleParser(msg.source);
+        const fromAddr = parsed.from?.value?.[0]?.address?.trim().toLowerCase() || '';
+        const fromName = parsed.from?.value?.[0]?.name?.trim() || '';
+        if (!fromAddr || fromAddr === account.email.toLowerCase()) continue;
+
+        const messageId = (parsed.messageId || `imap-${account.id}-${msg.uid}`).trim();
+        const inReplyTo = parsed.inReplyTo ? String(parsed.inReplyTo).trim() : null;
+        const refs = Array.isArray(parsed.references)
+          ? parsed.references.map((r) => String(r).trim())
+          : parsed.references
+          ? [String(parsed.references).trim()]
+          : [];
+
+        const matchedLog = await emailRepo.findMatchingLogForReply({
+          inReplyTo,
+          references: refs,
+          fromEmail: fromAddr,
+          accountId: account.id,
+        });
+
+        // Only pull into SocGO inbox if it relates to an outbound email/thread or matches a known contact
+        const existingThreads = await emailRepo.listThreads({ accountId: account.id });
+        const hasExistingThread = existingThreads.some(
+          (t) => t.contact_email === fromAddr
+        );
+
+        if (!matchedLog && !hasExistingThread) {
+          continue;
+        }
+
+        const headersMap = parsed.headers as unknown as Map<string, unknown>;
+        const { isAutoSystem, isBounce } = isAutomatedHeaders(headersMap, fromAddr);
+
+        const bodyText =
+          (parsed.text || '').trim() ||
+          stripHtmlToText(typeof parsed.html === 'string' ? parsed.html : '');
+        const bodyHtml =
+          typeof parsed.html === 'string' && parsed.html.trim()
+            ? parsed.html
+            : ensureHtmlBody(bodyText);
+        const subj = parsed.subject || matchedLog?.subject || '(Không tiêu đề)';
+
+        if (matchedLog && !isBounce) {
+          await emailRepo.markLogAndCampaignReplied(matchedLog);
+        }
+
+        const thread = await emailRepo.upsertThread({
+          account_id: account.id,
+          campaign_id: matchedLog?.campaign_id || null,
+          contact_email: fromAddr,
+          contact_name: fromName || matchedLog?.recipient_name || '',
+          subject: subj,
+          last_message_id: messageId,
+          last_snippet: bodyText.slice(0, 140),
+          last_message_at: (parsed.date || new Date()).toISOString(),
+          unread_delta: 1,
+          has_replied: !isBounce,
+        });
+
+        const inserted = await emailRepo.addThreadMessage({
+          thread_id: thread.id,
+          direction: 'inbound',
+          sender_email: fromAddr,
+          sender_name: fromName || fromAddr,
+          recipient_email: account.email,
+          subject: subj,
+          body_html: bodyHtml,
+          body_text: bodyText,
+          message_id: messageId,
+          in_reply_to: inReplyTo,
+          created_at: (parsed.date || new Date()).toISOString(),
+        });
+
+        if (inserted) {
+          newInbound.push({
+            accountId: account.id,
+            threadId: thread.id,
+            campaignId: thread.campaign_id,
+            fromEmail: fromAddr,
+            fromName: fromName || matchedLog?.recipient_name || fromAddr,
+            subject: subj,
+            bodyText,
+            messageId,
+            inReplyTo,
+            isAutoSystemMessage: isAutoSystem,
+            isBounce,
+          });
+        }
+      }
+
+      if (highestUid === 0 && uidNext > 1) {
+        highestUid = uidNext - 1;
+      }
+
+      await emailRepo.updateAccount(account.id, {
+        last_imap_uid: highestUid,
+        last_synced_at: new Date().toISOString(),
+        status: 'active',
+        last_error: '',
+      });
+    } finally {
+      lock.release();
+    }
+
+    if (newInbound.length > 0) {
+      logInfo(`Đồng bộ IMAP ${account.email}: có ${newInbound.length} phản hồi mới`);
+    }
+    return { checked, newInbound };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    logWarn(`Lỗi đồng bộ IMAP ${account.email}`, { error: msg });
+    await emailRepo.updateAccount(account.id, {
+      last_error: msg.slice(0, 300),
+      last_synced_at: new Date().toISOString(),
+    });
+    return { checked, newInbound };
+  } finally {
+    await imap.logout().catch(() => {});
+  }
+}

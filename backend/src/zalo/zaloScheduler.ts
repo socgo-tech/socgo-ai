@@ -1,0 +1,274 @@
+import { repo } from '../db/index.js';
+import { logInfo, logWarn } from '../utils/logger.js';
+import { broadcastRealtime } from '../utils/realtime.js';
+import { personalizeZaloMessage } from './personalize.js';
+import type { ZaloAccount, ZaloCampaign, ZaloCampaignTarget } from './types.js';
+import { zaloPersonalService } from './zaloPersonalService.js';
+import { getTodayVnDate, zaloRepo } from './zaloRepo.js';
+
+let schedulerTimer: NodeJS.Timeout | null = null;
+let ticking = false;
+const nextAllowedRunAt = new Map<string, number>(); // campaignId -> epoch ms
+const accountCooldownUntil = new Map<string, number>(); // accountId -> epoch ms
+
+function isWithinVnSchedule(startTime: string, endTime: string): boolean {
+  const vnNow = new Date(Date.now() + 7 * 3600 * 1000);
+  const hh = vnNow.getUTCHours();
+  const mm = vnNow.getUTCMinutes();
+  const curMin = hh * 60 + mm;
+
+  const parseHM = (s: string, fallbackMin: number) => {
+    const m = /^(\d{1,2}):(\d{2})$/.exec((s || '').trim());
+    if (!m) return fallbackMin;
+    return Number(m[1]) * 60 + Number(m[2]);
+  };
+  // Safety guardrail: never run outside 07:00 - 21:00 UTC+7
+  const minBound = Math.max(7 * 60, parseHM(startTime, 7 * 60));
+  const maxBound = Math.min(21 * 60, parseHM(endTime, 21 * 60));
+  return curMin >= minBound && curMin <= maxBound;
+}
+
+function accountHasQuota(acc: ZaloAccount, taskType: ZaloCampaign['task_type'], campDailyLimit: number): boolean {
+  if (acc.status !== 'active' || !acc.enabled) return false;
+  if (taskType === 'friend') {
+    return acc.friends_sent_today < Math.min(acc.daily_friend_limit, campDailyLimit);
+  }
+  if (taskType === 'post' || taskType === 'group') {
+    return acc.posts_sent_today < Math.min(acc.daily_group_post_limit, campDailyLimit);
+  }
+  return acc.sent_today < Math.min(acc.daily_stranger_limit, campDailyLimit);
+}
+
+function randomDelayMs(minSec: number, maxSec: number): number {
+  const lo = Math.max(10, minSec || 25);
+  const hi = Math.max(lo, maxSec || lo + 25);
+  return (lo + Math.floor(Math.random() * (hi - lo + 1))) * 1000;
+}
+
+async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Promise<void> {
+  // 1. STRICT SAFETY: Campaign MUST have an approved approval record!
+  if (!camp.approval_id) {
+    logWarn('Chiến dịch Zalo thiếu approval_id -> tự động tạm dừng', { code: camp.code });
+    await zaloRepo.updateCampaign(camp.id, { status: 'pending_approval' });
+    return;
+  }
+  const approval = await repo.getApproval(camp.approval_id);
+  if (!approval || approval.status !== 'approved') {
+    logWarn('Chiến dịch Zalo chưa được Giám đốc duyệt -> không chạy', {
+      code: camp.code,
+      approvalStatus: approval?.status || 'missing',
+    });
+    await zaloRepo.updateCampaign(camp.id, { status: 'pending_approval' });
+    return;
+  }
+
+  // 2. Check completion
+  const targets: ZaloCampaignTarget[] = Array.isArray(camp.targets) ? camp.targets : [];
+  if (targets.length === 0 || camp.sent_count >= targets.length) {
+    await zaloRepo.updateCampaign(camp.id, { status: 'completed', target_count: targets.length });
+    broadcastRealtime('zalo_campaigns', 'UPDATE', camp.id);
+    return;
+  }
+
+  // 3. Respect random anti-ban delay between sends
+  const waitUntil = nextAllowedRunAt.get(camp.id) || 0;
+  if (Date.now() < waitUntil) return;
+
+  // 4. Respect 07:00 - 21:00 UTC+7 window
+  if (!isWithinVnSchedule(camp.start_time, camp.end_time)) {
+    return;
+  }
+
+  // 5. Pick next eligible online + enabled account (round-robin, skipping restricted/offline!)
+  const pool =
+    camp.account_ids.length > 0
+      ? accounts.filter((a) => camp.account_ids.includes(a.id))
+      : accounts;
+  const eligible = pool.filter(
+    (a) =>
+      accountHasQuota(a, camp.task_type, camp.daily_limit) &&
+      (accountCooldownUntil.get(a.id) || 0) <= Date.now()
+  );
+
+  if (eligible.length === 0) {
+    return;
+  }
+
+  const chosenAcc = eligible[camp.sent_count % eligible.length];
+  const target = targets[camp.sent_count];
+  if (!target) return;
+
+  // Choose content (use variant occasionally if provided)
+  const rawTemplate =
+    camp.variant_content && camp.sent_count % 2 === 1 ? camp.variant_content : camp.message_content;
+  const finalMsg = personalizeZaloMessage(rawTemplate, target.name || chosenAcc.name);
+
+  let sendOk = false;
+  let logStatus: 'success' | 'error' | 'already_friends' = 'error';
+  let errorMsg = '';
+  let resolvedUid = target.uid || target.group_id || '';
+  let resolvedName = target.name || target.phone || resolvedUid || 'Đối tượng Zalo';
+
+  try {
+    if (camp.task_type === 'friend') {
+      const res = await zaloPersonalService.sendFriendRequest(chosenAcc.id, {
+        phone: target.phone,
+        userId: target.uid,
+        message: finalMsg,
+        displayName: target.name,
+      });
+      sendOk = res.ok;
+      resolvedUid = res.uid || resolvedUid;
+      resolvedName = res.displayName || resolvedName;
+      logStatus = res.alreadyFriends ? 'already_friends' : 'success';
+    } else if (camp.task_type === 'post' || camp.task_type === 'group') {
+      const gid = target.group_id || target.uid;
+      if (!gid) throw new Error('Thiếu mã nhóm Zalo (group_id).');
+      await zaloPersonalService.sendMessage(chosenAcc.id, gid, {
+        content: finalMsg,
+        isGroup: true,
+        filePaths: Array.isArray(camp.attachments) ? camp.attachments : [],
+      });
+      sendOk = true;
+      logStatus = 'success';
+      resolvedUid = gid;
+    } else {
+      // Direct message (friend / stranger / self-test)
+      let threadId = target.uid || '';
+      if (target.is_self || threadId === 'self') {
+        threadId = chosenAcc.zalo_id || '';
+        resolvedName = target.name || `${chosenAcc.name} (Chính mình)`;
+      } else if (!threadId && target.phone) {
+        const found = await zaloPersonalService.findUserByPhone(chosenAcc.id, target.phone);
+        threadId = found.uid;
+        resolvedName = target.name || found.displayName;
+      }
+      if (!threadId) throw new Error('Không tìm thấy UID người nhận Zalo.');
+      await zaloPersonalService.sendMessage(chosenAcc.id, threadId, {
+        content: finalMsg,
+        isGroup: false,
+        filePaths: Array.isArray(camp.attachments) ? camp.attachments : [],
+      });
+      sendOk = true;
+      logStatus = 'success';
+      resolvedUid = threadId;
+
+      // Record outgoing message in unified inbox so replies link directly!
+      const conv = await zaloRepo.upsertConversation({
+        account_id: chosenAcc.id,
+        peer_id: threadId,
+        peer_name: resolvedName,
+        peer_phone: target.phone || null,
+        conversation_type: threadId === chosenAcc.zalo_id ? 'SELF' : 'DIRECT',
+        last_message: finalMsg,
+        last_message_at: new Date().toISOString(),
+        campaign_id: camp.id,
+        contact_basis: target.basis || camp.target_source || 'Chiến dịch Zalo đã duyệt',
+      });
+      await zaloRepo.addChatMessage({
+        conversation_id: conv.id,
+        sender_id: chosenAcc.zalo_id || null,
+        sender_type: 'user',
+        sender_name: chosenAcc.name,
+        is_self: true,
+        content: finalMsg,
+      });
+      broadcastRealtime('zalo_inbox', 'INSERT', conv.id);
+    }
+  } catch (err) {
+    sendOk = false;
+    logStatus = 'error';
+    errorMsg = err instanceof Error ? err.message : String(err);
+  }
+
+  // Write campaign log
+  await zaloRepo.addCampaignLog({
+    campaign_id: camp.id,
+    account_id: chosenAcc.id,
+    sender_name: chosenAcc.name,
+    sender_phone: chosenAcc.phone,
+    recipient_phone: target.phone || null,
+    recipient_zalo_id: resolvedUid || null,
+    recipient_name: resolvedName,
+    recipient_avatar: null,
+    status: logStatus,
+    error_msg: errorMsg,
+    has_replied: false,
+    replied_at: null,
+    message_content: finalMsg,
+  });
+
+  if (sendOk) {
+    await zaloRepo.incrementAccountDailyUsage(chosenAcc.id, camp.task_type);
+  }
+
+  const today = getTodayVnDate();
+  const nextSent = (camp.sent_count || 0) + 1;
+  const nextSuccess = (camp.success_count || 0) + (sendOk ? 1 : 0);
+  const nextError = (camp.error_count || 0) + (sendOk ? 0 : 1);
+  const nextSentToday = (camp.last_run_date === today ? camp.sent_today : 0) + 1;
+  const isFinished = nextSent >= targets.length;
+
+  await zaloRepo.updateCampaign(camp.id, {
+    sent_count: nextSent,
+    success_count: nextSuccess,
+    error_count: nextError,
+    sent_today: nextSentToday,
+    last_run_at: new Date().toISOString(),
+    last_run_date: today,
+    status: isFinished ? 'completed' : 'running',
+  });
+
+  // Schedule randomized anti-ban cooldowns
+  nextAllowedRunAt.set(camp.id, Date.now() + randomDelayMs(camp.min_delay_sec, camp.max_delay_sec));
+  accountCooldownUntil.set(chosenAcc.id, Date.now() + 15_000);
+
+  broadcastRealtime('zalo_campaigns', 'UPDATE', camp.id);
+  broadcastRealtime('zalo_accounts', 'UPDATE', chosenAcc.id);
+  logInfo(`Chiến dịch Zalo ${camp.code}: đã xử lý ${nextSent}/${targets.length}`, {
+    account: chosenAcc.name,
+    status: logStatus,
+    error: errorMsg || undefined,
+  });
+}
+
+export async function triggerZaloSchedulerTick(): Promise<void> {
+  if (ticking) return;
+  ticking = true;
+  try {
+    const globalPaused = await zaloRepo.getGlobalPaused();
+    if (globalPaused) return;
+
+    const [runningCampaigns, accounts] = await Promise.all([
+      zaloRepo.listCampaigns({ status: 'running' }),
+      zaloRepo.listAccounts(),
+    ]);
+    if (runningCampaigns.length === 0) return;
+
+    for (const camp of runningCampaigns) {
+      await processCampaign(camp, accounts).catch((err) => {
+        logWarn(`Lỗi xử lý chiến dịch Zalo ${camp.code}`, { err: String(err) });
+      });
+    }
+  } catch (err) {
+    logWarn('ZaloScheduler tick lỗi', { err: String(err) });
+  } finally {
+    ticking = false;
+  }
+}
+
+export function startZaloScheduler() {
+  if (schedulerTimer) return;
+  logInfo('Khởi động bộ điều phối chiến dịch Zalo (anti-ban, 07:00-21:00 UTC+7)');
+
+  // Restore saved encrypted sessions on startup, then run scheduler every 10s
+  setTimeout(() => {
+    void zaloPersonalService.restoreAllActiveSessions().then(() => {
+      void triggerZaloSchedulerTick();
+    });
+  }, 3000);
+
+  schedulerTimer = setInterval(() => {
+    void triggerZaloSchedulerTick();
+  }, 10_000);
+}

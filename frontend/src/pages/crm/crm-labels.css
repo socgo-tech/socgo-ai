@@ -1,0 +1,134 @@
+/* CRM: bộ chọn nhãn Lead theo màu + tiêu đề nguồn */
+.crm-lead-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 99px;
+  border: 1px dashed var(--border);
+  background: var(--surface-subtle);
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  max-width: 100%;
+  white-space: nowrap;
+}
+.crm-lead-pick.has { border-style: solid; }
+.crm-lead-pick:hover { filter: brightness(0.97); }
+.crm-lead-caret { font-size: 10px; opacity: 0.7; }
+.crm-lead-backdrop { position: fixed; inset: 0; z-index: 60; background: transparent; }
+.crm-lead-menu {
+  position: fixed;
+  z-index: 61;
+  min-width: 150px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.18);
+}
+.crm-lead-opt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 10px;
+  border-radius: 99px;
+  border: 1px solid transparent;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  text-align: left;
+}
+.crm-lead-opt:hover { filter: brightness(0.96); transform: translateX(1px); }
+.crm-lead-opt.on { box-shadow: 0 0 0 2px rgba(0, 86, 224, 0.25); }
+.crm-lead-opt.clear {
+  background: transparent;
+  color: var(--muted);
+  font-weight: 600;
+  border-color: var(--border);
+  justify-content: center;
+}
+.crm-lead-check { margin-left: auto; }
+.crm-lead-dot { flex-shrink: 0; }
+.crm-source-title {
+  display: inline-block;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: #f1f5f9;
+  border: 1px solid var(--border);
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* CRM: thanh nút phía trên căn phải */
+.crm-head > .row.wrap {
+  margin-left: auto;
+  justify-content: flex-end;
+}
+
+/* CRM: thanh thao tác hàng loạt + phân trang */
+.crm-bulkbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-bottom: 8px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-radius: 10px;
+}
+.crm-bulkbar .tasks-select { min-width: 130px; }
+.crm-row.selected { background: #eff6ff; }
+.crm-pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 4px 2px;
+}
+
+/* CRM: hộp cần chăm sóc hôm nay */
+.crm-due {
+  margin: 10px 0;
+  padding: 10px 12px;
+  background: #fffbeb;
+  border: 1px solid #fcd34d;
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.crm-due-list { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.crm-due-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 220px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid #fcd34d;
+  background: #fff;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.crm-due-item.overdue { border-color: #fca5a5; background: #fef2f2; color: #b91c1c; }
+.crm-due-item:hover { filter: brightness(0.97); }
+
+/* CRM: gộp khách trùng */
+.crm-dup-body { display: flex; flex-direction: column; gap: 12px; max-height: 60vh; overflow-y: auto; padding: 2px; }
+.crm-dup-group { border: 1px solid var(--border); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 6px; }
+.crm-dup-row { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 8px; cursor: pointer; border: 1px solid transparent; }
+.crm-dup-row:hover { background: #f8fafc; }
+.crm-dup-row.primary { background: #f0fdf4; border-color: #86efac; }

@@ -1,0 +1,696 @@
+import React, { useEffect, useState } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Info, ShieldAlert } from 'lucide-react';
+import { api } from '@/lib/api';
+import { useToast } from '@/context/ToastContext';
+import { ZaloNavTabs, ZALO_TASK_TYPE_LABELS } from '@/components/ZaloNavTabs';
+import type { ZaloAccount, ZaloAiSource, ZaloCampaignTarget, ZaloGroup, ZaloTaskType } from '@/types';
+
+const STEPS = [
+  'Loại tác vụ',
+  'Đối tượng',
+  'Nội dung',
+  'Tài khoản & lịch',
+  'Xem lại & duyệt',
+];
+
+export function ZaloCreateCampaignPage() {
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const { showToast } = useToast();
+
+  const initialTask = (['friend', 'message', 'group', 'post'].includes(searchParams.get('task') || '')
+    ? searchParams.get('task')
+    : 'message') as ZaloTaskType;
+
+  const [step, setStep] = useState(0);
+  const [accounts, setAccounts] = useState<ZaloAccount[]>([]);
+  const [groups, setGroups] = useState<ZaloGroup[]>([]);
+  const [aiSources, setAiSources] = useState<ZaloAiSource[]>([]);
+  const [submitting, setSubmitting] = useState(false);
+
+  // Step 1
+  const [title, setTitle] = useState('');
+  const [taskType, setTaskType] = useState<ZaloTaskType>(initialTask);
+
+  // Step 2: Targets
+  const [targetSourceMode, setTargetSourceMode] = useState<'ai_task' | 'self' | 'groups' | 'manual'>('manual');
+  const [selectedSourceTaskId, setSelectedSourceTaskId] = useState('');
+  const [selectedGroupIds, setSelectedGroupIds] = useState<string[]>([]);
+  const [targetsText, setTargetsText] = useState('');
+  const [consentChecked, setConsentChecked] = useState(true);
+
+  // Step 3: Content
+  const [selectedContentTaskId, setSelectedContentTaskId] = useState('');
+  const [messageContent, setMessageContent] = useState(
+    'Chào {ten}, SocGO đang tuyển tài xế đối tác. {xung_ho} có muốn nhận thông tin đăng ký không ạ?'
+  );
+  const [variantContent, setVariantContent] = useState('');
+  const [attachments, setAttachments] = useState<string[]>([]);
+
+  // Step 4: Accounts & Schedule
+  const [selectedAccountIds, setSelectedAccountIds] = useState<string[]>([]);
+  const [startTime, setStartTime] = useState('07:00');
+  const [endTime, setEndTime] = useState('21:00');
+  const [dailyLimit, setDailyLimit] = useState(30);
+  const [minDelaySec, setMinDelaySec] = useState(25);
+  const [maxDelaySec, setMaxDelaySec] = useState(60);
+  const [distributionMode, setDistributionMode] = useState('rotate');
+
+  // Step 5: Confirm
+  const [confirmReview, setConfirmReview] = useState(false);
+
+  useEffect(() => {
+    Promise.all([
+      api.zaloListAccounts().catch(() => ({ data: [], global_paused: false })),
+      api.zaloListGroups().catch(() => []),
+      api.zaloAiSources().catch(() => []),
+    ]).then(([accRes, grpList, aiList]) => {
+      setAccounts(accRes.data);
+      setGroups(grpList);
+      setAiSources(aiList);
+      const onlineIds = accRes.data.filter((a) => a.status === 'active' && a.enabled).map((a) => a.id);
+      setSelectedAccountIds(onlineIds);
+    });
+  }, []);
+
+  // Import phones from completed AI task
+  const handleSelectAiTargetTask = (taskId: string) => {
+    setSelectedSourceTaskId(taskId);
+    const task = aiSources.find((t) => t.id === taskId);
+    if (!task) return;
+    if (task.extracted_phones.length > 0) {
+      setTargetsText(task.extracted_phones.join('\n'));
+      showToast(`Đã nạp ${task.extracted_phones.length} SĐT từ kết quả phiếu ${task.code}.`);
+    } else {
+      showToast(`Phiếu ${task.code} không có SĐT dạng chuẩn — anh có thể nhập thêm danh sách bên dưới.`);
+    }
+  };
+
+  // Import content + attachments from completed AI task
+  const handleSelectAiContentTask = (taskId: string) => {
+    setSelectedContentTaskId(taskId);
+    const task = aiSources.find((t) => t.id === taskId);
+    if (!task) return;
+    if (task.output_text) {
+      setMessageContent(task.output_text.slice(0, 1500));
+    }
+    if (task.output_files.length > 0) {
+      setAttachments(task.output_files);
+    }
+    showToast(`Đã nạp nội dung từ phiếu AI ${task.code}: ${task.title}`);
+  };
+
+  const handleCsvUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    const lines = text
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !l.toLowerCase().startsWith('phone') && !l.toLowerCase().startsWith('sdt'));
+    setTargetsText((prev) => (prev ? `${prev}\n${lines.join('\n')}` : lines.join('\n')));
+    showToast(`Đã đọc ${lines.length} dòng từ tệp ${file.name}.`);
+  };
+
+  const buildTargetsList = (): ZaloCampaignTarget[] => {
+    if (targetSourceMode === 'self') {
+      return [{ uid: 'self', is_self: true, name: 'Chính tài khoản Zalo của tôi (Test)', basis: 'Kiểm thử nội bộ' }];
+    }
+    if (targetSourceMode === 'groups' || taskType === 'post' || taskType === 'group') {
+      if (selectedGroupIds.length > 0) {
+        return selectedGroupIds.map((gid) => {
+          const g = groups.find((x) => x.group_id === gid);
+          return {
+            group_id: gid,
+            name: g?.group_name || `Nhóm ${gid}`,
+            basis: 'Nhóm đã tham gia',
+          };
+        });
+      }
+    }
+    const lines = targetsText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    return lines.map((line) => {
+      if (line.toLowerCase() === 'self') {
+        return { uid: 'self', is_self: true, name: 'Chính tài khoản Zalo của tôi', basis: 'Kiểm thử nội bộ' };
+      }
+      const m = /(?:\+84|84|0)(?:3|5|7|8|9)\d{8}/.exec(line.replace(/[\s.-]/g, ''));
+      if (m) {
+        const phone = m[0].replace(/^(\+84|84)/, '0');
+        const name = line.replace(m[0], '').replace(/[-,|;]+/g, ' ').trim();
+        return { phone, name: name || phone, basis: 'Danh sách hợp lệ' };
+      }
+      if (/^\d{8,22}$/.test(line)) {
+        return { uid: line, name: `Zalo ${line.slice(-4)}`, basis: 'Danh sách UID' };
+      }
+      return { name: line, basis: 'Danh sách nhập' };
+    });
+  };
+
+  const toggleAccount = (id: string) => {
+    setSelectedAccountIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const toggleGroup = (gid: string) => {
+    setSelectedGroupIds((prev) =>
+      prev.includes(gid) ? prev.filter((x) => x !== gid) : [...prev, gid]
+    );
+  };
+
+  const targetSourceLabel = (() => {
+    if (targetSourceMode === 'self') return 'Chính tài khoản Zalo của Giám đốc (Kiểm thử an toàn)';
+    if (targetSourceMode === 'ai_task') {
+      const t = aiSources.find((x) => x.id === selectedSourceTaskId);
+      return t ? `Kết quả phiếu AI ${t.code} – ${t.title}` : 'Kết quả công việc AI';
+    }
+    if (targetSourceMode === 'groups') return `${selectedGroupIds.length} nhóm Zalo đã chọn`;
+    return 'Danh sách nhập tay / CSV có căn cứ liên hệ';
+  })();
+
+  const handleNext = () => {
+    if (step === 0 && !title.trim()) {
+      showToast('Vui lòng nhập tên chiến dịch.');
+      return;
+    }
+    if (step === 1) {
+      const list = buildTargetsList();
+      if (list.length === 0) {
+        showToast('Vui lòng chọn ít nhất 1 đối tượng (hoặc chọn Kiểm thử gửi cho chính mình).');
+        return;
+      }
+      if (!consentChecked) {
+        showToast('Vui lòng xác nhận căn cứ liên hệ hợp lệ.');
+        return;
+      }
+    }
+    if (step === 2 && !messageContent.trim()) {
+      showToast('Vui lòng nhập nội dung chiến dịch.');
+      return;
+    }
+    setStep((s) => Math.min(4, s + 1));
+  };
+
+  const handleSubmit = async () => {
+    if (!confirmReview) {
+      showToast('Vui lòng tích xác nhận AI CEO đã rà soát thông tin trước khi trình Giám đốc duyệt.');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const targets = buildTargetsList();
+      const created = await api.zaloCreateCampaign({
+        title: title.trim(),
+        task_type: taskType,
+        account_ids: selectedAccountIds,
+        target_source: targetSourceLabel,
+        targets,
+        message_content: messageContent.trim(),
+        variant_content: variantContent.trim(),
+        attachments,
+        start_time: startTime,
+        end_time: endTime,
+        daily_limit: Number(dailyLimit) || 30,
+        min_delay_sec: Number(minDelaySec) || 25,
+        max_delay_sec: Number(maxDelaySec) || 60,
+        distribution_mode: distributionMode,
+        source_task_id: selectedSourceTaskId || null,
+        content_task_id: selectedContentTaskId || null,
+        draft: false,
+      });
+      showToast(`Đã tạo chiến dịch ${created.code} ở trạng thái Chờ duyệt mức đỏ!`);
+      navigate('/approvals');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Tạo chiến dịch Zalo thất bại.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const selectedAccountsNames = accounts
+    .filter((a) => selectedAccountIds.includes(a.id))
+    .map((a) => a.name);
+  const previewTargets = buildTargetsList();
+
+  return (
+    <>
+      <div className="pagehead">
+        <div>
+          <div className="eyebrow">KÊNH ZALO</div>
+          <h1>Tạo chiến dịch Zalo</h1>
+          <p>Thiết lập chiến dịch mới theo quy trình 5 bước, kết nối trực tiếp kết quả công việc AI.</p>
+        </div>
+        <Link className="btn" to="/zalo/campaigns">
+          Hủy / về danh sách
+        </Link>
+      </div>
+
+      <ZaloNavTabs />
+
+      <div className="zalo-wizard">
+        <aside className="card" style={{ alignSelf: 'start' }}>
+          <div className="zalo-steps">
+            {STEPS.map((label, idx) => (
+              <button
+                key={label}
+                type="button"
+                className={`zalo-stepitem ${step === idx ? 'active' : idx < step ? 'done' : ''}`}
+                onClick={() => idx <= step && setStep(idx)}
+              >
+                <span className="zalo-stepnum">{idx + 1}</span>
+                <span>{label}</span>
+              </button>
+            ))}
+          </div>
+        </aside>
+
+        <section className="card">
+          {step === 0 && (
+            <div className="stack">
+              <div>
+                <h2>01 · Chọn loại tác vụ</h2>
+                <p className="muted small">AI Sales / Marketing chuẩn bị yêu cầu; mọi chiến dịch gửi ra ngoài bắt buộc duyệt mức đỏ.</p>
+              </div>
+              <label className="small strong">
+                Tên chiến dịch
+                <input
+                  className="field"
+                  placeholder="VD: Tuyển 20 tài xế SocGO tháng 1/2027"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                />
+              </label>
+              <div className="grid2">
+                {(
+                  [
+                    ['friend', 'Kết bạn Zalo', 'Lời mời kết bạn có căn cứ liên hệ (tối đa 20/ngày)'],
+                    ['message', 'Nhắn bạn bè / Người lạ', 'Gửi tin cá nhân hóa cho liên hệ đã đồng ý (tối đa 30/ngày)'],
+                    ['group', 'Tương tác nhóm', 'Tương tác phù hợp nội quy nhóm đã tham gia'],
+                    ['post', 'Đăng nhóm Zalo', 'Đăng nội dung vào nhóm cho phép đăng (tối đa 10/ngày)'],
+                  ] as const
+                ).map(([val, heading, desc]) => (
+                  <label
+                    key={val}
+                    className={`zalo-choice ${taskType === val ? 'selected' : ''}`}
+                  >
+                    <input
+                      type="radio"
+                      name="zalo_task_type"
+                      checked={taskType === val}
+                      onChange={() => {
+                        setTaskType(val);
+                        setDailyLimit(val === 'friend' ? 20 : val === 'post' || val === 'group' ? 10 : 30);
+                      }}
+                    />
+                    <div>
+                      <div className="strong">{heading}</div>
+                      <div className="tiny muted">{desc}</div>
+                    </div>
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {step === 1 && (
+            <div className="stack">
+              <div>
+                <h2>02 · Xác định đối tượng</h2>
+                <p className="muted small">Lấy trực tiếp từ kết quả công việc AI đã hoàn thành, danh sách nhóm Zalo, hoặc nhập SĐT/CSV.</p>
+              </div>
+
+              <label className="small strong">
+                Nguồn đối tượng
+                <select
+                  className="field"
+                  value={targetSourceMode}
+                  onChange={(e) => setTargetSourceMode(e.target.value as typeof targetSourceMode)}
+                >
+                  <option value="ai_task">Lấy từ kết quả công việc AI (phiếu COMPLETED)</option>
+                  <option value="groups">Chọn nhóm Zalo đã đồng bộ ({groups.length} nhóm)</option>
+                  <option value="manual">Nhập danh sách SĐT / UID / CSV</option>
+                  <option value="self">Gửi thử cho chính tài khoản Zalo của tôi (Test an toàn)</option>
+                </select>
+              </label>
+
+              {targetSourceMode === 'ai_task' && (
+                <label className="small strong">
+                  Chọn phiếu công việc AI đã hoàn thành
+                  <select
+                    className="field"
+                    value={selectedSourceTaskId}
+                    onChange={(e) => handleSelectAiTargetTask(e.target.value)}
+                  >
+                    <option value="">— Chọn phiếu AI —</option>
+                    {aiSources.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.code} · {t.title} ({t.extracted_phones.length} SĐT)
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              {targetSourceMode === 'groups' && (
+                <div className="stack" style={{ gap: 8 }}>
+                  <div className="small strong">Chọn nhóm Zalo ({selectedGroupIds.length} đã chọn)</div>
+                  {groups.length === 0 ? (
+                    <div className="empty">Chưa có nhóm Zalo nào. Vào Tài khoản Zalo bấm Đồng bộ.</div>
+                  ) : (
+                    <div className="grid2">
+                      {groups.map((g) => {
+                        const disabled = g.post_permission === 'readonly' && taskType === 'post';
+                        return (
+                          <label
+                            key={g.id}
+                            className={`zalo-choice ${selectedGroupIds.includes(g.group_id) ? 'selected' : ''} ${disabled ? 'disabled' : ''}`}
+                          >
+                            <input
+                              type="checkbox"
+                              disabled={disabled}
+                              checked={selectedGroupIds.includes(g.group_id)}
+                              onChange={() => toggleGroup(g.group_id)}
+                            />
+                            <div>
+                              <div className="strong small">{g.group_name}</div>
+                              <div className="tiny muted">
+                                {g.total_members} thành viên · {g.account_name}
+                              </div>
+                            </div>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {(targetSourceMode === 'manual' || targetSourceMode === 'ai_task') && (
+                <>
+                  <label className="small strong">
+                    Danh sách SĐT / UID (mỗi dòng 1 đối tượng, ví dụ: 0912345678 - Anh Tuấn)
+                    <textarea
+                      className="field"
+                      rows={4}
+                      placeholder="0912345678 - Anh Tuấn&#10;hoặc gõ 'self' để gửi thử cho chính tài khoản Zalo của anh"
+                      value={targetsText}
+                      onChange={(e) => setTargetsText(e.target.value)}
+                    />
+                  </label>
+                  <label className="small strong">
+                    Hoặc nhập nhanh tệp CSV
+                    <input type="file" accept=".csv,.txt" className="field" onChange={handleCsvUpload} />
+                  </label>
+                </>
+              )}
+
+              <label className="row" style={{ gap: 8, alignItems: 'flex-start', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={consentChecked}
+                  onChange={(e) => setConsentChecked(e.target.checked)}
+                  style={{ marginTop: 3 }}
+                />
+                <span className="small">
+                  Xác nhận có căn cứ liên hệ/đồng ý phù hợp; đã loại danh sách từ chối nhận tin.
+                </span>
+              </label>
+            </div>
+          )}
+
+          {step === 2 && (
+            <div className="stack">
+              <div>
+                <h2>03 · Nội dung chiến dịch</h2>
+                <p className="muted small">Lấy trực tiếp bài viết/ảnh từ kết quả công việc AI hoặc soạn mới; hỗ trợ cá nhân hóa theo tên.</p>
+              </div>
+
+              <label className="small strong">
+                Nhập từ kết quả công việc AI (phiếu COMPLETED)
+                <select
+                  className="field"
+                  value={selectedContentTaskId}
+                  onChange={(e) => handleSelectAiContentTask(e.target.value)}
+                >
+                  <option value="">— Tự soạn hoặc chọn phiếu AI —</option>
+                  {aiSources.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.code} · {t.title}
+                      {t.output_files.length > 0 ? ` (${t.output_files.length} tệp)` : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="small strong">
+                Nội dung chính
+                <textarea
+                  className="field"
+                  rows={5}
+                  value={messageContent}
+                  onChange={(e) => setMessageContent(e.target.value)}
+                />
+                <span className="tiny muted">
+                  Hỗ trợ biến tự động: <code>{'{ten}'}</code>, <code>{'{xung_ho}'}</code> (Anh/Chị/Bạn theo tên), <code>[icon]</code>.
+                </span>
+              </label>
+
+              <label className="small strong">
+                Biến thể nội dung (tùy chọn — luân phiên theo ngữ cảnh)
+                <textarea
+                  className="field"
+                  rows={2}
+                  placeholder="Phiên bản thay thế (nếu có)..."
+                  value={variantContent}
+                  onChange={(e) => setVariantContent(e.target.value)}
+                />
+              </label>
+
+              {attachments.length > 0 && (
+                <div className="zalo-note info">
+                  <Info className="icon" />
+                  <div>Tệp đính kèm từ phiếu AI: {attachments.join(', ')}</div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {step === 3 && (
+            <div className="stack">
+              <div>
+                <h2>04 · Tài khoản & lịch chạy an toàn</h2>
+                <p className="muted small">Chỉ chọn tài khoản Online đang bật; tự luân phiên và dãn cách ngẫu nhiên trong khung 07:00–21:00 (UTC+7).</p>
+              </div>
+
+              {accounts.length === 0 ? (
+                <div className="zalo-note">
+                  <ShieldAlert className="icon" />
+                  <div>
+                    Chưa có tài khoản Zalo nào kết nối. Anh vẫn có thể tạo chiến dịch chờ duyệt trước, rồi vào{' '}
+                    <Link to="/zalo/accounts" className="strong blue">
+                      Tài khoản Zalo
+                    </Link>{' '}
+                    quét QR sau.
+                  </div>
+                </div>
+              ) : (
+                <div className="grid2">
+                  {accounts.map((acc) => {
+                    const disabled = acc.status !== 'active' || !acc.enabled;
+                    const checked = selectedAccountIds.includes(acc.id);
+                    return (
+                      <label
+                        key={acc.id}
+                        className={`zalo-choice ${checked ? 'selected' : ''} ${disabled ? 'disabled' : ''}`}
+                      >
+                        <input
+                          type="checkbox"
+                          disabled={disabled}
+                          checked={checked}
+                          onChange={() => toggleAccount(acc.id)}
+                        />
+                        <div>
+                          <div className="strong small">{acc.name}</div>
+                          <div className="tiny muted">
+                            {acc.status === 'active'
+                              ? 'Online'
+                              : acc.status === 'restricted'
+                              ? 'Hạn chế'
+                              : 'Offline'}{' '}
+                            · {acc.account_group} · Đã dùng {acc.sent_today}/{acc.daily_stranger_limit}
+                          </div>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="grid2">
+                <label className="small strong">
+                  Giờ bắt đầu (tối thiểu 07:00)
+                  <input
+                    type="time"
+                    min="07:00"
+                    max="21:00"
+                    className="field"
+                    value={startTime}
+                    onChange={(e) => setStartTime(e.target.value)}
+                  />
+                </label>
+                <label className="small strong">
+                  Giờ kết thúc (tối đa 21:00)
+                  <input
+                    type="time"
+                    min="07:00"
+                    max="21:00"
+                    className="field"
+                    value={endTime}
+                    onChange={(e) => setEndTime(e.target.value)}
+                  />
+                </label>
+                <label className="small strong">
+                  Trần nội bộ / tài khoản / ngày
+                  <input
+                    type="number"
+                    min={1}
+                    max={200}
+                    className="field"
+                    value={dailyLimit}
+                    onChange={(e) => setDailyLimit(Number(e.target.value))}
+                  />
+                </label>
+                <label className="small strong">
+                  Phân bổ tài khoản
+                  <select
+                    className="field"
+                    value={distributionMode}
+                    onChange={(e) => setDistributionMode(e.target.value)}
+                  >
+                    <option value="rotate">Luân phiên đều theo tải & hạn mức</option>
+                    <option value="assigned">Theo tài khoản phụ trách</option>
+                  </select>
+                </label>
+                <label className="small strong">
+                  Giãn cách tối thiểu (giây)
+                  <input
+                    type="number"
+                    min={10}
+                    max={600}
+                    className="field"
+                    value={minDelaySec}
+                    onChange={(e) => setMinDelaySec(Number(e.target.value))}
+                  />
+                </label>
+                <label className="small strong">
+                  Giãn cách tối đa (giây)
+                  <input
+                    type="number"
+                    min={15}
+                    max={900}
+                    className="field"
+                    value={maxDelaySec}
+                    onChange={(e) => setMaxDelaySec(Number(e.target.value))}
+                  />
+                </label>
+              </div>
+            </div>
+          )}
+
+          {step === 4 && (
+            <div className="stack">
+              <div>
+                <h2>05 · Xem lại & gửi Giám đốc duyệt</h2>
+                <p className="muted small">Chiến dịch sẽ được tạo ở trạng thái Chờ duyệt mức đỏ. Tuyệt đối chưa gửi ra ngoài.</p>
+              </div>
+
+              <div className="zalo-note red">
+                <ShieldAlert className="icon" />
+                <strong>Mức đỏ · Bắt buộc Giám đốc duyệt trước khi thực hiện.</strong>
+              </div>
+
+              <div>
+                <div className="zalo-kv">
+                  <span className="muted">Chiến dịch</span>
+                  <strong>{title}</strong>
+                </div>
+                <div className="zalo-kv">
+                  <span className="muted">Loại tác vụ</span>
+                  <strong>{ZALO_TASK_TYPE_LABELS[taskType]}</strong>
+                </div>
+                <div className="zalo-kv">
+                  <span className="muted">Nguồn & số lượng</span>
+                  <strong>
+                    {targetSourceLabel} ({previewTargets.length} đối tượng)
+                  </strong>
+                </div>
+                <div className="zalo-kv">
+                  <span className="muted">Tài khoản</span>
+                  <strong>
+                    {selectedAccountsNames.length > 0
+                      ? `${selectedAccountsNames.length} tài khoản (${selectedAccountsNames.join(', ')})`
+                      : 'Tự chọn tài khoản online khi duyệt'}
+                  </strong>
+                </div>
+                <div className="zalo-kv">
+                  <span className="muted">Khung giờ & giãn cách</span>
+                  <strong>
+                    {startTime}–{endTime} (UTC+7) · {minDelaySec}–{maxDelaySec}s
+                  </strong>
+                </div>
+                <div className="zalo-kv">
+                  <span className="muted">Trần nội bộ</span>
+                  <strong>{dailyLimit} lượt / tài khoản / ngày</strong>
+                </div>
+              </div>
+
+              <div>
+                <div className="small strong" style={{ marginBottom: 6 }}>
+                  Xem trước nội dung
+                </div>
+                <div className="zalo-preview">{messageContent}</div>
+              </div>
+
+              <label className="row" style={{ gap: 8, alignItems: 'flex-start', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={confirmReview}
+                  onChange={(e) => setConfirmReview(e.target.checked)}
+                  style={{ marginTop: 3 }}
+                />
+                <span className="small">Xác nhận AI CEO đã rà soát nội dung, đối tượng và quyền liên hệ.</span>
+              </label>
+            </div>
+          )}
+
+          <div
+            className="between"
+            style={{ marginTop: 20, paddingTop: 16, borderTop: '1px solid var(--line)' }}
+          >
+            <button
+              type="button"
+              className="btn"
+              disabled={step === 0}
+              onClick={() => setStep((s) => Math.max(0, s - 1))}
+            >
+              Quay lại
+            </button>
+            {step < 4 ? (
+              <button type="button" className="btn primary" onClick={handleNext}>
+                Tiếp tục
+              </button>
+            ) : (
+              <button type="button" className="btn primary" disabled={submitting} onClick={handleSubmit}>
+                {submitting ? 'Đang gửi duyệt...' : 'Gửi Giám đốc duyệt (Mức đỏ)'}
+              </button>
+            )}
+          </div>
+        </section>
+      </div>
+    </>
+  );
+}

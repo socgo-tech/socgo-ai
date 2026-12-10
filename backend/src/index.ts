@@ -1,0 +1,165 @@
+import express from 'express';
+import compression from 'compression';
+import cors from 'cors';
+import helmet from 'helmet';
+import rateLimit from 'express-rate-limit';
+import fs from 'node:fs';
+import path from 'node:path';
+import { config, warnInsecureConfig } from './config.js';
+import { repo } from './db/index.js';
+import { requireAuth } from './middleware/auth.js';
+import { requireWorkerAuth } from './middleware/workerAuth.js';
+import { authRouter } from './routes/auth.js';
+import { ceoRouter } from './routes/ceo.js';
+import { projectsRouter } from './routes/projects.js';
+import { agentsRouter } from './routes/agents.js';
+import { tasksRouter } from './routes/tasks.js';
+import { approvalsRouter } from './routes/approvals.js';
+import { knowledgeRouter } from './routes/knowledge.js';
+import { reportsRouter } from './routes/reports.js';
+import { settingsRouter } from './routes/settings.js';
+import { uploadsRouter } from './routes/uploads.js';
+import { workerRouter } from './routes/worker.js';
+import { zaloRouter } from './zalo/zaloRouter.js';
+import { startZaloScheduler } from './zalo/zaloScheduler.js';
+import { emailRouter, emailTrackingRouter } from './email/emailRouter.js';
+import { startEmailScheduler } from './email/emailScheduler.js';
+import { socialRouter } from './social/socialRouter.js';
+import { crmRouter } from './crm/crmRouter.js';
+import { errorHandler } from './utils/errors.js';
+import { logInfo, logWarn, requestLogger } from './utils/logger.js';
+import { registerSseClient } from './utils/realtime.js';
+
+const app = express();
+
+app.use(
+  helmet({
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
+    contentSecurityPolicy: false,
+  })
+);
+app.use(
+  compression({
+    filter: (req, res) => {
+      if (req.path === '/api/events') return false;
+      return compression.filter(req, res);
+    },
+  })
+);
+app.use(
+  cors({
+    origin: [config.corsOrigin, 'http://127.0.0.1:5175', 'http://localhost:5175'],
+    credentials: true,
+  })
+);
+app.use(express.json({ limit: '5mb' }));
+app.use(requestLogger);
+
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    error: { code: 'RATE_LIMITED', message: 'Thử đăng nhập quá nhiều lần. Vui lòng đợi ít phút.' },
+  },
+});
+
+const apiLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 1200,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: (req) => req.path === '/events' || req.path === '/health' || req.path.startsWith('/worker'),
+  message: {
+    error: { code: 'RATE_LIMITED', message: 'Vượt quá giới hạn 1200 yêu cầu/phút. Vui lòng thử lại sau.' },
+  },
+});
+
+app.use('/api', apiLimiter);
+
+// Serve local uploaded files & Zalo/Social chat attachments ONLY to authenticated users (?token= allowed)
+const zaloMediaDir = path.join(config.uploadsDir, 'zalo');
+const socialMediaDir = path.join(config.uploadsDir, 'social');
+fs.mkdirSync(zaloMediaDir, { recursive: true });
+fs.mkdirSync(socialMediaDir, { recursive: true });
+app.use('/uploads', requireAuth, express.static(config.uploadsDir));
+app.use('/api/zalo-media', requireAuth, express.static(zaloMediaDir));
+app.use('/api/social-media', requireAuth, express.static(socialMediaDir));
+
+// Health check
+app.get('/api/health', (_req, res) => {
+  res.json({
+    ok: true,
+    service: 'socgo-ai-backend',
+    mode: repo.mode,
+    timestamp: new Date().toISOString(),
+    uptime_sec: Math.round(process.uptime()),
+  });
+});
+
+// Public auth endpoints (strict rate-limited on login)
+app.use('/api/auth/login', authLimiter);
+app.use('/api/auth', authRouter);
+
+// Public Email Tracking (open pixel / click redirect / unsubscribe)
+app.use('/api/email/t', emailTrackingRouter);
+
+// Realtime SSE stream (for instant updates when Supabase Realtime isn't configured, or alongside it)
+app.get('/api/events', requireAuth, (req, res) => {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+  res.write(`event: connected\ndata: ${JSON.stringify({ mode: repo.mode })}\n\n`);
+  registerSseClient(res);
+
+  const heartbeat = setInterval(() => {
+    try {
+      res.write(`: ping\n\n`);
+    } catch {
+      clearInterval(heartbeat);
+    }
+  }, 25000);
+
+  req.on('close', () => clearInterval(heartbeat));
+});
+
+// Worker API routes (authenticated via x-worker-token — must be mounted before '/api' middleware)
+app.use('/api/worker', requireWorkerAuth, workerRouter);
+
+// Authenticated API routes
+app.use('/api/ceo', requireAuth, ceoRouter);
+app.use('/api/projects', requireAuth, projectsRouter);
+app.use('/api/agents', requireAuth, agentsRouter);
+app.use('/api/tasks', requireAuth, tasksRouter);
+app.use('/api/approvals', requireAuth, approvalsRouter);
+app.use('/api', requireAuth, knowledgeRouter);
+app.use('/api/reports', requireAuth, reportsRouter);
+app.use('/api/settings', requireAuth, settingsRouter);
+app.use('/api/uploads', requireAuth, uploadsRouter);
+app.use('/api/zalo', requireAuth, zaloRouter);
+app.use('/api/email', requireAuth, emailRouter);
+app.use('/api/social', requireAuth, socialRouter);
+app.use('/api/crm', requireAuth, crmRouter);
+
+// 404 handler for unknown /api routes
+app.use('/api', (_req, res) => {
+  res.status(404).json({
+    error: { code: 'NOT_FOUND', message: 'Không tìm thấy endpoint API yêu cầu.' },
+  });
+});
+
+app.use(errorHandler);
+
+app.listen(config.port, () => {
+  warnInsecureConfig(logWarn);
+  logInfo(`SocGO AI Backend đang chạy tại http://localhost:${config.port}/api`, {
+    mode: repo.mode,
+    corsOrigin: config.corsOrigin,
+  });
+  if (config.useSupabase) {
+    startZaloScheduler();
+    startEmailScheduler();
+  }
+});

@@ -1,0 +1,727 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
+import {
+  ArrowRight,
+  BarChart3,
+  Bell,
+  BookOpen,
+  Check,
+  ChevronRight,
+  Columns3,
+  FolderKanban,
+  HeartHandshake,
+  Home,
+  LogOut,
+  Mail,
+  Menu,
+  MessageCircle,
+  Moon,
+  PanelLeft,
+  Search,
+  Settings,
+  Share2,
+  ShieldCheck,
+  Sparkles,
+  Sun,
+  Users,
+  X,
+} from 'lucide-react';
+import { useAuth } from '@/context/AuthContext';
+import { useRealtime } from '@/context/RealtimeContext';
+import { useTheme } from '@/context/ThemeContext';
+import { api } from '@/lib/api';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
+import { formatDateVi, normalizeVi } from '@/lib/utils';
+import type { Approval, Project, Task, WorkerMetrics, WorkerRecord } from '@/types';
+
+const PAGE_TITLES: Record<string, { section: string; title: string }> = {
+  '/': { section: 'Điều hành', title: 'Tổng quan' },
+  '/ceo': { section: 'Điều hành', title: 'AI CEO' },
+  '/projects': { section: 'Điều hành', title: 'Dự án' },
+  '/tasks': { section: 'Điều hành', title: 'Công việc' },
+  '/approvals': { section: 'Điều hành', title: 'Phê duyệt' },
+  '/people': { section: 'Nguồn lực AI', title: 'Nhân sự AI' },
+  '/knowledge': { section: 'Nguồn lực AI', title: 'Kho tri thức' },
+  '/zalo': { section: 'Khách hàng & Kênh', title: 'Kênh Zalo · Tổng quan' },
+  '/zalo/accounts': { section: 'Khách hàng & Kênh', title: 'Tài khoản Zalo' },
+  '/zalo/campaigns': { section: 'Khách hàng & Kênh', title: 'Chiến dịch Zalo' },
+  '/zalo/campaigns/new': { section: 'Khách hàng & Kênh', title: 'Tạo chiến dịch Zalo' },
+  '/zalo/inbox': { section: 'Khách hàng & Kênh', title: 'Hộp thư hợp nhất' },
+  '/zalo/groups': { section: 'Khách hàng & Kênh', title: 'Nhóm & Danh bạ' },
+  '/email': { section: 'Khách hàng & Kênh', title: 'Kênh Email · Tổng quan' },
+  '/email/accounts': { section: 'Khách hàng & Kênh', title: 'Tài khoản Gmail' },
+  '/email/campaigns': { section: 'Khách hàng & Kênh', title: 'Chiến dịch Email' },
+  '/email/campaigns/new': { section: 'Khách hàng & Kênh', title: 'Tạo chiến dịch Email' },
+  '/email/inbox': { section: 'Khách hàng & Kênh', title: 'Hộp thư Email' },
+  '/email/contacts': { section: 'Khách hàng & Kênh', title: 'Danh bạ Email' },
+  '/social': { section: 'Khách hàng & Kênh', title: 'Mạng xã hội · Tổng quan' },
+  '/social/facebook': { section: 'Khách hàng & Kênh', title: 'Mạng xã hội · Facebook' },
+  '/social/tiktok': { section: 'Khách hàng & Kênh', title: 'Mạng xã hội · TikTok' },
+  '/social/youtube': { section: 'Khách hàng & Kênh', title: 'Mạng xã hội · YouTube' },
+  '/social/posts': { section: 'Khách hàng & Kênh', title: 'Kho bài & Lịch đăng' },
+  '/crm': { section: 'Khách hàng & Kênh', title: 'Khách hàng CRM' },
+  '/reports': { section: 'Hệ thống', title: 'Báo cáo' },
+  '/settings': { section: 'Hệ thống', title: 'Cấu hình' },
+};
+
+const QUICK_ROUTES = [
+  { to: '/', label: 'Tổng quan', group: 'Điều hành', icon: Home },
+  { to: '/ceo', label: 'AI CEO', group: 'Điều hành', icon: Sparkles },
+  { to: '/projects', label: 'Dự án', group: 'Điều hành', icon: FolderKanban },
+  { to: '/tasks', label: 'Công việc', group: 'Điều hành', icon: Columns3 },
+  { to: '/approvals', label: 'Phê duyệt', group: 'Điều hành', icon: ShieldCheck },
+  { to: '/crm', label: 'Khách hàng CRM', group: 'Khách hàng & Kênh', icon: HeartHandshake },
+  { to: '/zalo', label: 'Kênh Zalo', group: 'Khách hàng & Kênh', icon: MessageCircle },
+  { to: '/email', label: 'Kênh Email', group: 'Khách hàng & Kênh', icon: Mail },
+  { to: '/social', label: 'Mạng xã hội', group: 'Khách hàng & Kênh', icon: Share2 },
+  { to: '/people', label: 'Nhân sự AI', group: 'Nguồn lực AI', icon: Users },
+  { to: '/knowledge', label: 'Kho tri thức', group: 'Nguồn lực AI', icon: BookOpen },
+  { to: '/reports', label: 'Báo cáo', group: 'Hệ thống', icon: BarChart3 },
+  { to: '/settings', label: 'Cấu hình', group: 'Hệ thống', icon: Settings },
+];
+
+export function AppShell({ children }: { children: React.ReactNode }) {
+  const { user, logout } = useAuth();
+  const { theme, toggleTheme } = useTheme();
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  const [collapsed, setCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('socgo-collapsed') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const [activeDrawer, setActiveDrawer] = useState<'none' | 'worker' | 'notifications' | 'menu'>('none');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState<{ projects: Project[]; tasks: Task[] }>({
+    projects: [],
+    tasks: [],
+  });
+
+  const [pendingApprovals, setPendingApprovals] = useState<Approval[]>([]);
+  const [workers, setWorkers] = useState<WorkerRecord[]>([]);
+  const [workerEnabled, setWorkerEnabled] = useState(true);
+  const [workerMetrics, setWorkerMetrics] = useState<WorkerMetrics>({
+    active_task_count: 0,
+    avg_duration_sec: null,
+    completed_runs_count: 0,
+  });
+
+  const loadShellData = useCallback(async () => {
+    try {
+      const [appRes, workerRes] = await Promise.all([
+        api.listApprovals('pending').catch(() => []),
+        api.listWorkers().catch(() => ({
+          data: [],
+          settings: { worker_enabled: true, max_rework: 2, auto_ceo: true, max_concurrency: 3 },
+          metrics: { active_task_count: 0, avg_duration_sec: null, completed_runs_count: 0 },
+        })),
+      ]);
+      setPendingApprovals(appRes);
+      setWorkers(workerRes.data);
+      setWorkerEnabled(workerRes.settings.worker_enabled);
+      if (workerRes.metrics) setWorkerMetrics(workerRes.metrics);
+    } catch {
+      // silent
+    }
+  }, []);
+
+  useEffect(() => {
+    loadShellData();
+  }, [loadShellData]);
+
+  useRealtime(['approvals', 'workers', 'settings', 'tasks'], loadShellData);
+
+  // Close drawer on route change
+  useEffect(() => {
+    setActiveDrawer('none');
+  }, [location.pathname]);
+
+  // Global keyboard shortcuts: Ctrl+K / Cmd+K and Esc
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen(true);
+      }
+      if (e.key === 'Escape') {
+        setActiveDrawer('none');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  useEffect(() => {
+    if (!searchOpen) return;
+    Promise.all([api.listProjects(), api.listTasks()])
+      .then(([projects, tasks]) => setSearchResults({ projects, tasks }))
+      .catch(() => {});
+  }, [searchOpen]);
+
+  const toggleCollapse = () => {
+    setCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('socgo-collapsed', String(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const handleLogout = async () => {
+    await logout();
+    navigate('/login', { replace: true });
+  };
+
+  const isZaloSection = location.pathname.startsWith('/zalo');
+  const isEmailSection = location.pathname.startsWith('/email');
+  const isSocialSection = location.pathname.startsWith('/social');
+  const isInboxFullBleed =
+    location.pathname === '/zalo/inbox' || location.pathname === '/email/inbox';
+  const isFullBleedPage = isInboxFullBleed || location.pathname === '/ceo';
+  const effectiveCollapsed = collapsed || isInboxFullBleed;
+  const onlineWorkers = workers.filter((w) => w.computed_status === 'online').length;
+  const pendingCount = pendingApprovals.length;
+
+  const crumb = (() => {
+    if (location.pathname.startsWith('/projects/')) return { section: 'Điều hành', title: 'Chi tiết dự án' };
+    if (location.pathname.startsWith('/people/')) return { section: 'Nguồn lực AI', title: 'Hồ sơ AI' };
+    if (location.pathname.startsWith('/zalo/campaigns/') && location.pathname !== '/zalo/campaigns/new') {
+      return { section: 'Khách hàng & Kênh', title: 'Chi tiết chiến dịch Zalo' };
+    }
+    if (location.pathname.startsWith('/email/campaigns/') && location.pathname !== '/email/campaigns/new') {
+      return { section: 'Khách hàng & Kênh', title: 'Chi tiết chiến dịch Email' };
+    }
+    return PAGE_TITLES[location.pathname] || { section: 'Điều hành', title: 'Tổng quan' };
+  })();
+
+  const qNorm = normalizeVi(searchQuery);
+  const filteredPages = QUICK_ROUTES.filter((r) => !qNorm || normalizeVi(r.label).includes(qNorm));
+  const filteredProjects = searchResults.projects
+    .filter((p) => !qNorm || normalizeVi(p.name).includes(qNorm) || normalizeVi(p.code).includes(qNorm))
+    .slice(0, 4);
+  const filteredTasks = searchResults.tasks
+    .filter((t) => !qNorm || normalizeVi(t.title).includes(qNorm) || normalizeVi(t.code).includes(qNorm))
+    .slice(0, 5);
+
+  const workerStatusClass = !workerEnabled ? 'paused' : onlineWorkers > 0 ? '' : 'offline';
+  const workerLabel = !workerEnabled
+    ? 'Worker tạm dừng'
+    : `Worker ${onlineWorkers}/${Math.max(1, workers.length)}`;
+
+  return (
+    <div className={`v2-shell ${effectiveCollapsed ? 'v2-collapsed' : ''} ${isFullBleedPage ? 'v2-fullbleed' : ''}`}>
+      {/* Desktop / Tablet Sidebar V2 */}
+      <aside className="v2-sidebar" aria-label="Điều hướng chính">
+        <Link className="v2-brand v2-side-brand" to="/">
+          <img
+            className="v2-brand-logo"
+            src="/brand/socgo-logo.png"
+            alt="SOCGO — Hẹn giờ đi - Chọn giá tốt"
+          />
+          <img className="v2-brand-mark" src="/brand/socgo-icon.png" alt="SocGO AI" />
+          <span className="v2-brand-name">SocGO AI</span>
+        </Link>
+
+        <nav className="v2-nav-scroll">
+          {/* Nhóm 1: Điều hành */}
+          <div className="v2-nav-group">
+            <div className="v2-nav-label">Điều hành</div>
+            <NavLink to="/" end className={({ isActive }) => `v2-nav-item ${isActive ? 'active' : ''}`} title="Tổng quan">
+              <Home className="icon" />
+              <span className="v2-hide-mini grow">Tổng quan</span>
+            </NavLink>
+            <NavLink to="/ceo" className={({ isActive }) => `v2-nav-item ${isActive ? 'active' : ''}`} title="AI CEO">
+              <Sparkles className="icon" />
+              <span className="v2-hide-mini grow">AI CEO</span>
+            </NavLink>
+            <NavLink to="/projects" className={({ isActive }) => `v2-nav-item ${isActive ? 'active' : ''}`} title="Dự án">
+              <FolderKanban className="icon" />
+              <span className="v2-hide-mini grow">Dự án</span>
+            </NavLink>
+            <NavLink to="/tasks" className={({ isActive }) => `v2-nav-item ${isActive ? 'active' : ''}`} title="Công việc">
+              <Columns3 className="icon" />
+              <span className="v2-hide-mini grow">Công việc</span>
+            </NavLink>
+            <NavLink to="/approvals" className={({ isActive }) => `v2-nav-item ${isActive ? 'active' : ''}`} title="Phê duyệt">
+              <ShieldCheck className="icon" />
+              <span className="v2-hide-mini grow">Phê duyệt</span>
+              {pendingCount > 0 && <span className="v2-nav-count v2-hide-mini">{pendingCount}</span>}
+            </NavLink>
+          </div>
+
+          {/* Nhóm 2: Khách hàng & Kênh */}
+          <div className="v2-nav-group">
+            <div className="v2-nav-label">Khách hàng &amp; Kênh</div>
+            <NavLink to="/crm" className={({ isActive }) => `v2-nav-item ${isActive ? 'active' : ''}`} title="Khách hàng CRM">
+              <HeartHandshake className="icon" />
+              <span className="v2-hide-mini grow">Khách hàng CRM</span>
+            </NavLink>
+            <NavLink to="/zalo" className={() => `v2-nav-item ${isZaloSection ? 'active' : ''}`} title="Kênh Zalo">
+              <MessageCircle className="icon" />
+              <span className="v2-hide-mini grow">Kênh Zalo</span>
+            </NavLink>
+            {isZaloSection && (
+              <div className="v2-subnav-wrap">
+                <NavLink to="/zalo" end className={({ isActive }) => `subnav ${isActive ? 'active' : ''}`}>
+                  Tổng quan
+                </NavLink>
+                <NavLink to="/zalo/accounts" className={({ isActive }) => `subnav ${isActive ? 'active' : ''}`}>
+                  Tài khoản Zalo
+                </NavLink>
+                <NavLink to="/zalo/campaigns" className={({ isActive }) => `subnav ${isActive ? 'active' : ''}`}>
+                  Chiến dịch
+                </NavLink>
+                <NavLink to="/zalo/inbox" className={({ isActive }) => `subnav ${isActive ? 'active' : ''}`}>
+                  Hộp thư hợp nhất
+                </NavLink>
+                <NavLink to="/zalo/groups" className={({ isActive }) => `subnav ${isActive ? 'active' : ''}`}>
+                  Nhóm & Danh bạ
+                </NavLink>
+              </div>
+            )}
+
+            <NavLink to="/email" className={() => `v2-nav-item ${isEmailSection ? 'active' : ''}`} title="Kênh Email">
+              <Mail className="icon" />
+              <span className="v2-hide-mini grow">Kênh Email</span>
+            </NavLink>
+            {isEmailSection && (
+              <div className="v2-subnav-wrap">
+                <NavLink to="/email" end className={({ isActive }) => `subnav ${isActive ? 'active' : ''}`}>
+                  Tổng quan
+                </NavLink>
+                <NavLink to="/email/accounts" className={({ isActive }) => `subnav ${isActive ? 'active' : ''}`}>
+                  Tài khoản Gmail
+                </NavLink>
+                <NavLink to="/email/campaigns" className={({ isActive }) => `subnav ${isActive ? 'active' : ''}`}>
+                  Chiến dịch Email
+                </NavLink>
+                <NavLink to="/email/inbox" className={({ isActive }) => `subnav ${isActive ? 'active' : ''}`}>
+                  Hộp thư & AI
+                </NavLink>
+                <NavLink to="/email/contacts" className={({ isActive }) => `subnav ${isActive ? 'active' : ''}`}>
+                  Danh bạ Email
+                </NavLink>
+              </div>
+            )}
+
+            <NavLink to="/social" className={() => `v2-nav-item ${isSocialSection ? 'active' : ''}`} title="Mạng xã hội">
+              <Share2 className="icon" />
+              <span className="v2-hide-mini grow">Mạng xã hội</span>
+            </NavLink>
+            {isSocialSection && (
+              <div className="v2-subnav-wrap">
+                <NavLink to="/social" end className={({ isActive }) => `subnav ${isActive ? 'active' : ''}`}>
+                  Tổng quan
+                </NavLink>
+                <NavLink to="/social/facebook" className={({ isActive }) => `subnav ${isActive ? 'active' : ''}`}>
+                  Facebook
+                </NavLink>
+                <NavLink to="/social/tiktok" className={({ isActive }) => `subnav ${isActive ? 'active' : ''}`}>
+                  TikTok
+                </NavLink>
+                <NavLink to="/social/youtube" className={({ isActive }) => `subnav ${isActive ? 'active' : ''}`}>
+                  YouTube
+                </NavLink>
+                <NavLink to="/social/posts" className={({ isActive }) => `subnav ${isActive ? 'active' : ''}`}>
+                  Kho bài &amp; Lịch đăng
+                </NavLink>
+              </div>
+            )}
+          </div>
+
+          {/* Nhóm 3: Nguồn lực AI */}
+          <div className="v2-nav-group">
+            <div className="v2-nav-label">Nguồn lực AI</div>
+            <NavLink to="/people" className={({ isActive }) => `v2-nav-item ${isActive ? 'active' : ''}`} title="Nhân sự AI">
+              <Users className="icon" />
+              <span className="v2-hide-mini grow">Nhân sự AI</span>
+            </NavLink>
+            <NavLink to="/knowledge" className={({ isActive }) => `v2-nav-item ${isActive ? 'active' : ''}`} title="Kho tri thức">
+              <BookOpen className="icon" />
+              <span className="v2-hide-mini grow">Kho tri thức</span>
+            </NavLink>
+          </div>
+
+          {/* Nhóm 4: Hệ thống */}
+          <div className="v2-nav-group">
+            <div className="v2-nav-label">Hệ thống</div>
+            <NavLink to="/reports" className={({ isActive }) => `v2-nav-item ${isActive ? 'active' : ''}`} title="Báo cáo">
+              <BarChart3 className="icon" />
+              <span className="v2-hide-mini grow">Báo cáo</span>
+            </NavLink>
+            <NavLink to="/settings" className={({ isActive }) => `v2-nav-item ${isActive ? 'active' : ''}`} title="Cấu hình">
+              <Settings className="icon" />
+              <span className="v2-hide-mini grow">Cấu hình</span>
+            </NavLink>
+          </div>
+        </nav>
+
+        <div className="v2-side-footer">
+          <button
+            type="button"
+            className="btn ghost v2-collapse-btn"
+            style={{ width: '100%', justifyContent: collapsed ? 'center' : 'flex-start' }}
+            aria-expanded={!collapsed}
+            aria-label="Thu gọn hoặc mở rộng thanh bên"
+            onClick={toggleCollapse}
+          >
+            <PanelLeft className="icon" />
+            <span className="v2-hide-mini">Thu gọn</span>
+          </button>
+
+          <div className="v2-profile">
+            <span className="avatar">GĐ</span>
+            <div className="v2-hide-mini grow">
+              <div className="strong small">{user?.name || 'Giám đốc'}</div>
+              <div className="tiny muted">Quản trị doanh nghiệp</div>
+            </div>
+            <button
+              type="button"
+              className="v2-icon-btn v2-hide-mini"
+              aria-label="Đăng xuất"
+              title="Đăng xuất"
+              onClick={handleLogout}
+            >
+              <LogOut className="icon" />
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Column */}
+      <div className="v2-main-shell">
+        <header className="v2-topbar">
+          <div className="v2-crumb">
+            <span>{crumb.section}</span>
+            <ChevronRight className="icon" style={{ width: 15, height: 15 }} />
+            <span className="strong">{crumb.title}</span>
+          </div>
+
+          <Link className="v2-brand v2-mobile-brand" to="/">
+            <img className="v2-brand-mark" src="/brand/socgo-icon.png" alt="SocGO AI" />
+            <span className="v2-brand-name">SocGO AI</span>
+          </Link>
+
+          <div className="v2-top-actions">
+            <button
+              type="button"
+              className="v2-search-trigger"
+              aria-label="Tìm kiếm lệnh (Ctrl+K)"
+              onClick={() => setSearchOpen(true)}
+            >
+              <Search className="icon" style={{ width: 16, height: 16 }} />
+              <span className="v2-search-label">Tìm kiếm lệnh</span>
+              <kbd className="v2-kbd">Ctrl K</kbd>
+            </button>
+
+            <button
+              type="button"
+              className={`v2-worker-pill ${workerStatusClass}`}
+              aria-label={workerLabel}
+              onClick={() => setActiveDrawer('worker')}
+            >
+              <span className="v2-dot" />
+              <span>{workerLabel}</span>
+            </button>
+
+            <button
+              type="button"
+              className="v2-icon-btn"
+              aria-label="Thông báo"
+              onClick={() => setActiveDrawer('notifications')}
+            >
+              <Bell className="icon" />
+              {pendingCount > 0 && <i className="v2-notif-dot" />}
+            </button>
+
+            <button
+              type="button"
+              className="v2-icon-btn v2-mobile-menu"
+              aria-label="Mở menu"
+              onClick={() => setActiveDrawer('menu')}
+            >
+              <Menu className="icon" />
+            </button>
+          </div>
+        </header>
+
+        <main className="v2-main-content">{children}</main>
+      </div>
+
+      {/* Mobile Bottom Nav V2 — exact 5 tabs */}
+      <nav className="v2-mobile-nav" aria-label="Điều hướng nhanh">
+        <NavLink to="/" end className={({ isActive }) => (isActive ? 'active' : '')}>
+          <Home className="icon" />
+          <span>Trang chủ</span>
+        </NavLink>
+        <NavLink to="/projects" className={({ isActive }) => (isActive ? 'active' : '')}>
+          <FolderKanban className="icon" />
+          <span>Dự án</span>
+        </NavLink>
+        <NavLink to="/ceo" className={({ isActive }) => (isActive ? 'active' : '')}>
+          <Sparkles className="icon" />
+          <span>AI CEO</span>
+        </NavLink>
+        <NavLink to="/approvals" className={({ isActive }) => (isActive ? 'active' : '')}>
+          <ShieldCheck className="icon" />
+          <span>Phê duyệt</span>
+        </NavLink>
+        <NavLink to="/reports" className={({ isActive }) => (isActive ? 'active' : '')}>
+          <BarChart3 className="icon" />
+          <span>Báo cáo</span>
+        </NavLink>
+      </nav>
+
+      {/* Slide-over Drawers (Worker, Notifications, Mobile Menu) */}
+      {activeDrawer !== 'none' && (
+        <div
+          className="v2-drawer-overlay"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setActiveDrawer('none');
+          }}
+        >
+          <section className="v2-drawer" role="dialog" aria-modal="true">
+            <div className="between">
+              <h2>
+                {activeDrawer === 'worker'
+                  ? 'Trạng thái Worker'
+                  : activeDrawer === 'notifications'
+                  ? 'Thông báo cần xử lý'
+                  : 'Menu điều hành'}
+              </h2>
+              <button
+                type="button"
+                className="v2-icon-btn"
+                aria-label="Đóng"
+                onClick={() => setActiveDrawer('none')}
+              >
+                <X className="icon" />
+              </button>
+            </div>
+
+            {activeDrawer === 'worker' && (
+              <>
+                <div className="row wrap">
+                  <span className={`badge ${!workerEnabled ? 'amber' : onlineWorkers > 0 ? 'green' : ''}`}>
+                    <span className="v2-dot" />
+                    {workerLabel}
+                  </span>
+                  <span className="tiny muted">
+                    Đang chạy {workerMetrics.active_task_count} việc
+                    {workerMetrics.avg_duration_sec !== null
+                      ? ` · TB ${workerMetrics.avg_duration_sec}s/việc`
+                      : ''}
+                  </span>
+                </div>
+
+                <div className="stack" style={{ gap: 10 }}>
+                  {workers.length === 0 ? (
+                    <div className="v2-sample-box">
+                      <p className="small muted">Chưa có Worker nào đăng ký kết nối.</p>
+                    </div>
+                  ) : (
+                    workers.map((w) => {
+                      const online = w.computed_status === 'online';
+                      return (
+                        <div key={w.id} className="v2-sample-box between">
+                          <div>
+                            <h3>{w.name}</h3>
+                            <p className="tiny muted">
+                              {w.tools.slice(0, 3).join(' · ') || 'CLI cục bộ'} ·{' '}
+                              {w.active_count || 0} tác vụ đang chạy
+                            </p>
+                          </div>
+                          <span style={{ color: online ? 'var(--success)' : 'var(--muted)' }}>
+                            <Check className="icon" />
+                          </span>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+
+                <div className="row" style={{ justifyContent: 'flex-end', marginTop: 'auto' }}>
+                  <Link className="btn" to="/settings?tab=worker" onClick={() => setActiveDrawer('none')}>
+                    Cấu hình Worker
+                  </Link>
+                </div>
+              </>
+            )}
+
+            {activeDrawer === 'notifications' && (
+              <>
+                <div className="stack" style={{ gap: 10 }}>
+                  {pendingApprovals.length === 0 ? (
+                    <div className="v2-sample-box">
+                      <h3>Không có yêu cầu chờ duyệt</h3>
+                      <p className="tiny muted" style={{ marginTop: 4 }}>
+                        AI CEO sẽ thông báo ngay khi có kế hoạch hoặc chiến dịch cần Giám đốc quyết định.
+                      </p>
+                    </div>
+                  ) : (
+                    pendingApprovals.slice(0, 8).map((a) => (
+                      <Link
+                        key={a.id}
+                        to="/approvals"
+                        className="v2-sample-box"
+                        onClick={() => setActiveDrawer('none')}
+                      >
+                        <div className="between" style={{ marginBottom: 4 }}>
+                          <span className={`badge ${a.level === 'red' ? 'red' : 'amber'}`}>
+                            Mức {a.level === 'red' ? 'đỏ' : 'vàng'}
+                          </span>
+                          <span className="tiny muted">{formatDateVi(a.created_at)}</span>
+                        </div>
+                        <h3>{a.title}</h3>
+                        <p className="tiny muted" style={{ marginTop: 4 }}>
+                          {a.project?.name || 'SocGO'} · Đang chờ Giám đốc duyệt
+                        </p>
+                      </Link>
+                    ))
+                  )}
+                </div>
+                <div className="row" style={{ justifyContent: 'flex-end', marginTop: 'auto' }}>
+                  <Link className="btn primary" to="/approvals" onClick={() => setActiveDrawer('none')}>
+                    Mở Phê duyệt
+                  </Link>
+                </div>
+              </>
+            )}
+
+            {activeDrawer === 'menu' && (
+              <>
+                <div className="stack" style={{ gap: 16 }}>
+                  {(['Điều hành', 'Khách hàng & Kênh', 'Nguồn lực AI', 'Hệ thống'] as const).map((grp) => (
+                    <div key={grp} className="v2-nav-group">
+                      <div className="v2-nav-label">{grp}</div>
+                      {QUICK_ROUTES.filter((r) => r.group === grp).map((r) => {
+                        const Icon = r.icon;
+                        return (
+                          <button
+                            key={r.to}
+                            type="button"
+                            className={`v2-nav-item ${location.pathname === r.to ? 'active' : ''}`}
+                            onClick={() => {
+                              setActiveDrawer('none');
+                              navigate(r.to);
+                            }}
+                          >
+                            <Icon className="icon" />
+                            <span>{r.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ))}
+                </div>
+                <div className="row" style={{ marginTop: 'auto', paddingTop: 12, borderTop: '1px solid var(--border)' }}>
+                  <button type="button" className="btn grow" onClick={toggleTheme}>
+                    {theme === 'dark' ? <Sun className="icon" /> : <Moon className="icon" />}
+                    {theme === 'dark' ? 'Giao diện sáng' : 'Giao diện tối'}
+                  </button>
+                  <button type="button" className="btn ghost" onClick={handleLogout}>
+                    <LogOut className="icon" />
+                    Đăng xuất
+                  </button>
+                </div>
+              </>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* Command Palette (Ctrl+K) */}
+      <Dialog open={searchOpen} onOpenChange={setSearchOpen}>
+        <DialogContent
+          title="Tìm kiếm lệnh"
+          description="Tìm nhanh trang, dự án hoặc phiếu công việc (Ctrl+K · Esc để đóng)."
+        >
+          <input
+            className="field"
+            autoFocus
+            placeholder="Tìm trang, mã SG-001, dự án hoặc hành động…"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+          />
+          <div className="stack" style={{ gap: 12, maxHeight: 360, overflowY: 'auto' }}>
+            <div>
+              <div className="eyebrow" style={{ marginBottom: 6 }}>
+                Điều hướng ({filteredPages.length})
+              </div>
+              {filteredPages.map((r) => {
+                const Icon = r.icon;
+                return (
+                  <button
+                    key={r.to}
+                    type="button"
+                    className="v2-nav-item"
+                    onClick={() => {
+                      setSearchOpen(false);
+                      navigate(r.to);
+                    }}
+                  >
+                    <Icon className="icon" />
+                    <span className="grow">{r.label}</span>
+                    <ArrowRight className="icon" style={{ width: 14, height: 14 }} />
+                  </button>
+                );
+              })}
+            </div>
+            {filteredProjects.length > 0 && (
+              <div>
+                <div className="eyebrow" style={{ marginBottom: 6 }}>
+                  Dự án ({filteredProjects.length})
+                </div>
+                {filteredProjects.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className="v2-nav-item"
+                    onClick={() => {
+                      setSearchOpen(false);
+                      navigate(`/projects/${p.id}`);
+                    }}
+                  >
+                    <FolderKanban className="icon" />
+                    <span className="grow">{p.name}</span>
+                    <span className="tiny muted">{p.code}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+            {filteredTasks.length > 0 && (
+              <div>
+                <div className="eyebrow" style={{ marginBottom: 6 }}>
+                  Phiếu công việc ({filteredTasks.length})
+                </div>
+                {filteredTasks.map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    className="v2-nav-item"
+                    onClick={() => {
+                      setSearchOpen(false);
+                      navigate(`/tasks?task=${encodeURIComponent(t.code)}`);
+                    }}
+                  >
+                    <Columns3 className="icon" />
+                    <span className="grow">{t.title}</span>
+                    <span className="tiny muted">{t.code}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

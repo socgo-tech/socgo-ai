@@ -1,0 +1,616 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import {
+  Activity,
+  AlertCircle,
+  ArrowRight,
+  BarChart3,
+  Calendar,
+  Check,
+  ChevronRight,
+  Clock,
+  FolderKanban,
+  MessageCircle,
+  Paperclip,
+  ShieldCheck,
+  Sparkles,
+  Users,
+  X,
+} from 'lucide-react';
+import { api } from '@/lib/api';
+import { AiAvatar } from '@/components/AiAvatar';
+import { useRealtime } from '@/context/RealtimeContext';
+import { useToast } from '@/context/ToastContext';
+import { APPROVAL_STATUS_META } from '@/lib/utils';
+import type { Approval, ApprovalStatus, Project, ReportSummary, Task } from '@/types';
+
+const SUGGESTIONS = [
+  {
+    label: 'Tuyển tài xế',
+    icon: Users,
+    prompt: 'Lập kế hoạch tuyển 20 tài xế đối tác SocGO tại miền Bắc trong tháng 1/2027.',
+  },
+  {
+    label: 'Tổng hợp tiến độ',
+    icon: BarChart3,
+    prompt: 'Tổng hợp tiến độ các dự án đang chạy và các việc cần tôi quyết định.',
+  },
+  {
+    label: 'Lập kế hoạch mới',
+    icon: Sparkles,
+    prompt: 'Đề xuất kế hoạch tiếp cận đối tác vận tải mới qua Kênh Zalo.',
+  },
+];
+
+export function DashboardPage() {
+  const navigate = useNavigate();
+  const { showToast } = useToast();
+  const quickTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const sendingRef = useRef(false);
+
+  const [summary, setSummary] = useState<ReportSummary | null>(null);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [approvals, setApprovals] = useState<Approval[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  const [quickText, setQuickText] = useState('');
+  const [selectedProjectId, setSelectedProjectId] = useState('');
+  const [files, setFiles] = useState<File[]>([]);
+  const [sending, setSending] = useState(false);
+
+  // V2 Decision Drawer state
+  const [selectedDecision, setSelectedDecision] = useState<Approval | null>(null);
+  const [decisionNote, setDecisionNote] = useState('');
+  const [deciding, setDeciding] = useState(false);
+
+  const loadData = useCallback(async () => {
+    try {
+      const [sumRes, projRes, appRes, taskRes] = await Promise.all([
+        api.summary(),
+        api.listProjects(),
+        api.listApprovals('pending'),
+        api.listTasks().catch(() => []),
+      ]);
+      setSummary(sumRes);
+      setProjects(projRes);
+      setApprovals(appRes);
+      setTasks(taskRes);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không thể tải dữ liệu tổng quan.');
+    } finally {
+      setLoading(false);
+    }
+  }, [showToast]);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  useRealtime(
+    ['projects', 'tasks', 'approvals', 'agents', 'workers', 'settings', 'zalo_accounts', 'zalo_campaigns'],
+    loadData
+  );
+
+  const submitQuickAssign = useCallback(async () => {
+    if (sendingRef.current) return;
+    const raw = quickTextareaRef.current?.value ?? quickText;
+    const content = raw.trim();
+    if (!content) {
+      quickTextareaRef.current?.focus();
+      showToast('Nhập yêu cầu trước khi giao việc cho AI CEO.');
+      return;
+    }
+    sendingRef.current = true;
+    setSending(true);
+    try {
+      let attachmentNames: string[] = [];
+      if (files.length > 0) {
+        const uploaded = await api.uploadFiles(files);
+        attachmentNames = uploaded.map((u) => u.name);
+      }
+      await api.sendCeoMessage({
+        content,
+        projectId: selectedProjectId || null,
+        attachments: attachmentNames,
+      });
+      setQuickText('');
+      if (quickTextareaRef.current) quickTextareaRef.current.value = '';
+      setFiles([]);
+      showToast('Đã gửi yêu cầu giao việc tới AI CEO.');
+      navigate('/ceo');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gửi tin thất bại.');
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
+    }
+  }, [quickText, files, selectedProjectId, navigate, showToast]);
+
+  const handleDecision = async (status: Exclude<ApprovalStatus, 'pending'>) => {
+    if (!selectedDecision) return;
+    const trimmed = decisionNote.trim();
+    if ((status === 'changes_requested' || status === 'rejected') && !trimmed) {
+      showToast('Vui lòng nhập ghi chú khi Yêu cầu làm lại hoặc Từ chối.');
+      return;
+    }
+    setDeciding(true);
+    try {
+      await api.decideApproval(selectedDecision.id, status, trimmed);
+      showToast(`Đã ${APPROVAL_STATUS_META[status].label.toLowerCase()} "${selectedDecision.title}".`);
+      setSelectedDecision(null);
+      setDecisionNote('');
+      await loadData();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không thể xử lý quyết định.');
+    } finally {
+      setDeciding(false);
+    }
+  };
+
+  const todayDisplay = new Date().toLocaleDateString('vi-VN', {
+    weekday: 'long',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  });
+
+  const kpis = summary?.kpis;
+  const activeProject = projects.find((p) => p.status === 'active') || projects[0] || null;
+  const projectTasks = activeProject
+    ? tasks.filter((t) => t.project_id === activeProject.id)
+    : tasks;
+  const completedCount = projectTasks.filter((t) => t.status === 'COMPLETED').length;
+  const runningCount = projectTasks.filter((t) =>
+    ['IN_PROGRESS', 'REVIEWING', 'REWORK'].includes(t.status)
+  ).length;
+  const queuedCount = projectTasks.filter((t) =>
+    ['NEW', 'PLANNING', 'PENDING_APPROVAL', 'QUEUED', 'BLOCKED'].includes(t.status)
+  ).length;
+  const planTotal = projectTasks.length;
+  const planPct = planTotal > 0 ? Math.round((completedCount / planTotal) * 100) : activeProject?.progress ?? 0;
+
+  return (
+    <>
+      {/* Page Head V2 */}
+      <div className="between v2-page-head">
+        <div>
+          <h1>Chào anh, Giám đốc.</h1>
+          <p className="muted">AI CEO đã sẵn sàng. Hôm nay anh muốn triển khai việc gì?</p>
+        </div>
+        <div className="v2-date-line row">
+          <Calendar className="icon" style={{ width: 15, height: 15 }} />
+          <span>{todayDisplay}</span>
+        </div>
+      </div>
+
+      {/* 2-Column Asymmetric Grid V2 (60/40 desktop, prioritized 1-col mobile) */}
+      <div className="v2-dashboard-grid">
+        {/* PRIMARY COLUMN */}
+        <div className="v2-primary-col">
+          {/* 1. Giao việc cho AI CEO */}
+          <section className="card v2-ceo-card" aria-labelledby="ceo-title">
+            <div className="between">
+              <div className="row">
+                <AiAvatar name="AI CEO" size={44} status="active" rounded="squircle" />
+                <div>
+                  <h2 id="ceo-title">Giao việc cho AI CEO</h2>
+                  <div className="small" style={{ color: 'var(--success)' }}>
+                    <span className="v2-dot" style={{ width: 6, height: 6, marginRight: 6 }} />
+                    Sẵn sàng nhận việc
+                  </div>
+                </div>
+              </div>
+              <Link className="link-btn" to="/ceo">
+                Mở phòng họp <ChevronRight className="icon" style={{ width: 15, height: 15 }} />
+              </Link>
+            </div>
+
+            <p className="muted small" style={{ margin: '14px 0' }}>
+              Chỉ cần nêu mục tiêu. AI CEO sẽ lập kế hoạch, phân công và báo cáo lại cho anh.
+            </p>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void submitQuickAssign();
+              }}
+              noValidate
+            >
+              <div className="v2-composer">
+                <textarea
+                  ref={quickTextareaRef}
+                  aria-label="Yêu cầu giao cho AI CEO"
+                  placeholder="Ví dụ: Lập kế hoạch tuyển 20 tài xế đối tác tại miền Bắc trong tháng 1/2027… (Enter để gửi)"
+                  value={quickText}
+                  onChange={(e) => setQuickText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      void submitQuickAssign();
+                    }
+                  }}
+                />
+                <div className="v2-composer-footer">
+                  <div className="row wrap" style={{ gap: 8 }}>
+                    <label className="btn ghost sm" style={{ cursor: 'pointer' }} title="Đính kèm tệp">
+                      <Paperclip className="icon" style={{ width: 15, height: 15 }} />
+                      Đính kèm
+                      <input
+                        type="file"
+                        multiple
+                        hidden
+                        onChange={(e) => setFiles(Array.from(e.target.files || []))}
+                      />
+                    </label>
+                    <select
+                      className="field"
+                      style={{ width: 'auto', minHeight: 32, padding: '4px 10px', fontSize: 12 }}
+                      aria-label="Chọn dự án"
+                      value={selectedProjectId}
+                      onChange={(e) => setSelectedProjectId(e.target.value)}
+                    >
+                      <option value="">Tất cả dự án</option>
+                      {projects.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                    {files.length > 0 && (
+                      <span className="tiny muted">{files.map((f) => f.name).join(', ')}</span>
+                    )}
+                  </div>
+
+                  <button className="btn primary" type="submit" disabled={sending}>
+                    {sending ? 'Đang gửi...' : 'Giao việc'}
+                    <ArrowRight className="icon" style={{ width: 16, height: 16 }} />
+                  </button>
+                </div>
+              </div>
+            </form>
+
+            <div className="v2-suggestions">
+              {SUGGESTIONS.map((s) => {
+                const Icon = s.icon;
+                return (
+                  <button
+                    key={s.label}
+                    type="button"
+                    className="v2-suggestion"
+                    onClick={() => {
+                      setQuickText(s.prompt);
+                      quickTextareaRef.current?.focus();
+                    }}
+                  >
+                    <Icon className="icon" style={{ width: 14, height: 14 }} />
+                    {s.label}
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* 2. Tiến độ kế hoạch */}
+          <section className="card v2-plan-card">
+            <div className="between" style={{ marginBottom: 16 }}>
+              <h2>Tiến độ kế hoạch</h2>
+              <Link className="link-btn" to="/projects">
+                Tất cả dự án <ChevronRight className="icon" style={{ width: 15, height: 15 }} />
+              </Link>
+            </div>
+
+            {activeProject ? (
+              <>
+                <div className="between" style={{ alignItems: 'flex-start', marginBottom: 14 }}>
+                  <div className="row" style={{ alignItems: 'flex-start' }}>
+                    <span className="avatar gray">
+                      <FolderKanban className="icon" />
+                    </span>
+                    <div>
+                      <h3 style={{ fontSize: 16 }}>{activeProject.name}</h3>
+                      <p className="tiny muted" style={{ marginTop: 4 }}>
+                        {activeProject.code} · {activeProject.goal || 'AI CEO điều phối'}
+                      </p>
+                    </div>
+                  </div>
+                  <span className="badge blue">
+                    {activeProject.status === 'active'
+                      ? 'Đang làm'
+                      : activeProject.status === 'done'
+                      ? 'Hoàn thành'
+                      : 'Tạm dừng'}
+                  </span>
+                </div>
+
+                <div className="stack" style={{ gap: 8, margin: '14px 0 18px' }}>
+                  <div className="between">
+                    <span className="small muted">
+                      {completedCount} / {planTotal} công việc hoàn thành
+                    </span>
+                    <span className="strong">{planPct}%</span>
+                  </div>
+                  <div className="progress" role="progressbar" aria-valuenow={planPct} aria-valuemin={0} aria-valuemax={100}>
+                    <span style={{ width: `${planPct}%` }} />
+                  </div>
+                </div>
+
+                <div>
+                  <div className="v2-phase done">
+                    <span className="v2-phase-icon">
+                      <Check className="icon" style={{ width: 15, height: 15 }} />
+                    </span>
+                    <div className="grow">
+                      <div className="strong">Đã nghiệm thu hoàn thành</div>
+                      <div className="tiny muted">{completedCount} phiếu công việc</div>
+                    </div>
+                    <span className="small" style={{ color: 'var(--success)' }}>
+                      Hoàn thành
+                    </span>
+                  </div>
+
+                  <div className="v2-phase running">
+                    <span className="v2-phase-icon">
+                      <Activity className="icon" style={{ width: 15, height: 15 }} />
+                    </span>
+                    <div className="grow">
+                      <div className="strong">Đang thực thi & kiểm tra</div>
+                      <div className="tiny muted">{runningCount} phiếu đang xử lý</div>
+                    </div>
+                    <span className="small" style={{ color: 'var(--primary-text)' }}>
+                      Đang làm
+                    </span>
+                  </div>
+
+                  <div className="v2-phase">
+                    <span className="v2-phase-icon">
+                      <Clock className="icon" style={{ width: 15, height: 15 }} />
+                    </span>
+                    <div className="grow">
+                      <div className="strong">Hàng đợi & chờ điều kiện</div>
+                      <div className="tiny muted">{queuedCount} phiếu chờ triển khai</div>
+                    </div>
+                    <span className="small muted">Chờ</span>
+                  </div>
+                </div>
+
+                <div className="row wrap" style={{ marginTop: 16 }}>
+                  <Link className="btn" to={`/projects/${activeProject.id}`}>
+                    Xem kế hoạch <ArrowRight className="icon" style={{ width: 15, height: 15 }} />
+                  </Link>
+                  <Link className="btn ghost" to="/tasks">
+                    Mở bảng công việc
+                  </Link>
+                </div>
+              </>
+            ) : (
+              <div className="empty">Chưa có dự án nào đang hoạt động.</div>
+            )}
+          </section>
+        </div>
+
+        {/* SECONDARY COLUMN */}
+        <div className="v2-secondary-col">
+          {/* 3. Cần anh quyết định */}
+          <section className="card v2-decision-card" id="decisions">
+            <div className="between" style={{ marginBottom: 14 }}>
+              <div>
+                <h2>
+                  Cần anh quyết định{' '}
+                  <span className="small" style={{ color: 'var(--danger)', marginLeft: 4 }}>
+                    {approvals.length}
+                  </span>
+                </h2>
+                <p className="tiny muted" style={{ marginTop: 3 }}>
+                  AI CEO đang chờ phê duyệt.
+                </p>
+              </div>
+              <Link className="link-btn" to="/approvals">
+                Tất cả <ChevronRight className="icon" style={{ width: 14, height: 14 }} />
+              </Link>
+            </div>
+
+            {approvals.length === 0 ? (
+              <div className="empty" style={{ padding: '20px 0' }}>
+                <span style={{ color: 'var(--success)' }}>
+                  <Check className="icon" style={{ width: 22, height: 22 }} />
+                </span>
+                <h3>Đã xử lý hết</h3>
+                <p className="tiny muted">Không còn việc chờ anh quyết định.</p>
+              </div>
+            ) : (
+              <div>
+                {approvals.slice(0, 4).map((item) => {
+                  const isRed = item.level === 'red';
+                  return (
+                    <article key={item.id} className="v2-decision-item">
+                      <div className="row" style={{ alignItems: 'flex-start' }}>
+                        <span className={`v2-decision-icon ${isRed ? '' : 'amber'}`}>
+                          {isRed ? <ShieldCheck className="icon" /> : <AlertCircle className="icon" />}
+                        </span>
+                        <div className="grow">
+                          <h3>{item.title}</h3>
+                          <p className="tiny muted" style={{ marginTop: 2 }}>
+                            Mức {isRed ? 'đỏ' : 'vàng'} · {item.project?.name || 'SocGO'}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="link-btn"
+                        onClick={() => {
+                          setSelectedDecision(item);
+                          setDecisionNote('');
+                        }}
+                      >
+                        Xem và quyết định <ArrowRight className="icon" style={{ width: 14, height: 14 }} />
+                      </button>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* 4. Hoạt động hôm nay (compact 2x2 hairline grid) */}
+          <section className="card v2-stats-card">
+            <div className="between" style={{ marginBottom: 8 }}>
+              <h2>Hoạt động hôm nay</h2>
+              <Link className="link-btn" to="/reports">
+                Báo cáo <ChevronRight className="icon" style={{ width: 14, height: 14 }} />
+              </Link>
+            </div>
+            <div className="v2-stats-grid">
+              <div className="v2-stat-cell">
+                <div className="between">
+                  <div className="v2-stat-num">{loading ? '—' : kpis?.active_projects ?? 0}</div>
+                  <FolderKanban className="icon muted" style={{ width: 16, height: 16 }} />
+                </div>
+                <div className="tiny muted" style={{ marginTop: 4 }}>
+                  Dự án đang chạy
+                </div>
+              </div>
+              <div className="v2-stat-cell">
+                <div className="between">
+                  <div className="v2-stat-num">{loading ? '—' : kpis?.total_agents ?? 0}</div>
+                  <Users className="icon muted" style={{ width: 16, height: 16 }} />
+                </div>
+                <div className="tiny muted" style={{ marginTop: 4 }}>
+                  Nhân sự AI
+                </div>
+              </div>
+              <div className="v2-stat-cell">
+                <div className="between">
+                  <div className="v2-stat-num">{loading ? '—' : kpis?.in_progress_tasks ?? 0}</div>
+                  <Activity className="icon muted" style={{ width: 16, height: 16 }} />
+                </div>
+                <div className="tiny muted" style={{ marginTop: 4 }}>
+                  Việc đang xử lý
+                </div>
+              </div>
+              <div className="v2-stat-cell">
+                <div className="between">
+                  <div className="v2-stat-num">{loading ? '—' : kpis?.completed_tasks ?? 0}</div>
+                  <Check className="icon muted" style={{ width: 16, height: 16 }} />
+                </div>
+                <div className="tiny muted" style={{ marginTop: 4 }}>
+                  Việc hoàn thành
+                </div>
+              </div>
+            </div>
+
+            {summary?.zalo && (
+              <div
+                className="between"
+                style={{
+                  marginTop: 12,
+                  paddingTop: 12,
+                  borderTop: '1px solid var(--border)',
+                }}
+              >
+                <div className="row" style={{ gap: 8 }}>
+                  <MessageCircle className="icon" style={{ width: 16, height: 16, color: 'var(--primary-text)' }} />
+                  <span className="small">
+                    <b>Kênh Zalo:</b> {summary.zalo.online_accounts} online · {summary.zalo.sent_today} gửi hôm nay
+                  </span>
+                </div>
+                <Link className="link-btn" to="/zalo">
+                  Mở <ChevronRight className="icon" style={{ width: 14, height: 14 }} />
+                </Link>
+              </div>
+            )}
+          </section>
+
+          {/* 5. Đội ngũ AI */}
+          <section className="card v2-team-card">
+            <div className="between" style={{ marginBottom: 10 }}>
+              <h2>Đội ngũ AI</h2>
+              <Link className="link-btn" to="/people">
+                Xem đội ngũ <ChevronRight className="icon" style={{ width: 14, height: 14 }} />
+              </Link>
+            </div>
+            {(summary?.by_department || []).map((dept) => (
+              <div key={dept.department_id} className="v2-team-row">
+                <AiAvatar name={dept.name} size={34} rounded="squircle" />
+                <div className="grow">
+                  <h3>{dept.name}</h3>
+                  <p className="tiny muted">{dept.agent_count} nhân sự</p>
+                </div>
+                <span className="small muted">{dept.active_count} việc</span>
+              </div>
+            ))}
+          </section>
+        </div>
+      </div>
+
+      {/* V2 Decision Slide-Over Drawer */}
+      {selectedDecision && (
+        <div
+          className="v2-drawer-overlay"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setSelectedDecision(null);
+          }}
+        >
+          <section className="v2-drawer" role="dialog" aria-modal="true">
+            <div className="between">
+              <h2>{selectedDecision.title}</h2>
+              <button
+                type="button"
+                className="v2-icon-btn"
+                aria-label="Đóng"
+                onClick={() => setSelectedDecision(null)}
+              >
+                <X className="icon" />
+              </button>
+            </div>
+
+            <div>
+              <span className={`badge ${selectedDecision.level === 'red' ? 'red' : 'amber'}`}>
+                Mức {selectedDecision.level === 'red' ? 'đỏ · Phê duyệt bắt buộc' : 'vàng · Cần kiểm soát'}
+              </span>
+            </div>
+
+            <div className="v2-sample-box">
+              <div className="eyebrow" style={{ marginBottom: 8 }}>
+                Đề xuất từ AI CEO
+              </div>
+              <p className="small" style={{ whiteSpace: 'pre-wrap' }}>
+                {selectedDecision.content || 'Không có mô tả chi tiết.'}
+              </p>
+            </div>
+
+            <label className="small strong">
+              Ý kiến Giám đốc (bắt buộc nếu Yêu cầu làm lại)
+              <textarea
+                className="field"
+                rows={3}
+                placeholder="Nhập ghi chú hoặc yêu cầu điều chỉnh..."
+                value={decisionNote}
+                onChange={(e) => setDecisionNote(e.target.value)}
+              />
+            </label>
+
+            <div className="row wrap" style={{ justifyContent: 'flex-end', marginTop: 'auto' }}>
+              <button
+                type="button"
+                className="btn"
+                disabled={deciding}
+                onClick={() => handleDecision('changes_requested')}
+              >
+                Yêu cầu làm lại
+              </button>
+              <button
+                type="button"
+                className="btn primary"
+                disabled={deciding}
+                onClick={() => handleDecision('approved')}
+              >
+                {deciding ? 'Đang xử lý...' : 'Phê duyệt'}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+    </>
+  );
+}

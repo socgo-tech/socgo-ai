@@ -1,0 +1,576 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import {
+  CheckCircle2,
+  ExternalLink,
+  ImagePlus,
+  Plus,
+  Search,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { api } from '@/lib/api';
+import { useRealtime } from '@/context/RealtimeContext';
+import { useToast } from '@/context/ToastContext';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
+import {
+  DateRangeFilter,
+  INITIAL_DATE_RANGE,
+  isDateRangeActive,
+  matchesDateRange,
+  type DateRangeValue,
+} from '@/components/DateRangeFilter';
+import { formatDateVi, formatTimeVi, normalizeVi } from '@/lib/utils';
+import type {
+  SocialAccount,
+  SocialAiAsset,
+  SocialContentType,
+  SocialPlatform,
+  SocialPost,
+  SocialPostStatus,
+} from '@/types';
+import { SocialNav } from './SocialNav';
+
+const STATUS_META: Record<SocialPostStatus, { label: string; cls: string }> = {
+  draft: { label: 'Nháp', cls: '' },
+  pending_approval: { label: 'Chờ CEO duyệt', cls: 'yellow' },
+  scheduled: { label: 'Đã lên lịch', cls: 'blue' },
+  publishing: { label: 'Đang đăng', cls: 'blue' },
+  published: { label: 'Đã xuất bản', cls: 'green' },
+  failed: { label: 'Lỗi đăng', cls: 'red' },
+  rejected: { label: 'Từ chối', cls: 'red' },
+};
+
+const PLATFORM_BADGE: Record<SocialPlatform, { label: string; color: string }> = {
+  facebook: { label: 'Facebook', color: '#1877F2' },
+  tiktok: { label: 'TikTok', color: '#0f172a' },
+  youtube: { label: 'YouTube', color: '#FF0000' },
+};
+
+export function SocialPostsPage() {
+  const { showToast } = useToast();
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  const [posts, setPosts] = useState<SocialPost[]>([]);
+  const [accounts, setAccounts] = useState<SocialAccount[]>([]);
+  const [aiAssets, setAiAssets] = useState<SocialAiAsset[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  const [platformFilter, setPlatformFilter] = useState<'' | SocialPlatform>(
+    (searchParams.get('platform') as SocialPlatform) || ''
+  );
+  const [statusFilter, setStatusFilter] = useState<'' | SocialPostStatus>('');
+  const [query, setQuery] = useState('');
+  const [dateRange, setDateRange] = useState<DateRangeValue>(INITIAL_DATE_RANGE);
+
+  // Create modal
+  const [createOpen, setCreateOpen] = useState(searchParams.get('new') === '1');
+  const [selectedPlatforms, setSelectedPlatforms] = useState<SocialPlatform[]>(() => {
+    const p = searchParams.get('platform') as SocialPlatform | null;
+    return p && ['facebook', 'tiktok', 'youtube'].includes(p) ? [p] : ['facebook'];
+  });
+  const [accountMap, setAccountMap] = useState<Record<string, string>>({});
+  const [contentType, setContentType] = useState<SocialContentType>('post');
+  const [title, setTitle] = useState('');
+  const [caption, setCaption] = useState('');
+  const [hashtagsText, setHashtagsText] = useState('#socgo #tuyendung');
+  const [mediaUrls, setMediaUrls] = useState<string[]>([]);
+  const [scheduledAt, setScheduledAt] = useState('');
+  const [submitApproval, setSubmitApproval] = useState(true);
+  const [sourceTaskId, setSourceTaskId] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const loadData = useCallback(async () => {
+    try {
+      const [pst, accs, assets] = await Promise.all([
+        api.socialListPosts(),
+        api.socialListAccounts(),
+        api.socialAiAssets().catch(() => []),
+      ]);
+      setPosts(pst);
+      setAccounts(accs);
+      setAiAssets(assets);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không thể tải kho bài đăng MXH.');
+    } finally {
+      setLoading(false);
+    }
+  }, [showToast]);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  useRealtime(['social_posts', 'approvals'], loadData);
+
+  const togglePlatform = (pl: SocialPlatform) => {
+    setSelectedPlatforms((prev) =>
+      prev.includes(pl) ? (prev.length > 1 ? prev.filter((x) => x !== pl) : prev) : [...prev, pl]
+    );
+  };
+
+  const applyAiAsset = (taskId: string) => {
+    setSourceTaskId(taskId);
+    const found = aiAssets.find((a) => a.id === taskId);
+    if (!found) return;
+    if (!title.trim()) setTitle(found.title);
+    if (!caption.trim() && found.output_text) {
+      setCaption(found.output_text.slice(0, 1500));
+    }
+    showToast(`Đã nạp nội dung từ phiếu ${found.code}.`);
+  };
+
+  const handleUploadMedia = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    try {
+      const uploaded: string[] = [];
+      for (const f of Array.from(files)) {
+        const res = await api.socialUploadMedia(f);
+        uploaded.push(res.url);
+      }
+      setMediaUrls((prev) => [...prev, ...uploaded]);
+      showToast(`Đã tải lên ${uploaded.length} tệp ảnh/video.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Tải media thất bại.');
+    }
+  };
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!title.trim() || selectedPlatforms.length === 0) return;
+    setSaving(true);
+    try {
+      await api.socialCreatePosts({
+        platforms: selectedPlatforms,
+        account_map: accountMap,
+        content_type: contentType,
+        title: title.trim(),
+        caption,
+        hashtags: hashtagsText
+          .split(/[\s,]+/)
+          .map((t) => t.trim())
+          .filter(Boolean),
+        media_urls: mediaUrls,
+        scheduled_at: scheduledAt ? new Date(scheduledAt).toISOString() : null,
+        submit_for_approval: submitApproval,
+        source_task_id: sourceTaskId || null,
+      });
+      setCreateOpen(false);
+      setSearchParams({});
+      setTitle('');
+      setCaption('');
+      setMediaUrls([]);
+      setScheduledAt('');
+      setSourceTaskId('');
+      await loadData();
+      showToast(
+        submitApproval
+          ? 'Đã tạo bài đăng và trình CEO duyệt! Duyệt xong sẽ tự lên lịch xuất bản.'
+          : 'Đã lưu bản nháp bài đăng MXH.'
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không thể tạo bài đăng.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleMarkPublished = async (p: SocialPost) => {
+    try {
+      await api.socialMarkPublished(p.id, p.published_url || '');
+      await loadData();
+      showToast(`Đã cập nhật ${p.code} thành Đã xuất bản.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Cập nhật thất bại.');
+    }
+  };
+
+  const handleDelete = async (p: SocialPost) => {
+    try {
+      await api.socialDeletePost(p.id);
+      await loadData();
+      showToast(`Đã xóa bài ${p.code}.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Xóa thất bại.');
+    }
+  };
+
+  const hasFilters = Boolean(query.trim() || platformFilter || statusFilter || isDateRangeActive(dateRange));
+
+  const filtered = useMemo(() => {
+    const q = normalizeVi(query);
+    return posts.filter((p) => {
+      if (platformFilter && p.platform !== platformFilter) return false;
+      if (statusFilter && p.status !== statusFilter) return false;
+      if (
+        q &&
+        !normalizeVi(p.title).includes(q) &&
+        !normalizeVi(p.code).includes(q) &&
+        !normalizeVi(p.caption).includes(q)
+      ) {
+        return false;
+      }
+      if (!matchesDateRange(p.scheduled_at || p.created_at, dateRange)) return false;
+      return true;
+    });
+  }, [posts, platformFilter, statusFilter, query, dateRange]);
+
+  return (
+    <div className="zo-page">
+      <header className="zo-head">
+        <div>
+          <h1>Kho bài đăng & Lịch xuất bản</h1>
+          <p className="muted small" style={{ marginTop: 4 }}>
+            Soạn 1 lần, phân phối đa kênh Facebook · TikTok · YouTube · Lấy trực tiếp kết quả từ AI Content / Designer / Video.
+          </p>
+        </div>
+
+        <button type="button" className="btn primary" onClick={() => setCreateOpen(true)}>
+          <Plus className="icon" />
+          Tạo bài đăng mới
+        </button>
+      </header>
+
+      <SocialNav />
+
+      <div className="tasks-toolbar">
+        <div className="pp-seg-tabs">
+          {(
+            [
+              { k: '', label: `Tất cả (${posts.length})` },
+              { k: 'facebook', label: 'Facebook' },
+              { k: 'tiktok', label: 'TikTok' },
+              { k: 'youtube', label: 'YouTube' },
+            ] as const
+          ).map((t) => (
+            <button
+              key={t.k}
+              type="button"
+              className={`zg-tab ${platformFilter === t.k ? 'active' : ''}`}
+              onClick={() => setPlatformFilter(t.k)}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="tasks-search-box">
+          <Search className="tasks-search-ico" />
+          <input
+            type="search"
+            placeholder="Tìm mã MXH-..., tiêu đề, nội dung..."
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+          {query && (
+            <button type="button" className="tasks-clear-x" onClick={() => setQuery('')}>
+              <X style={{ width: 12, height: 12 }} />
+            </button>
+          )}
+        </div>
+
+        <div className="tasks-filter-selects">
+          <select
+            className="tasks-select"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as '' | SocialPostStatus)}
+          >
+            <option value="">Tất cả trạng thái</option>
+            <option value="draft">Nháp</option>
+            <option value="pending_approval">Chờ CEO duyệt</option>
+            <option value="scheduled">Đã lên lịch</option>
+            <option value="published">Đã xuất bản</option>
+          </select>
+
+          <DateRangeFilter value={dateRange} onChange={setDateRange} label="Lọc lịch đăng bài" />
+
+          {hasFilters && (
+            <button
+              type="button"
+              className="btn ghost sm"
+              onClick={() => {
+                setQuery('');
+                setPlatformFilter('');
+                setStatusFilter('');
+                setDateRange(INITIAL_DATE_RANGE);
+              }}
+            >
+              <X style={{ width: 13, height: 13 }} />
+              Đặt lại
+            </button>
+          )}
+        </div>
+      </div>
+
+      <section className="zo-panel">
+        {loading ? (
+          <div className="agp-empty">Đang tải kho bài đăng...</div>
+        ) : filtered.length === 0 ? (
+          <div className="agp-empty">Chưa có bài đăng nào khớp bộ lọc.</div>
+        ) : (
+          <div className="tablewrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Nội dung bài đăng</th>
+                  <th>Nền tảng</th>
+                  <th>Kênh đăng</th>
+                  <th>Lịch đăng</th>
+                  <th>Trạng thái</th>
+                  <th>Tương tác</th>
+                  <th style={{ width: 110 }} />
+                </tr>
+              </thead>
+              <tbody>
+                {filtered.map((p) => {
+                  const st = STATUS_META[p.status];
+                  const pl = PLATFORM_BADGE[p.platform];
+                  return (
+                    <tr key={p.id}>
+                      <td style={{ maxWidth: 360 }}>
+                        <div className="row" style={{ gap: 7 }}>
+                          <span className="tasks-code-chip">{p.code}</span>
+                          <strong className="small truncate">{p.title}</strong>
+                        </div>
+                        <div className="tiny muted truncate" style={{ marginTop: 2 }}>
+                          {p.caption || 'Không có caption'}
+                        </div>
+                      </td>
+                      <td>
+                        <span className="row small" style={{ gap: 6 }}>
+                          <span className="pp-dept-dot" style={{ background: pl.color }} />
+                          {pl.label} · {p.content_type}
+                        </span>
+                      </td>
+                      <td className="tiny muted">{p.account_name || 'Chưa gán kênh'}</td>
+                      <td className="tiny muted" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                        {p.scheduled_at
+                          ? `${formatTimeVi(p.scheduled_at)} · ${formatDateVi(p.scheduled_at)}`
+                          : `Tạo ${formatDateVi(p.created_at)}`}
+                      </td>
+                      <td>
+                        <span className={`badge ${st.cls}`}>{st.label}</span>
+                      </td>
+                      <td className="tiny muted">
+                        {p.views_count} view · {p.likes_count} like
+                      </td>
+                      <td>
+                        <div className="row" style={{ gap: 5, justifyContent: 'flex-end' }}>
+                          {p.status !== 'published' && (
+                            <button
+                              type="button"
+                              className="btn ghost sm"
+                              title="Đánh dấu đã xuất bản"
+                              onClick={() => handleMarkPublished(p)}
+                            >
+                              <CheckCircle2 style={{ width: 14, height: 14, color: 'var(--success)' }} />
+                            </button>
+                          )}
+                          {p.published_url && (
+                            <a
+                              href={p.published_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="btn ghost sm"
+                            >
+                              <ExternalLink style={{ width: 13, height: 13 }} />
+                            </a>
+                          )}
+                          <button
+                            type="button"
+                            className="org3d-room-act"
+                            title="Xóa bài"
+                            onClick={() => handleDelete(p)}
+                          >
+                            <Trash2 style={{ width: 13, height: 13 }} />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {/* Multi-Platform Post Composer Modal */}
+      <Dialog
+        open={createOpen}
+        onOpenChange={(open) => {
+          setCreateOpen(open);
+          if (!open) setSearchParams({});
+        }}
+      >
+        <DialogContent
+          className="v2-modal-lg"
+          title="Lên bài đăng Mạng xã hội đa kênh"
+          description="Chọn 1 hoặc đồng thời nhiều kênh Facebook, TikTok, YouTube để lên lịch đăng."
+        >
+          <form className="task-modal-form" onSubmit={handleCreate}>
+            <div className="task-modal-fields">
+              {/* Select Platforms */}
+              <div className="tm-field">
+                <span className="tm-label">Nền tảng xuất bản *</span>
+                <div className="row wrap" style={{ gap: 8 }}>
+                  {(['facebook', 'tiktok', 'youtube'] as SocialPlatform[]).map((pl) => {
+                    const active = selectedPlatforms.includes(pl);
+                    const plAccs = accounts.filter((a) => a.platform === pl);
+                    return (
+                      <div key={pl} className="row" style={{ gap: 6 }}>
+                        <button
+                          type="button"
+                          className={`pp-color-pill ${active ? 'active' : ''}`}
+                          onClick={() => togglePlatform(pl)}
+                        >
+                          <span
+                            className="pp-color-swatch"
+                            style={{ background: PLATFORM_BADGE[pl].color }}
+                          />
+                          {PLATFORM_BADGE[pl].label}
+                        </button>
+                        {active && plAccs.length > 0 && (
+                          <select
+                            className="tasks-select"
+                            style={{ height: 32, minHeight: 32 }}
+                            value={accountMap[pl] || ''}
+                            onChange={(e) =>
+                              setAccountMap((prev) => ({ ...prev, [pl]: e.target.value }))
+                            }
+                          >
+                            <option value="">Chọn kênh {PLATFORM_BADGE[pl].label}</option>
+                            {plAccs.map((a) => (
+                              <option key={a.id} value={a.id}>
+                                {a.name}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Optional pull from AI Task output */}
+              {aiAssets.length > 0 && (
+                <label className="tm-field">
+                  <span className="tm-label">
+                    <Sparkles style={{ width: 12, height: 12, display: 'inline', marginRight: 4 }} />
+                    Lấy nhanh bài viết từ nhiệm vụ AI đã hoàn thành
+                  </span>
+                  <select
+                    className="field"
+                    value={sourceTaskId}
+                    onChange={(e) => applyAiAsset(e.target.value)}
+                  >
+                    <option value="">— Tự nhập hoặc chọn sản phẩm AI —</option>
+                    {aiAssets.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.code} · {a.title}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              <div className="tm-grid2">
+                <label className="tm-field">
+                  <span className="tm-label">Tiêu đề bài viết / Video SEO *</span>
+                  <input
+                    className="field"
+                    required
+                    placeholder="VD: SocGO tuyển 20 tài xế thu nhập ổn định"
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                  />
+                </label>
+                <div className="tm-grid2">
+                  <label className="tm-field">
+                    <span className="tm-label">Định dạng</span>
+                    <select
+                      className="field"
+                      value={contentType}
+                      onChange={(e) => setContentType(e.target.value as SocialContentType)}
+                    >
+                      <option value="post">Bài viết + Ảnh</option>
+                      <option value="reel">Facebook Reels</option>
+                      <option value="short">TikTok / YT Shorts</option>
+                      <option value="video">Video dài</option>
+                    </select>
+                  </label>
+                  <label className="tm-field">
+                    <span className="tm-label">Hẹn giờ đăng</span>
+                    <input
+                      className="field"
+                      type="datetime-local"
+                      value={scheduledAt}
+                      onChange={(e) => setScheduledAt(e.target.value)}
+                    />
+                  </label>
+                </div>
+              </div>
+
+              <label className="tm-field">
+                <span className="tm-label">Nội dung / Mô tả (Caption)</span>
+                <textarea
+                  className="field"
+                  rows={4}
+                  placeholder="Nhập nội dung bài đăng Facebook, mô tả TikTok / YouTube..."
+                  value={caption}
+                  onChange={(e) => setCaption(e.target.value)}
+                />
+              </label>
+
+              <div className="tm-grid2">
+                <label className="tm-field">
+                  <span className="tm-label">Hashtags</span>
+                  <input
+                    className="field"
+                    value={hashtagsText}
+                    onChange={(e) => setHashtagsText(e.target.value)}
+                  />
+                </label>
+                <div className="tm-field">
+                  <span className="tm-label">Ảnh / Video đính kèm ({mediaUrls.length})</span>
+                  <label className="btn" style={{ width: 'fit-content' }}>
+                    <ImagePlus className="icon" />
+                    Tải ảnh / video
+                    <input
+                      type="file"
+                      accept="image/*,video/*"
+                      multiple
+                      hidden
+                      onChange={(e) => handleUploadMedia(e.target.files)}
+                    />
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <div className="v2-modal-foot">
+              <label className="row tiny" style={{ gap: 7, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={submitApproval}
+                  onChange={(e) => setSubmitApproval(e.target.checked)}
+                />
+                Trình Giám đốc duyệt (Mức đỏ) — Duyệt xong tự chuyển Lịch đăng
+              </label>
+              <div className="row" style={{ gap: 8 }}>
+                <button type="button" className="btn" onClick={() => setCreateOpen(false)}>
+                  Hủy
+                </button>
+                <button type="submit" className="btn primary" disabled={saving}>
+                  {saving ? 'Đang lưu...' : submitApproval ? 'Trình duyệt & Lên lịch' : 'Lưu nháp'}
+                </button>
+              </div>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

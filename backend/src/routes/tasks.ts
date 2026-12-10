@@ -1,0 +1,472 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { repo } from '../db/index.js';
+import { TASK_STATUSES, type AutonomyLevel, type TaskStatus } from '../types.js';
+import { AppError } from '../utils/errors.js';
+import { classifyTaskRouting, writeAntigravityTaskFile, writeChatgptTaskFile } from '../utils/orchestration.js';
+import { broadcastRealtime } from '../utils/realtime.js';
+
+export const tasksRouter = Router();
+
+const taskStatusEnum = z.enum(TASK_STATUSES);
+const autonomyEnum = z.enum(['green', 'yellow', 'red']);
+
+const createTaskSchema = z.object({
+  code: z.string().trim().optional(),
+  project_id: z.string().uuid().optional(),
+  projectId: z.string().uuid().optional(),
+  parent_task_id: z.string().uuid().nullable().optional(),
+  parentTaskId: z.string().uuid().nullable().optional(),
+  title: z.string().trim().min(1, 'Tiêu đề phiếu công việc không được để trống.'),
+  goal: z.string().optional().default(''),
+  assignee_agent_id: z.string().uuid().nullable().optional(),
+  assigneeAgentId: z.string().uuid().nullable().optional(),
+  inputs: z.string().optional().default(''),
+  expected_output: z.string().optional().default(''),
+  expectedOutput: z.string().optional(),
+  acceptance_criteria: z.string().optional().default(''),
+  acceptanceCriteria: z.string().optional(),
+  tools: z.array(z.string()).optional().default([]),
+  due_date: z.string().nullable().optional(),
+  dueDate: z.string().nullable().optional(),
+  autonomy: autonomyEnum.optional().default('green'),
+  depends_on: z.array(z.string().uuid()).optional().default([]),
+  dependsOn: z.array(z.string().uuid()).optional(),
+  executor: z.string().nullable().optional(),
+  status: taskStatusEnum.optional().default('NEW'),
+  actor: z.string().optional().default('ceo'),
+});
+
+const updateTaskSchema = createTaskSchema.partial().extend({
+  output_text: z.string().optional(),
+  output_files: z.array(z.string()).optional(),
+});
+
+const setStatusSchema = z.object({
+  status: taskStatusEnum,
+  note: z.string().optional().default(''),
+  actor: z.string().optional().default('ceo'),
+});
+
+const submitOutputSchema = z.object({
+  text: z.string().trim().min(1, 'Nội dung kết quả không được để trống.'),
+  files: z.array(z.string()).optional().default([]),
+  actor: z.string().optional(),
+});
+
+const reviewSchema = z.object({
+  pass: z.boolean(),
+  note: z.string().optional().default(''),
+  actor: z.string().optional().default('ceo'),
+});
+
+async function enforceRedAutonomyRule(taskId: string, autonomy: AutonomyLevel, nextStatus: TaskStatus) {
+  if (autonomy === 'red' && nextStatus === 'QUEUED') {
+    const approvals = await repo.listApprovals({ taskId });
+    const hasApproved = approvals.some((a) => a.status === 'approved');
+    if (!hasApproved) {
+      throw new AppError(
+        'Quy tắc phê duyệt: Công việc mức đỏ (autonomy = red) không được chuyển sang QUEUED khi yêu cầu phê duyệt liên quan chưa được Giám đốc duyệt (approved).',
+        400,
+        'RED_APPROVAL_REQUIRED'
+      );
+    }
+  }
+}
+
+tasksRouter.get('/', async (req, res, next) => {
+  try {
+    const projectId = typeof req.query.projectId === 'string' && req.query.projectId ? req.query.projectId : undefined;
+    const departmentId =
+      typeof req.query.departmentId === 'string' && req.query.departmentId ? req.query.departmentId : undefined;
+    const assigneeAgentId =
+      typeof req.query.assigneeAgentId === 'string' && req.query.assigneeAgentId
+        ? req.query.assigneeAgentId
+        : undefined;
+    const status =
+      typeof req.query.status === 'string' && (TASK_STATUSES as readonly string[]).includes(req.query.status)
+        ? (req.query.status as TaskStatus)
+        : undefined;
+    const autonomy =
+      typeof req.query.autonomy === 'string' && ['green', 'yellow', 'red'].includes(req.query.autonomy)
+        ? (req.query.autonomy as AutonomyLevel)
+        : undefined;
+    const q = typeof req.query.q === 'string' && req.query.q ? req.query.q : undefined;
+
+    const [tasks, agents, projects, departments] = await Promise.all([
+      repo.listTasks({ projectId, departmentId, assigneeAgentId, status, autonomy, q }),
+      repo.listAgents(),
+      repo.listProjects(),
+      repo.listDepartments(),
+    ]);
+
+    const agentMap = new Map(agents.map((a) => [a.id, a]));
+    const projectMap = new Map(projects.map((p) => [p.id, p]));
+    const deptMap = new Map(departments.map((d) => [d.id, d]));
+
+    const enriched = tasks.map((t) => {
+      const assignee = t.assignee_agent_id ? agentMap.get(t.assignee_agent_id) || null : null;
+      const department = assignee?.department_id ? deptMap.get(assignee.department_id) || null : null;
+      return {
+        ...t,
+        assignee,
+        department,
+        project: projectMap.get(t.project_id) || null,
+      };
+    });
+
+    res.json({ data: enriched });
+  } catch (err) {
+    next(err);
+  }
+});
+
+tasksRouter.get('/:id', async (req, res, next) => {
+  try {
+    const task = await repo.getTask(req.params.id);
+    if (!task) throw new AppError('Không tìm thấy phiếu công việc.', 404, 'NOT_FOUND');
+
+    const [logs, runs, approvals, agents, projects, allTasks] = await Promise.all([
+      repo.listTaskLogs(task.id),
+      repo.listTaskRuns(task.id),
+      repo.listApprovals({ taskId: task.id }),
+      repo.listAgents(),
+      repo.listProjects(),
+      repo.listTasks({ projectId: task.project_id }),
+    ]);
+
+    const assignee = task.assignee_agent_id ? agents.find((a) => a.id === task.assignee_agent_id) || null : null;
+    const project = projects.find((p) => p.id === task.project_id) || null;
+    const dependencies = task.depends_on
+      .map((depId) => allTasks.find((x) => x.id === depId))
+      .filter((x): x is NonNullable<typeof x> => Boolean(x))
+      .map((x) => ({ id: x.id, code: x.code, title: x.title, status: x.status }));
+
+    res.json({
+      data: {
+        ...task,
+        assignee,
+        project,
+        dependencies,
+        approvals,
+        logs,
+        runs,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+tasksRouter.post('/', async (req, res, next) => {
+  try {
+    const body = createTaskSchema.parse(req.body);
+    let projectId = body.project_id || body.projectId;
+    if (!projectId) {
+      const projects = await repo.listProjects();
+      if (projects.length === 0) {
+        throw new AppError('Chưa có dự án nào để gán công việc.', 400, 'PROJECT_REQUIRED');
+      }
+      projectId = projects[0].id;
+    }
+
+    const assigneeId = body.assignee_agent_id ?? body.assigneeAgentId ?? null;
+    const [agents, departments, projects] = await Promise.all([
+      repo.listAgents(),
+      repo.listDepartments(),
+      repo.listProjects(),
+    ]);
+    const assignee = assigneeId ? agents.find((a) => a.id === assigneeId) || null : null;
+    const dept = assignee?.department_id
+      ? departments.find((d) => d.id === assignee.department_id) || null
+      : null;
+    const project = projects.find((p) => p.id === projectId) || null;
+    const routing = classifyTaskRouting({
+      title: body.title,
+      goal: body.goal,
+      expected_output: body.expectedOutput ?? body.expected_output,
+      executor: body.executor ?? null,
+      departmentCode: dept?.code,
+    });
+
+    let initialStatus: TaskStatus =
+      body.autonomy === 'red' && body.status === 'QUEUED' ? 'PENDING_APPROVAL' : body.status;
+    if (
+      routing.shouldWaitAntigravity &&
+      body.autonomy !== 'red' &&
+      (initialStatus === 'NEW' || initialStatus === 'QUEUED')
+    ) {
+      initialStatus = 'WAITING_ANTIGRAVITY';
+    }
+    if (
+      routing.shouldWaitChatgpt &&
+      body.autonomy !== 'red' &&
+      (initialStatus === 'NEW' || initialStatus === 'QUEUED')
+    ) {
+      initialStatus = 'WAITING_CHATGPT';
+    }
+
+    let task = await repo.createTask({
+      code: body.code,
+      project_id: projectId,
+      parent_task_id: body.parent_task_id ?? body.parentTaskId ?? null,
+      title: body.title,
+      goal: body.goal,
+      assignee_agent_id: assigneeId,
+      inputs: body.inputs,
+      expected_output: body.expectedOutput ?? body.expected_output,
+      acceptance_criteria: body.acceptanceCriteria ?? body.acceptance_criteria,
+      tools: body.tools,
+      due_date: body.due_date ?? body.dueDate ?? null,
+      autonomy: body.autonomy,
+      depends_on: body.dependsOn ?? body.depends_on,
+      executor: routing.executor ?? body.executor ?? null,
+      task_category: routing.category,
+      status: initialStatus,
+    });
+
+    if (routing.shouldWaitAntigravity || initialStatus === 'WAITING_ANTIGRAVITY') {
+      const docPath = writeAntigravityTaskFile(task, {
+        projectName: project?.name,
+        projectCode: project?.code,
+        departmentName: dept?.name,
+        assigneeName: assignee?.name,
+      });
+      task = await repo.updateTask(task.id, { antigravity_doc_path: docPath });
+    }
+
+    if (initialStatus === 'WAITING_CHATGPT') {
+      const gptDoc = writeChatgptTaskFile(task, {
+        projectName: project?.name,
+        departmentName: dept?.name,
+        assigneeName: assignee?.name,
+        isImage: routing.category === 'image',
+      });
+      task = await repo.updateTask(task.id, { antigravity_doc_path: gptDoc });
+    }
+
+    await repo.addTaskLog({
+      task_id: task.id,
+      actor: body.actor || 'ceo',
+      action: 'CREATE_TASK',
+      note: task.antigravity_doc_path
+        ? `Tạo phiếu công việc ${task.code}: ${task.title} → Chờ Antigravity (${task.antigravity_doc_path})`
+        : `Tạo phiếu công việc ${task.code}: ${task.title}`,
+    });
+
+    broadcastRealtime('tasks', 'INSERT', task.id);
+    res.status(201).json({ data: task });
+  } catch (err) {
+    next(err);
+  }
+});
+
+tasksRouter.patch('/:id', async (req, res, next) => {
+  try {
+    const current = await repo.getTask(req.params.id);
+    if (!current) throw new AppError('Không tìm thấy phiếu công việc.', 404, 'NOT_FOUND');
+
+    const body = updateTaskSchema.parse(req.body);
+    const nextAutonomy = body.autonomy ?? current.autonomy;
+    const nextStatus = body.status ?? current.status;
+    await enforceRedAutonomyRule(current.id, nextAutonomy, nextStatus);
+
+    const patch: Record<string, unknown> = {};
+    if (body.title !== undefined) patch.title = body.title;
+    if (body.goal !== undefined) patch.goal = body.goal;
+    if (body.inputs !== undefined) patch.inputs = body.inputs;
+    if (body.expected_output !== undefined || body.expectedOutput !== undefined) {
+      patch.expected_output = body.expectedOutput ?? body.expected_output;
+    }
+    if (body.acceptance_criteria !== undefined || body.acceptanceCriteria !== undefined) {
+      patch.acceptance_criteria = body.acceptanceCriteria ?? body.acceptance_criteria;
+    }
+    if (body.tools !== undefined) patch.tools = body.tools;
+    if (body.due_date !== undefined || body.dueDate !== undefined) {
+      patch.due_date = body.due_date ?? body.dueDate ?? null;
+    }
+    if (body.autonomy !== undefined) patch.autonomy = body.autonomy;
+    if (body.status !== undefined) patch.status = body.status;
+    if (body.assignee_agent_id !== undefined || body.assigneeAgentId !== undefined) {
+      patch.assignee_agent_id = body.assignee_agent_id ?? body.assigneeAgentId ?? null;
+    }
+    if (body.output_text !== undefined) patch.output_text = body.output_text;
+    if (body.output_files !== undefined) patch.output_files = body.output_files;
+
+    const updated = await repo.updateTask(current.id, patch);
+    await repo.addTaskLog({
+      task_id: current.id,
+      actor: body.actor || 'ceo',
+      action: 'UPDATE_TASK',
+      note: `Cập nhật phiếu ${current.code}.`,
+    });
+
+    broadcastRealtime('tasks', 'UPDATE', updated.id);
+    if (patch.status && ['FAILED', 'CANCELLED', 'COMPLETED'].includes(String(patch.status).toUpperCase())) {
+      broadcastRealtime('approvals', 'UPDATE');
+    }
+    res.json({ data: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// window.socgo.setStatus(id, status, note)
+tasksRouter.post('/:id/status', async (req, res, next) => {
+  try {
+    const current = await repo.getTask(req.params.id);
+    if (!current) throw new AppError('Không tìm thấy phiếu công việc.', 404, 'NOT_FOUND');
+
+    const body = setStatusSchema.parse(req.body);
+    await enforceRedAutonomyRule(current.id, current.autonomy, body.status);
+
+    let docPath = current.antigravity_doc_path ?? null;
+    if ((body.status === 'WAITING_ANTIGRAVITY' || body.status === 'WAITING_CHATGPT') && !docPath) {
+      const [agents, departments, projects] = await Promise.all([
+        repo.listAgents(),
+        repo.listDepartments(),
+        repo.listProjects(),
+      ]);
+      const assignee = current.assignee_agent_id
+        ? agents.find((a) => a.id === current.assignee_agent_id) || null
+        : null;
+      const dept = assignee?.department_id
+        ? departments.find((d) => d.id === assignee.department_id) || null
+        : null;
+      const project = projects.find((p) => p.id === current.project_id) || null;
+      docPath =
+        body.status === 'WAITING_CHATGPT'
+          ? writeChatgptTaskFile(current, {
+              projectName: project?.name,
+              departmentName: dept?.name,
+              assigneeName: assignee?.name,
+            })
+          : writeAntigravityTaskFile(current, {
+              projectName: project?.name,
+              projectCode: project?.code,
+              departmentName: dept?.name,
+              assigneeName: assignee?.name,
+            });
+    }
+
+    const updated = await repo.updateTask(current.id, {
+      status: body.status,
+      ...(docPath ? { antigravity_doc_path: docPath } : {}),
+    });
+    const log = await repo.addTaskLog({
+      task_id: current.id,
+      actor: body.actor || 'ceo',
+      action: 'STATUS_CHANGE',
+      note: body.note || `Chuyển trạng thái từ ${current.status} sang ${body.status}.`,
+    });
+
+    broadcastRealtime('tasks', 'UPDATE', updated.id);
+    if (['FAILED', 'CANCELLED', 'COMPLETED'].includes(String(body.status).toUpperCase())) {
+      broadcastRealtime('approvals', 'UPDATE');
+    }
+    res.json({ data: updated, log });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// window.socgo.submitOutput(id, { text, files })
+tasksRouter.post('/:id/submit', async (req, res, next) => {
+  try {
+    const current = await repo.getTask(req.params.id);
+    if (!current) throw new AppError('Không tìm thấy phiếu công việc.', 404, 'NOT_FOUND');
+
+    const body = submitOutputSchema.parse(req.body);
+    let actorName = body.actor || 'ceo';
+    if (!body.actor && current.assignee_agent_id) {
+      const assignee = await repo.getAgent(current.assignee_agent_id);
+      if (assignee) actorName = assignee.name;
+    }
+
+    const updated = await repo.updateTask(current.id, {
+      output_text: body.text,
+      output_files: body.files.length > 0 ? body.files : current.output_files,
+      status: 'REVIEWING',
+    });
+
+    const log = await repo.addTaskLog({
+      task_id: current.id,
+      actor: actorName,
+      action: 'SUBMIT_OUTPUT',
+      note: `Nộp kết quả và chuyển sang REVIEWING: ${body.text.slice(0, 140)}`,
+    });
+
+    broadcastRealtime('tasks', 'UPDATE', updated.id);
+    res.json({ data: updated, log });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// window.socgo.review(id, { pass, note })
+tasksRouter.post('/:id/review', async (req, res, next) => {
+  try {
+    const current = await repo.getTask(req.params.id);
+    if (!current) throw new AppError('Không tìm thấy phiếu công việc.', 404, 'NOT_FOUND');
+
+    const body = reviewSchema.parse(req.body);
+
+    if (body.pass) {
+      // Guardrail 1: All depends_on must be COMPLETED before a task can pass review
+      if (current.depends_on && current.depends_on.length > 0) {
+        const projectTasks = await repo.listTasks({ projectId: current.project_id });
+        const incompleteDeps = current.depends_on
+          .map((depId) => projectTasks.find((t) => t.id === depId))
+          .filter((dep) => !dep || dep.status !== 'COMPLETED');
+        if (incompleteDeps.length > 0) {
+          throw new AppError(
+            `Không thể nghiệm thu ĐẠT khi phiếu phụ thuộc chưa hoàn thành (${incompleteDeps
+              .map((d) => d?.code || 'unknown')
+              .join(', ')}).`,
+            400,
+            'DEPENDENCIES_NOT_COMPLETED'
+          );
+        }
+      }
+
+      // Guardrail 2: Cannot pass review on a task that has not been submitted / has empty output
+      if (
+        ['NEW', 'PLANNING', 'PENDING_APPROVAL', 'QUEUED'].includes(current.status) ||
+        (!current.output_text.trim() && current.output_files.length === 0)
+      ) {
+        throw new AppError(
+          'Không thể nghiệm thu ĐẠT khi phiếu chưa thực hiện hoặc chưa có kết quả nộp (output).',
+          400,
+          'REVIEW_PRECONDITION_FAILED'
+        );
+      }
+    }
+
+    const nextStatus: TaskStatus = body.pass ? 'COMPLETED' : 'REWORK';
+    const nextReworkCount = body.pass ? current.rework_count : current.rework_count + 1;
+
+    const updated = await repo.updateTask(current.id, {
+      status: nextStatus,
+      rework_count: nextReworkCount,
+    });
+
+    const log = await repo.addTaskLog({
+      task_id: current.id,
+      actor: body.actor || 'ceo',
+      action: body.pass ? 'REVIEW_PASS' : 'REVIEW_REWORK',
+      note:
+        body.note ||
+        (body.pass
+          ? 'Nghiệm thu đạt yêu cầu → COMPLETED.'
+          : `Nghiệm thu chưa đạt → REWORK (lần làm lại #${nextReworkCount}).`),
+    });
+
+    broadcastRealtime('tasks', 'UPDATE', updated.id);
+    if (body.pass) {
+      broadcastRealtime('approvals', 'UPDATE');
+    }
+    res.json({ data: updated, log });
+  } catch (err) {
+    next(err);
+  }
+});

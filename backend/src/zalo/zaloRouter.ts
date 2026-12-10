@@ -1,0 +1,1095 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { Router } from 'express';
+import multer from 'multer';
+import { z } from 'zod';
+import { config } from '../config.js';
+import { crmRepo } from '../crm/crmRepo.js';
+import { repo } from '../db/index.js';
+import { AppError } from '../utils/errors.js';
+import { broadcastRealtime } from '../utils/realtime.js';
+import { sanitizeAccount } from './crypto.js';
+import { buildAiCskhDraftReply } from './personalize.js';
+import type { ZaloCampaignTarget } from './types.js';
+import { zaloPersonalService } from './zaloPersonalService.js';
+import { zaloRepo } from './zaloRepo.js';
+import { triggerZaloSchedulerTick } from './zaloScheduler.js';
+
+export const zaloRouter = Router();
+
+const zaloMediaDir = path.join(config.uploadsDir, 'zalo');
+fs.mkdirSync(zaloMediaDir, { recursive: true });
+
+const zaloUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => {
+      fs.mkdirSync(zaloMediaDir, { recursive: true });
+      cb(null, zaloMediaDir);
+    },
+    filename: (_req, file, cb) => {
+      const ext = path.extname(file.originalname || '').slice(0, 12).toLowerCase() || '.bin';
+      cb(null, `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${ext}`);
+    },
+  }),
+  limits: { fileSize: 20 * 1024 * 1024 },
+});
+
+const TASK_TYPE_LABELS: Record<string, string> = {
+  friend: 'Kết bạn Zalo',
+  message: 'Nhắn bạn bè / Người lạ',
+  group: 'Tương tác nhóm',
+  post: 'Đăng nhóm Zalo',
+};
+
+// ---- 1. Overview & Global Kill Switch ----
+zaloRouter.get('/overview', async (_req, res, next) => {
+  try {
+    const [summary, campaigns, accounts] = await Promise.all([
+      zaloRepo.getZaloSummary(),
+      zaloRepo.listCampaigns(),
+      zaloRepo.listAccounts(),
+    ]);
+    res.json({
+      data: {
+        ...summary,
+        recent_campaigns: campaigns.slice(0, 8),
+        accounts: accounts.map(sanitizeAccount),
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+zaloRouter.post('/global-pause', async (req, res, next) => {
+  try {
+    const paused = Boolean(req.body?.paused);
+    await zaloRepo.setGlobalPaused(paused);
+    broadcastRealtime('zalo_campaigns', 'UPDATE');
+    broadcastRealtime('settings', 'UPDATE');
+    res.json({ data: { global_paused: paused } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ---- 2. Accounts & Real QR Login ----
+zaloRouter.get('/accounts', async (_req, res, next) => {
+  try {
+    const [accounts, globalPaused] = await Promise.all([
+      zaloRepo.listAccounts(),
+      zaloRepo.getGlobalPaused(),
+    ]);
+    res.json({
+      data: accounts.map(sanitizeAccount),
+      global_paused: globalPaused,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+zaloRouter.post('/accounts/qr', async (req, res, next) => {
+  try {
+    const existingId = typeof req.body?.accountId === 'string' ? req.body.accountId : '';
+    let acc = existingId ? await zaloRepo.getAccount(existingId) : null;
+    if (!acc) {
+      acc = await zaloRepo.createAccount({
+        name: String(req.body?.name || 'Tài khoản Zalo mới').trim(),
+        phone: String(req.body?.phone || '').trim(),
+        account_group: String(req.body?.account_group || 'Tuyển dụng').trim(),
+        status: 'QR_WAITING',
+      });
+    }
+    const qrRes = await zaloPersonalService.startQrSession(acc.id);
+    broadcastRealtime('zalo_accounts', 'INSERT', acc.id);
+    res.status(201).json({
+      data: {
+        account: sanitizeAccount(acc),
+        ...qrRes,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+zaloRouter.get('/accounts/:id/qr-status', async (req, res, next) => {
+  try {
+    const status = await zaloPersonalService.getQrStatus(req.params.id);
+    res.json({ data: status });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const updateAccountSchema = z.object({
+  name: z.string().trim().min(1).optional(),
+  phone: z.string().trim().optional(),
+  enabled: z.boolean().optional(),
+  account_group: z.string().trim().min(1).optional(),
+  daily_friend_limit: z.number().int().min(0).max(200).optional(),
+  daily_stranger_limit: z.number().int().min(0).max(200).optional(),
+  daily_group_post_limit: z.number().int().min(0).max(100).optional(),
+  reset_restricted: z.boolean().optional(),
+});
+
+zaloRouter.patch('/accounts/:id', async (req, res, next) => {
+  try {
+    const acc = await zaloRepo.getAccount(req.params.id);
+    if (!acc) throw new AppError('Không tìm thấy tài khoản Zalo.', 404, 'NOT_FOUND');
+    const body = updateAccountSchema.parse(req.body);
+    const { reset_restricted, ...patch } = body;
+    const finalPatch: Record<string, unknown> = { ...patch };
+    if (reset_restricted && acc.status === 'restricted') {
+      finalPatch.status = acc.session_data ? 'active' : 'disconnected';
+      finalPatch.restricted_reason = '';
+      finalPatch.health_score = 80;
+    }
+    const updated = await zaloRepo.updateAccount(acc.id, finalPatch);
+    broadcastRealtime('zalo_accounts', 'UPDATE', updated.id);
+    res.json({ data: sanitizeAccount(updated) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+zaloRouter.post('/accounts/:id/sync', async (req, res, next) => {
+  try {
+    const acc = await zaloRepo.getAccount(req.params.id);
+    if (!acc) throw new AppError('Không tìm thấy tài khoản Zalo.', 404, 'NOT_FOUND');
+    const result = await zaloPersonalService.syncAll(acc.id);
+    const fresh = await zaloRepo.getAccount(acc.id);
+    res.json({
+      data: {
+        ...result,
+        account: fresh ? sanitizeAccount(fresh) : sanitizeAccount(acc),
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+zaloRouter.post('/accounts/:id/check', async (req, res, next) => {
+  try {
+    const result = await zaloPersonalService.checkConnection(req.params.id);
+    res.json({ data: result });
+  } catch (err) {
+    next(err);
+  }
+});
+
+zaloRouter.delete('/accounts/:id', async (req, res, next) => {
+  try {
+    zaloPersonalService.deleteSession(req.params.id);
+    await zaloRepo.deleteAccount(req.params.id);
+    broadcastRealtime('zalo_accounts', 'DELETE', req.params.id);
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ---- 3. AI Sources for Wizard (Completed AI Tasks) ----
+zaloRouter.get('/ai-sources', async (_req, res, next) => {
+  try {
+    const tasks = await repo.listTasks({ status: 'COMPLETED' });
+    const phoneRegex = /(?:\+84|84|0)(?:3|5|7|8|9)\d{8}\b/g;
+
+    const items = tasks.map((t) => {
+      const text = t.output_text || '';
+      const phones = Array.from(new Set(text.match(phoneRegex) || []));
+      return {
+        id: t.id,
+        code: t.code,
+        title: t.title,
+        output_text: text,
+        output_files: t.output_files || [],
+        extracted_phones: phones,
+        updated_at: t.updated_at,
+      };
+    });
+
+    res.json({ data: items });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ---- 4. Campaigns ----
+zaloRouter.get('/campaigns', async (req, res, next) => {
+  try {
+    const status = typeof req.query.status === 'string' && req.query.status ? req.query.status : undefined;
+    const task_type = typeof req.query.type === 'string' && req.query.type ? req.query.type : undefined;
+    const [campaigns, approvals] = await Promise.all([
+      zaloRepo.listCampaigns({ status, task_type }),
+      repo.listApprovals(),
+    ]);
+    const appMap = new Map(approvals.map((a) => [a.id, a]));
+    const enriched = campaigns.map((c) => ({
+      ...c,
+      approval: c.approval_id ? appMap.get(c.approval_id) || null : null,
+    }));
+    res.json({ data: enriched });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const targetSchema = z.object({
+  id: z.string().optional(),
+  phone: z.string().optional(),
+  uid: z.string().optional(),
+  group_id: z.string().optional(),
+  name: z.string().optional(),
+  basis: z.string().optional(),
+  is_self: z.boolean().optional(),
+});
+
+const createCampaignSchema = z.object({
+  title: z.string().trim().min(1, 'Tên chiến dịch không được để trống.'),
+  task_type: z.enum(['friend', 'message', 'group', 'post']).default('message'),
+  account_ids: z.array(z.string().uuid()).optional().default([]),
+  target_source: z.string().optional().default(''),
+  targets: z.array(targetSchema).optional().default([]),
+  targets_text: z.string().optional(),
+  message_content: z.string().trim().min(1, 'Nội dung chiến dịch không được để trống.'),
+  variant_content: z.string().optional().default(''),
+  attachments: z.array(z.string()).optional().default([]),
+  start_time: z.string().optional().default('07:00'),
+  end_time: z.string().optional().default('21:00'),
+  daily_limit: z.number().int().min(1).max(200).optional().default(30),
+  min_delay_sec: z.number().int().min(10).max(3600).optional().default(25),
+  max_delay_sec: z.number().int().min(10).max(3600).optional().default(60),
+  distribution_mode: z.string().optional().default('rotate'),
+  source_task_id: z.string().uuid().nullable().optional(),
+  content_task_id: z.string().uuid().nullable().optional(),
+  draft: z.boolean().optional().default(false),
+  created_by: z.string().optional().default('director'),
+});
+
+function parseTargetsFromText(text?: string): ZaloCampaignTarget[] {
+  if (!text) return [];
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const out: ZaloCampaignTarget[] = [];
+  for (const line of lines) {
+    if (line.toLowerCase() === 'self') {
+      out.push({ uid: 'self', is_self: true, name: 'Chính tài khoản Zalo của tôi', basis: 'Kiểm thử nội bộ' });
+      continue;
+    }
+    const phoneMatch = /(?:\+84|84|0)(?:3|5|7|8|9)\d{8}/.exec(line.replace(/[\s.-]/g, ''));
+    if (phoneMatch) {
+      const phone = phoneMatch[0].replace(/^(\+84|84)/, '0');
+      const namePart = line.replace(phoneMatch[0], '').replace(/[-,|;]+/g, ' ').trim();
+      out.push({ phone, name: namePart || phone, basis: 'Danh sách nhập' });
+    } else if (/^\d{8,22}$/.test(line)) {
+      out.push({ uid: line, name: `Zalo ${line.slice(-4)}`, basis: 'Danh sách nhập' });
+    } else {
+      out.push({ name: line, basis: 'Danh sách nhập' });
+    }
+  }
+  return out;
+}
+
+zaloRouter.post('/campaigns', async (req, res, next) => {
+  try {
+    const body = createCampaignSchema.parse(req.body);
+    const parsedTargets: ZaloCampaignTarget[] =
+      body.targets.length > 0 ? body.targets : parseTargetsFromText(body.targets_text);
+
+    // Every outbound Zalo campaign is ALWAYS level = 'red' and starts in 'pending_approval' (unless explicit draft)
+    const code = await zaloRepo.nextCampaignCode();
+    let approvalId: string | null = null;
+    if (!body.draft) {
+      const accounts = await zaloRepo.listAccounts();
+      const selectedAccNames =
+        body.account_ids.length > 0
+          ? accounts.filter((a) => body.account_ids.includes(a.id)).map((a) => a.name)
+          : accounts.filter((a) => a.status === 'active' && a.enabled).map((a) => a.name);
+
+      const approvalSummary = [
+        `Chiến dịch Zalo (${code}): ${body.title}`,
+        `Loại tác vụ: ${TASK_TYPE_LABELS[body.task_type] || body.task_type}`,
+        `Số đối tượng: ${parsedTargets.length} đối tượng`,
+        `Nguồn đối tượng: ${body.target_source || 'Danh sách đã chọn'}`,
+        `Tài khoản sử dụng: ${selectedAccNames.length > 0 ? selectedAccNames.join(', ') : 'Chưa chọn tài khoản online'}`,
+        `Khung giờ: ${body.start_time}–${body.end_time} (UTC+7) · Trần nội bộ: ${body.daily_limit} lượt/tài khoản/ngày`,
+        '',
+        'Nội dung xem trước:',
+        body.message_content,
+      ].join('\n');
+
+      const approval = await repo.createApproval({
+        title: `[Kênh Zalo] ${code} – ${body.title}`,
+        content: approvalSummary,
+        level: 'red',
+        plan_version: 1,
+      });
+      approvalId = approval.id;
+      broadcastRealtime('approvals', 'INSERT', approval.id);
+    }
+
+    const campaign = await zaloRepo.createCampaign({
+      code,
+      title: body.title,
+      task_type: body.task_type,
+      status: body.draft ? 'draft' : 'pending_approval',
+      approval_id: approvalId,
+      source_task_id: body.source_task_id ?? null,
+      content_task_id: body.content_task_id ?? null,
+      account_ids: body.account_ids,
+      target_source: body.target_source,
+      targets: parsedTargets,
+      target_count: parsedTargets.length,
+      message_content: body.message_content,
+      variant_content: body.variant_content,
+      attachments: body.attachments,
+      start_time: body.start_time,
+      end_time: body.end_time,
+      daily_limit: body.daily_limit,
+      min_delay_sec: body.min_delay_sec,
+      max_delay_sec: body.max_delay_sec,
+      distribution_mode: body.distribution_mode,
+      created_by: body.created_by,
+    });
+
+    broadcastRealtime('zalo_campaigns', 'INSERT', campaign.id);
+    res.status(201).json({ data: campaign });
+  } catch (err) {
+    next(err);
+  }
+});
+
+zaloRouter.get('/campaigns/:id', async (req, res, next) => {
+  try {
+    const camp = await zaloRepo.getCampaign(req.params.id);
+    if (!camp) throw new AppError('Không tìm thấy chiến dịch Zalo.', 404, 'NOT_FOUND');
+
+    const [logs, accounts, approval] = await Promise.all([
+      zaloRepo.listCampaignLogs(camp.id, 300),
+      zaloRepo.listAccounts(),
+      camp.approval_id ? repo.getApproval(camp.approval_id) : Promise.resolve(null),
+    ]);
+
+    const accMap = new Map(accounts.map((a) => [a.id, a]));
+    const selectedIds =
+      camp.account_ids.length > 0
+        ? camp.account_ids
+        : Array.from(new Set(logs.map((l) => l.account_id).filter((x): x is string => Boolean(x))));
+
+    const byAccount = selectedIds.map((aid) => {
+      const acc = accMap.get(aid);
+      const aLogs = logs.filter((l) => l.account_id === aid);
+      return {
+        account_id: aid,
+        name: acc?.name || aLogs[0]?.sender_name || 'Tài khoản Zalo',
+        status: acc?.status || 'disconnected',
+        processed: aLogs.length,
+        success: aLogs.filter((l) => l.status === 'success' || l.status === 'already_friends').length,
+        error: aLogs.filter((l) => l.status === 'error' || l.status === 'blocked').length,
+        sent_today: acc?.sent_today || 0,
+        daily_limit: acc?.daily_stranger_limit || camp.daily_limit,
+      };
+    });
+
+    res.json({
+      data: {
+        ...camp,
+        approval,
+        by_account: byAccount,
+        logs,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+zaloRouter.post('/campaigns/:id/pause', async (req, res, next) => {
+  try {
+    const camp = await zaloRepo.getCampaign(req.params.id);
+    if (!camp) throw new AppError('Không tìm thấy chiến dịch Zalo.', 404, 'NOT_FOUND');
+    const updated = await zaloRepo.updateCampaign(camp.id, { status: 'paused' });
+    broadcastRealtime('zalo_campaigns', 'UPDATE', updated.id);
+    res.json({ data: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+zaloRouter.post('/campaigns/:id/resume', async (req, res, next) => {
+  try {
+    const camp = await zaloRepo.getCampaign(req.params.id);
+    if (!camp) throw new AppError('Không tìm thấy chiến dịch Zalo.', 404, 'NOT_FOUND');
+    // Strict guardrail: NEVER resume/run unapproved campaign!
+    if (!camp.approval_id) {
+      throw new AppError('Chiến dịch chưa có yêu cầu phê duyệt mức đỏ từ Giám đốc.', 400, 'APPROVAL_REQUIRED');
+    }
+    const approval = await repo.getApproval(camp.approval_id);
+    if (!approval || approval.status !== 'approved') {
+      throw new AppError(
+        'Chiến dịch chưa được Giám đốc phê duyệt mức đỏ nên không thể chạy.',
+        400,
+        'APPROVAL_REQUIRED'
+      );
+    }
+    const updated = await zaloRepo.updateCampaign(camp.id, { status: 'running' });
+    broadcastRealtime('zalo_campaigns', 'UPDATE', updated.id);
+    void triggerZaloSchedulerTick();
+    res.json({ data: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+zaloRouter.delete('/campaigns/:id', async (req, res, next) => {
+  try {
+    const camp = await zaloRepo.getCampaign(req.params.id);
+    if (!camp) throw new AppError('Không tìm thấy chiến dịch Zalo.', 404, 'NOT_FOUND');
+    await zaloRepo.deleteCampaign(camp.id);
+    broadcastRealtime('zalo_campaigns', 'DELETE', camp.id);
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ---- 5. Unified Inbox & AI CSKH ----
+zaloRouter.get('/inbox', async (req, res, next) => {
+  try {
+    const accountId = typeof req.query.accountId === 'string' && req.query.accountId ? req.query.accountId : undefined;
+    const campaignId =
+      typeof req.query.campaignId === 'string' && req.query.campaignId ? req.query.campaignId : undefined;
+    const leadLabel =
+      typeof req.query.leadLabel === 'string' && req.query.leadLabel ? req.query.leadLabel : undefined;
+    const q = typeof req.query.q === 'string' && req.query.q ? req.query.q : undefined;
+
+    const [conversations, accounts, campaigns, friends, groups] = await Promise.all([
+      zaloRepo.listConversations({ accountId, campaignId, leadLabel, q }),
+      zaloRepo.listAccounts(),
+      zaloRepo.listCampaigns(),
+      zaloRepo.listFriends(accountId).catch(() => []),
+      zaloRepo.listGroups(accountId).catch(() => []),
+    ]);
+
+    const accMap = new Map(accounts.map((a) => [a.id, a]));
+    const campMap = new Map(campaigns.map((c) => [c.id, c]));
+    const friendAvatarMap = new Map<string, string>();
+    for (const f of friends) {
+      if (f.avatar) friendAvatarMap.set(`${f.account_id}:${f.zalo_user_id}`, f.avatar);
+    }
+    const groupAvatarMap = new Map<string, string>();
+    for (const g of groups) {
+      if (g.avatar) groupAvatarMap.set(`${g.account_id}:${g.group_id}`, g.avatar);
+    }
+
+    // Backfill missing avatars from synced friends/groups first, then live Zalo getUserInfo for top missing direct chats
+    const missingDirectByAcc = new Map<string, string[]>();
+    const resolvedConvAvatars = new Map<string, string>();
+
+    for (const c of conversations) {
+      if (c.peer_avatar) continue;
+      if (c.conversation_type === 'GROUP') {
+        const gAvt = groupAvatarMap.get(`${c.account_id}:${c.peer_id}`);
+        if (gAvt) {
+          resolvedConvAvatars.set(c.id, gAvt);
+          void zaloRepo.updateConversation(c.id, { peer_avatar: gAvt }).catch(() => {});
+        }
+      } else {
+        const acc = accMap.get(c.account_id);
+        if (c.peer_id === acc?.zalo_id || c.peer_id === '0') {
+          if (acc?.avatar) {
+            resolvedConvAvatars.set(c.id, acc.avatar);
+            void zaloRepo.updateConversation(c.id, { peer_avatar: acc.avatar }).catch(() => {});
+          }
+          continue;
+        }
+        const fAvt = friendAvatarMap.get(`${c.account_id}:${c.peer_id}`);
+        if (fAvt) {
+          resolvedConvAvatars.set(c.id, fAvt);
+          void zaloRepo.updateConversation(c.id, { peer_avatar: fAvt }).catch(() => {});
+        } else {
+          const list = missingDirectByAcc.get(c.account_id) || [];
+          if (list.length < 15) {
+            list.push(c.peer_id);
+            missingDirectByAcc.set(c.account_id, list);
+          }
+        }
+      }
+    }
+
+    // Resolve remaining missing direct peer avatars asynchronously so inbox list returns instantly
+    if (missingDirectByAcc.size > 0) {
+      void (async () => {
+        for (const [accId, peerIds] of missingDirectByAcc.entries()) {
+          const profiles = await zaloPersonalService.resolveMultipleUserProfiles(accId, peerIds).catch(() => new Map());
+          for (const c of conversations) {
+            if (c.account_id !== accId || c.peer_avatar || resolvedConvAvatars.has(c.id) || c.conversation_type === 'GROUP') {
+              continue;
+            }
+            const prof = profiles.get(c.peer_id);
+            if (prof?.avatar) {
+              void zaloRepo.updateConversation(c.id, { peer_avatar: prof.avatar }).catch(() => {});
+            }
+          }
+        }
+      })();
+    }
+
+    const enriched = conversations.map((c) => ({
+      ...c,
+      peer_avatar: c.peer_avatar || resolvedConvAvatars.get(c.id) || null,
+      account_name: accMap.get(c.account_id)?.name || 'Tài khoản Zalo',
+      campaign_title: c.campaign_id ? campMap.get(c.campaign_id)?.title || null : null,
+    }));
+
+    res.json({ data: enriched });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const accountAvatarCache = new Map<string, { avatar: string | null; ts: number }>();
+
+async function getCachedAccountAvatar(accountId: string): Promise<string | null> {
+  const hit = accountAvatarCache.get(accountId);
+  if (hit && Date.now() - hit.ts < 5 * 60 * 1000) return hit.avatar;
+  const acc = await zaloRepo.getAccount(accountId).catch(() => null);
+  const avatar = acc?.avatar || null;
+  accountAvatarCache.set(accountId, { avatar, ts: Date.now() });
+  return avatar;
+}
+
+zaloRouter.get('/inbox/:id/messages', async (req, res, next) => {
+  try {
+    const limitRaw = Number(req.query.limit);
+    const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(100, Math.max(10, limitRaw)) : 50;
+    const before = typeof req.query.before === 'string' && req.query.before.trim() ? req.query.before.trim() : undefined;
+
+    const [conv, page] = await Promise.all([
+      zaloRepo.getConversation(req.params.id),
+      zaloRepo.listChatMessagesPage(req.params.id, { limit, before }),
+    ]);
+    if (!conv) throw new AppError('Không tìm thấy hội thoại.', 404, 'NOT_FOUND');
+
+    const ownAvatar = accountAvatarCache.get(conv.account_id)?.avatar ?? null;
+    if (!accountAvatarCache.has(conv.account_id)) {
+      void getCachedAccountAvatar(conv.account_id).catch(() => {});
+    }
+
+    const messages = page.messages.map((m) => {
+      if (m.sender_avatar) return m;
+      if (m.is_self && ownAvatar) return { ...m, sender_avatar: ownAvatar };
+      if (!m.is_self && conv.conversation_type !== 'GROUP' && conv.peer_avatar) {
+        return { ...m, sender_avatar: conv.peer_avatar };
+      }
+      return m;
+    });
+
+    // Non-blocking background avatar backfill if any sender_avatar is still missing
+    const missingSenders = new Set<string>();
+    for (const m of messages) {
+      if (!m.sender_avatar && !m.is_self && m.sender_id && m.sender_id !== '0') {
+        missingSenders.add(m.sender_id);
+      }
+    }
+    if (missingSenders.size > 0) {
+      void (async () => {
+        try {
+          const friends = await zaloRepo.listFriends(conv.account_id).catch(() => []);
+          const friendMap = new Map(friends.filter((f) => f.avatar).map((f) => [f.zalo_user_id, f.avatar!]));
+          const unresolved: string[] = [];
+          for (const sid of missingSenders) {
+            const avt = friendMap.get(sid);
+            if (avt) {
+              void zaloRepo.updateChatMessageSenderAvatar(conv.id, sid, avt).catch(() => {});
+            } else {
+              unresolved.push(sid);
+            }
+          }
+          if (unresolved.length > 0) {
+            const live = await zaloPersonalService.resolveMultipleUserProfiles(conv.account_id, unresolved).catch(() => new Map());
+            for (const sid of unresolved) {
+              const avt = live.get(sid)?.avatar;
+              if (avt) void zaloRepo.updateChatMessageSenderAvatar(conv.id, sid, avt).catch(() => {});
+            }
+          }
+        } catch {
+          // silent background backfill
+        }
+      })();
+    }
+
+    let updatedConv = conv;
+    if (!before && conv.unread_count > 0) {
+      updatedConv = { ...conv, unread_count: 0 };
+      void zaloRepo.updateConversation(conv.id, { unread_count: 0 }).catch(() => {});
+    }
+    const crmCustomer = await crmRepo
+      .findByZaloPeer(conv.peer_id, conv.peer_phone)
+      .catch(() => null);
+    res.json({
+      data: {
+        conversation: updatedConv,
+        messages,
+        has_more: page.hasMore,
+        crm_customer: crmCustomer,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Members list for @mention autocomplete inside a Zalo conversation
+zaloRouter.get('/inbox/:id/members', async (req, res, next) => {
+  try {
+    const conv = await zaloRepo.getConversation(req.params.id);
+    if (!conv) throw new AppError('Không tìm thấy hội thoại.', 404, 'NOT_FOUND');
+
+    if (conv.conversation_type !== 'GROUP') {
+      return res.json({
+        data: conv.peer_id
+          ? [
+              {
+                uid: conv.peer_id,
+                name: conv.peer_name,
+                avatar: conv.peer_avatar || null,
+                is_all: false,
+              },
+            ]
+          : [],
+      });
+    }
+
+    const [liveMembers, messages, friends, acc] = await Promise.all([
+      zaloPersonalService.getGroupMembers(conv.account_id, conv.peer_id).catch(() => []),
+      zaloRepo.listChatMessages(conv.id).catch(() => []),
+      zaloRepo.listFriends(conv.account_id).catch(() => []),
+      zaloRepo.getAccount(conv.account_id).catch(() => null),
+    ]);
+
+    const map = new Map<string, { uid: string; name: string; avatar: string | null; is_all: boolean }>();
+    for (const m of liveMembers) {
+      map.set(m.uid, { uid: m.uid, name: m.name, avatar: m.avatar, is_all: false });
+    }
+    const friendMap = new Map(friends.map((f) => [f.zalo_user_id, f]));
+    // Also merge recent senders in this group so active participants are always taggable
+    for (const msg of messages) {
+      if (!msg.sender_id || msg.sender_id === '0') continue;
+      if (acc?.zalo_id && msg.sender_id === acc.zalo_id) continue;
+      if (!map.has(msg.sender_id) && msg.sender_name && msg.sender_name !== 'Thành viên Zalo') {
+        const f = friendMap.get(msg.sender_id);
+        map.set(msg.sender_id, {
+          uid: msg.sender_id,
+          name: msg.sender_name,
+          avatar: msg.sender_avatar || f?.avatar || null,
+          is_all: false,
+        });
+      }
+    }
+
+    const sorted = Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name, 'vi'));
+    res.json({
+      data: [
+        { uid: '-1', name: 'All', avatar: null, is_all: true },
+        ...sorted,
+      ],
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+zaloRouter.post('/inbox/:id/suggest', async (req, res, next) => {
+  try {
+    const conv = await zaloRepo.getConversation(req.params.id);
+    if (!conv) throw new AppError('Không tìm thấy hội thoại.', 404, 'NOT_FOUND');
+    const text =
+      typeof req.body?.text === 'string' && req.body.text.trim()
+        ? req.body.text.trim()
+        : buildAiCskhDraftReply(conv.peer_name, conv.last_message);
+    const updated = await zaloRepo.updateConversation(conv.id, {
+      ai_suggested_reply: text,
+      ai_reply_status: 'suggested',
+    });
+    broadcastRealtime('zalo_inbox', 'UPDATE', conv.id);
+    res.json({ data: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Upload image/file attachment for Zalo Unified Inbox composer
+zaloRouter.post('/inbox/upload', zaloUpload.array('files', 5), async (req, res, next) => {
+  try {
+    const files = req.files as Express.Multer.File[] | undefined;
+    if (!files || files.length === 0) {
+      throw new AppError('Chưa chọn ảnh hoặc tệp đính kèm.', 400, 'NO_FILES');
+    }
+    const items = files.map((f) => {
+      // Fix latin1-encoded UTF-8 Vietnamese filenames from multipart headers
+      let originalName = f.originalname || f.filename;
+      try {
+        const decoded = Buffer.from(originalName, 'latin1').toString('utf8');
+        if (decoded && !decoded.includes('\ufffd')) originalName = decoded;
+      } catch {
+        // keep original
+      }
+      const isImage = /^image\//i.test(f.mimetype) || /\.(jpe?g|png|gif|webp|bmp)$/i.test(originalName);
+      return {
+        stored_name: f.filename,
+        original_name: originalName,
+        url: `/api/zalo-media/${encodeURIComponent(f.filename)}`,
+        mimetype: f.mimetype,
+        size: f.size,
+        is_image: isImage,
+      };
+    });
+    res.status(201).json({ data: items });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Director clicks "Duyệt gửi" (mode='approve_and_send') OR submits to Approvals page (mode='request_approval')
+zaloRouter.post('/inbox/:id/send-reply', async (req, res, next) => {
+  try {
+    const conv = await zaloRepo.getConversation(req.params.id);
+    if (!conv) throw new AppError('Không tìm thấy hội thoại.', 404, 'NOT_FOUND');
+
+    interface ReqAttachment {
+      stored_name?: string;
+      original_name?: string;
+      url?: string;
+      is_image?: boolean;
+    }
+    const rawAttachments: ReqAttachment[] = Array.isArray(req.body?.attachments) ? req.body.attachments : [];
+    const safeAttachments = rawAttachments
+      .map((a) => {
+        const safeName = path.basename(String(a?.stored_name || '')).trim();
+        if (!safeName) return null;
+        const localPath = path.join(zaloMediaDir, safeName);
+        if (!fs.existsSync(localPath)) return null;
+        return {
+          stored_name: safeName,
+          original_name: String(a?.original_name || safeName),
+          url: String(a?.url || `/api/zalo-media/${encodeURIComponent(safeName)}`),
+          is_image: Boolean(a?.is_image) || /\.(jpe?g|png|gif|webp|bmp)$/i.test(safeName),
+          localPath,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+    const text = String(req.body?.text ?? (safeAttachments.length > 0 ? '' : conv.ai_suggested_reply || '')).trim();
+    if (!text && safeAttachments.length === 0) {
+      throw new AppError('Vui lòng nhập nội dung hoặc đính kèm ảnh/tệp trước khi gửi.', 400, 'EMPTY_MESSAGE');
+    }
+    const mode = req.body?.mode === 'request_approval' ? 'request_approval' : 'approve_and_send';
+
+    const acc = await zaloRepo.getAccount(conv.account_id);
+    if (!acc) throw new AppError('Không tìm thấy tài khoản Zalo gửi.', 404, 'NOT_FOUND');
+
+    const attSummary =
+      safeAttachments.length > 0
+        ? `\nĐính kèm (${safeAttachments.length}): ${safeAttachments.map((a) => a.original_name).join(', ')}`
+        : '';
+
+    if (mode === 'request_approval') {
+      const approval = await repo.createApproval({
+        title: `[Zalo CSKH] Trả lời ${conv.peer_name} (qua ${acc.name})`,
+        content: `Khách hàng: ${conv.peer_name}\nTài khoản Zalo: ${acc.name}\nTin nhắn khách gần nhất: ${conv.last_message || '—'}\n\nNội dung AI CSKH gợi ý trả lời:\n${text || '[Đính kèm]'}${attSummary}`,
+        level: 'red',
+        plan_version: 1,
+      });
+      const updated = await zaloRepo.updateConversation(conv.id, {
+        ai_suggested_reply: text,
+        ai_reply_status: 'pending_approval',
+        ai_reply_approval_id: approval.id,
+      });
+      broadcastRealtime('approvals', 'INSERT', approval.id);
+      broadcastRealtime('zalo_inbox', 'UPDATE', conv.id);
+      return res.json({ data: { conversation: updated, approval, sent: false } });
+    }
+
+    // Compute exact non-overlapping Zalo mentions ({ pos, uid, len }) against final text
+    interface ReqMention {
+      uid?: string;
+      name?: string;
+      pos?: number;
+      len?: number;
+    }
+    const rawMentions: ReqMention[] = Array.isArray(req.body?.mentions) ? req.body.mentions : [];
+    const computedMentions: { pos: number; uid: string; len: number }[] = [];
+    if (conv.conversation_type === 'GROUP' && text) {
+      const usedRanges: [number, number][] = [];
+      const overlaps = (start: number, end: number) =>
+        usedRanges.some(([s, e]) => start < e && end > s);
+
+      // Always support typing @All directly even without clicking picker
+      const allRe = /@All\b/gi;
+      let am: RegExpExecArray | null;
+      while ((am = allRe.exec(text)) !== null) {
+        const start = am.index;
+        const len = am[0].length;
+        if (!overlaps(start, start + len)) {
+          computedMentions.push({ pos: start, uid: '-1', len });
+          usedRanges.push([start, start + len]);
+        }
+      }
+
+      // Match explicit picked mentions by @Name in text
+      for (const rm of rawMentions) {
+        const uid = String(rm?.uid || '').trim();
+        const name = String(rm?.name || '').trim();
+        if (!uid || uid === '-1' || !name) continue;
+        const token = `@${name}`;
+        let searchFrom = 0;
+        while (searchFrom < text.length) {
+          const idx = text.indexOf(token, searchFrom);
+          if (idx === -1) break;
+          if (!overlaps(idx, idx + token.length)) {
+            computedMentions.push({ pos: idx, uid, len: token.length });
+            usedRanges.push([idx, idx + token.length]);
+            break;
+          }
+          searchFrom = idx + token.length;
+        }
+      }
+      computedMentions.sort((a, b) => a.pos - b.pos);
+    }
+
+    // Director directly approved sending from Inbox -> record approved red audit trail & send!
+    await zaloPersonalService.sendMessage(acc.id, conv.peer_id, {
+      content: text,
+      isGroup: conv.conversation_type === 'GROUP',
+      filePaths: safeAttachments.map((a) => a.localPath),
+      mentions: computedMentions,
+    });
+
+    const approval = await repo.createApproval({
+      title: `[Zalo CSKH] Duyệt gửi cho ${conv.peer_name} (qua ${acc.name})`,
+      content: `Giám đốc duyệt gửi trực tiếp từ Hộp thư hợp nhất:\n${text || '[Đính kèm]'}${attSummary}`,
+      level: 'red',
+      plan_version: 1,
+    });
+    await repo.updateApproval(approval.id, {
+      status: 'approved',
+      director_note: 'Giám đốc bấm Duyệt gửi từ Hộp thư hợp nhất.',
+      decided_at: new Date().toISOString(),
+    });
+
+    let msgType = 'text';
+    let attachmentUrl: string | null = null;
+    let attachmentName: string | null = null;
+    if (safeAttachments.length > 0) {
+      const allImages = safeAttachments.every((a) => a.is_image);
+      msgType = allImages ? 'image' : 'file';
+      attachmentUrl =
+        allImages && safeAttachments.length > 1
+          ? JSON.stringify(safeAttachments.map((a) => a.url))
+          : safeAttachments[0].url;
+      attachmentName = safeAttachments.map((a) => a.original_name).join(', ');
+    }
+
+    const displayContent =
+      text ||
+      (safeAttachments.length > 0
+        ? msgType === 'image'
+          ? `[Hình ảnh]`
+          : safeAttachments[0].original_name
+        : '');
+
+    const msg = await zaloRepo.addChatMessage({
+      conversation_id: conv.id,
+      sender_id: acc.zalo_id || null,
+      sender_type: 'ai_cskh',
+      sender_name: `${acc.name} (AI CSKH · Đã duyệt)`,
+      sender_avatar: acc.avatar || null,
+      is_self: true,
+      message_type: msgType,
+      content: displayContent,
+      attachment_url: attachmentUrl,
+      attachment_name: attachmentName,
+    });
+
+    const updated = await zaloRepo.updateConversation(conv.id, {
+      last_message: displayContent,
+      last_message_at: new Date().toISOString(),
+      ai_reply_status: 'sent',
+      ai_reply_approval_id: approval.id,
+    });
+
+    broadcastRealtime('zalo_inbox', 'INSERT', conv.id);
+    broadcastRealtime('approvals', 'INSERT', approval.id);
+    res.json({ data: { conversation: updated, message: msg, sent: true } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+zaloRouter.patch('/inbox/:id', async (req, res, next) => {
+  try {
+    const conv = await zaloRepo.getConversation(req.params.id);
+    if (!conv) throw new AppError('Không tìm thấy hội thoại.', 404, 'NOT_FOUND');
+    const patch: Record<string, unknown> = {};
+    const hasLeadChange = typeof req.body?.lead_label === 'string';
+    const hasStageChange =
+      typeof req.body?.pipeline_stage === 'number' &&
+      Number.isInteger(req.body.pipeline_stage) &&
+      req.body.pipeline_stage >= 1 &&
+      req.body.pipeline_stage <= 6;
+
+    if (hasLeadChange) patch.lead_label = req.body.lead_label;
+    if (hasStageChange) patch.pipeline_stage = req.body.pipeline_stage;
+    if (typeof req.body?.contact_basis === 'string') patch.contact_basis = req.body.contact_basis;
+    if (typeof req.body?.is_pinned === 'boolean') patch.is_pinned = req.body.is_pinned;
+    if (typeof req.body?.is_muted === 'boolean') patch.is_muted = req.body.is_muted;
+
+    const updated =
+      Object.keys(patch).length > 0 ? await zaloRepo.updateConversation(conv.id, patch) : conv;
+
+    let crmCustomer = null;
+    if (hasLeadChange || hasStageChange || req.body?.sync_crm === true) {
+      crmCustomer = await crmRepo
+        .syncFromZaloConversation(updated, {
+          ensureExists: true,
+          leadLabel: hasLeadChange ? String(req.body.lead_label) : undefined,
+          stageNumber: hasStageChange ? Number(req.body.pipeline_stage) : undefined,
+        })
+        .catch(() => null);
+      if (crmCustomer) {
+        broadcastRealtime('crm_customers', 'UPDATE', crmCustomer.id);
+      }
+    }
+
+    broadcastRealtime('zalo_inbox', 'UPDATE', conv.id);
+    res.json({ data: updated, crm_customer: crmCustomer });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ---- 6. Groups & Leads ----
+zaloRouter.get('/groups', async (req, res, next) => {
+  try {
+    const accountId = typeof req.query.accountId === 'string' && req.query.accountId ? req.query.accountId : undefined;
+    const [groups, accounts] = await Promise.all([
+      zaloRepo.listGroups(accountId),
+      zaloRepo.listAccounts(),
+    ]);
+    const accMap = new Map(accounts.map((a) => [a.id, a.name]));
+    res.json({
+      data: groups.map((g) => ({
+        ...g,
+        account_name: accMap.get(g.account_id) || 'Tài khoản Zalo',
+      })),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+zaloRouter.patch('/groups/:id', async (req, res, next) => {
+  try {
+    const perm = req.body?.post_permission;
+    if (!['allowed', 'confirm', 'readonly'].includes(perm)) {
+      throw new AppError('Quyền đăng không hợp lệ.', 400, 'INVALID_PERMISSION');
+    }
+    const updated = await zaloRepo.updateGroup(req.params.id, { post_permission: perm });
+    res.json({ data: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+zaloRouter.post('/groups/bulk-permission', async (req, res, next) => {
+  try {
+    const ids = Array.isArray(req.body?.ids)
+      ? req.body.ids.filter((x: unknown): x is string => typeof x === 'string' && x.length > 0)
+      : [];
+    const perm = req.body?.post_permission;
+    if (!['allowed', 'confirm', 'readonly'].includes(perm)) {
+      throw new AppError('Quyền đăng không hợp lệ.', 400, 'INVALID_PERMISSION');
+    }
+    if (ids.length === 0) {
+      throw new AppError('Chưa chọn nhóm nào để cập nhật.', 400, 'EMPTY_IDS');
+    }
+    const updatedCount = await zaloRepo.bulkUpdateGroupPermission(ids, perm);
+    res.json({ data: { updated: updatedCount, post_permission: perm } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+zaloRouter.get('/leads', async (req, res, next) => {
+  try {
+    const accountId = typeof req.query.accountId === 'string' && req.query.accountId ? req.query.accountId : undefined;
+    const [friends, conversations, accounts] = await Promise.all([
+      zaloRepo.listFriends(accountId),
+      zaloRepo.listConversations({ accountId }),
+      zaloRepo.listAccounts(),
+    ]);
+    const accMap = new Map(accounts.map((a) => [a.id, a.name]));
+
+    const leadsMap = new Map<
+      string,
+      {
+        id: string;
+        uid: string;
+        name: string;
+        avatar: string | null;
+        phone: string;
+        account_id: string;
+        account_name: string;
+        lead_label: string;
+        contact_basis: string;
+        source: 'conversation' | 'friend';
+      }
+    >();
+
+    for (const c of conversations) {
+      if (c.conversation_type === 'GROUP') continue;
+      const key = `${c.account_id}:${c.peer_id}`;
+      leadsMap.set(key, {
+        id: c.id,
+        uid: c.peer_id,
+        name: c.peer_name,
+        avatar: c.peer_avatar || null,
+        phone: c.peer_phone || '—',
+        account_id: c.account_id,
+        account_name: accMap.get(c.account_id) || 'Tài khoản Zalo',
+        lead_label: c.lead_label || '',
+        contact_basis: c.contact_basis || 'Tương tác Zalo',
+        source: 'conversation',
+      });
+    }
+
+    for (const f of friends) {
+      const key = `${f.account_id}:${f.zalo_user_id}`;
+      if (!leadsMap.has(key)) {
+        leadsMap.set(key, {
+          id: f.id,
+          uid: f.zalo_user_id,
+          name: f.display_name || f.zalo_name || 'Bạn bè Zalo',
+          avatar: f.avatar || null,
+          phone: f.phone_number || '—',
+          account_id: f.account_id,
+          account_name: accMap.get(f.account_id) || 'Tài khoản Zalo',
+          lead_label: f.lead_label || '',
+          contact_basis: f.contact_basis || 'Bạn bè Zalo',
+          source: 'friend',
+        });
+      }
+    }
+
+    res.json({ data: Array.from(leadsMap.values()) });
+  } catch (err) {
+    next(err);
+  }
+});

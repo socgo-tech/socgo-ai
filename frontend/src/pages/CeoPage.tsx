@@ -1,0 +1,731 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  Activity,
+  ArrowRight,
+  Building2,
+  Check,
+  CheckCheck,
+  Clock,
+  ExternalLink,
+  FileText,
+  FolderKanban,
+  Menu,
+  Paperclip,
+  RefreshCw,
+  Send,
+  ShieldCheck,
+  X,
+} from 'lucide-react';
+import { api } from '@/lib/api';
+import { useRealtime } from '@/context/RealtimeContext';
+import { useToast } from '@/context/ToastContext';
+import { APPROVAL_STATUS_META, formatDateVi, formatTimeVi } from '@/lib/utils';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
+import { AiAvatar } from '@/components/AiAvatar';
+import type { CeoMessage, CeoMonitorLog, Project } from '@/types';
+
+const STARTER_PROMPTS = [
+  'Báo cáo tiến độ công việc hôm nay và các việc đang bị chặn.',
+  'Lập kế hoạch triển khai mục tiêu tuần này cho các phòng ban.',
+  'Đề xuất phương án tăng tốc thu hút tài xế mới trên Zalo & Facebook.',
+];
+
+export function CeoPage() {
+  const { showToast } = useToast();
+  const messagesContainerRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const sendingRef = useRef(false);
+
+  const [messages, setMessages] = useState<CeoMessage[]>([]);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [filterProjectId, setFilterProjectId] = useState<string>('');
+  const [composeProjectId, setComposeProjectId] = useState<string>('');
+  const [text, setText] = useState('');
+  const [files, setFiles] = useState<File[]>([]);
+  const [sending, setSending] = useState(false);
+  const [mobileListOpen, setMobileListOpen] = useState(false);
+
+  // Modal điều chỉnh kế hoạch (yêu cầu ghi chú)
+  const [reviseApprovalId, setReviseApprovalId] = useState<string | null>(null);
+  const [reviseNote, setReviseNote] = useState('');
+  const [deciding, setDeciding] = useState(false);
+
+  // Nhật ký giám sát CEO (token-optimized)
+  const [monitorOpen, setMonitorOpen] = useState(false);
+  const [monitorLogs, setMonitorLogs] = useState<CeoMonitorLog[]>([]);
+  const [monitorIntervalMin, setMonitorIntervalMin] = useState(15);
+  const [checkingMonitor, setCheckingMonitor] = useState(false);
+
+  const loadData = useCallback(async () => {
+    try {
+      const [msgs, projs, monRes] = await Promise.all([
+        api.listCeoMessages(filterProjectId || undefined),
+        api.listProjects(),
+        api.listCeoMonitorLogs(15).catch(() => ({ data: [], meta: { monitor_interval_minutes: 15, last_monitor_run_at: null, last_monitor_status: 'ok' } })),
+      ]);
+      setMessages(msgs);
+      setProjects(projs);
+      setMonitorLogs(monRes.data || []);
+      if (monRes.meta?.monitor_interval_minutes) {
+        setMonitorIntervalMin(monRes.meta.monitor_interval_minutes);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không thể tải hội thoại AI CEO.');
+    }
+  }, [filterProjectId, showToast]);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  useRealtime(['ceo_messages', 'approvals', 'ceo_monitor_logs'], loadData);
+
+  const handleRunMonitorNow = async () => {
+    setCheckingMonitor(true);
+    try {
+      await api.runCeoMonitorCheck();
+      await loadData();
+      showToast('Đã chạy vòng kiểm tra giám sát hệ thống (0 token LLM).');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không thể chạy kiểm tra giám sát.');
+    } finally {
+      setCheckingMonitor(false);
+    }
+  };
+
+  useEffect(() => {
+    const el = messagesContainerRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [messages.length, filterProjectId]);
+
+  const activeProject = useMemo(
+    () => projects.find((p) => p.id === filterProjectId) || null,
+    [projects, filterProjectId]
+  );
+
+  // Group messages by date for clean date dividers
+  const groupedMessages = useMemo(() => {
+    const groups: { date: string; items: CeoMessage[] }[] = [];
+    for (const m of messages) {
+      const d = formatDateVi(m.created_at);
+      const last = groups[groups.length - 1];
+      if (last && last.date === d) last.items.push(m);
+      else groups.push({ date: d, items: [m] });
+    }
+    return groups;
+  }, [messages]);
+
+  const submitMessage = useCallback(
+    async (overrideText?: string) => {
+      if (sendingRef.current) return;
+      const raw = overrideText ?? textareaRef.current?.value ?? text;
+      const content = raw.trim();
+      if (!content) {
+        showToast('Anh vui lòng nhập nội dung gửi AI CEO.');
+        return;
+      }
+      sendingRef.current = true;
+      setSending(true);
+      try {
+        let attachmentNames: string[] = [];
+        if (files.length > 0) {
+          const uploaded = await api.uploadFiles(files);
+          attachmentNames = uploaded.map((u) => u.name);
+        }
+        await api.sendCeoMessage({
+          content,
+          projectId: composeProjectId || filterProjectId || null,
+          attachments: attachmentNames,
+        });
+        setText('');
+        if (textareaRef.current) textareaRef.current.value = '';
+        setFiles([]);
+        await loadData();
+        showToast('Đã gửi chỉ đạo tới AI CEO.');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Gửi tin nhắn thất bại.');
+      } finally {
+        sendingRef.current = false;
+        setSending(false);
+      }
+    },
+    [text, files, composeProjectId, filterProjectId, loadData, showToast]
+  );
+
+  const handleSend = (e: React.FormEvent) => {
+    e.preventDefault();
+    void submitMessage();
+  };
+
+  const handleApprovePlan = async (approvalId: string) => {
+    setDeciding(true);
+    try {
+      await api.decideApproval(approvalId, 'approved', 'Giám đốc đã duyệt kế hoạch từ trang AI CEO.');
+      await loadData();
+      showToast('Đã duyệt kế hoạch thành công!');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không thể duyệt kế hoạch.');
+    } finally {
+      setDeciding(false);
+    }
+  };
+
+  const handleConfirmRevise = async () => {
+    if (!reviseApprovalId) return;
+    if (!reviseNote.trim()) {
+      showToast('Anh vui lòng nhập nội dung cần điều chỉnh.');
+      return;
+    }
+    setDeciding(true);
+    try {
+      await api.decideApproval(reviseApprovalId, 'changes_requested', reviseNote.trim());
+      setReviseApprovalId(null);
+      setReviseNote('');
+      await loadData();
+      showToast('Đã gửi yêu cầu điều chỉnh kế hoạch cho AI CEO.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không thể gửi yêu cầu điều chỉnh.');
+    } finally {
+      setDeciding(false);
+    }
+  };
+
+  return (
+    <div className="ceo-ws">
+      {/* Slim Left Scope / Thread Rail */}
+      <aside className={`ceo-rail ${mobileListOpen ? 'mobile-open' : ''}`} id="chatlist">
+        <div className="ceo-rail-head">
+          <span className="ceo-rail-title">Luồng chỉ đạo</span>
+          <button
+            type="button"
+            className="v2-icon-btn ceo-rail-close"
+            aria-label="Đóng danh sách luồng"
+            onClick={() => setMobileListOpen(false)}
+          >
+            <X style={{ width: 16, height: 16 }} />
+          </button>
+        </div>
+
+        <div className="ceo-rail-list">
+          <button
+            type="button"
+            className={`ceo-thread-item ${filterProjectId === '' ? 'active' : ''}`}
+            onClick={() => {
+              setFilterProjectId('');
+              setComposeProjectId('');
+              setMobileListOpen(false);
+            }}
+          >
+            <span className="ceo-thread-ico">
+              <Building2 style={{ width: 16, height: 16 }} />
+            </span>
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div className="ceo-thread-name truncate">Toàn công ty</div>
+              <div className="tiny muted">Điều phối chung SocGO</div>
+            </div>
+          </button>
+
+          {projects.length > 0 && (
+            <>
+              <div className="ceo-rail-sep">Theo dự án</div>
+              {projects.map((p) => {
+                const pct = p.progress ?? 0;
+                return (
+                  <div
+                    key={p.id}
+                    className={`ceo-thread-row ${filterProjectId === p.id ? 'active' : ''}`}
+                  >
+                    <button
+                      type="button"
+                      className="ceo-thread-main"
+                      onClick={() => {
+                        setFilterProjectId(p.id);
+                        setComposeProjectId(p.id);
+                        setMobileListOpen(false);
+                      }}
+                    >
+                      <span className="ceo-thread-ico project">
+                        <FolderKanban style={{ width: 15, height: 15 }} />
+                      </span>
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div className="ceo-thread-name truncate">{p.name}</div>
+                        <div className="ceo-thread-prog">
+                          <span className="ceo-prog-bar">
+                            <i style={{ width: `${pct}%` }} />
+                          </span>
+                          <span className="tiny muted">{pct}%</span>
+                        </div>
+                      </div>
+                    </button>
+                    <Link
+                      to={`/projects/${p.id}`}
+                      className="ceo-thread-ext"
+                      title={`Mở trang dự án ${p.name}`}
+                      aria-label={`Mở dự án ${p.name}`}
+                    >
+                      <ExternalLink style={{ width: 13, height: 13 }} />
+                    </Link>
+                  </div>
+                );
+              })}
+            </>
+          )}
+        </div>
+      </aside>
+
+      {mobileListOpen && <div className="ceo-mobile-scrim" onClick={() => setMobileListOpen(false)} />}
+
+      {/* Main Executive Conversation Stage */}
+      <section className="ceo-stage">
+        {/* Clean Minimal Header */}
+        <header className="ceo-stage-head">
+          <div className="row" style={{ gap: 10, minWidth: 0 }}>
+            <button
+              type="button"
+              className="v2-icon-btn ceo-mobile-toggle"
+              aria-label="Chọn luồng trao đổi"
+              onClick={() => setMobileListOpen((v) => !v)}
+            >
+              <Menu className="icon" />
+            </button>
+            <AiAvatar name="AI CEO" size={36} status="active" rounded="squircle" />
+            <div style={{ minWidth: 0 }}>
+              <div className="ceo-head-title truncate">
+                AI CEO
+                {activeProject && (
+                  <span className="ceo-head-scope"> · {activeProject.name}</span>
+                )}
+              </div>
+              <div className="tiny muted truncate">
+                Sẵn sàng nhận chỉ đạo & lập kế hoạch cho đội ngũ AI
+              </div>
+            </div>
+          </div>
+
+          <div className="row" style={{ gap: 6 }}>
+            <button
+              type="button"
+              className="btn ghost sm"
+              onClick={() => setMonitorOpen(true)}
+            >
+              <Activity style={{ width: 14, height: 14 }} />
+              Nhật ký giám sát CEO
+              {monitorLogs[0]?.incidents_count ? (
+                <span className="badge orange" style={{ marginLeft: 2 }}>
+                  {monitorLogs[0].incidents_count}
+                </span>
+              ) : null}
+            </button>
+            <Link to="/tasks" className="btn ghost sm">
+              Bảng công việc
+              <ArrowRight style={{ width: 13, height: 13 }} />
+            </Link>
+          </div>
+        </header>
+
+        {/* Centered Editorial Message Stream */}
+        <div className="ceo-stream" id="messages" ref={messagesContainerRef}>
+          <div className="ceo-stream-inner">
+            {messages.length === 0 ? (
+              <div className="ceo-empty">
+                <AiAvatar name="AI CEO" size={56} status="active" rounded="squircle" />
+                <h2>Anh cần AI CEO triển khai việc gì?</h2>
+                <p className="small muted">
+                  Nhập mục tiêu ngắn gọn bên dưới — AI CEO sẽ phân tích, lập kế hoạch theo phòng ban và trình anh duyệt trước khi thực thi.
+                </p>
+                <div className="ceo-starters">
+                  {STARTER_PROMPTS.map((prompt, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      className="ceo-starter-btn"
+                      onClick={() => {
+                        setText(prompt);
+                        textareaRef.current?.focus();
+                      }}
+                    >
+                      <span>{prompt}</span>
+                      <ArrowRight style={{ width: 14, height: 14, flex: 'none', opacity: 0.6 }} />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              groupedMessages.map((group) => (
+                <React.Fragment key={group.date}>
+                  <div className="ceo-date-divider">
+                    <span>{group.date}</span>
+                  </div>
+
+                  {group.items.map((msg) => {
+                    const isDirector = msg.sender === 'director';
+                    const plan = msg.plan_data;
+                    const approval = msg.approval;
+                    const approvalStatus = approval?.status || 'pending';
+                    const statusMeta = APPROVAL_STATUS_META[approvalStatus];
+                    const planLevel = approval?.level || plan?.level || 'yellow';
+
+                    if (isDirector) {
+                      return (
+                        <div key={msg.id} className="ceo-msg-director">
+                          <div className="ceo-director-bubble">
+                            <div className="ceo-msg-text">{msg.content}</div>
+                            {msg.attachments && msg.attachments.length > 0 && (
+                              <div className="row wrap" style={{ marginTop: 8, gap: 6 }}>
+                                {msg.attachments.map((file, i) => (
+                                  <span key={i} className="ceo-att-chip light">
+                                    <Paperclip style={{ width: 11, height: 11 }} />
+                                    {file}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                          <div className="ceo-msg-meta right">
+                            <span>{formatTimeVi(msg.created_at)}</span>
+                            <span className="ceo-read-state">
+                              {msg.status === 'new' ? (
+                                <>
+                                  <Check style={{ width: 12, height: 12 }} />
+                                  Đã gửi
+                                </>
+                              ) : (
+                                <>
+                                  <CheckCheck style={{ width: 12, height: 12, color: 'var(--primary-text)' }} />
+                                  Đã đọc
+                                </>
+                              )}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <div key={msg.id} className="ceo-msg-ai">
+                        <AiAvatar name="AI CEO" size={32} />
+                        <div className="ceo-ai-col">
+                          <div className="ceo-ai-header">
+                            <strong className="small">AI CEO</strong>
+                            <span className="tiny muted">{formatTimeVi(msg.created_at)}</span>
+                          </div>
+
+                          <div className="ceo-ai-prose">{msg.content}</div>
+
+                          {msg.attachments && msg.attachments.length > 0 && (
+                            <div className="row wrap" style={{ gap: 6 }}>
+                              {msg.attachments.map((file, i) => (
+                                <span key={i} className="ceo-att-chip">
+                                  <Paperclip style={{ width: 11, height: 11 }} />
+                                  {file}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+
+                          {/* Streamlined Executive Plan Card (zero redundant badges!) */}
+                          {plan && (
+                            <article className="ceo-plan-card" data-plan-card="true">
+                              <div className="ceo-plan-head">
+                                <div className="row" style={{ gap: 8, minWidth: 0 }}>
+                                  <span className="ceo-plan-ico">
+                                    <FileText style={{ width: 15, height: 15 }} />
+                                  </span>
+                                  <div style={{ minWidth: 0 }}>
+                                    <div className="ceo-plan-title">{plan.title}</div>
+                                    {plan.code && <div className="tiny muted">{plan.code}</div>}
+                                  </div>
+                                </div>
+                                <span
+                                  className={`tasks-auto-pill ${planLevel === 'red' ? 'red' : 'yellow'}`}
+                                >
+                                  Mức {planLevel === 'red' ? 'đỏ' : 'vàng'}
+                                </span>
+                              </div>
+
+                              {plan.goal && <p className="ceo-plan-goal">{plan.goal}</p>}
+
+                              {plan.allocations && plan.allocations.length > 0 && (
+                                <div className="ceo-alloc-list">
+                                  {plan.allocations.map((alloc, i) => (
+                                    <div key={i} className="ceo-alloc-row">
+                                      <AiAvatar name={alloc.department} size={28} />
+                                      <div className="grow" style={{ minWidth: 0 }}>
+                                          <div className="strong small" style={{ color: 'var(--ink)' }}>
+                                            {alloc.department}
+                                          </div>
+                                          <div className="ceo-alloc-summary">{alloc.summary}</div>
+                                          {alloc.timeline && (
+                                            <div className="ceo-alloc-time">
+                                              <Clock style={{ width: 11, height: 11, flex: 'none' }} />
+                                              <span>{alloc.timeline}</span>
+                                            </div>
+                                          )}
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+
+                              {/* Single clean footer: Actionable when pending, concise status when decided */}
+                              {approvalStatus === 'pending' && msg.approval_id ? (
+                                <div className="ceo-plan-foot pending">
+                                  <div className="row" style={{ gap: 7, fontSize: 12, color: 'var(--warning)' }}>
+                                    <ShieldCheck style={{ width: 15, height: 15, flex: 'none' }} />
+                                    <span>Chờ anh phê duyệt trước khi giao các phòng triển khai.</span>
+                                  </div>
+                                  <div className="row wrap" style={{ gap: 8 }}>
+                                    <button
+                                      type="button"
+                                      className="btn primary sm"
+                                      disabled={deciding}
+                                      onClick={() => handleApprovePlan(msg.approval_id!)}
+                                    >
+                                      <Check style={{ width: 14, height: 14 }} />
+                                      Duyệt kế hoạch
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn sm"
+                                      disabled={deciding}
+                                      onClick={() => {
+                                        setReviseApprovalId(msg.approval_id!);
+                                        setReviseNote('');
+                                      }}
+                                    >
+                                      Điều chỉnh
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className={`ceo-plan-foot decided ${approvalStatus}`}>
+                                  <div className="row" style={{ gap: 7, minWidth: 0 }}>
+                                    <ShieldCheck style={{ width: 15, height: 15, flex: 'none' }} />
+                                    <span className="small strong">{statusMeta.label}</span>
+                                    {approval?.director_note &&
+                                      approval.director_note !== 'Giám đốc đã duyệt kế hoạch từ trang AI CEO.' && (
+                                        <span className="tiny muted truncate">
+                                          · {approval.director_note}
+                                        </span>
+                                      )}
+                                  </div>
+                                  <Link to="/tasks" className="ceo-plan-link">
+                                    Xem công việc
+                                    <ArrowRight style={{ width: 12, height: 12 }} />
+                                  </Link>
+                                </div>
+                              )}
+                            </article>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </React.Fragment>
+              ))
+            )}
+          </div>
+        </div>
+
+        {/* Pinned Floating Executive Composer */}
+        <div className="ceo-composer-wrap">
+          <form className="ceo-composer-box" onSubmit={handleSend} noValidate>
+            {files.length > 0 && (
+              <div className="ceo-file-strip">
+                {files.map((f, idx) => (
+                  <span key={`${f.name}-${idx}`} className="ceo-att-chip">
+                    <Paperclip style={{ width: 11, height: 11 }} />
+                    <span className="truncate" style={{ maxWidth: 160 }}>
+                      {f.name}
+                    </span>
+                    <button
+                      type="button"
+                      className="ceo-file-rm"
+                      aria-label={`Gỡ ${f.name}`}
+                      onClick={() => setFiles((prev) => prev.filter((_, i) => i !== idx))}
+                    >
+                      <X style={{ width: 11, height: 11 }} />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <textarea
+              ref={textareaRef}
+              rows={2}
+              aria-label="Nội dung giao việc cho AI CEO"
+              placeholder={
+                activeProject
+                  ? `Chỉ đạo cho dự án ${activeProject.name}…`
+                  : 'Nhập mục tiêu, chỉ đạo hoặc câu hỏi cho AI CEO…'
+              }
+              value={text}
+              disabled={sending}
+              onChange={(e) => setText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  void submitMessage();
+                }
+              }}
+            />
+
+            <div className="ceo-composer-foot">
+              <div className="row wrap" style={{ gap: 6 }}>
+                <label className="ceo-tool-btn" title="Đính kèm tài liệu">
+                  <Paperclip style={{ width: 15, height: 15 }} />
+                  <span>Đính kèm</span>
+                  <input
+                    type="file"
+                    multiple
+                    hidden
+                    onChange={(e) => {
+                      const picked = Array.from(e.target.files || []);
+                      if (picked.length > 0) setFiles((prev) => [...prev, ...picked]);
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+
+                <select
+                  className="ceo-scope-select"
+                  aria-label="Chọn dự án"
+                  value={composeProjectId}
+                  onChange={(e) => setComposeProjectId(e.target.value)}
+                >
+                  <option value="">Phạm vi: Toàn công ty</option>
+                  {projects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      Dự án: {p.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="row" style={{ gap: 10 }}>
+                <span className="tiny muted desktop-only">Enter gửi · Shift+Enter xuống dòng</span>
+                <button
+                  className="btn primary sm"
+                  style={{ minHeight: 36, padding: '6px 14px' }}
+                  type="submit"
+                  disabled={sending || !text.trim()}
+                >
+                  <Send style={{ width: 14, height: 14 }} />
+                  {sending ? 'Đang gửi...' : 'Gửi'}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <Dialog open={Boolean(reviseApprovalId)} onOpenChange={(o) => !o && setReviseApprovalId(null)}>
+        <DialogContent
+          title="Yêu cầu điều chỉnh kế hoạch"
+          description="Nhập các điểm cần AI CEO sửa đổi trong kế hoạch này (bắt buộc ghi chú)."
+        >
+          <label className="small strong">
+            Nội dung điều chỉnh
+            <textarea
+              className="field"
+              value={reviseNote}
+              onChange={(e) => setReviseNote(e.target.value)}
+              placeholder="Ví dụ: Giảm ngân sách xuống 10 triệu và rút ngắn giai đoạn kiểm thử..."
+            />
+          </label>
+          <div className="row" style={{ justifyContent: 'flex-end' }}>
+            <button type="button" className="btn" onClick={() => setReviseApprovalId(null)}>
+              Hủy
+            </button>
+            <button
+              type="button"
+              className="btn primary"
+              disabled={deciding}
+              onClick={handleConfirmRevise}
+            >
+              Xác nhận yêu cầu sửa
+            </button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={monitorOpen} onOpenChange={setMonitorOpen}>
+        <DialogContent
+          title="Nhật ký giám sát AI CEO"
+          description={`Chu kỳ tự động: mỗi ${monitorIntervalMin} phút · Quét bằng mã nguồn (0 token LLM) và chỉ gọi AI CEO khi có sự cố.`}
+        >
+          <div className="between wrap" style={{ marginBottom: 12, gap: 8 }}>
+            <span className="tiny muted">
+              Hiển thị {monitorLogs.length} lần kiểm tra gần nhất
+            </span>
+            <button
+              type="button"
+              className="btn sm primary"
+              disabled={checkingMonitor}
+              onClick={handleRunMonitorNow}
+            >
+              <RefreshCw style={{ width: 13, height: 13 }} />
+              {checkingMonitor ? 'Đang kiểm tra...' : 'Kiểm tra ngay (0 token)'}
+            </button>
+          </div>
+
+          <div className="stack" style={{ maxHeight: 380, overflowY: 'auto', gap: 10 }}>
+            {monitorLogs.length === 0 ? (
+              <div className="empty" style={{ padding: 28 }}>
+                Chưa có bản ghi giám sát nào. Nhấn "Kiểm tra ngay" hoặc chờ vòng tự động mỗi {monitorIntervalMin} phút.
+              </div>
+            ) : (
+              monitorLogs.map((item) => {
+                const badgeCls =
+                  item.status === 'ok' || item.status === 'resolved'
+                    ? 'green'
+                    : item.status === 'escalated'
+                    ? 'red'
+                    : 'orange';
+                const statusLabel =
+                  item.status === 'ok'
+                    ? 'Ổn định'
+                    : item.status === 'resolved'
+                    ? 'Đã xử lý'
+                    : item.status === 'escalated'
+                    ? 'Cần Giám đốc'
+                    : 'Có sự cố';
+                return (
+                  <div
+                    key={item.id}
+                    className="card"
+                    style={{ padding: 12, borderRadius: 10 }}
+                  >
+                    <div className="between wrap" style={{ gap: 8, marginBottom: 6 }}>
+                      <div className="row" style={{ gap: 6 }}>
+                        <span className={`badge ${badgeCls}`}>{statusLabel}</span>
+                        <span className={`badge ${item.used_llm ? 'purple' : 'neutral'}`}>
+                          {item.used_llm ? 'Gọi AI CEO (LLM)' : 'Code-only · 0 token'}
+                        </span>
+                      </div>
+                      <span className="tiny muted">
+                        {formatTimeVi(item.created_at)} · {formatDateVi(item.created_at)}
+                      </span>
+                    </div>
+                    <div className="small" style={{ color: 'var(--ink)' }}>
+                      {item.summary}
+                    </div>
+                    {item.action_taken && (
+                      <div className="tiny muted" style={{ marginTop: 4 }}>
+                        Xử lý: {item.action_taken}
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

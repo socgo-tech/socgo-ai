@@ -1,0 +1,1131 @@
+import { Router } from 'express';
+import multer from 'multer';
+import { z } from 'zod';
+import { config } from '../config.js';
+import { crmRepo } from '../crm/crmRepo.js';
+import { repo } from '../db/index.js';
+import type { Approval, KnowledgeItem, PlanPayload, Task, TaskStatus } from '../types.js';
+import { AppError } from '../utils/errors.js';
+import {
+  classifyTaskRouting,
+  detectSystemAnomalies,
+  rankAndFilterKnowledge,
+  writeAntigravityTaskFile,
+  writeChatgptTaskFile,
+} from '../utils/orchestration.js';
+import { broadcastRealtime } from '../utils/realtime.js';
+
+export const workerRouter = Router();
+const activeCeoReviewGroups = new Map<string, number>();
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 15 * 1024 * 1024 },
+});
+
+const registerSchema = z.object({
+  name: z.string().trim().min(1),
+  tools: z.array(z.string()).default([]),
+});
+
+const heartbeatSchema = z.object({
+  workerId: z.string().uuid(),
+  tools: z.array(z.string()).optional(),
+  currentTaskId: z.string().uuid().nullable().optional(),
+  currentTaskIds: z.array(z.string().uuid()).optional(),
+  status: z.enum(['online', 'offline', 'paused']).optional(),
+});
+
+const claimSchema = z.object({
+  workerId: z.string().uuid(),
+});
+
+const finishRunSchema = z.object({
+  status: z.enum(['succeeded', 'failed']),
+  output: z.string().optional().default(''),
+  error: z.string().optional().default(''),
+});
+
+const submitSchema = z.object({
+  text: z.string().trim().min(1),
+  files: z.array(z.string()).optional().default([]),
+  actor: z.string().optional(),
+  workerId: z.string().uuid().optional(),
+});
+
+const reviewSchema = z.object({
+  pass: z.boolean(),
+  note: z.string().optional().default(''),
+  actor: z.string().optional().default('AI Reviewer'),
+  requeueOnRework: z.boolean().optional().default(true),
+  lesson: z
+    .object({
+      title: z.string().min(1),
+      content: z.string().min(1),
+      tags: z.array(z.string()).optional(),
+    })
+    .optional(),
+});
+
+const blockSchema = z.object({
+  reason: z.string().trim().min(1),
+  actor: z.string().optional().default('SocGO Worker'),
+  createApproval: z.boolean().optional().default(true),
+  approvalTitle: z.string().optional(),
+  workerId: z.string().uuid().optional(),
+});
+
+const releaseSchema = z.object({
+  reason: z.string().optional().default('Worker khởi động lại hoặc tạm dừng, đưa phiếu về hàng đợi.'),
+  workerId: z.string().uuid().optional(),
+});
+
+const planTaskSchema = z.object({
+  title: z.string().min(1),
+  goal: z.string().optional(),
+  department: z.string().optional(),
+  assignee_name: z.string().optional(),
+  inputs: z.string().optional(),
+  expected_output: z.string().optional(),
+  acceptance_criteria: z.string().optional(),
+  autonomy: z.enum(['green', 'yellow', 'red']).optional().default('green'),
+  depends_on_index: z.array(z.number().int().min(0)).optional().default([]),
+  executor: z.string().optional(),
+  tools: z.array(z.string()).optional(),
+  due_date: z.string().nullable().optional(),
+});
+
+const ceoReplySchema = z.object({
+  text: z.string().trim().min(1),
+  projectId: z.string().uuid().nullable().optional(),
+  plan: z
+    .object({
+      code: z.string().optional(),
+      title: z.string().min(1),
+      goal: z.string().optional(),
+      level: z.enum(['green', 'yellow', 'red']).optional(),
+      allocations: z
+        .array(
+          z.object({
+            department: z.string(),
+            summary: z.string(),
+            timeline: z.string().optional(),
+            color: z.string().optional(),
+          })
+        )
+        .optional()
+        .default([]),
+      tasks: z.array(planTaskSchema).optional().default([]),
+    })
+    .nullable()
+    .optional(),
+});
+
+// 1. Register worker & recover any stuck IN_PROGRESS task owned by this worker
+workerRouter.post('/register', async (req, res, next) => {
+  try {
+    const body = registerSchema.parse(req.body);
+    const existingList = await repo.listWorkers();
+    const prev = existingList.find((w) => w.name === body.name);
+
+    // Crash recovery: recover ALL orphaned IN_PROGRESS tasks owned by this worker
+    const stuckIds = Array.from(
+      new Set([
+        ...(prev?.current_task_id ? [prev.current_task_id] : []),
+        ...(Array.isArray(prev?.current_task_ids) ? prev.current_task_ids : []),
+      ])
+    );
+    for (const stuckId of stuckIds) {
+      const stuckTask = await repo.getTask(stuckId);
+      if (stuckTask && stuckTask.status === 'IN_PROGRESS') {
+        await repo.updateTask(stuckTask.id, { status: 'QUEUED' });
+        await repo.addTaskLog({
+          task_id: stuckTask.id,
+          actor: body.name,
+          action: 'WORKER_RECOVER',
+          note: 'Worker khởi động lại — tự động trả phiếu đang dở về QUEUED để tránh mất việc hoặc chạy trùng.',
+        });
+        broadcastRealtime('tasks', 'UPDATE', stuckTask.id);
+      }
+    }
+
+    const worker = await repo.upsertWorker({
+      name: body.name,
+      tools: body.tools,
+      status: 'online',
+    });
+    await repo.updateWorker(worker.id, { current_task_id: null, current_task_ids: [] });
+    const settings = await repo.getSettings();
+    broadcastRealtime('workers', 'UPDATE', worker.id);
+
+    res.json({
+      data: { ...worker, current_task_id: null, current_task_ids: [] },
+      settings: {
+        worker_enabled: settings.worker_enabled ?? true,
+        auto_ceo: settings.auto_ceo ?? true,
+        max_rework: settings.max_rework ?? 2,
+        max_concurrency: settings.max_concurrency ?? 3,
+        monitor_interval_minutes: settings.monitor_interval_minutes ?? 15,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 2. Heartbeat every 30s
+workerRouter.post('/heartbeat', async (req, res, next) => {
+  try {
+    const body = heartbeatSchema.parse(req.body);
+    const settings = await repo.getSettings();
+    const effectiveStatus =
+      body.status ?? (settings.worker_enabled === false ? 'paused' : 'online');
+
+    const patch: Record<string, unknown> = {
+      last_seen_at: new Date().toISOString(),
+      status: effectiveStatus,
+    };
+    if (body.tools !== undefined) patch.tools = body.tools;
+    if (body.currentTaskId !== undefined) patch.current_task_id = body.currentTaskId;
+    if (body.currentTaskIds !== undefined) {
+      patch.current_task_ids = body.currentTaskIds;
+      patch.current_task_id = body.currentTaskIds[0] ?? null;
+    }
+
+    const worker = await repo.updateWorker(body.workerId, patch);
+    broadcastRealtime('workers', 'UPDATE', worker.id);
+    res.json({
+      data: worker,
+      settings: {
+        worker_enabled: settings.worker_enabled ?? true,
+        auto_ceo: settings.auto_ceo ?? true,
+        max_rework: settings.max_rework ?? 2,
+        max_concurrency: settings.max_concurrency ?? 3,
+        monitor_interval_minutes: settings.monitor_interval_minutes ?? 15,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 3. Atomic claim 1 QUEUED task (checks worker_enabled, depends_on COMPLETED, red approved, auto-routes code -> WAITING_ANTIGRAVITY)
+workerRouter.post('/claim', async (req, res, next) => {
+  try {
+    const body = claimSchema.parse(req.body);
+    const worker = await repo.getWorker(body.workerId);
+    if (!worker) throw new AppError('Worker chưa đăng ký.', 404, 'WORKER_NOT_FOUND');
+
+    const [agents, departments, knowledge, projects, upgrades] = await Promise.all([
+      repo.listAgents(),
+      repo.listDepartments(),
+      repo.listKnowledge(),
+      repo.listProjects(),
+      repo.listProcessUpgrades('approved'),
+    ]);
+
+    let claimedTask: Task | null = null;
+    for (let guard = 0; guard < 5; guard += 1) {
+      const candidate = await repo.claimNextTask(worker.id);
+      if (!candidate) break;
+
+      const candAssignee = agents.find((a) => a.id === candidate.assignee_agent_id) || null;
+      const candDept = candAssignee?.department_id
+        ? departments.find((d) => d.id === candAssignee.department_id) || null
+        : null;
+      const candProj = projects.find((p) => p.id === candidate.project_id) || null;
+
+      const routing = classifyTaskRouting({
+        title: candidate.title,
+        goal: candidate.goal,
+        expected_output: candidate.expected_output,
+        executor: candidate.executor,
+        departmentCode: candDept?.code,
+      });
+
+      if (routing.shouldWaitAntigravity) {
+        const docPath = writeAntigravityTaskFile(candidate, {
+          projectName: candProj?.name,
+          projectCode: candProj?.code,
+          departmentName: candDept?.name,
+          assigneeName: candAssignee?.name,
+        });
+        await repo.updateTask(candidate.id, {
+          status: 'WAITING_ANTIGRAVITY',
+          executor: 'antigravity',
+          task_category: 'code',
+          antigravity_doc_path: docPath,
+        });
+        await repo.addTaskLog({
+          task_id: candidate.id,
+          actor: worker.name,
+          action: 'AUTO_ROUTE_ANTIGRAVITY',
+          note: `Phiếu thuộc nhóm code/giao diện/backend → tự động chuyển Chờ Antigravity và tạo tệp ${docPath}.`,
+        });
+        const freshWorker = await repo.getWorker(worker.id);
+        const remaining = (freshWorker?.current_task_ids || []).filter((id) => id !== candidate.id);
+        await repo.updateWorker(worker.id, {
+          current_task_ids: remaining,
+          current_task_id: remaining[0] ?? null,
+        });
+        broadcastRealtime('tasks', 'UPDATE', candidate.id);
+        continue;
+      }
+
+      if (routing.shouldWaitChatgpt) {
+        const docPath = writeChatgptTaskFile(candidate, {
+          projectName: candProj?.name,
+          departmentName: candDept?.name,
+          assigneeName: candAssignee?.name,
+          isImage: routing.category === 'image',
+        });
+        await repo.updateTask(candidate.id, {
+          status: 'WAITING_CHATGPT',
+          executor: 'chatgpt',
+          task_category: routing.category,
+          antigravity_doc_path: docPath,
+        });
+        await repo.addTaskLog({
+          task_id: candidate.id,
+          actor: worker.name,
+          action: 'AUTO_ROUTE_CHATGPT',
+          note: `Phiếu content/hình ảnh → chuyển Chờ ChatGPT, tệp prompt ${docPath}.`,
+        });
+        const freshWorker2 = await repo.getWorker(worker.id);
+        const remaining2 = (freshWorker2?.current_task_ids || []).filter((id) => id !== candidate.id);
+        await repo.updateWorker(worker.id, {
+          current_task_ids: remaining2,
+          current_task_id: remaining2[0] ?? null,
+        });
+        broadcastRealtime('tasks', 'UPDATE', candidate.id);
+        continue;
+      }
+
+      claimedTask = candidate;
+      break;
+    }
+
+    if (!claimedTask) {
+      res.json({ data: null });
+      return;
+    }
+
+    const task = claimedTask;
+    const [logs, prevRuns] = await Promise.all([repo.listTaskLogs(task.id), repo.listTaskRuns(task.id)]);
+
+    const assignee = agents.find((a) => a.id === task.assignee_agent_id) || null;
+    const department = assignee?.department_id
+      ? departments.find((d) => d.id === assignee.department_id) || null
+      : null;
+    const project = projects.find((p) => p.id === task.project_id) || null;
+
+    const run = await repo.createTaskRun({
+      task_id: task.id,
+      worker_id: worker.id,
+      executor: task.executor || 'auto',
+      attempt: prevRuns.length + 1,
+      status: 'running',
+      prompt: '',
+      output: '',
+      error: '',
+    });
+
+    await repo.addTaskLog({
+      task_id: task.id,
+      actor: worker.name,
+      action: 'WORKER_CLAIM',
+      note: `Worker ${worker.name} nhận việc tự động (lần chạy #${run.attempt}) → IN_PROGRESS.`,
+    });
+
+    const rankedKnowledge = rankAndFilterKnowledge(knowledge, upgrades, {
+      departmentCode: department?.code,
+      taskCategory: task.task_category,
+      projectId: task.project_id,
+      limit: 8,
+    });
+
+    broadcastRealtime('tasks', 'UPDATE', task.id);
+    broadcastRealtime('workers', 'UPDATE', worker.id);
+    broadcastRealtime('task_runs', 'INSERT', run.id);
+
+    res.json({
+      data: {
+        task: { ...task, assignee, department, project },
+        run,
+        logs,
+        knowledge: rankedKnowledge,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 4. Update task run prompt/executor or finish run
+workerRouter.post('/runs/:id/finish', async (req, res, next) => {
+  try {
+    const body = finishRunSchema.parse(req.body);
+    const updated = await repo.updateTaskRun(req.params.id, {
+      status: body.status,
+      output: body.output.slice(0, 8000),
+      error: body.error.slice(0, 4000),
+      finished_at: new Date().toISOString(),
+    });
+    broadcastRealtime('task_runs', 'UPDATE', updated.id);
+    res.json({ data: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+workerRouter.patch('/runs/:id', async (req, res, next) => {
+  try {
+    const patchSchema = z.object({
+      executor: z.string().optional(),
+      prompt: z.string().optional(),
+    });
+    const body = patchSchema.parse(req.body);
+    const updated = await repo.updateTaskRun(req.params.id, {
+      ...(body.executor ? { executor: body.executor } : {}),
+      ...(body.prompt ? { prompt: body.prompt.slice(0, 12000) } : {}),
+    });
+    res.json({ data: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 5. Submit output -> REVIEWING
+workerRouter.post('/tasks/:id/submit', async (req, res, next) => {
+  try {
+    const task = await repo.getTask(req.params.id);
+    if (!task) throw new AppError('Không tìm thấy phiếu công việc.', 404, 'NOT_FOUND');
+    const body = submitSchema.parse(req.body);
+
+    let actorName = body.actor || 'SocGO Worker';
+    if (!body.actor && task.assignee_agent_id) {
+      const a = await repo.getAgent(task.assignee_agent_id);
+      if (a) actorName = a.name;
+    }
+
+    const updated = await repo.updateTask(task.id, {
+      output_text: body.text,
+      output_files: body.files.length > 0 ? [...new Set([...task.output_files, ...body.files])] : task.output_files,
+      status: 'REVIEWING',
+    });
+
+    await repo.addTaskLog({
+      task_id: task.id,
+      actor: actorName,
+      action: 'SUBMIT_OUTPUT',
+      note: `Nộp kết quả và chuyển sang REVIEWING: ${body.text.slice(0, 160)}`,
+    });
+
+    broadcastRealtime('tasks', 'UPDATE', task.id);
+    res.json({ data: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 6. Auto-review -> COMPLETED (+ lesson) OR REWORK (-> QUEUED) OR BLOCKED (+ yellow approval if > max_rework)
+workerRouter.post('/tasks/:id/review', async (req, res, next) => {
+  try {
+    const task = await repo.getTask(req.params.id);
+    if (!task) throw new AppError('Không tìm thấy phiếu công việc.', 404, 'NOT_FOUND');
+    const body = reviewSchema.parse(req.body);
+    const settings = await repo.getSettings();
+    const maxRework = settings.max_rework ?? 2;
+
+    if (body.pass) {
+      const updated = await repo.updateTask(task.id, { status: 'CEO_REVIEW' });
+      await repo.addTaskLog({
+        task_id: task.id,
+        actor: body.actor,
+        action: 'REVIEW_PASS',
+        note: body.note
+          ? `${body.note} → Chuyển sang Chờ CEO kiểm tra (CEO_REVIEW).`
+          : 'AI Reviewer xác nhận đạt tiêu chí → Chờ CEO kiểm tra (CEO_REVIEW).',
+      });
+
+      let createdLesson = null;
+      if (body.lesson && (settings.auto_learning ?? true)) {
+        const [agents, departments] = await Promise.all([repo.listAgents(), repo.listDepartments()]);
+        const assignee = task.assignee_agent_id
+          ? agents.find((a) => a.id === task.assignee_agent_id) || null
+          : null;
+        const dept = assignee?.department_id
+          ? departments.find((d) => d.id === assignee.department_id) || null
+          : null;
+        createdLesson = await repo.createKnowledge({
+          project_id: task.project_id,
+          layer: 'task',
+          title: body.lesson.title,
+          content: body.lesson.content,
+          tags: body.lesson.tags || ['worker', task.code.toLowerCase()],
+          version: 1,
+          verified: false,
+          department_code: dept?.code ?? null,
+          task_category: task.task_category ?? null,
+          usage_score: 0,
+          source_plan_code: task.plan_code ?? null,
+        });
+        broadcastRealtime('knowledge', 'INSERT', createdLesson.id);
+      }
+
+      broadcastRealtime('tasks', 'UPDATE', task.id);
+      broadcastRealtime('approvals', 'UPDATE');
+      res.json({ data: updated, lesson: createdLesson });
+      return;
+    }
+
+    // Fail review
+    const nextReworkCount = task.rework_count + 1;
+    let nextStatus: TaskStatus = 'REWORK';
+    let createdApproval = null;
+
+    if (nextReworkCount > maxRework) {
+      nextStatus = 'BLOCKED';
+      const updated = await repo.updateTask(task.id, {
+        status: nextStatus,
+        rework_count: nextReworkCount,
+      });
+      await repo.addTaskLog({
+        task_id: task.id,
+        actor: body.actor,
+        action: 'REVIEW_MAX_REWORK_BLOCKED',
+        note: `Vượt quá giới hạn làm lại (${nextReworkCount}/${maxRework}): ${body.note}`,
+      });
+      createdApproval = await repo.createApproval({
+        project_id: task.project_id,
+        task_id: task.id,
+        title: `Cần anh xem: ${task.code} – ${task.title}`,
+        content: `Phiếu ${task.code} đã làm lại ${nextReworkCount} lần (vượt mức tối đa ${maxRework}).\nLý do từ AI Reviewer: ${body.note}`,
+        plan_version: nextReworkCount,
+        level: 'yellow',
+      });
+      broadcastRealtime('tasks', 'UPDATE', task.id);
+      broadcastRealtime('approvals', 'INSERT', createdApproval.id);
+      res.json({ data: updated, approval: createdApproval });
+      return;
+    }
+
+    // Within max_rework: record REWORK log, then re-queue if requested so Worker retries automatically
+    await repo.updateTask(task.id, {
+      status: 'REWORK',
+      rework_count: nextReworkCount,
+    });
+    await repo.addTaskLog({
+      task_id: task.id,
+      actor: body.actor,
+      action: 'REVIEW_REWORK',
+      note: body.note || `Nghiệm thu chưa đạt (lần làm lại #${nextReworkCount}).`,
+    });
+
+    let finalTask = await repo.getTask(task.id);
+    if (body.requeueOnRework) {
+      finalTask = await repo.updateTask(task.id, { status: 'QUEUED' });
+      await repo.addTaskLog({
+        task_id: task.id,
+        actor: 'SocGO Worker',
+        action: 'REQUEUE_REWORK',
+        note: `Đưa lại vào QUEUED để thực hiện sửa đổi lần #${nextReworkCount}.`,
+      });
+    }
+
+    broadcastRealtime('tasks', 'UPDATE', task.id);
+    res.json({ data: finalTask });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 7. Block task (e.g. manual image generation required or unrecoverable error)
+workerRouter.post('/tasks/:id/block', async (req, res, next) => {
+  try {
+    const task = await repo.getTask(req.params.id);
+    if (!task) throw new AppError('Không tìm thấy phiếu công việc.', 404, 'NOT_FOUND');
+    const body = blockSchema.parse(req.body);
+
+    const updated = await repo.updateTask(task.id, {
+      status: 'BLOCKED',
+      output_text: body.reason,
+    });
+    await repo.addTaskLog({
+      task_id: task.id,
+      actor: body.actor,
+      action: 'TASK_BLOCKED',
+      note: body.reason,
+    });
+
+    let approval = null;
+    if (body.createApproval) {
+      approval = await repo.createApproval({
+        project_id: task.project_id,
+        task_id: task.id,
+        title: body.approvalTitle || `Cần anh xem: ${task.code} – ${task.title}`,
+        content: body.reason,
+        plan_version: 1,
+        level: 'yellow',
+      });
+      broadcastRealtime('approvals', 'INSERT', approval.id);
+    }
+
+    if (body.workerId) {
+      const w = await repo.getWorker(body.workerId);
+      const remaining = (w?.current_task_ids || []).filter((id) => id !== task.id);
+      await repo.updateWorker(body.workerId, {
+        current_task_ids: remaining,
+        current_task_id: remaining[0] ?? null,
+      });
+      broadcastRealtime('workers', 'UPDATE', body.workerId);
+    }
+
+    broadcastRealtime('tasks', 'UPDATE', task.id);
+    res.json({ data: updated, approval });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 8. Release task back to QUEUED (graceful stop / timeout)
+workerRouter.post('/tasks/:id/release', async (req, res, next) => {
+  try {
+    const task = await repo.getTask(req.params.id);
+    if (!task) throw new AppError('Không tìm thấy phiếu công việc.', 404, 'NOT_FOUND');
+    const body = releaseSchema.parse(req.body);
+
+    if (task.status === 'IN_PROGRESS') {
+      await repo.updateTask(task.id, { status: 'QUEUED' });
+      await repo.addTaskLog({
+        task_id: task.id,
+        actor: 'SocGO Worker',
+        action: 'WORKER_RELEASE',
+        note: body.reason,
+      });
+      broadcastRealtime('tasks', 'UPDATE', task.id);
+    }
+
+    if (body.workerId) {
+      const w = await repo.getWorker(body.workerId);
+      const remaining = (w?.current_task_ids || []).filter((id) => id !== task.id);
+      await repo.updateWorker(body.workerId, {
+        current_task_ids: remaining,
+        current_task_id: remaining[0] ?? null,
+      });
+      broadcastRealtime('workers', 'UPDATE', body.workerId);
+    }
+
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 9. Claim next director message (status='new') for Auto-CEO planning
+workerRouter.post('/ceo/claim', async (_req, res, next) => {
+  try {
+    const message = await repo.claimNextCeoMessage();
+    if (!message) {
+      res.json({ data: null });
+      return;
+    }
+
+    const [company, departments, agents, projects, knowledge, upgrades, crmSummary] = await Promise.all([
+      repo.getCompany(),
+      repo.listDepartments(),
+      repo.listAgents(),
+      repo.listProjects(),
+      repo.listKnowledge(),
+      repo.listProcessUpgrades('approved'),
+      config.useSupabase ? crmRepo.getSummary().catch(() => null) : Promise.resolve(null),
+    ]);
+
+    const rankedKnowledge = rankAndFilterKnowledge(knowledge, upgrades, {
+      projectId: message.project_id,
+      limit: 10,
+    });
+
+    broadcastRealtime('ceo_messages', 'UPDATE', message.id);
+    res.json({
+      data: {
+        message,
+        context: {
+          company,
+          departments,
+          agents,
+          projects,
+          knowledge: rankedKnowledge,
+          crmCategories: crmSummary?.by_category || [],
+        },
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 10. Auto-CEO posts reply + plan (with tasks[]) + red approval
+workerRouter.post('/ceo/reply', async (req, res, next) => {
+  try {
+    const body = ceoReplySchema.parse(req.body);
+    let planData: PlanPayload | null = null;
+    let approval = null;
+
+    if (body.plan) {
+      planData = {
+        code: body.plan.code || `KH-${String(Math.floor(100 + Math.random() * 899))}`,
+        title: body.plan.title,
+        goal: body.plan.goal || '',
+        level: 'red',
+        allocations: body.plan.allocations || [],
+        tasks: body.plan.tasks || [],
+      };
+
+      const approvalContent = [
+        planData.goal,
+        ...(planData.allocations || []).map(
+          (a) => `• ${a.department}: ${a.summary}${a.timeline ? ` (${a.timeline})` : ''}`
+        ),
+        planData.tasks && planData.tasks.length > 0
+          ? `\nDanh sách ${planData.tasks.length} phiếu sẽ tự động tạo sau khi anh duyệt:\n` +
+            planData.tasks
+              .map(
+                (t, idx) =>
+                  `${idx + 1}. [${(t.autonomy || 'green').toUpperCase()}] ${t.title} — ${t.assignee_name || t.department || 'AI'} (${t.executor || 'auto'})`
+              )
+              .join('\n')
+          : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      approval = await repo.createApproval({
+        project_id: body.projectId ?? null,
+        task_id: null,
+        title: planData.title,
+        content: approvalContent || body.text,
+        plan_version: 1,
+        level: 'red',
+      });
+      broadcastRealtime('approvals', 'INSERT', approval.id);
+    }
+
+    const message = await repo.createCeoMessage({
+      project_id: body.projectId ?? null,
+      sender: 'ceo',
+      content: body.text,
+      attachments: [],
+      status: 'done',
+      plan_data: planData,
+      approval_id: approval?.id ?? null,
+    });
+    broadcastRealtime('ceo_messages', 'INSERT', message.id);
+
+    res.status(201).json({ data: { ...message, approval } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 11. Upload workspace files to Supabase Storage socgo-files
+workerRouter.post('/uploads', upload.array('files', 10), async (req, res, next) => {
+  try {
+    const files = req.files as Express.Multer.File[] | undefined;
+    if (!files || files.length === 0) {
+      throw new AppError('Chưa có tệp nào được tải lên.', 400, 'NO_FILES');
+    }
+    const uploaded = await Promise.all(
+      files.map((f) => repo.uploadFile(f.originalname, f.buffer, f.mimetype))
+    );
+    res.status(201).json({ data: uploaded });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 12. CEO Batch Review Claim (when all worker-executable tasks in a plan batch reach CEO_REVIEW/done)
+workerRouter.post('/ceo-review/claim', async (_req, res, next) => {
+  try {
+    const now = Date.now();
+    for (const [k, ts] of activeCeoReviewGroups.entries()) {
+      if (now - ts > 180_000) activeCeoReviewGroups.delete(k);
+    }
+
+    const [tasks, projects, agents, departments, knowledge, upgrades] = await Promise.all([
+      repo.listTasks(),
+      repo.listProjects(),
+      repo.listAgents(),
+      repo.listDepartments(),
+      repo.listKnowledge(),
+      repo.listProcessUpgrades('approved'),
+    ]);
+
+    const activeWaitStatuses = new Set([
+      'NEW',
+      'PLANNING',
+      'PENDING_APPROVAL',
+      'QUEUED',
+      'IN_PROGRESS',
+      'REVIEWING',
+      'REWORK',
+    ]);
+
+    const groups = new Map<string, Task[]>();
+    for (const t of tasks) {
+      const key = t.plan_code ? `plan:${t.plan_code}` : `project:${t.project_id}`;
+      const arr = groups.get(key) || [];
+      arr.push(t);
+      groups.set(key, arr);
+    }
+
+    let selectedKey: string | null = null;
+    let selectedTasks: Task[] = [];
+    for (const [key, list] of groups.entries()) {
+      if (activeCeoReviewGroups.has(key)) continue;
+      const hasCeoReview = list.some((t) => t.status === 'CEO_REVIEW');
+      if (!hasCeoReview) continue;
+      const stillRunning = list.some((t) => activeWaitStatuses.has(t.status));
+      if (stillRunning) continue;
+      selectedKey = key;
+      selectedTasks = list;
+      break;
+    }
+
+    if (!selectedKey) {
+      res.json({ data: null });
+      return;
+    }
+
+    activeCeoReviewGroups.set(selectedKey, now);
+    const agentMap = new Map(agents.map((a) => [a.id, a]));
+    const deptMap = new Map(departments.map((d) => [d.id, d]));
+    const sample = selectedTasks[0];
+    const project = projects.find((p) => p.id === sample.project_id) || null;
+    const planCode = sample.plan_code || null;
+
+    const enrich = (t: Task) => {
+      const assignee = t.assignee_agent_id ? agentMap.get(t.assignee_agent_id) || null : null;
+      const department = assignee?.department_id ? deptMap.get(assignee.department_id) || null : null;
+      return {
+        ...t,
+        assignee_name: assignee?.name || 'AI',
+        department_code: department?.code || null,
+        department_name: department?.name || null,
+      };
+    };
+
+    const reviewTasks = selectedTasks.filter((t) => t.status === 'CEO_REVIEW').map(enrich);
+    const siblingTasks = selectedTasks.filter((t) => t.status !== 'CEO_REVIEW').map(enrich);
+    const rankedKnowledge = rankAndFilterKnowledge(knowledge, upgrades, {
+      projectId: sample.project_id,
+      limit: 8,
+    });
+
+    res.json({
+      data: {
+        groupKey: selectedKey,
+        planCode,
+        project,
+        tasks: reviewTasks,
+        siblingTasks,
+        knowledge: rankedKnowledge,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const ceoBatchSubmitSchema = z.object({
+  groupKey: z.string().min(1),
+  planCode: z.string().nullable().optional(),
+  projectId: z.string().uuid().nullable().optional(),
+  decisions: z
+    .array(
+      z.object({
+        task_id: z.string().uuid(),
+        decision: z.enum(['approve', 'rework']),
+        reason: z.string().optional().default(''),
+      })
+    )
+    .default([]),
+  director_report: z.string().trim().min(1),
+  retrospective: z
+    .object({
+      title: z.string().min(1),
+      summary: z.string().min(1),
+      department_code: z.string().nullable().optional(),
+      tags: z.array(z.string()).optional().default([]),
+      upgrades: z
+        .array(
+          z.object({
+            title: z.string().min(1),
+            category: z.enum(['prompt', 'criteria', 'routing', 'process', 'executor']).optional().default('process'),
+            department_code: z.string().nullable().optional(),
+            current_behavior: z.string().optional().default(''),
+            proposed_change: z.string().min(1),
+            expected_impact: z.string().optional().default(''),
+          })
+        )
+        .optional()
+        .default([]),
+    })
+    .nullable()
+    .optional(),
+});
+
+// 13. CEO Batch Review Submit (approve -> COMPLETED, rework -> REWORK/QUEUED max 1 CEO round, report to Director, save retrospective)
+workerRouter.post('/ceo-review/submit', async (req, res, next) => {
+  try {
+    const body = ceoBatchSubmitSchema.parse(req.body);
+    activeCeoReviewGroups.delete(body.groupKey);
+
+    const settings = await repo.getSettings();
+    let approvedCount = 0;
+    let reworkCount = 0;
+
+    for (const d of body.decisions) {
+      const task = await repo.getTask(d.task_id);
+      if (!task) continue;
+      if (task.status !== 'CEO_REVIEW') continue;
+
+      const ceoRework = task.ceo_rework_count ?? 0;
+      if (d.decision === 'rework' && ceoRework < 1) {
+        reworkCount += 1;
+        await repo.updateTask(task.id, {
+          status: 'REWORK',
+          ceo_rework_count: ceoRework + 1,
+          ceo_review_note: d.reason || 'AI CEO yêu cầu chỉnh sửa lại trước khi báo cáo Giám đốc.',
+        });
+        await repo.addTaskLog({
+          task_id: task.id,
+          actor: 'AI CEO',
+          action: 'CEO_REWORK',
+          note: `AI CEO trả lại (vòng CEO #${ceoRework + 1}): ${d.reason || 'Cần chỉnh sửa lại theo tiêu chí.'}`,
+        });
+        await repo.updateTask(task.id, { status: 'QUEUED' });
+        await repo.addTaskLog({
+          task_id: task.id,
+          actor: 'SocGO Worker',
+          action: 'REQUEUE_CEO_REWORK',
+          note: 'Đưa lại vào QUEUED để xử lý yêu cầu chỉnh sửa của AI CEO.',
+        });
+      } else {
+        approvedCount += 1;
+        const note =
+          d.decision === 'rework'
+            ? `Đã qua tối đa 1 vòng trả lại từ CEO — AI CEO nghiệm thu hoàn tất. ${d.reason || ''}`.trim()
+            : d.reason || 'AI CEO đã kiểm tra tổng thể và nghiệm thu đạt.';
+        await repo.updateTask(task.id, {
+          status: 'COMPLETED',
+          ceo_review_note: note,
+        });
+        await repo.addTaskLog({
+          task_id: task.id,
+          actor: 'AI CEO',
+          action: 'CEO_APPROVE',
+          note: `${note} → COMPLETED.`,
+        });
+      }
+      broadcastRealtime('tasks', 'UPDATE', task.id);
+    }
+
+    let reportMessage = null;
+    let reportApproval: Approval | null = null;
+    let createdKnowledge: KnowledgeItem | null = null;
+
+    // Only notify Director when no tasks were sent back to rework (batch finalized!)
+    if (reworkCount === 0) {
+      const label = body.planCode ? `kế hoạch ${body.planCode}` : 'đợt công việc';
+      reportApproval = await repo.createApproval({
+        project_id: body.projectId ?? null,
+        task_id: null,
+        title: `[Báo cáo CEO] Hoàn thành kiểm tra ${label} (${approvedCount} phiếu)`,
+        content: body.director_report,
+        plan_version: 1,
+        level: 'yellow',
+      });
+      broadcastRealtime('approvals', 'INSERT', reportApproval.id);
+
+      reportMessage = await repo.createCeoMessage({
+        project_id: body.projectId ?? null,
+        sender: 'ceo',
+        content: body.director_report,
+        attachments: [],
+        status: 'done',
+        plan_data: null,
+        approval_id: reportApproval.id,
+      });
+      broadcastRealtime('ceo_messages', 'INSERT', reportMessage.id);
+
+      if (body.retrospective && (settings.auto_learning ?? true)) {
+        createdKnowledge = await repo.createKnowledge({
+          project_id: body.projectId ?? null,
+          layer: 'process',
+          title: body.retrospective.title,
+          content: body.retrospective.summary,
+          tags: Array.from(new Set(['rut-kinh-nghiem', 'quy-trinh', ...(body.retrospective.tags || [])])),
+          version: 1,
+          verified: true,
+          department_code: body.retrospective.department_code ?? null,
+          task_category: 'process',
+          usage_score: 2,
+          source_plan_code: body.planCode ?? null,
+        });
+        broadcastRealtime('knowledge', 'INSERT', createdKnowledge.id);
+
+        for (const up of body.retrospective.upgrades || []) {
+          const createdUp = await repo.createProcessUpgrade({
+            knowledge_id: createdKnowledge.id,
+            plan_code: body.planCode ?? null,
+            title: up.title,
+            category: up.category,
+            department_code: up.department_code ?? body.retrospective.department_code ?? null,
+            current_behavior: up.current_behavior || '',
+            proposed_change: up.proposed_change,
+            expected_impact: up.expected_impact || '',
+            status: 'pending',
+          });
+          broadcastRealtime('process_upgrades', 'INSERT', createdUp.id);
+        }
+      }
+    }
+
+    res.json({
+      ok: true,
+      approvedCount,
+      reworkCount,
+      reportMessage,
+      reportApproval,
+      createdKnowledge,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 14. Worker Monitor Check (code-only anomaly check; tells Worker if interval elapsed & if LLM needed)
+workerRouter.get('/monitor/check', async (req, res, next) => {
+  try {
+    const force = req.query.force === 'true';
+    const [tasks, workers, runs, settings] = await Promise.all([
+      repo.listTasks(),
+      repo.listWorkers(),
+      repo.listAllTaskRuns(),
+      repo.getSettings(),
+    ]);
+
+    const intervalMin = Math.min(1440, Math.max(1, Number(settings.monitor_interval_minutes) || 15));
+    const lastMs = settings.last_monitor_run_at ? new Date(settings.last_monitor_run_at).getTime() : 0;
+    const elapsedMs = Date.now() - (Number.isFinite(lastMs) ? lastMs : 0);
+    const due = force || !settings.last_monitor_run_at || elapsedMs >= intervalMin * 60_000;
+
+    if (!due) {
+      res.json({
+        data: {
+          due: false,
+          interval_minutes: intervalMin,
+          last_run_at: settings.last_monitor_run_at ?? null,
+          check: null,
+        },
+      });
+      return;
+    }
+
+    const check = detectSystemAnomalies({ tasks, workers, runs, settings });
+    res.json({
+      data: {
+        due: true,
+        interval_minutes: intervalMin,
+        last_run_at: settings.last_monitor_run_at ?? null,
+        check,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const monitorLogSubmitSchema = z.object({
+  status: z.enum(['ok', 'incident', 'resolved', 'escalated']),
+  incidents_count: z.number().int().min(0),
+  used_llm: z.boolean(),
+  summary: z.string().min(1),
+  action_taken: z.string().optional().default(''),
+  raw_findings: z.array(z.unknown()).optional().default([]),
+  actions: z
+    .array(
+      z.object({
+        type: z.enum(['requeue_task', 'switch_executor', 'escalate_director']),
+        task_id: z.string().uuid().optional(),
+        executor: z.string().optional(),
+        note: z.string().optional().default(''),
+      })
+    )
+    .optional()
+    .default([]),
+});
+
+// 15. Persist CEO Monitor Log & apply optional CEO resolution actions
+workerRouter.post('/monitor/log', async (req, res, next) => {
+  try {
+    const body = monitorLogSubmitSchema.parse(req.body);
+    const nowIso = new Date().toISOString();
+
+    for (const act of body.actions) {
+      if (act.type === 'requeue_task' && act.task_id) {
+        const t = await repo.getTask(act.task_id);
+        if (t && ['IN_PROGRESS', 'BLOCKED', 'FAILED'].includes(t.status)) {
+          await repo.updateTask(t.id, { status: 'QUEUED' });
+          await repo.addTaskLog({
+            task_id: t.id,
+            actor: 'AI CEO Monitor',
+            action: 'CEO_MONITOR_REQUEUE',
+            note: act.note || 'AI CEO giám sát phát hiện tắc nghẽn và đưa phiếu về QUEUED.',
+          });
+          broadcastRealtime('tasks', 'UPDATE', t.id);
+        }
+      } else if (act.type === 'switch_executor' && act.task_id && act.executor) {
+        const t = await repo.getTask(act.task_id);
+        if (t) {
+          await repo.updateTask(t.id, { executor: act.executor, status: 'QUEUED' });
+          await repo.addTaskLog({
+            task_id: t.id,
+            actor: 'AI CEO Monitor',
+            action: 'CEO_MONITOR_SWITCH_EXECUTOR',
+            note: `Đổi executor sang "${act.executor}" và đưa lại QUEUED. ${act.note}`.trim(),
+          });
+          broadcastRealtime('tasks', 'UPDATE', t.id);
+        }
+      } else if (act.type === 'escalate_director') {
+        const msg = await repo.createCeoMessage({
+          sender: 'ceo',
+          content: `⚠️ **[Giám sát CEO]** ${act.note || body.summary}`,
+          status: 'done',
+        });
+        broadcastRealtime('ceo_messages', 'INSERT', msg.id);
+      }
+    }
+
+    const logItem = await repo.createMonitorLog({
+      status: body.status,
+      incidents_count: body.incidents_count,
+      used_llm: body.used_llm,
+      summary: body.summary,
+      action_taken: body.action_taken,
+      raw_findings: body.raw_findings,
+    });
+
+    await repo.updateSettings({
+      last_monitor_run_at: nowIso,
+      last_monitor_status: body.status,
+    });
+
+    broadcastRealtime('ceo_monitor_logs', 'INSERT', logItem.id);
+    broadcastRealtime('settings', 'UPDATE');
+    res.status(201).json({ data: logItem });
+  } catch (err) {
+    next(err);
+  }
+});

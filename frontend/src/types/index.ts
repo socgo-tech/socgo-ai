@@ -1,0 +1,985 @@
+export type DepartmentCode = string;
+export type AgentStatus = 'active' | 'paused';
+export type ProjectStatus = 'active' | 'paused' | 'done';
+export type AutonomyLevel = 'green' | 'yellow' | 'red';
+export type ApprovalLevel = 'yellow' | 'red';
+export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'changes_requested';
+export type KnowledgeLayer = 'ceo' | 'company' | 'project' | 'agent' | 'task' | 'shared' | 'process';
+
+export const TASK_STATUSES = [
+  'NEW',
+  'PLANNING',
+  'PENDING_APPROVAL',
+  'QUEUED',
+  'IN_PROGRESS',
+  'REVIEWING',
+  'CEO_REVIEW',
+  'REWORK',
+  'WAITING_ANTIGRAVITY',
+  'WAITING_CHATGPT',
+  'COMPLETED',
+  'BLOCKED',
+  'FAILED',
+] as const;
+
+export type TaskStatus = (typeof TASK_STATUSES)[number];
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  role: 'director';
+  name: string;
+}
+
+export interface Company {
+  id: string;
+  name: string;
+  created_at: string;
+}
+
+export interface Department {
+  id: string;
+  company_id: string;
+  code: DepartmentCode;
+  name: string;
+  description?: string;
+  color?: string;
+  status?: 'active' | 'inactive';
+  created_at?: string;
+}
+
+export interface Agent {
+  id: string;
+  company_id: string;
+  department_id: string | null;
+  name: string;
+  role: string;
+  skills: string[];
+  tools: string[];
+  status: AgentStatus;
+  manager_agent_id: string | null;
+  created_by: 'ceo' | 'director';
+  created_at: string;
+  department?: Department | null;
+  manager?: Agent | null;
+  completed_count?: number;
+  active_count?: number;
+  first_pass_rate?: number | null;
+  tasks?: Task[];
+}
+
+export interface Project {
+  id: string;
+  company_id: string;
+  code: string;
+  name: string;
+  goal: string;
+  status: ProjectStatus;
+  pm_agent_id: string | null;
+  start_date: string | null;
+  due_date: string | null;
+  created_at: string;
+  pm_agent?: Agent | null;
+  task_count?: number;
+  completed_count?: number;
+  progress?: number;
+  pending_approvals?: number;
+  agent_count?: number;
+}
+
+export interface ProjectDetail extends Project {
+  tasks: Task[];
+  agents: Agent[];
+  approvals: Approval[];
+  knowledge: KnowledgeItem[];
+  documents: { name: string; source: string; status: string }[];
+  messages: CeoMessage[];
+}
+
+export interface TaskLog {
+  id: string;
+  task_id: string;
+  actor: string;
+  action: string;
+  note: string;
+  created_at: string;
+}
+
+export interface Task {
+  id: string;
+  company_id: string;
+  code: string;
+  project_id: string;
+  parent_task_id: string | null;
+  title: string;
+  goal: string;
+  assignee_agent_id: string | null;
+  inputs: string;
+  expected_output: string;
+  acceptance_criteria: string;
+  tools: string[];
+  due_date: string | null;
+  autonomy: AutonomyLevel;
+  depends_on: string[];
+  status: TaskStatus;
+  rework_count: number;
+  output_text: string;
+  output_files: string[];
+  executor?: string | null;
+  plan_code?: string | null;
+  ceo_rework_count?: number;
+  ceo_review_note?: string;
+  antigravity_doc_path?: string | null;
+  task_category?: string | null;
+  created_at: string;
+  updated_at: string;
+  assignee?: Agent | null;
+  department?: Department | null;
+  project?: Project | null;
+  dependencies?: { id: string; code: string; title: string; status: TaskStatus }[];
+  approvals?: Approval[];
+  logs?: TaskLog[];
+  runs?: TaskRun[];
+}
+
+export interface TaskRun {
+  id: string;
+  task_id: string;
+  worker_id: string | null;
+  executor: string;
+  attempt: number;
+  status: 'running' | 'succeeded' | 'failed';
+  prompt: string;
+  output: string;
+  error: string;
+  started_at: string;
+  finished_at: string | null;
+}
+
+export interface WorkerActiveTask {
+  id: string;
+  code: string;
+  title: string;
+  status: TaskStatus;
+}
+
+export interface WorkerMetrics {
+  active_task_count: number;
+  avg_duration_sec: number | null;
+  completed_runs_count: number;
+}
+
+export interface WorkerRecord {
+  id: string;
+  company_id: string;
+  name: string;
+  status: 'online' | 'offline' | 'paused';
+  computed_status?: 'online' | 'offline' | 'paused';
+  tools: string[];
+  current_task_id: string | null;
+  current_task_ids?: string[];
+  current_task?: WorkerActiveTask | null;
+  active_tasks?: WorkerActiveTask[];
+  active_count?: number;
+  last_seen_at: string;
+  created_at: string;
+}
+
+export interface Approval {
+  id: string;
+  company_id: string;
+  project_id: string | null;
+  task_id: string | null;
+  title: string;
+  content: string;
+  plan_version: number;
+  level: ApprovalLevel;
+  status: ApprovalStatus;
+  director_note: string;
+  decided_at: string | null;
+  created_at: string;
+  project?: Project | null;
+  task?: Task | null;
+  zalo_campaign?: ZaloCampaign | null;
+  zalo_reply?: ZaloConversation | null;
+}
+
+export interface PlanAllocation {
+  department: string;
+  summary: string;
+  timeline?: string;
+  color?: string;
+}
+
+export interface PlanPayload {
+  code?: string;
+  title: string;
+  goal?: string;
+  content?: string;
+  level?: ApprovalLevel;
+  allocations?: PlanAllocation[];
+}
+
+export interface CeoMessage {
+  id: string;
+  company_id: string;
+  project_id: string | null;
+  sender: 'director' | 'ceo';
+  content: string;
+  attachments: string[];
+  status: 'new' | 'read' | 'done';
+  plan_data: PlanPayload | null;
+  approval_id: string | null;
+  approval?: Approval | null;
+  created_at: string;
+}
+
+export interface KnowledgeItem {
+  id: string;
+  company_id: string;
+  project_id: string | null;
+  layer: KnowledgeLayer;
+  title: string;
+  content: string;
+  tags: string[];
+  version: number;
+  verified: boolean;
+  department_code?: string | null;
+  task_category?: string | null;
+  usage_score?: number;
+  source_plan_code?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export type MonitorLogStatus = 'ok' | 'incident' | 'resolved' | 'escalated';
+
+export interface CeoMonitorLog {
+  id: string;
+  company_id: string;
+  status: MonitorLogStatus;
+  incidents_count: number;
+  used_llm: boolean;
+  summary: string;
+  action_taken: string;
+  raw_findings: unknown[];
+  created_at: string;
+}
+
+export type ProcessUpgradeCategory = 'prompt' | 'criteria' | 'routing' | 'process' | 'executor';
+export type ProcessUpgradeStatus = 'pending' | 'approved' | 'rejected';
+
+export interface ProcessUpgrade {
+  id: string;
+  company_id: string;
+  knowledge_id: string | null;
+  plan_code: string | null;
+  title: string;
+  category: ProcessUpgradeCategory;
+  department_code: string | null;
+  current_behavior: string;
+  proposed_change: string;
+  expected_impact: string;
+  status: ProcessUpgradeStatus;
+  director_note: string;
+  decided_at: string | null;
+  created_at: string;
+}
+
+export interface SkillItem {
+  id: string;
+  company_id: string;
+  name: string;
+  description: string;
+  steps: string;
+  tools: string[];
+  quality_standard: string;
+  output_template: string;
+  version: number;
+  department_code: DepartmentCode | null;
+  usage_count: number;
+  created_at: string;
+}
+
+export interface ScheduleItem {
+  id: string;
+  name: string;
+  cron: string;
+  owner: string;
+  enabled: boolean;
+}
+
+export interface CompanySettings {
+  id: string;
+  company_id: string;
+  workspace_name: string;
+  timezone: string;
+  language: string;
+  allow_ceo_hire: boolean;
+  auto_learning: boolean;
+  monthly_budget: number;
+  alert_threshold: number;
+  schedules: ScheduleItem[];
+  worker_enabled?: boolean;
+  max_rework?: number;
+  auto_ceo?: boolean;
+  max_concurrency?: number;
+  monitor_interval_minutes?: number;
+  last_monitor_run_at?: string | null;
+  last_monitor_status?: string;
+  updated_at: string;
+}
+
+export interface ReportSummary {
+  generated_at: string;
+  today: string;
+  kpis: {
+    active_projects: number;
+    total_projects: number;
+    total_agents: number;
+    active_agents: number;
+    in_progress_tasks: number;
+    completed_tasks: number;
+    total_tasks: number;
+    pending_approvals: number;
+    pending_red_approvals: number;
+    pending_yellow_approvals: number;
+    first_pass_rate: number | null;
+    on_time_rate: number | null;
+    avg_rework_rounds: number | null;
+    knowledge_count: number;
+    skills_count: number;
+  };
+  by_department: {
+    department_id: string;
+    code: DepartmentCode;
+    name: string;
+    agent_count: number;
+    total_tasks: number;
+    completed_count: number;
+    active_count: number;
+    first_pass_rate: number | null;
+    on_time_rate: number | null;
+    avg_rework_rounds: number | null;
+  }[];
+  zalo?: ZaloSummary | null;
+}
+
+// ---- Phase 3: Kênh Zalo đa tài khoản ----
+export type ZaloAccountStatus = 'active' | 'disconnected' | 'restricted' | 'QR_WAITING' | 'EXPIRED';
+export type ZaloTaskType = 'friend' | 'message' | 'group' | 'post';
+export type ZaloCampaignStatus =
+  | 'draft'
+  | 'pending_approval'
+  | 'running'
+  | 'paused'
+  | 'completed'
+  | 'rejected';
+export type ZaloGroupPermission = 'allowed' | 'confirm' | 'readonly';
+
+export interface ZaloAccount {
+  id: string;
+  company_id: string;
+  name: string;
+  phone: string;
+  avatar: string | null;
+  status: ZaloAccountStatus;
+  enabled: boolean;
+  is_default: boolean;
+  account_group: string;
+  health_score: number;
+  daily_friend_limit: number;
+  daily_stranger_limit: number;
+  daily_group_post_limit: number;
+  sent_today: number;
+  friends_sent_today: number;
+  posts_sent_today: number;
+  last_sent_date: string | null;
+  groups_count: number;
+  friends_count: number;
+  zalo_id: string | null;
+  restricted_reason: string;
+  has_session: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ZaloCampaignTarget {
+  id?: string;
+  phone?: string;
+  uid?: string;
+  group_id?: string;
+  name?: string;
+  basis?: string;
+  is_self?: boolean;
+}
+
+export interface ZaloCampaign {
+  id: string;
+  company_id: string;
+  code: string;
+  title: string;
+  task_type: ZaloTaskType;
+  status: ZaloCampaignStatus;
+  approval_id: string | null;
+  source_task_id: string | null;
+  content_task_id: string | null;
+  account_ids: string[];
+  target_source: string;
+  targets: ZaloCampaignTarget[];
+  message_content: string;
+  variant_content: string;
+  attachments: string[];
+  start_time: string;
+  end_time: string;
+  daily_limit: number;
+  min_delay_sec: number;
+  max_delay_sec: number;
+  distribution_mode: string;
+  target_count: number;
+  sent_count: number;
+  success_count: number;
+  error_count: number;
+  reply_count: number;
+  sent_today: number;
+  last_run_at: string | null;
+  approved_version: number;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  approval?: Approval | null;
+}
+
+export interface ZaloCampaignLog {
+  id: string;
+  campaign_id: string;
+  account_id: string | null;
+  sender_name: string | null;
+  sender_phone: string | null;
+  recipient_phone: string | null;
+  recipient_zalo_id: string | null;
+  recipient_name: string | null;
+  status: 'success' | 'error' | 'blocked' | 'already_friends' | 'pending';
+  error_msg: string;
+  sent_at: string;
+  has_replied: boolean;
+  replied_at: string | null;
+  message_content: string;
+}
+
+export interface ZaloCampaignDetail extends ZaloCampaign {
+  by_account: {
+    account_id: string;
+    name: string;
+    status: string;
+    processed: number;
+    success: number;
+    error: number;
+    sent_today: number;
+    daily_limit: number;
+  }[];
+  logs: ZaloCampaignLog[];
+}
+
+export interface ZaloConversation {
+  id: string;
+  account_id: string;
+  campaign_id: string | null;
+  peer_id: string;
+  peer_name: string;
+  peer_avatar: string | null;
+  peer_phone: string | null;
+  conversation_type: 'DIRECT' | 'GROUP' | 'SELF';
+  lead_label: string;
+  contact_basis: string;
+  pipeline_stage?: number;
+  last_message: string;
+  last_message_at: string;
+  unread_count: number;
+  is_pinned: boolean;
+  is_muted: boolean;
+  ai_suggested_reply: string;
+  ai_reply_status: string;
+  ai_reply_approval_id: string | null;
+  account_name?: string;
+  campaign_title?: string | null;
+}
+
+export interface ZaloChatMessage {
+  id: string;
+  conversation_id: string;
+  sender_id: string | null;
+  sender_type: string;
+  sender_name: string | null;
+  sender_avatar?: string | null;
+  is_self: boolean;
+  message_type: string;
+  content: string;
+  attachment_url: string | null;
+  attachment_name?: string | null;
+  created_at: string;
+}
+
+export interface ZaloGroup {
+  id: string;
+  account_id: string;
+  group_id: string;
+  group_name: string;
+  avatar: string | null;
+  total_members: number;
+  is_joined: boolean;
+  post_permission: ZaloGroupPermission;
+  last_posted_at: string | null;
+  account_name?: string;
+}
+
+export interface ZaloLead {
+  id: string;
+  uid: string;
+  name: string;
+  avatar?: string | null;
+  phone: string;
+  account_id: string;
+  account_name: string;
+  lead_label: string;
+  contact_basis: string;
+  source: 'conversation' | 'friend';
+}
+
+export interface ZaloAiSource {
+  id: string;
+  code: string;
+  title: string;
+  output_text: string;
+  output_files: string[];
+  extracted_phones: string[];
+  updated_at: string;
+}
+
+export interface ZaloSummary {
+  global_paused: boolean;
+  online_accounts: number;
+  offline_accounts: number;
+  restricted_accounts: number;
+  total_accounts: number;
+  online_daily_cap: number;
+  sent_today: number;
+  running_campaigns: number;
+  pending_campaigns: number;
+  completed_campaigns: number;
+  draft_campaigns: number;
+  total_campaigns: number;
+  sent_total: number;
+  success_total: number;
+  error_total: number;
+  reply_total: number;
+  reply_rate: number | null;
+  daily_chart: { date: string; label: string; count: number }[];
+  restricted_list: { id: string; name: string; reason: string }[];
+  recent_campaigns?: ZaloCampaign[];
+  accounts?: ZaloAccount[];
+}
+
+// ---- Phase 4: Kênh Email đa tài khoản (Gmail + Tracking + AI Auto-Reply 100%) ----
+export type EmailAccountStatus = 'active' | 'disconnected' | 'restricted' | 'error';
+export type EmailProvider = 'gmail' | 'smtp';
+export type EmailCampaignStatus =
+  | 'draft'
+  | 'pending_approval'
+  | 'running'
+  | 'paused'
+  | 'completed'
+  | 'rejected';
+export type EmailStepCondition =
+  | 'all'
+  | 'if_not_replied'
+  | 'if_not_opened'
+  | 'if_opened_not_replied';
+
+export interface EmailAccount {
+  id: string;
+  company_id: string;
+  email: string;
+  display_name: string;
+  provider: EmailProvider;
+  smtp_host: string;
+  smtp_port: number;
+  smtp_secure: boolean;
+  imap_host: string;
+  imap_port: number;
+  imap_secure: boolean;
+  status: EmailAccountStatus;
+  enabled: boolean;
+  is_default: boolean;
+  health_score: number;
+  daily_limit: number;
+  sent_today: number;
+  last_sent_date: string | null;
+  last_synced_at: string | null;
+  signature_html: string;
+  auto_reply_enabled: boolean;
+  last_error: string;
+  has_credentials: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EmailContact {
+  id: string;
+  company_id: string;
+  email: string;
+  full_name: string;
+  company_name: string;
+  phone: string;
+  tags: string[];
+  custom_vars: Record<string, string>;
+  source: string;
+  is_unsubscribed: boolean;
+  unsubscribed_at: string | null;
+  bounce_status: 'valid' | 'bounced' | 'complained';
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EmailCampaignStep {
+  id: string;
+  campaign_id: string;
+  step_order: number;
+  delay_days: number;
+  delay_hours: number;
+  condition: EmailStepCondition;
+  subject: string;
+  variant_subject: string;
+  body_html: string;
+}
+
+export interface EmailCampaignTarget {
+  email: string;
+  name?: string;
+  company?: string;
+  phone?: string;
+}
+
+export interface EmailCampaign {
+  id: string;
+  company_id: string;
+  code: string;
+  title: string;
+  status: EmailCampaignStatus;
+  approval_id: string | null;
+  account_ids: string[];
+  targets: EmailCampaignTarget[];
+  stop_on_reply: boolean;
+  track_opens: boolean;
+  track_clicks: boolean;
+  auto_reply_enabled: boolean;
+  auto_reply_instructions: string;
+  start_time: string;
+  end_time: string;
+  daily_limit: number;
+  min_delay_sec: number;
+  max_delay_sec: number;
+  target_count: number;
+  sent_count: number;
+  open_count: number;
+  click_count: number;
+  reply_count: number;
+  bounce_count: number;
+  sent_today: number;
+  last_run_at: string | null;
+  created_at: string;
+  updated_at: string;
+  steps?: EmailCampaignStep[];
+}
+
+export interface EmailCampaignLog {
+  id: string;
+  campaign_id: string | null;
+  step_order: number;
+  sender_email: string;
+  recipient_email: string;
+  recipient_name: string;
+  subject: string;
+  status: 'queued' | 'sent' | 'opened' | 'clicked' | 'replied' | 'bounced' | 'failed';
+  error_msg: string;
+  sent_at: string;
+  opened_at: string | null;
+  last_opened_at: string | null;
+  open_count: number;
+  clicked_at: string | null;
+  click_count: number;
+  replied_at: string | null;
+}
+
+export interface EmailCampaignEnrollment {
+  id: string;
+  campaign_id: string;
+  contact_email: string;
+  contact_name: string;
+  current_step: number;
+  status: 'active' | 'replied' | 'completed' | 'bounced' | 'unsubscribed' | 'skipped';
+  has_opened: boolean;
+  has_clicked: boolean;
+  has_replied: boolean;
+  next_send_at: string;
+  last_sent_at: string | null;
+}
+
+export interface EmailCampaignDetail extends EmailCampaign {
+  logs: EmailCampaignLog[];
+  enrollments: EmailCampaignEnrollment[];
+}
+
+export interface EmailThread {
+  id: string;
+  account_id: string;
+  campaign_id: string | null;
+  contact_email: string;
+  contact_name: string;
+  subject: string;
+  last_snippet: string;
+  last_message_at: string;
+  unread_count: number;
+  has_opened: boolean;
+  open_count: number;
+  has_clicked: boolean;
+  has_replied: boolean;
+  ai_intent: string;
+  ai_auto_replied: boolean;
+  ai_reply_status: string;
+  account_email?: string;
+  account_name?: string;
+  campaign_title?: string | null;
+}
+
+export interface EmailMessage {
+  id: string;
+  thread_id: string;
+  direction: 'outbound' | 'inbound' | 'ai_auto';
+  sender_email: string;
+  sender_name: string;
+  recipient_email: string;
+  subject: string;
+  body_html: string;
+  body_text: string;
+  opened_at: string | null;
+  open_count: number;
+  clicked_at: string | null;
+  created_at: string;
+}
+
+export interface EmailSummary {
+  global_paused: boolean;
+  tracking_base_url: string;
+  online_accounts: number;
+  total_accounts: number;
+  daily_cap: number;
+  sent_today: number;
+  total_contacts: number;
+  running_campaigns: number;
+  pending_campaigns: number;
+  completed_campaigns: number;
+  total_campaigns: number;
+  total_sent: number;
+  total_opened: number;
+  total_clicked: number;
+  total_replied: number;
+  open_rate: number | null;
+  click_rate: number | null;
+  reply_rate: number | null;
+  daily_chart: { date: string; label: string; sent: number; opened: number; replied: number }[];
+  accounts: EmailAccount[];
+  recent_campaigns: EmailCampaign[];
+}
+
+// ---- Phase 5: Kênh Mạng xã hội (Facebook, TikTok, YouTube) ----
+export type SocialPlatform = 'facebook' | 'tiktok' | 'youtube';
+export type SocialAccountType = 'page' | 'profile' | 'group' | 'channel';
+export type SocialConnectionMode = 'api_token' | 'browser_ready' | 'manual';
+export type SocialAccountStatus = 'active' | 'disconnected' | 'restricted' | 'needs_auth';
+export type SocialContentType = 'post' | 'reel' | 'short' | 'video' | 'carousel';
+export type SocialPostStatus =
+  | 'draft'
+  | 'pending_approval'
+  | 'scheduled'
+  | 'publishing'
+  | 'published'
+  | 'failed'
+  | 'rejected';
+
+export interface SocialAccount {
+  id: string;
+  platform: SocialPlatform;
+  account_type: SocialAccountType;
+  name: string;
+  handle: string;
+  profile_url: string;
+  platform_account_id: string;
+  avatar: string | null;
+  followers_count: number;
+  connection_mode: SocialConnectionMode;
+  status: SocialAccountStatus;
+  enabled: boolean;
+  daily_post_limit: number;
+  posted_today: number;
+  notes: string;
+  has_credentials: boolean;
+  created_at: string;
+}
+
+export interface SocialTarget {
+  id: string;
+  account_id: string | null;
+  platform: SocialPlatform;
+  target_type: 'group' | 'playlist' | 'hashtag_set';
+  name: string;
+  external_id: string;
+  target_url: string;
+  members_count: number;
+  post_permission: 'allowed' | 'confirm' | 'readonly';
+  notes: string;
+  last_posted_at: string | null;
+  created_at: string;
+}
+
+export interface SocialPost {
+  id: string;
+  code: string;
+  platform: SocialPlatform;
+  account_id: string | null;
+  target_ids: string[];
+  content_type: SocialContentType;
+  title: string;
+  caption: string;
+  hashtags: string[];
+  media_urls: string[];
+  privacy: 'public' | 'unlisted' | 'private';
+  scheduled_at: string | null;
+  published_at: string | null;
+  published_url: string;
+  status: SocialPostStatus;
+  approval_id: string | null;
+  source_task_id: string | null;
+  views_count: number;
+  likes_count: number;
+  comments_count: number;
+  shares_count: number;
+  error_msg: string;
+  created_at: string;
+  account_name?: string;
+}
+
+export interface SocialSummary {
+  total_accounts: number;
+  active_accounts: number;
+  total_targets: number;
+  total_posts: number;
+  scheduled_posts: number;
+  pending_posts: number;
+  published_posts: number;
+  total_views: number;
+  total_engagement: number;
+  by_platform: {
+    platform: SocialPlatform;
+    accounts_count: number;
+    active_accounts: number;
+    targets_count: number;
+    followers_total: number;
+    total_posts: number;
+    scheduled_posts: number;
+    published_posts: number;
+    views_total: number;
+    likes_total: number;
+  }[];
+  accounts: SocialAccount[];
+  upcoming_posts: SocialPost[];
+}
+
+export interface SocialAiAsset {
+  id: string;
+  code: string;
+  title: string;
+  output_text: string;
+  output_files: string[];
+  updated_at: string;
+}
+
+// ---- Phase 6: Quản lý Khách hàng & Hành trình Khách hàng (CRM 360°) ----
+export type CrmCustomerType = 'driver' | 'passenger' | 'partner' | 'enterprise' | 'lead';
+export type CrmSourceChannel = 'zalo' | 'email' | 'facebook' | 'tiktok' | 'youtube' | 'manual';
+export type CrmCustomerStatus = 'active' | 'won' | 'lost';
+export type CrmActivityType = 'stage_change' | 'call' | 'zalo' | 'email' | 'social' | 'note' | 'task';
+
+export interface CrmPipelineStage {
+  id: string;
+  stage_number: number;
+  name: string;
+  short_name: string | null;
+  color: string;
+  sort_order: number;
+}
+
+export interface CrmCustomer {
+  avatar_url?: string | null;
+  id: string;
+  code: string;
+  full_name: string;
+  phone: string;
+  email: string;
+  company_name: string;
+  customer_type: CrmCustomerType;
+  source_channel: CrmSourceChannel;
+  stage_number: number;
+  assigned_agent_id: string | null;
+  zalo_uid: string;
+  social_url: string;
+  estimated_value: number;
+  tags: string[];
+  category?: string;
+  notes: string;
+  status: CrmCustomerStatus;
+  last_contacted_at: string | null;
+  next_follow_up_at: string | null;
+  created_at: string;
+  updated_at: string;
+  assigned_agent_name?: string;
+}
+
+export interface CrmActivity {
+  id: string;
+  customer_id: string;
+  activity_type: CrmActivityType;
+  channel: string;
+  title: string;
+  content: string;
+  actor: string;
+  from_stage: number | null;
+  to_stage: number | null;
+  created_at: string;
+}
+
+export interface CrmCustomerDetail extends CrmCustomer {
+  activities: CrmActivity[];
+  stages: CrmPipelineStage[];
+}
+
+export interface CrmSummary {
+  total: number;
+  active: number;
+  won: number;
+  lost: number;
+  conversion_rate: number | null;
+  total_value: number;
+  won_value: number;
+  by_stage: (CrmPipelineStage & { count: number; pct: number; value_sum: number })[];
+  by_channel: { channel: CrmSourceChannel; count: number }[];
+  by_category?: {
+    category: string;
+    count: number;
+    hot_count: number;
+    warm_count: number;
+    cool_count: number;
+    won_count: number;
+  }[];
+  stages: CrmPipelineStage[];
+}

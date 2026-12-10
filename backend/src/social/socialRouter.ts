@@ -1,0 +1,304 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { Router } from 'express';
+import multer from 'multer';
+import { z } from 'zod';
+import { config } from '../config.js';
+import { repo } from '../db/index.js';
+import { AppError } from '../utils/errors.js';
+import { broadcastRealtime } from '../utils/realtime.js';
+import { sanitizeSocialAccount, socialRepo } from './socialRepo.js';
+import type { SocialPlatform } from './types.js';
+
+export const socialRouter = Router();
+
+const socialMediaDir = path.join(config.uploadsDir, 'social');
+fs.mkdirSync(socialMediaDir, { recursive: true });
+
+const upload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, socialMediaDir),
+    filename: (_req, file, cb) => {
+      const ext = path.extname(file.originalname || '').slice(0, 12) || '.bin';
+      cb(null, `${Date.now()}-${crypto.randomUUID().slice(0, 8)}${ext}`);
+    },
+  }),
+  limits: { fileSize: 50 * 1024 * 1024 },
+});
+
+function parsePlatform(raw: unknown): SocialPlatform | undefined {
+  if (raw === 'facebook' || raw === 'tiktok' || raw === 'youtube') return raw;
+  return undefined;
+}
+
+socialRouter.get('/summary', async (_req, res, next) => {
+  try {
+    const summary = await socialRepo.getSummary();
+    res.json({ data: summary });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ---- AI Completed Deliverables (for 1-click social publishing) ----
+socialRouter.get('/ai-assets', async (_req, res, next) => {
+  try {
+    const tasks = await repo.listTasks();
+    const ready = tasks
+      .filter((t) => t.status === 'COMPLETED' && (t.output_text.trim() || t.output_files.length > 0))
+      .slice(0, 20)
+      .map((t) => ({
+        id: t.id,
+        code: t.code,
+        title: t.title,
+        output_text: t.output_text,
+        output_files: t.output_files,
+        updated_at: t.updated_at,
+      }));
+    res.json({ data: ready });
+  } catch (err) {
+    next(err);
+  }
+});
+
+socialRouter.post('/upload', upload.single('file'), (req, res, next) => {
+  try {
+    if (!req.file) throw new AppError('Chưa chọn tệp ảnh hoặc video.', 400, 'NO_FILE');
+    res.status(201).json({
+      data: {
+        name: req.file.originalname,
+        url: `/api/social-media/${req.file.filename}`,
+        size: req.file.size,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ---- Social Accounts ----
+const createAccountSchema = z.object({
+  platform: z.enum(['facebook', 'tiktok', 'youtube']),
+  account_type: z.enum(['page', 'profile', 'group', 'channel']).optional().default('page'),
+  name: z.string().trim().min(1, 'Tên kênh/tài khoản không được để trống.'),
+  handle: z.string().optional().default(''),
+  profile_url: z.string().optional().default(''),
+  platform_account_id: z.string().optional().default(''),
+  followers_count: z.number().int().min(0).optional().default(0),
+  connection_mode: z.enum(['api_token', 'browser_ready', 'manual']).optional().default('browser_ready'),
+  access_token: z.string().optional().default(''),
+  daily_post_limit: z.number().int().min(1).max(100).optional().default(5),
+  notes: z.string().optional().default(''),
+});
+
+socialRouter.get('/accounts', async (req, res, next) => {
+  try {
+    const list = await socialRepo.listAccounts(parsePlatform(req.query.platform));
+    res.json({ data: list.map(sanitizeSocialAccount) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+socialRouter.post('/accounts', async (req, res, next) => {
+  try {
+    const body = createAccountSchema.parse(req.body);
+    const created = await socialRepo.createAccount(body);
+    broadcastRealtime('social_accounts', 'INSERT', created.id);
+    res.status(201).json({ data: sanitizeSocialAccount(created) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+socialRouter.patch('/accounts/:id', async (req, res, next) => {
+  try {
+    const updated = await socialRepo.updateAccount(req.params.id, req.body || {});
+    broadcastRealtime('social_accounts', 'UPDATE', updated.id);
+    res.json({ data: sanitizeSocialAccount(updated) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+socialRouter.delete('/accounts/:id', async (req, res, next) => {
+  try {
+    await socialRepo.deleteAccount(req.params.id);
+    broadcastRealtime('social_accounts', 'DELETE', req.params.id);
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ---- Social Targets (Facebook Groups / YouTube Playlists / Hashtag Sets) ----
+const createTargetSchema = z.object({
+  platform: z.enum(['facebook', 'tiktok', 'youtube']),
+  account_id: z.string().uuid().nullable().optional(),
+  target_type: z.enum(['group', 'playlist', 'hashtag_set']).optional().default('group'),
+  name: z.string().trim().min(1, 'Tên nhóm/mục tiêu không được để trống.'),
+  external_id: z.string().optional().default(''),
+  target_url: z.string().optional().default(''),
+  members_count: z.number().int().min(0).optional().default(0),
+  post_permission: z.enum(['allowed', 'confirm', 'readonly']).optional().default('confirm'),
+  notes: z.string().optional().default(''),
+});
+
+socialRouter.get('/targets', async (req, res, next) => {
+  try {
+    const list = await socialRepo.listTargets(parsePlatform(req.query.platform));
+    res.json({ data: list });
+  } catch (err) {
+    next(err);
+  }
+});
+
+socialRouter.post('/targets', async (req, res, next) => {
+  try {
+    const body = createTargetSchema.parse(req.body);
+    const created = await socialRepo.createTarget(body);
+    broadcastRealtime('social_targets', 'INSERT', created.id);
+    res.status(201).json({ data: created });
+  } catch (err) {
+    next(err);
+  }
+});
+
+socialRouter.patch('/targets/:id', async (req, res, next) => {
+  try {
+    const updated = await socialRepo.updateTarget(req.params.id, req.body || {});
+    broadcastRealtime('social_targets', 'UPDATE', updated.id);
+    res.json({ data: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+socialRouter.delete('/targets/:id', async (req, res, next) => {
+  try {
+    await socialRepo.deleteTarget(req.params.id);
+    broadcastRealtime('social_targets', 'DELETE', req.params.id);
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ---- Social Posts & Multi-Platform Scheduling ----
+const createPostsSchema = z.object({
+  platforms: z.array(z.enum(['facebook', 'tiktok', 'youtube'])).min(1, 'Chọn ít nhất 1 nền tảng.'),
+  account_map: z.record(z.string().uuid().nullable()).optional().default({}),
+  target_ids: z.array(z.string().uuid()).optional().default([]),
+  content_type: z.enum(['post', 'reel', 'short', 'video', 'carousel']).optional().default('post'),
+  title: z.string().trim().min(1, 'Tiêu đề bài đăng không được để trống.'),
+  caption: z.string().optional().default(''),
+  hashtags: z.array(z.string()).optional().default([]),
+  media_urls: z.array(z.string()).optional().default([]),
+  privacy: z.enum(['public', 'unlisted', 'private']).optional().default('public'),
+  scheduled_at: z.string().nullable().optional(),
+  submit_for_approval: z.boolean().optional().default(true),
+  source_task_id: z.string().uuid().nullable().optional(),
+});
+
+socialRouter.get('/posts', async (req, res, next) => {
+  try {
+    const list = await socialRepo.listPosts(parsePlatform(req.query.platform));
+    res.json({ data: list });
+  } catch (err) {
+    next(err);
+  }
+});
+
+socialRouter.post('/posts', async (req, res, next) => {
+  try {
+    const body = createPostsSchema.parse(req.body);
+
+    let approvalId: string | null = null;
+    if (body.submit_for_approval) {
+      const projects = await repo.listProjects();
+      const platformLabel = body.platforms
+        .map((p) => (p === 'facebook' ? 'Facebook' : p === 'tiktok' ? 'TikTok' : 'YouTube'))
+        .join(' + ');
+      const app = await repo.createApproval({
+        project_id: projects[0]?.id || null,
+        task_id: body.source_task_id || null,
+        title: `[MXH · ${platformLabel}] Duyệt đăng nội dung: "${body.title}"`,
+        content: [
+          `Kênh đăng: ${platformLabel} (${body.content_type}).`,
+          body.scheduled_at ? `Lịch đăng dự kiến: ${new Date(body.scheduled_at).toLocaleString('vi-VN')}.` : 'Đăng ngay sau khi duyệt.',
+          `Nội dung:\n${body.caption.slice(0, 600)}`,
+        ].join('\n'),
+        plan_version: 1,
+        level: 'red',
+      });
+      approvalId = app.id;
+      broadcastRealtime('approvals', 'INSERT', app.id);
+    }
+
+    const createdPosts = [];
+    for (const pl of body.platforms) {
+      const p = await socialRepo.createPost({
+        platform: pl,
+        account_id: body.account_map[pl] || null,
+        target_ids: pl === 'facebook' ? body.target_ids : [],
+        content_type:
+          pl === 'tiktok'
+            ? 'short'
+            : pl === 'youtube' && body.content_type === 'post'
+            ? 'short'
+            : body.content_type,
+        title: body.title,
+        caption: body.caption,
+        hashtags: body.hashtags,
+        media_urls: body.media_urls,
+        privacy: body.privacy,
+        scheduled_at: body.scheduled_at || null,
+        status: body.submit_for_approval ? 'pending_approval' : 'draft',
+        approval_id: approvalId,
+        source_task_id: body.source_task_id || null,
+      });
+      createdPosts.push(p);
+    }
+
+    broadcastRealtime('social_posts', 'INSERT');
+    res.status(201).json({ data: createdPosts });
+  } catch (err) {
+    next(err);
+  }
+});
+
+socialRouter.patch('/posts/:id', async (req, res, next) => {
+  try {
+    const updated = await socialRepo.updatePost(req.params.id, req.body || {});
+    broadcastRealtime('social_posts', 'UPDATE', updated.id);
+    res.json({ data: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+socialRouter.post('/posts/:id/mark-published', async (req, res, next) => {
+  try {
+    const publishedUrl = typeof req.body?.published_url === 'string' ? req.body.published_url.trim() : '';
+    const updated = await socialRepo.updatePost(req.params.id, {
+      status: 'published',
+      published_at: new Date().toISOString(),
+      published_url: publishedUrl,
+    });
+    broadcastRealtime('social_posts', 'UPDATE', updated.id);
+    res.json({ data: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+socialRouter.delete('/posts/:id', async (req, res, next) => {
+  try {
+    await socialRepo.deletePost(req.params.id);
+    broadcastRealtime('social_posts', 'DELETE', req.params.id);
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});

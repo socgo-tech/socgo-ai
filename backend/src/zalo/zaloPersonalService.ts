@@ -1,0 +1,1280 @@
+import fs from 'node:fs';
+import { Zalo, LoginQRCallbackEventType, ThreadType } from 'zca-js';
+import { logInfo, logWarn } from '../utils/logger.js';
+import { broadcastRealtime } from '../utils/realtime.js';
+import { decryptSessionData, encryptSessionData } from './crypto.js';
+import { buildAiCskhDraftReply, personalizeZaloMessage } from './personalize.js';
+import { zaloRepo } from './zaloRepo.js';
+
+interface PendingQrState {
+  status: 'QR_WAITING' | 'SCANNED' | 'ACTIVE' | 'EXPIRED';
+  qrImage: string | null;
+  expiresAt: Date;
+  recognizedName: string | null;
+  avatarUrl: string | null;
+}
+
+// Lightweight PNG/JPEG/WebP/GIF image metadata getter (no native sharp binary required)
+async function imageMetadataGetter(filePath: string) {
+  try {
+    const stat = fs.statSync(filePath);
+    const fd = fs.openSync(filePath, 'r');
+    const buf = Buffer.alloc(Math.min(stat.size || 64, 65536));
+    const bytesRead = fs.readSync(fd, buf, 0, buf.length, 0);
+    fs.closeSync(fd);
+
+    let width = 800;
+    let height = 800;
+
+    // PNG: signature 89 50 4E 47, IHDR width/height at offset 16..24
+    if (bytesRead >= 24 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+      width = buf.readUInt32BE(16) || width;
+      height = buf.readUInt32BE(20) || height;
+    } else if (bytesRead >= 10 && buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46) {
+      // GIF
+      width = buf.readUInt16LE(6) || width;
+      height = buf.readUInt16LE(8) || height;
+    } else if (bytesRead >= 4 && buf[0] === 0xff && buf[1] === 0xd8) {
+      // JPEG: scan SOF0/SOF2 markers
+      let i = 2;
+      while (i + 9 < bytesRead) {
+        if (buf[i] !== 0xff) {
+          i++;
+          continue;
+        }
+        const marker = buf[i + 1];
+        if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
+          height = buf.readUInt16BE(i + 5) || height;
+          width = buf.readUInt16BE(i + 7) || width;
+          break;
+        }
+        if (marker === 0xd8 || marker === 0xd9 || (marker >= 0xd0 && marker <= 0xd7)) {
+          i += 2;
+          continue;
+        }
+        const segLen = buf.readUInt16BE(i + 2);
+        if (segLen < 2) break;
+        i += 2 + segLen;
+      }
+    }
+
+    return { height, width, size: stat.size || 1024 };
+  } catch {
+    return { height: 800, width: 800, size: 1024 };
+  }
+}
+
+interface ParsedZaloIncoming {
+  messageType: 'text' | 'image' | 'video' | 'file' | 'voice' | 'sticker' | 'link';
+  content: string;
+  attachmentUrl: string | null;
+  attachmentName: string | null;
+}
+
+function isVideoUrl(u?: string | null): boolean {
+  if (!u || typeof u !== 'string') return false;
+  const l = u.trim().toLowerCase();
+  return (
+    l.includes('video-stal-') ||
+    l.includes('video.') ||
+    l.includes('.dlmd.me/gr/') ||
+    l.includes('zadn.vn/video') ||
+    l.includes('/video/') ||
+    /\.(mp4|mov|webm|m4v|avi|mkv|3gp)(\?.*)?$/i.test(l)
+  );
+}
+
+function isDocumentUrl(u?: string | null, name?: string | null): boolean {
+  const l = String(u || '').trim().toLowerCase();
+  const n = String(name || '').trim().toLowerCase();
+  return (
+    l.includes('dlfl.vn') ||
+    /\.(docx?|xlsx?|csv|pdf|pptx?|zip|rar|7z|tar|gz|txt|json|xml|log|sql|apk|exe|dmg)(\?.*)?$/i.test(l) ||
+    /\.(docx?|xlsx?|csv|pdf|pptx?|zip|rar|7z|tar|gz|txt|json|xml|log|sql|apk|exe|dmg)$/i.test(n)
+  );
+}
+
+function isAudioUrl(u?: string | null): boolean {
+  if (!u || typeof u !== 'string') return false;
+  return /\.(m4a|mp3|aac|ogg|wav|opus)(\?.*)?$/i.test(u.trim().toLowerCase()) || u.includes('voice');
+}
+
+function isImageUrl(u?: string | null): boolean {
+  if (!u || typeof u !== 'string') return false;
+  const l = u.trim().toLowerCase();
+  if (!/^https?:\/\//i.test(l)) return false;
+  if (l.includes('zaloapp.com/v4') || l === 'www.zaloapp.com') return false;
+  return (
+    /\.(jpe?g|png|gif|webp|bmp|heic)(\?.*)?$/i.test(l) ||
+    l.includes('f-zalo') ||
+    l.includes('zdn.vn') ||
+    l.includes('zadn.vn') ||
+    l.includes('photo')
+  );
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function parseZaloIncomingContent(m: any): ParsedZaloIncoming {
+  const data = m?.data || {};
+  const msgTypeRaw = String(data.msgType || m?.msgType || '').toLowerCase();
+  const rawContent = data.content;
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let obj: any = null;
+  if (rawContent && typeof rawContent === 'object') {
+    obj = rawContent;
+  } else if (typeof rawContent === 'string' && rawContent.trim().startsWith('{')) {
+    try {
+      obj = JSON.parse(rawContent);
+    } catch {
+      obj = null;
+    }
+  }
+
+  // Parse nested params JSON (Zalo stores fileName / fileSize / hd in params string!)
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let paramsObj: any = null;
+  const rawParams = obj?.params || data.params;
+  if (typeof rawParams === 'string' && rawParams.trim().startsWith('{')) {
+    try {
+      paramsObj = JSON.parse(rawParams);
+    } catch {
+      paramsObj = null;
+    }
+  } else if (rawParams && typeof rawParams === 'object') {
+    paramsObj = rawParams;
+  }
+
+  // 1. Sticker
+  if (
+    msgTypeRaw.includes('sticker') ||
+    (obj && ((obj.catId && obj.id) || obj.stickerId || obj.sticker_id))
+  ) {
+    const stickerUrl = obj?.url || obj?.stickerUrl || obj?.thumb || null;
+    return {
+      messageType: 'sticker',
+      content: '[Nhãn dán]',
+      attachmentUrl: typeof stickerUrl === 'string' && /^https?:\/\//i.test(stickerUrl) ? stickerUrl : null,
+      attachmentName: null,
+    };
+  }
+
+  // 2. Voice / Audio
+  const primaryHref = String(
+    obj?.href || obj?.url || obj?.normalUrl || paramsObj?.href || paramsObj?.url || ''
+  ).trim();
+  if (msgTypeRaw.includes('voice') || msgTypeRaw.includes('audio') || isAudioUrl(primaryHref)) {
+    return {
+      messageType: 'voice',
+      content: '[Tin nhắn thoại]',
+      attachmentUrl: /^https?:\/\//i.test(primaryHref) ? primaryHref : null,
+      attachmentName: obj?.title || 'Tin nhắn thoại',
+    };
+  }
+
+  // 3. Video
+  if (msgTypeRaw.includes('video') || isVideoUrl(primaryHref)) {
+    const caption = String(obj?.title || obj?.description || obj?.caption || '').trim();
+    return {
+      messageType: 'video',
+      content: caption && !caption.startsWith('http') ? caption : '[Video]',
+      attachmentUrl: /^https?:\/\//i.test(primaryHref) ? primaryHref : obj?.thumb || null,
+      attachmentName: caption || 'Video Zalo',
+    };
+  }
+
+  // 4. Document / File
+  const fileNameCandidate = String(
+    obj?.fileName || obj?.filename || paramsObj?.fileName || obj?.title || obj?.name || ''
+  ).trim();
+  if (
+    msgTypeRaw.includes('file') ||
+    obj?.type === 'file' ||
+    isDocumentUrl(primaryHref, fileNameCandidate)
+  ) {
+    return {
+      messageType: 'file',
+      content: fileNameCandidate || '[Tệp đính kèm]',
+      attachmentUrl: /^https?:\/\//i.test(primaryHref) ? primaryHref : null,
+      attachmentName: fileNameCandidate || 'Tệp đính kèm',
+    };
+  }
+
+  // 5. Image / Photo / Album
+  const collectedImgs: string[] = [];
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const pickImg = (o: any): string | null => {
+    if (!o || typeof o !== 'object') return null;
+    const cand =
+      o.hd ||
+      o.normalUrl ||
+      o.url ||
+      (typeof o.href === 'string' && !o.href.includes('t-f') ? o.href : null) ||
+      o.thumbUrl ||
+      o.thumb ||
+      o.href;
+    if (typeof cand === 'string' && /^https?:\/\//i.test(cand) && !cand.includes('zaloapp.com/v4')) {
+      return cand.trim();
+    }
+    return null;
+  };
+
+  if (Array.isArray(obj?.photos)) {
+    for (const p of obj.photos) {
+      const img = pickImg(p);
+      if (img) collectedImgs.push(img);
+    }
+  }
+  if (Array.isArray(data.attachments)) {
+    for (const att of data.attachments) {
+      const img = pickImg(att);
+      if (img) collectedImgs.push(img);
+    }
+  }
+  if (msgTypeRaw.includes('photo') || msgTypeRaw.includes('image') || (obj && isImageUrl(pickImg(obj)))) {
+    const img = pickImg(obj) || pickImg(paramsObj);
+    if (img) collectedImgs.push(img);
+  }
+
+  const uniqueImgs = Array.from(new Set(collectedImgs));
+  if (uniqueImgs.length > 0 && !msgTypeRaw.includes('recommended')) {
+    const caption = String(obj?.title || obj?.description || obj?.desc || obj?.caption || '').trim();
+    const cleanCaption = caption && !caption.startsWith('http') ? caption : '';
+    return {
+      messageType: 'image',
+      content: cleanCaption || '[Hình ảnh]',
+      attachmentUrl: uniqueImgs.length === 1 ? uniqueImgs[0] : JSON.stringify(uniqueImgs),
+      attachmentName: cleanCaption || null,
+    };
+  }
+
+  // 6. Link / Shared Card
+  if (obj && primaryHref && /^https?:\/\//i.test(primaryHref)) {
+    const title = String(obj.title || obj.caption || '').trim();
+    const desc = String(obj.description || obj.desc || '').trim();
+    const textBody = [title, desc].filter(Boolean).join(' — ') || primaryHref;
+    return {
+      messageType: 'link',
+      content: textBody,
+      attachmentUrl: primaryHref,
+      attachmentName: title || primaryHref,
+    };
+  }
+
+  // 7. Plain text or generic fallback
+  if (typeof rawContent === 'string' && rawContent.trim()) {
+    return {
+      messageType: 'text',
+      content: rawContent,
+      attachmentUrl: null,
+      attachmentName: null,
+    };
+  }
+
+  const fallbackText =
+    obj && (obj.title || obj.description || obj.desc || obj.text || obj.msg)
+      ? String(obj.title || obj.description || obj.desc || obj.text || obj.msg)
+      : '[Đính kèm]';
+  return {
+    messageType: 'text',
+    content: fallbackText,
+    attachmentUrl: /^https?:\/\//i.test(primaryHref) ? primaryHref : null,
+    attachmentName: null,
+  };
+}
+
+function isRestrictionError(err: unknown): boolean {
+  const e = err as { code?: number; message?: string };
+  const code = Number(e?.code || 0);
+  const msg = String(e?.message || '').toLowerCase();
+  return (
+    code === 214 ||
+    code === 218 ||
+    code === 230 ||
+    msg.includes('giới hạn') ||
+    msg.includes('hạn chế') ||
+    msg.includes('spam') ||
+    msg.includes('blocked') ||
+    msg.includes('locked') ||
+    msg.includes('limit')
+  );
+}
+
+class ZaloPersonalService {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private activeSessions = new Map<string, any>();
+  private pendingQRs = new Map<string, PendingQrState>();
+  private listeningAccounts = new Set<string>();
+  private userProfileCache = new Map<string, { displayName?: string; avatar?: string | null; fetchedAt: number }>();
+  private groupMembersCache = new Map<
+    string,
+    { members: { uid: string; name: string; avatar: string | null }[]; fetchedAt: number }
+  >();
+
+  private extractProfilesMap(
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    res: any
+  ): Map<string, { displayName?: string; avatar?: string | null }> {
+    const out = new Map<string, { displayName?: string; avatar?: string | null }>();
+    const rawMaps = [res?.changed_profiles, res?.unchanged_profiles, res?.data];
+    for (const m of rawMaps) {
+      if (!m || typeof m !== 'object') continue;
+      for (const [key, val] of Object.entries(m)) {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const prof = val as any;
+        if (!prof || typeof prof !== 'object') continue;
+        const displayName = prof.displayName || prof.zaloName || prof.dName || undefined;
+        const avatar = prof.avatar || prof.bgavatar || prof.avatar_120 || prof.avatar_25 || null;
+        if (!displayName && !avatar) continue;
+        const entry = { displayName, avatar };
+        const cleanKey = String(key).split('_')[0];
+        out.set(String(key), entry);
+        if (cleanKey) out.set(cleanKey, entry);
+        if (prof.userId) out.set(String(prof.userId), entry);
+      }
+    }
+    return out;
+  }
+
+  async resolveUserProfile(
+    accountId: string,
+    uid: string
+  ): Promise<{ displayName?: string; avatar?: string | null }> {
+    const cleanUid = String(uid || '').replace(/^(friend_|peer_)/, '').split('_')[0].trim();
+    if (!cleanUid || cleanUid === '0') return {};
+
+    const cached = this.userProfileCache.get(cleanUid);
+    if (cached && Date.now() - cached.fetchedAt < 30 * 60 * 1000) {
+      return { displayName: cached.displayName, avatar: cached.avatar };
+    }
+
+    const api = this.getSession(accountId);
+    if (!api || typeof api.getUserInfo !== 'function') return {};
+
+    try {
+      const uRes = await Promise.race([
+        api.getUserInfo(cleanUid),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 3500)),
+      ]);
+      const extracted = this.extractProfilesMap(uRes);
+      const found = extracted.get(cleanUid) || extracted.get(`${cleanUid}_0`);
+      if (found) {
+        this.userProfileCache.set(cleanUid, {
+          displayName: found.displayName,
+          avatar: found.avatar,
+          fetchedAt: Date.now(),
+        });
+        return found;
+      }
+      return {};
+    } catch {
+      return {};
+    }
+  }
+
+  async resolveMultipleUserProfiles(
+    accountId: string,
+    uids: string[]
+  ): Promise<Map<string, { displayName?: string; avatar?: string | null }>> {
+    const result = new Map<string, { displayName?: string; avatar?: string | null }>();
+    const unique = Array.from(
+      new Set(
+        uids
+          .map((u) => String(u || '').replace(/^(friend_|peer_)/, '').split('_')[0].trim())
+          .filter((u) => u && u !== '0' && /^\d+$/.test(u))
+      )
+    );
+    const toFetch: string[] = [];
+
+    for (const uid of unique) {
+      const cached = this.userProfileCache.get(uid);
+      if (cached && Date.now() - cached.fetchedAt < 30 * 60 * 1000) {
+        result.set(uid, { displayName: cached.displayName, avatar: cached.avatar });
+      } else {
+        toFetch.push(uid);
+      }
+    }
+
+    if (toFetch.length === 0) return result;
+    const api = this.getSession(accountId);
+    if (!api || typeof api.getUserInfo !== 'function') return result;
+
+    // Fetch in small batches (with per-UID fallback) and short timeout so Inbox stays snappy
+    const batch = toFetch.slice(0, 15);
+    try {
+      const res = await Promise.race([
+        api.getUserInfo(batch.length === 1 ? batch[0] : batch),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 4500)),
+      ]);
+      const extracted = this.extractProfilesMap(res);
+      for (const uid of batch) {
+        const found = extracted.get(uid) || extracted.get(`${uid}_0`);
+        if (found) {
+          this.userProfileCache.set(uid, {
+            displayName: found.displayName,
+            avatar: found.avatar,
+            fetchedAt: Date.now(),
+          });
+          result.set(uid, found);
+        }
+      }
+    } catch {
+      // Batch may fail if one UID is invalid — fall back to top 5 individual lookups
+      for (const uid of batch.slice(0, 5)) {
+        const single = await this.resolveUserProfile(accountId, uid).catch(
+          (): { displayName?: string; avatar?: string | null } => ({})
+        );
+        if (single.avatar || single.displayName) {
+          result.set(uid, single);
+        }
+      }
+    }
+    return result;
+  }
+
+  // Patch zca-js uploadAttachment so clientFileId/clientId are always present on Windows
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private patchApiUpload(api: any) {
+    if (!api || typeof api.uploadAttachment !== 'function' || api.__socgoUploadPatched) return;
+    const origUpload = api.uploadAttachment.bind(api);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    api.uploadAttachment = async function (attachments: any, threadId: any, type: any) {
+      const results = await origUpload(attachments, threadId, type);
+      if (Array.isArray(results)) {
+        for (const res of results) {
+          if (res) {
+            res.clientFileId = res.clientFileId || res.clientId || Date.now().toString();
+            res.clientId = res.clientId || res.clientFileId;
+            if (!res.fileUrl && res.url) res.fileUrl = res.url;
+          }
+        }
+      }
+      return results;
+    };
+    api.__socgoUploadPatched = true;
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  getSession(accountId: string): any | null {
+    return this.activeSessions.get(accountId) || null;
+  }
+
+  deleteSession(accountId: string) {
+    const api = this.activeSessions.get(accountId);
+    try {
+      api?.listener?.stop?.();
+    } catch {
+      // ignore
+    }
+    this.activeSessions.delete(accountId);
+    this.listeningAccounts.delete(accountId);
+  }
+
+  async startQrSession(accountId: string): Promise<{
+    id: string;
+    status: string;
+    qr_image: string | null;
+    expires_in: number;
+  }> {
+    const expiresAt = new Date(Date.now() + 100 * 1000);
+    this.pendingQRs.set(accountId, {
+      status: 'QR_WAITING',
+      qrImage: null,
+      expiresAt,
+      recognizedName: null,
+      avatarUrl: null,
+    });
+
+    await zaloRepo
+      .updateAccount(accountId, {
+        status: 'QR_WAITING',
+        qr_expires_at: expiresAt.toISOString(),
+      })
+      .catch(() => {});
+
+    const zalo = new Zalo({
+      selfListen: true,
+      checkUpdate: false,
+      logging: false,
+      imageMetadataGetter,
+    });
+
+    zalo
+      .loginQR(
+        {
+          userAgent:
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
+        },
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        async (event: any) => {
+          try {
+            if (event.type === LoginQRCallbackEventType.QRCodeGenerated) {
+              const rawImg = String(event.data?.image || '');
+              const qrImage = rawImg.startsWith('data:')
+                ? rawImg
+                : `data:image/png;base64,${rawImg}`;
+              this.pendingQRs.set(accountId, {
+                status: 'QR_WAITING',
+                qrImage,
+                expiresAt,
+                recognizedName: null,
+                avatarUrl: null,
+              });
+              await zaloRepo
+                .updateAccount(accountId, {
+                  qr_code_data: qrImage,
+                  qr_expires_at: expiresAt.toISOString(),
+                  status: 'QR_WAITING',
+                })
+                .catch(() => {});
+              logInfo('Zalo QR đã được tạo từ máy chủ Zalo', { accountId });
+            } else if (event.type === LoginQRCallbackEventType.QRCodeScanned) {
+              const displayName = event.data?.display_name || event.data?.name || null;
+              const avatar = event.data?.avatar || null;
+              const prev = this.pendingQRs.get(accountId);
+              this.pendingQRs.set(accountId, {
+                status: 'SCANNED',
+                qrImage: prev?.qrImage || null,
+                expiresAt,
+                recognizedName: displayName,
+                avatarUrl: avatar || prev?.avatarUrl || null,
+              });
+              if (displayName || avatar) {
+                await zaloRepo
+                  .updateAccount(accountId, {
+                    ...(displayName ? { name: displayName } : {}),
+                    ...(avatar ? { avatar } : {}),
+                  })
+                  .catch(() => {});
+              }
+              logInfo('Zalo QR đã được quét trên điện thoại', { accountId, displayName });
+            } else if (event.type === LoginQRCallbackEventType.QRCodeExpired) {
+              this.pendingQRs.delete(accountId);
+              await zaloRepo.updateAccount(accountId, { status: 'EXPIRED' }).catch(() => {});
+              broadcastRealtime('zalo_accounts', 'UPDATE', accountId);
+            }
+          } catch (cbErr) {
+            logWarn('Lỗi xử lý sự kiện QR Zalo', { accountId, err: String(cbErr) });
+          }
+        }
+      )
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      .then(async (api: any) => {
+        const scanned = this.pendingQRs.get(accountId);
+        let cookieData: unknown = [];
+        try {
+          if (typeof api.getCookie === 'function') {
+            const cj = api.getCookie();
+            cookieData = cj?.toJSON ? cj.toJSON().cookies : cj;
+          }
+        } catch {
+          // ignore
+        }
+
+        const ctx = typeof api.getContext === 'function' ? api.getContext() : {};
+        const plainSession = JSON.stringify({
+          cookie: cookieData,
+          imei: ctx?.imei || '',
+          userAgent:
+            ctx?.userAgent ||
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
+        });
+        const encryptedSession = encryptSessionData(plainSession);
+
+        let zaloId: string | null =
+          (typeof api.getOwnId === 'function' ? String(api.getOwnId() || '') : '') ||
+          (ctx?.uid ? String(ctx.uid) : '') ||
+          null;
+        let displayName = scanned?.recognizedName || null;
+        let avatar = scanned?.avatarUrl || null;
+        let phone = '';
+
+        try {
+          if (typeof api.fetchAccountInfo === 'function') {
+            const info = await api.fetchAccountInfo();
+            const profile = info?.profile || info;
+            displayName = profile?.displayName || profile?.zaloName || profile?.name || displayName;
+            avatar = profile?.avatar || avatar;
+            phone = profile?.phoneNumber || profile?.phone || '';
+            if (!zaloId && (profile?.userId || profile?.uid)) {
+              zaloId = String(profile.userId || profile.uid);
+            }
+          }
+        } catch {
+          // ignore
+        }
+
+        await zaloRepo.updateAccount(accountId, {
+          status: 'active',
+          enabled: true,
+          session_data: encryptedSession,
+          qr_code_data: null,
+          qr_expires_at: null,
+          restricted_reason: '',
+          ...(displayName ? { name: displayName } : {}),
+          ...(avatar ? { avatar } : {}),
+          ...(phone ? { phone } : {}),
+          ...(zaloId ? { zalo_id: zaloId } : {}),
+        });
+
+        this.patchApiUpload(api);
+        this.activeSessions.set(accountId, api);
+        this.pendingQRs.delete(accountId);
+        this.setupListener(accountId, api);
+        broadcastRealtime('zalo_accounts', 'UPDATE', accountId);
+        logInfo('Tài khoản Zalo đăng nhập thành công (session đã mã hóa)', {
+          accountId,
+          displayName,
+          zaloId,
+        });
+
+        // Auto-sync friends & groups in background right after login
+        this.syncAll(accountId).catch((e) =>
+          logWarn('Đồng bộ sau đăng nhập QR lỗi', { accountId, err: String(e) })
+        );
+      })
+      .catch(async (err: unknown) => {
+        logWarn('Phiên QR Zalo kết thúc/lỗi', { accountId, err: String(err) });
+        this.pendingQRs.delete(accountId);
+        const cur = await zaloRepo.getAccount(accountId).catch(() => null);
+        if (cur && cur.status === 'QR_WAITING') {
+          await zaloRepo.updateAccount(accountId, { status: 'EXPIRED' }).catch(() => {});
+          broadcastRealtime('zalo_accounts', 'UPDATE', accountId);
+        }
+      });
+
+    // Wait up to 4.5s for real QR PNG from Zalo server
+    let waited = 0;
+    while (waited < 4500) {
+      const cur = this.pendingQRs.get(accountId);
+      if (cur?.qrImage) break;
+      await new Promise((r) => setTimeout(r, 250));
+      waited += 250;
+    }
+
+    const res = this.pendingQRs.get(accountId);
+    return {
+      id: accountId,
+      status: res?.status || 'QR_WAITING',
+      qr_image: res?.qrImage || null,
+      expires_in: Math.max(0, Math.floor((expiresAt.getTime() - Date.now()) / 1000)),
+    };
+  }
+
+  async getQrStatus(accountId: string) {
+    const acc = await zaloRepo.getAccount(accountId);
+    if (!acc) return { hasQR: false, status: 'NOT_FOUND' };
+
+    if (acc.status === 'active') {
+      return {
+        hasQR: false,
+        status: 'ACTIVE',
+        accountName: acc.name,
+        avatarUrl: acc.avatar,
+        groups_count: acc.groups_count,
+        friends_count: acc.friends_count,
+      };
+    }
+
+    const mem = this.pendingQRs.get(accountId);
+    const qrImage = mem?.qrImage || acc.qr_code_data || null;
+    const expiresAt = mem?.expiresAt || (acc.qr_expires_at ? new Date(acc.qr_expires_at) : null);
+
+    if (expiresAt && expiresAt.getTime() < Date.now()) {
+      return { hasQR: false, status: 'EXPIRED', accountName: acc.name };
+    }
+
+    return {
+      hasQR: Boolean(qrImage),
+      qrImage,
+      status: mem?.status || 'QR_WAITING',
+      accountName: mem?.recognizedName || acc.name,
+      avatarUrl: mem?.avatarUrl || acc.avatar,
+      recognized_name: mem?.recognizedName || null,
+      expires_in: expiresAt ? Math.max(0, Math.floor((expiresAt.getTime() - Date.now()) / 1000)) : 60,
+    };
+  }
+
+  async restoreSession(accountId: string): Promise<boolean> {
+    const acc = await zaloRepo.getAccount(accountId);
+    if (!acc?.session_data) return false;
+    const plain = decryptSessionData(acc.session_data);
+    if (!plain) return false;
+
+    try {
+      const parsed = JSON.parse(plain) as { cookie?: unknown; imei?: string; userAgent?: string };
+      if (!parsed.cookie || !parsed.imei) return false;
+
+      const zalo = new Zalo({
+        selfListen: true,
+        checkUpdate: false,
+        logging: false,
+        imageMetadataGetter,
+      });
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const api = await (zalo as any).login({
+        cookie: parsed.cookie,
+        imei: parsed.imei,
+        userAgent:
+          parsed.userAgent ||
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
+      });
+
+      this.patchApiUpload(api);
+      this.activeSessions.set(accountId, api);
+      const myUid =
+        (typeof api.getOwnId === 'function' ? String(api.getOwnId() || '') : '') ||
+        (api.getContext?.()?.uid ? String(api.getContext().uid) : '') ||
+        acc.zalo_id;
+
+      await zaloRepo.updateAccount(accountId, {
+        status: acc.status === 'restricted' ? 'restricted' : 'active',
+        ...(myUid ? { zalo_id: myUid } : {}),
+      });
+      this.setupListener(accountId, api);
+      logInfo('Khôi phục phiên Zalo thành công', { accountId, name: acc.name });
+      return true;
+    } catch (err) {
+      logWarn('Không thể khôi phục phiên Zalo', { accountId, err: String(err) });
+      this.deleteSession(accountId);
+      if (acc.status === 'active') {
+        await zaloRepo.updateAccount(accountId, { status: 'disconnected' }).catch(() => {});
+      }
+      return false;
+    }
+  }
+
+  async restoreAllActiveSessions(): Promise<void> {
+    try {
+      const accounts = await zaloRepo.listAccounts();
+      const candidates = accounts.filter((a) => a.session_data && a.status !== 'QR_WAITING');
+      for (const acc of candidates) {
+        await this.restoreSession(acc.id).catch(() => {});
+      }
+    } catch (err) {
+      logWarn('Bỏ qua restoreAllActiveSessions khi khởi động', { err: String(err) });
+    }
+  }
+
+  async checkConnection(accountId: string) {
+    let api = this.getSession(accountId);
+    if (!api) {
+      const ok = await this.restoreSession(accountId);
+      if (!ok) {
+        await zaloRepo.updateAccount(accountId, { status: 'disconnected' });
+        return { connected: false, status: 'disconnected', message: 'Phiên đăng nhập chưa sẵn sàng hoặc đã hết hạn.' };
+      }
+      api = this.getSession(accountId);
+    }
+
+    try {
+      const info = await api.fetchAccountInfo();
+      const profile = info?.profile || info;
+      const zaloName = profile?.displayName || profile?.zaloName || profile?.name || null;
+      const avatar = profile?.avatar || null;
+      await zaloRepo.updateAccount(accountId, {
+        status: 'active',
+        ...(zaloName ? { name: zaloName } : {}),
+        ...(avatar ? { avatar } : {}),
+      });
+      broadcastRealtime('zalo_accounts', 'UPDATE', accountId);
+      return { connected: true, status: 'active', message: 'Kết nối Zalo hoạt động tốt.', zaloName };
+    } catch (err) {
+      this.deleteSession(accountId);
+      await zaloRepo.updateAccount(accountId, { status: 'disconnected' });
+      broadcastRealtime('zalo_accounts', 'UPDATE', accountId);
+      return { connected: false, status: 'disconnected', message: String(err) };
+    }
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  setupListener(accountId: string, api: any) {
+    if (!api?.listener || this.listeningAccounts.has(accountId)) return;
+    this.listeningAccounts.add(accountId);
+
+    try {
+      api.listener.on('message', async (msg: Record<string, unknown>) => {
+        try {
+          if (!msg) return;
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const m = msg as any;
+          const threadId = String(m.threadId || '');
+          if (!threadId) return;
+
+          const isGroup = m.type === ThreadType.Group || m.type === 'group' || m.type === 1;
+          const acc = await zaloRepo.getAccount(accountId);
+          const ownId =
+            (typeof api.getOwnId === 'function' ? String(api.getOwnId() || '') : '') ||
+            acc?.zalo_id ||
+            '';
+          const senderId = String(m.data?.uidFrom || threadId);
+          const isSelf = Boolean(
+            m.isSelf === true ||
+              m.data?.isSelf === true ||
+              m.data?.uidFrom === '0' ||
+              (ownId && senderId === ownId)
+          );
+
+          const parsedIncoming = parseZaloIncomingContent(m);
+          const contentText = parsedIncoming.content;
+
+          const senderNameRaw = String(m.data?.dName || m.data?.fromD || '').trim();
+          let senderDisplayName = isSelf ? acc?.name || 'Tôi' : senderNameRaw || 'Thành viên Zalo';
+          let senderAvatar: string | null = isSelf ? acc?.avatar || null : m.data?.avatar || null;
+          let peerName = senderNameRaw;
+          let peerAvatar: string | null = null;
+
+          // Resolve sender avatar via friends/cache/Zalo getUserInfo if missing
+          if (!isSelf && !senderAvatar && senderId && senderId !== '0') {
+            const prof = await this.resolveUserProfile(accountId, senderId);
+            if (prof.avatar) senderAvatar = prof.avatar;
+            if (prof.displayName && (!senderNameRaw || senderDisplayName === 'Thành viên Zalo')) {
+              senderDisplayName = prof.displayName;
+            }
+          }
+
+          if (threadId === ownId || threadId === '0') {
+            peerName = acc?.name ? `${acc.name} (Chính mình)` : 'Cloud của tôi';
+            peerAvatar = acc?.avatar || null;
+          } else if (isGroup) {
+            // For group chats, conversation peer_name & peer_avatar MUST be the Group's info!
+            const syncedGroups = await zaloRepo.listGroups(accountId).catch(() => []);
+            const matchedGrp = syncedGroups.find((g) => g.group_id === threadId);
+            if (matchedGrp?.group_name) {
+              peerName = matchedGrp.group_name;
+              peerAvatar = matchedGrp.avatar || null;
+            } else {
+              peerName = `Nhóm Zalo ${threadId.slice(-4)}`;
+              if (typeof api.getGroupInfo === 'function') {
+                try {
+                  const gRes = await api.getGroupInfo(threadId);
+                  const gInfo = gRes?.gridInfoMap?.[threadId] || gRes;
+                  if (gInfo?.name || gInfo?.groupName) {
+                    peerName = String(gInfo.name || gInfo.groupName).trim();
+                  }
+                  peerAvatar = gInfo?.avt || gInfo?.fullAvt || gInfo?.avatar || null;
+                } catch {
+                  // ignore
+                }
+              }
+            }
+          } else {
+            // Direct 1-1 chat: resolve real displayName & avatar of the peer
+            peerAvatar = !isSelf ? senderAvatar : null;
+            if (!peerAvatar || !peerName || (acc?.name && peerName.toLowerCase() === acc.name.toLowerCase() && !isSelf)) {
+              const prof = await this.resolveUserProfile(accountId, threadId);
+              if (prof.displayName) {
+                peerName = prof.displayName;
+                if (!isSelf) senderDisplayName = prof.displayName;
+              } else if (!peerName) {
+                peerName = `Khách Zalo ${threadId.slice(-4)}`;
+              }
+              if (prof.avatar) {
+                peerAvatar = prof.avatar;
+                if (!isSelf && !senderAvatar) senderAvatar = prof.avatar;
+              }
+            }
+          }
+
+          // Mark campaign reply if customer replied
+          let linkedCampaignId: string | null = null;
+          if (!isSelf || threadId === ownId) {
+            linkedCampaignId = await zaloRepo.markCampaignReplyByPeer(threadId).catch(() => null);
+          }
+
+          const suggested = !isSelf ? buildAiCskhDraftReply(isGroup ? senderDisplayName : peerName, contentText) : undefined;
+          const conv = await zaloRepo.upsertConversation({
+            account_id: accountId,
+            peer_id: threadId,
+            peer_name: peerName,
+            peer_avatar: peerAvatar,
+            conversation_type: threadId === ownId ? 'SELF' : isGroup ? 'GROUP' : 'DIRECT',
+            last_message: isGroup && !isSelf ? `${senderDisplayName}: ${contentText}`.slice(0, 500) : contentText.slice(0, 500),
+            last_message_at: new Date().toISOString(),
+            increment_unread: !isSelf,
+            campaign_id: linkedCampaignId,
+            ai_suggested_reply: suggested,
+          });
+
+          await zaloRepo.addChatMessage({
+            conversation_id: conv.id,
+            msg_id: m.data?.msgId ? String(m.data.msgId) : null,
+            cli_msg_id: m.data?.cliMsgId ? String(m.data.cliMsgId) : null,
+            sender_id: senderId,
+            sender_type: isSelf ? 'user' : 'customer',
+            sender_name: senderDisplayName,
+            sender_avatar: senderAvatar,
+            is_self: isSelf,
+            message_type: parsedIncoming.messageType,
+            content: contentText,
+            attachment_url: parsedIncoming.attachmentUrl,
+            attachment_name: parsedIncoming.attachmentName,
+          });
+
+          broadcastRealtime('zalo_inbox', 'INSERT', conv.id);
+          if (linkedCampaignId) {
+            broadcastRealtime('zalo_campaigns', 'UPDATE', linkedCampaignId);
+          }
+        } catch (err) {
+          logWarn('Lỗi xử lý tin nhắn Zalo đến', { accountId, err: String(err) });
+        }
+      });
+
+      api.listener.on('closed', () => {
+        this.listeningAccounts.delete(accountId);
+      });
+
+      if (typeof api.listener.start === 'function') {
+        api.listener.start({ retryOnClose: true });
+      }
+    } catch (err) {
+      this.listeningAccounts.delete(accountId);
+      logWarn('Không thể khởi chạy Zalo listener', { accountId, err: String(err) });
+    }
+  }
+
+  async syncFriends(accountId: string) {
+    let api = this.getSession(accountId);
+    if (!api) {
+      await this.restoreSession(accountId);
+      api = this.getSession(accountId);
+    }
+    if (!api || typeof api.getAllFriends !== 'function') {
+      throw new Error('Tài khoản Zalo chưa kết nối trực tuyến để đồng bộ bạn bè.');
+    }
+
+    const res = await api.getAllFriends();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const rawList: any[] = Array.isArray(res) ? res : res && typeof res === 'object' ? Object.values(res) : [];
+    const mapped = rawList
+      .map((f) => ({
+        zalo_user_id: String(f.userId || f.uid || f.id || ''),
+        display_name: f.displayName || f.zaloName || f.dName || f.username || null,
+        zalo_name: f.zaloName || f.displayName || null,
+        avatar: f.avatar || null,
+        phone_number: f.phoneNumber || f.phone || null,
+        gender: typeof f.gender === 'number' ? f.gender : 2,
+        raw_data: f,
+      }))
+      .filter((f) => Boolean(f.zalo_user_id));
+
+    const total = await zaloRepo.upsertFriends(accountId, mapped);
+    broadcastRealtime('zalo_accounts', 'UPDATE', accountId);
+    return { total };
+  }
+
+  async syncGroups(accountId: string) {
+    let api = this.getSession(accountId);
+    if (!api) {
+      await this.restoreSession(accountId);
+      api = this.getSession(accountId);
+    }
+    if (!api || typeof api.getAllGroups !== 'function') {
+      throw new Error('Tài khoản Zalo chưa kết nối trực tuyến để đồng bộ nhóm.');
+    }
+
+    const groupsRes = await api.getAllGroups();
+    let groupIds: string[] = [];
+    if (groupsRes?.gridVerMap) {
+      groupIds = Object.keys(groupsRes.gridVerMap);
+    } else if (Array.isArray(groupsRes)) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      groupIds = groupsRes.map((g: any) => String(g.id || g.groupId)).filter(Boolean);
+    }
+
+    const groupsList: {
+      group_id: string;
+      group_name: string;
+      avatar: string | null;
+      total_members: number;
+      creator_id: string | null;
+    }[] = [];
+
+    const chunkSize = 20;
+    for (let i = 0; i < groupIds.length; i += chunkSize) {
+      const chunk = groupIds.slice(i, i + chunkSize);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      let infoMap: Record<string, any> = {};
+      if (typeof api.getGroupInfo === 'function') {
+        try {
+          const infoRes = await api.getGroupInfo(chunk);
+          infoMap = infoRes?.gridInfoMap || {};
+        } catch {
+          // fallback single below
+        }
+      }
+      for (const gid of chunk) {
+        let gInfo = infoMap[gid];
+        if (!gInfo && typeof api.getGroupInfo === 'function') {
+          try {
+            const single = await api.getGroupInfo(gid);
+            gInfo = single?.gridInfoMap?.[gid] || single;
+          } catch {
+            // ignore
+          }
+        }
+        const groupName = String(gInfo?.name || gInfo?.groupName || '').trim() || `Nhóm Zalo ${gid.slice(-4)}`;
+        groupsList.push({
+          group_id: gid,
+          group_name: groupName,
+          avatar: gInfo?.avt || gInfo?.fullAvt || gInfo?.avatar || null,
+          total_members: Number(gInfo?.totalMember || gInfo?.memberNum || 0),
+          creator_id: gInfo?.creatorId || gInfo?.ownerId || null,
+        });
+      }
+    }
+
+    const total = await zaloRepo.upsertGroups(accountId, groupsList);
+    broadcastRealtime('zalo_accounts', 'UPDATE', accountId);
+    return { total };
+  }
+
+  async syncAll(accountId: string) {
+    const [friends, groups] = await Promise.all([
+      this.syncFriends(accountId).catch(() => ({ total: 0 })),
+      this.syncGroups(accountId).catch(() => ({ total: 0 })),
+    ]);
+    return { friends_count: friends.total, groups_count: groups.total };
+  }
+
+  async findUserByPhone(accountId: string, phoneNumber: string) {
+    let api = this.getSession(accountId);
+    if (!api) {
+      await this.restoreSession(accountId);
+      api = this.getSession(accountId);
+    }
+    if (!api || typeof api.findUser !== 'function') {
+      throw new Error('Tài khoản Zalo chưa kết nối.');
+    }
+    const cleanPhone = String(phoneNumber || '')
+      .trim()
+      .replace(/\s+/g, '')
+      .replace(/^(\+84|84)/, '0');
+    const result = await api.findUser(cleanPhone);
+    if (!result) throw new Error(`Không tìm thấy Zalo cho SĐT ${cleanPhone}`);
+    return {
+      uid: String(result.uid || result.userId || result.id || ''),
+      displayName: result.display_name || result.zalo_name || result.displayName || cleanPhone,
+      avatar: result.avatar || null,
+      phone: cleanPhone,
+    };
+  }
+
+  async handlePossibleRestriction(accountId: string, err: unknown) {
+    if (isRestrictionError(err)) {
+      const reason = err instanceof Error ? err.message : String(err);
+      const acc = await zaloRepo.getAccount(accountId).catch(() => null);
+      await zaloRepo
+        .updateAccount(accountId, {
+          status: 'restricted',
+          enabled: false,
+          health_score: Math.min(acc?.health_score ?? 95, 42),
+          restricted_reason: reason.slice(0, 300),
+        })
+        .catch(() => {});
+      broadcastRealtime('zalo_accounts', 'UPDATE', accountId);
+      logWarn('Tự động tạm dừng tài khoản Zalo do phát hiện hạn chế/lỗi từ Zalo', {
+        accountId,
+        reason,
+      });
+    }
+  }
+
+  async getGroupMembers(
+    accountId: string,
+    groupId: string
+  ): Promise<{ uid: string; name: string; avatar: string | null }[]> {
+    const cleanGid = String(groupId || '').trim();
+    if (!cleanGid) return [];
+
+    const cacheKey = `${accountId}:${cleanGid}`;
+    const cached = this.groupMembersCache.get(cacheKey);
+    if (cached && Date.now() - cached.fetchedAt < 10 * 60 * 1000) {
+      return cached.members;
+    }
+
+    let api = this.getSession(accountId);
+    if (!api) {
+      await this.restoreSession(accountId).catch(() => {});
+      api = this.getSession(accountId);
+    }
+    if (!api) return [];
+
+    const membersMap = new Map<string, { uid: string; name: string; avatar: string | null }>();
+    const uidSet = new Set<string>();
+
+    try {
+      if (typeof api.getGroupInfo === 'function') {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const gRes: any = await Promise.race([
+          api.getGroupInfo(cleanGid),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 5000)),
+        ]);
+        const gInfo = gRes?.gridInfoMap?.[cleanGid] || gRes;
+
+        if (Array.isArray(gInfo?.currentMems)) {
+          for (const cm of gInfo.currentMems) {
+            const uid = String(cm?.id || cm?.uid || cm?.userId || '').split('_')[0].trim();
+            if (!uid || uid === '0') continue;
+            uidSet.add(uid);
+            const name = String(cm?.dName || cm?.zaloName || cm?.displayName || '').trim();
+            const avatar = cm?.avatar || null;
+            if (name) membersMap.set(uid, { uid, name, avatar });
+          }
+        }
+        const rawList = [
+          ...(Array.isArray(gInfo?.memVerList) ? gInfo.memVerList : []),
+          ...(Array.isArray(gInfo?.memberIds) ? gInfo.memberIds : []),
+          ...(Array.isArray(gInfo?.adminIds) ? gInfo.adminIds : []),
+        ];
+        for (const item of rawList) {
+          const uid = String(item || '').split('_')[0].trim();
+          if (uid && uid !== '0' && /^\d+$/.test(uid)) uidSet.add(uid);
+        }
+      }
+    } catch {
+      // ignore timeout
+    }
+
+    const unresolvedUids = Array.from(uidSet).filter((uid) => !membersMap.has(uid)).slice(0, 60);
+    if (unresolvedUids.length > 0) {
+      let resolved = false;
+      if (typeof api.getGroupMembersInfo === 'function') {
+        try {
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const mRes: any = await Promise.race([
+            api.getGroupMembersInfo(unresolvedUids),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 5000)),
+          ]);
+          const profObj = mRes?.profiles || mRes?.data || mRes;
+          if (profObj && typeof profObj === 'object') {
+            for (const [k, v] of Object.entries(profObj)) {
+              // eslint-disable-next-line @typescript-eslint/no-explicit-any
+              const p = v as any;
+              if (!p || typeof p !== 'object') continue;
+              const uid = String(p.id || p.userId || p.uid || k).split('_')[0].trim();
+              const name = String(p.displayName || p.zaloName || p.dName || '').trim();
+              const avatar = p.avatar || p.bgavatar || null;
+              if (uid && name) {
+                membersMap.set(uid, { uid, name, avatar });
+                this.userProfileCache.set(uid, { displayName: name, avatar, fetchedAt: Date.now() });
+                resolved = true;
+              }
+            }
+          }
+        } catch {
+          // fallback below
+        }
+      }
+
+      if (!resolved) {
+        const profiles = await this.resolveMultipleUserProfiles(accountId, unresolvedUids.slice(0, 20)).catch(
+          () => new Map()
+        );
+        for (const [uid, prof] of profiles.entries()) {
+          if (prof.displayName) {
+            membersMap.set(uid, { uid, name: prof.displayName, avatar: prof.avatar || null });
+          }
+        }
+      }
+    }
+
+    const members = Array.from(membersMap.values()).sort((a, b) => a.name.localeCompare(b.name, 'vi'));
+    this.groupMembersCache.set(cacheKey, { members, fetchedAt: Date.now() });
+    return members;
+  }
+
+  async sendMessage(
+    accountId: string,
+    threadId: string,
+    opts: {
+      content: string;
+      isGroup?: boolean;
+      filePaths?: string[];
+      mentions?: { pos: number; uid: string; len: number }[];
+    }
+  ) {
+    let api = this.getSession(accountId);
+    if (!api) {
+      await this.restoreSession(accountId);
+      api = this.getSession(accountId);
+    }
+    if (!api) throw new Error('Tài khoản Zalo chưa kết nối hoặc phiên đã hết hạn.');
+
+    const cleanThreadId = String(threadId).replace(/^(group_|friend_|peer_)/, '').trim();
+    const tType = opts.isGroup ? ThreadType.Group : ThreadType.User;
+    const payload: {
+      msg: string;
+      attachments?: string[];
+      mentions?: { pos: number; uid: string; len: number }[];
+    } = {
+      msg: opts.content || '',
+    };
+    const validFiles = (opts.filePaths || []).filter((fp) => fp && fs.existsSync(fp));
+    if (validFiles.length > 0) {
+      payload.attachments = validFiles;
+    }
+    if (opts.isGroup && Array.isArray(opts.mentions) && opts.mentions.length > 0 && payload.msg.length > 0) {
+      const validMentions = opts.mentions.filter(
+        (m) => m.uid && m.pos >= 0 && m.len > 0 && m.pos + m.len <= payload.msg.length
+      );
+      if (validMentions.length > 0) {
+        payload.mentions = validMentions;
+      }
+    }
+
+    try {
+      const res = await Promise.race([
+        api.sendMessage(payload, cleanThreadId, tType),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('Quá thời gian gửi tin Zalo (35s)')), 35_000)),
+      ]);
+      return { ok: true, res };
+    } catch (err) {
+      await this.handlePossibleRestriction(accountId, err);
+      throw err;
+    }
+  }
+
+  async sendFriendRequest(
+    accountId: string,
+    params: { phone?: string; userId?: string; message: string; displayName?: string }
+  ) {
+    let api = this.getSession(accountId);
+    if (!api) {
+      await this.restoreSession(accountId);
+      api = this.getSession(accountId);
+    }
+    if (!api) throw new Error('Tài khoản Zalo chưa kết nối hoặc phiên đã hết hạn.');
+
+    let uid = params.userId || '';
+    let resolvedName = params.displayName || '';
+    if (!uid && params.phone) {
+      const found = await this.findUserByPhone(accountId, params.phone);
+      uid = found.uid;
+      resolvedName = resolvedName || found.displayName;
+    }
+    if (!uid) throw new Error('Không xác định được UID Zalo người nhận.');
+
+    const msg = personalizeZaloMessage(params.message || 'Chào {ten}, mình kết nối Zalo nhé!', resolvedName).slice(
+      0,
+      150
+    );
+
+    try {
+      const res = await api.sendFriendRequest(msg, String(uid));
+      return { ok: true, alreadyFriends: false, uid, displayName: resolvedName, res };
+    } catch (err: unknown) {
+      const e = err as { code?: number; message?: string };
+      if (e?.code === 225) {
+        return { ok: true, alreadyFriends: true, uid, displayName: resolvedName };
+      }
+      if (e?.code === 215 || e?.code === 216 || e?.code === 221 || e?.code === 222) {
+        return { ok: true, alreadyFriends: false, uid, displayName: resolvedName };
+      }
+      await this.handlePossibleRestriction(accountId, err);
+      throw err;
+    }
+  }
+}
+
+export const zaloPersonalService = new ZaloPersonalService();

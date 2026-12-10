@@ -1,0 +1,348 @@
+export function buildCeoPlanPrompt(
+  message: { content: string; attachments: string[] },
+  context: {
+    company: { name: string };
+    departments: { code: string; name: string }[];
+    agents: { name: string; role: string; status: string }[];
+    projects: { code: string; name: string; goal: string }[];
+    knowledge: { layer: string; title: string; content: string }[];
+    crmCategories?: {
+      category: string;
+      count: number;
+      hot_count?: number;
+      warm_count?: number;
+      cool_count?: number;
+      won_count?: number;
+    }[];
+  }
+): string {
+  const agentsList = context.agents
+    .filter((a) => a.status === 'active')
+    .map((a) => `- ${a.name} (${a.role})`)
+    .join('\n');
+
+  const projectsList = context.projects
+    .map((p) => `- ${p.code}: ${p.name} — ${p.goal}`)
+    .join('\n');
+
+  const knowledgeList =
+    context.knowledge.length > 0
+      ? context.knowledge.map((k) => `- [${k.layer}] ${k.title}: ${k.content}`).join('\n')
+      : '(Chưa có mục tri thức nào)';
+
+  const crmCategoriesList =
+    context.crmCategories && context.crmCategories.length > 0
+      ? context.crmCategories
+          .map(
+            (c) =>
+              `- "${c.category}": ${c.count} khách (Hot: ${c.hot_count ?? 0}, Warm: ${c.warm_count ?? 0}, Cool: ${c.cool_count ?? 0}, Đã chốt: ${c.won_count ?? 0})`
+          )
+          .join('\n')
+      : '';
+
+  return [
+    `Bạn là AI CEO của công ty ${context.company.name}.`,
+    `Giám đốc vừa giao yêu cầu mới: "${message.content}"`,
+    message.attachments?.length ? `Tệp đính kèm: ${message.attachments.join(', ')}` : '',
+    '',
+    '## Nhân sự AI hiện có:',
+    agentsList,
+    '',
+    '## Dự án hiện có:',
+    projectsList,
+    '',
+    '## Tri thức nội bộ liên quan:',
+    knowledgeList,
+    crmCategoriesList ? '\n## Danh mục dữ liệu khách hàng CRM hiện có:\n' + crmCategoriesList : '',
+    '',
+    '## Quy tắc bắt buộc:',
+    '- Quy tắc vai trò: AI CEO CHỈ phân tích, lập kế hoạch, điều phối các phòng ban và nghiệm thu — KHÔNG tự trực tiếp làm việc thực thi.',
+    '- Chia công việc hợp lý cho các nhân sự AI trong 3 phòng (AI Tech, AI Marketing, AI Sales).',
+    '- Mức quyền autonomy:',
+    '  * "green": việc nội bộ an toàn (viết bài nháp, phân tích, code trong workspace, lập danh sách).',
+    '  * "yellow": cần mở rộng phạm vi hoặc quyền mới.',
+    '  * "red": BẮT BUỘC cho mọi việc có chi tiền, chạy quảng cáo, đăng công khai, gửi tin nhắn ra ngoài, hoặc deploy.',
+    '- Chọn executor cho mỗi task:',
+    '  * "antigravity": BẮT BUỘC cho mọi việc liên quan đến lập trình/sửa code, sửa giao diện React/CSS/UI, thêm/sửa API backend, database/SQL/migration, sửa bug phần mềm (hệ thống sẽ tự tạo file docs/tasks/<Mã>.md và đặt trạng thái Chờ Antigravity, không dùng Claude CLI tự code).',
+    '  * "chatgpt": BẮT BUỘC cho mọi việc viết nội dung (bài đăng, caption, kịch bản, tin nhắn chăm sóc, mô tả) và mọi việc tạo hình ảnh/banner/poster/ấn phẩm. Hệ thống tạo file prompt sẵn và đặt trạng thái Chờ ChatGPT; nhân viên vận hành giao việc qua ChatGPT.',
+    '  * "claude" | "codex" | "gemini": CHỈ cho phân tích dữ liệu/nghiệp vụ, nghiên cứu, tài liệu kỹ thuật, kế hoạch (không phải content hay hình ảnh).',
+    '  * Quy trình: Giám đốc → CEO điều phối → chia cho các khối (AI Tech / AI Marketing / AI Sales) → mỗi khối giao nhân viên → nhân viên dùng đúng công cụ: content & hình ảnh = ChatGPT, code = Antigravity, thao tác Facebook/Zalo = browser. Luôn ghi "executor" rõ cho từng task.',
+    '  * "browser": BẮT BUỘC cho mọi việc cần truy cập Facebook, Zalo, TikTok, YouTube hoặc tài khoản người dùng thật (tìm nhóm Facebook/Zalo, đăng bài lên nhóm/fanpage, nhắn tin khách hàng/ứng viên, gọi điện/tư vấn trực tiếp, thao tác trên trình duyệt đã đăng nhập). Worker sẽ bàn giao ngay cho AI CEO làm bằng trình duyệt.',
+    '- Dùng depends_on_index (mảng chỉ số 0-based của các task đứng trước) nếu task sau phụ thuộc task trước.',
+    '- Nếu Giám đốc nhắc tới một Danh mục CRM cụ thể, hãy lập kế hoạch & phiếu giao việc bám sát đúng nhóm khách hàng trong danh mục đó (lọc theo nhãn Hot/Warm/Cool, chuẩn bị nội dung chăm sóc/kịch bản/gửi tin mức quyền red chờ Giám đốc duyệt).',
+    '- Giữ nguyên tiền tố [TEST] ở tiêu đề nếu yêu cầu của Giám đốc có [TEST].',
+    '',
+    '## Định dạng đầu ra:',
+    'CHỈ trả về MỘT khối JSON hợp lệ duy nhất (không kèm văn bản thừa ngoài JSON) theo đúng cấu trúc:',
+    '```json',
+    '{',
+    '  "reply_text": "Tóm tắt ngắn gọn bằng tiếng Việt gửi Giám đốc về kế hoạch đề xuất",',
+    '  "plan": {',
+    '    "code": "KH-001",',
+    '    "title": "Tên kế hoạch ngắn gọn",',
+    '    "goal": "Mục tiêu tổng thể",',
+    '    "level": "red",',
+    '    "allocations": [',
+    '      { "department": "AI Marketing", "summary": "Tóm tắt đầu việc", "timeline": "Ngày 1-3", "color": "orange" }',
+    '    ],',
+    '    "tasks": [',
+    '      {',
+    '        "title": "Tên phiếu công việc",',
+    '        "goal": "Mục tiêu cụ thể",',
+    '        "department": "AI Marketing",',
+    '        "assignee_name": "AI Content",',
+    '        "inputs": "Đầu vào",',
+    '        "expected_output": "Đầu ra kỳ vọng",',
+    '        "acceptance_criteria": "Tiêu chí 1; Tiêu chí 2",',
+    '        "autonomy": "green",',
+    '        "depends_on_index": [],',
+    '        "executor": "chatgpt | antigravity | claude | browser"',
+    '      }',
+    '    ]',
+    '  }',
+    '}',
+    '```',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+export function buildTaskExecutionPrompt(
+  task: {
+    code: string;
+    title: string;
+    goal: string;
+    inputs: string;
+    expected_output: string;
+    acceptance_criteria: string;
+    rework_count: number;
+    assignee?: { name: string; role: string } | null;
+    project?: { name: string; goal: string } | null;
+  },
+  logs: { actor: string; action: string; note: string }[],
+  knowledge: { layer: string; title: string; content: string }[]
+): string {
+  const reworkNotes = logs
+    .filter((l) => l.action.includes('REWORK'))
+    .map((l) => `- ${l.actor}: ${l.note}`)
+    .join('\n');
+
+  const kText =
+    knowledge.length > 0
+      ? knowledge.slice(0, 8).map((k) => `- [${k.layer}] ${k.title}: ${k.content}`).join('\n')
+      : '(Không có)';
+
+  return [
+    `Bạn là ${task.assignee?.name || 'Nhân sự AI'} (${task.assignee?.role || 'Chuyên viên'}) của công ty SocGO.`,
+    `Thực hiện phiếu giao việc ${task.code}: ${task.title}`,
+    '',
+    `Dự án: ${task.project?.name || 'SocGO'}`,
+    `Mục tiêu: ${task.goal || task.title}`,
+    `Đầu vào: ${task.inputs || 'Không có tệp bổ sung'}`,
+    `Đầu ra kỳ vọng: ${task.expected_output || 'Báo cáo/nội dung hoàn chỉnh bằng tiếng Việt'}`,
+    `Tiêu chí nghiệm thu: ${task.acceptance_criteria || 'Đầy đủ, rõ ràng, đúng thương hiệu SocGO'}`,
+    '',
+    reworkNotes
+      ? `## YÊU CẦU SỬA LẠI TỪ VÒNG KIỂM TRA TRƯỚC (lần làm lại #${task.rework_count}):\n${reworkNotes}\nHãy khắc phục triệt để các điểm trên!`
+      : '',
+    '## Tri thức tham khảo:',
+    kText,
+    '',
+    '## QUY TẮC AN TOÀN & TỐI ƯU TỐC ĐỘ BẮT BUỘC:',
+    '- CHỈ làm việc trong thư mục hiện tại (workspace riêng của phiếu).',
+    '- KHÔNG đăng bài công khai, KHÔNG gửi tin nhắn/email ra ngoài, KHÔNG chi tiền, KHÔNG deploy.',
+    '- Làm gọn, dứt điểm trong ít lượt nhất (tối ưu 1–6 lượt): với phiếu viết nội dung/kịch bản/mẫu/tài liệu, trả thẳng nội dung đầy đủ bằng Markdown ngay trong câu trả lời (không cần tạo nhiều tệp thừa hay chạy shell). Với phiếu kỹ thuật/code, chỉ tạo đúng tệp đầu ra cần thiết, KHÔNG mở Chrome/trình duyệt hay cài đặt package nặng gây quá lượt.',
+    '- Trả lời toàn bộ bằng tiếng Việt rõ ràng, có cấu trúc, đáp ứng đầy đủ mọi tiêu chí nghiệm thu.',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+export function buildReviewPrompt(
+  task: {
+    code: string;
+    title: string;
+    goal: string;
+    expected_output: string;
+    acceptance_criteria: string;
+    rework_count: number;
+  },
+  outputText: string,
+  outputFiles: string[]
+): string {
+  return [
+    `Chấm nghiệm thu nhanh phiếu ${task.code}: ${task.title}. KHÔNG dùng công cụ, KHÔNG viết dài, CHỈ trả đúng 1 khối JSON.`,
+    `Tiêu chí: ${task.acceptance_criteria || task.expected_output || 'Đầy đủ, rõ ràng, tiếng Việt chuẩn'}`,
+    `Lần làm lại: ${task.rework_count}`,
+    outputFiles.length > 0 ? `Tệp nộp: ${outputFiles.join(', ')}` : '',
+    '--- BÀI NỘP ---',
+    outputText.slice(0, 14000),
+    '--- HẾT ---',
+    'Trả đúng JSON sau (pass=true nếu đạt các tiêu chí chính; note tối đa 2 câu ngắn gọn; lesson ngắn gọn khi pass=true):',
+    '```json',
+    '{"pass":true,"note":"Ngắn gọn theo tiêu chí","lesson":{"title":"Bài học ngắn","content":"1 câu kinh nghiệm","tags":["worker"]}}',
+    '```',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+export function extractJson<T>(raw: string): T | null {
+  if (!raw) return null;
+  const text = raw.trim();
+  const candidates: string[] = [];
+  // 1) Toàn bộ nội dung là JSON
+  candidates.push(text);
+  // 2) Từ dấu { đầu tiên tới dấu } cuối cùng (chịu được khối ```json bao ngoài và ``` nằm BÊN TRONG chuỗi JSON)
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start !== -1 && end > start) candidates.push(text.slice(start, end + 1));
+  // 3) Nội dung khối ``` đầu tiên (cách cũ)
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(text);
+  if (fenced) candidates.push(fenced[1].trim());
+  for (const c of candidates) {
+    try {
+      return JSON.parse(c) as T;
+    } catch {
+      // thử ứng viên tiếp theo
+    }
+  }
+  return null;
+}
+
+export function buildCeoBatchReviewPrompt(batch: {
+  planCode: string | null;
+  project: { code?: string; name: string; goal: string } | null;
+  tasks: {
+    id: string;
+    code: string;
+    title: string;
+    assignee_name: string;
+    department_code: string | null;
+    acceptance_criteria: string;
+    expected_output: string;
+    rework_count: number;
+    ceo_rework_count?: number;
+    output_text: string;
+    output_files: string[];
+  }[];
+  siblingTasks: {
+    code: string;
+    title: string;
+    status: string;
+    antigravity_doc_path?: string | null;
+    output_text?: string;
+  }[];
+}): string {
+  const reviewList = batch.tasks
+    .map((t) =>
+      [
+        `- ID: ${t.id} | Mã: ${t.code} | Tiêu đề: ${t.title}`,
+        `  Phụ trách: ${t.assignee_name} | Rework: ${t.rework_count} | Vòng CEO: ${t.ceo_rework_count ?? 0}`,
+        `  Tiêu chí: ${t.acceptance_criteria || t.expected_output || 'Đầy đủ, rõ ràng'}`,
+        t.output_files.length ? `  Tệp nộp: ${t.output_files.join(', ')}` : '',
+        `  Kết quả tóm tắt: ${(t.output_text || '').slice(0, 1200)}`,
+      ]
+        .filter(Boolean)
+        .join('\n')
+    )
+    .join('\n\n');
+
+  const siblingList = batch.siblingTasks.length
+    ? batch.siblingTasks
+        .map(
+          (s) =>
+            `- [${s.code}] ${s.title} (${s.status}${
+              s.antigravity_doc_path ? ` · file ${s.antigravity_doc_path}` : ''
+            })`
+        )
+        .join('\n')
+    : '(Không có)';
+
+  return [
+    'Bạn là AI CEO của SocGO AI. KHÔNG dùng công cụ, KHÔNG sửa file.',
+    `Hãy kiểm tra tổng thể đợt công việc ${batch.planCode || batch.project?.code || ''} (${batch.project?.name || 'SocGO'}).`,
+    batch.project?.goal ? `Mục tiêu dự án: ${batch.project.goal}` : '',
+    '',
+    '## Các phiếu đang ở CEO_REVIEW cần bạn quyết định:',
+    reviewList,
+    '',
+    '## Các phiếu liên quan khác trong cùng đợt (để tổng hợp báo cáo Giám đốc):',
+    siblingList,
+    '',
+    '## Quy tắc bắt buộc:',
+    '- Với mỗi phiếu ở CEO_REVIEW: nếu đạt mục tiêu & tiêu chí -> "approve"; chỉ trả "rework" nếu thực sự thiếu/sai nghiêm trọng VÀ "Vòng CEO" = 0 (tối đa 1 vòng CEO, nếu Vòng CEO >= 1 BẮT BUỘC phải "approve").',
+    '- Viết "director_report" bằng tiếng Việt rõ ràng gửi Giám đốc gồm: (1) Tóm tắt kết quả đã đạt, (2) Danh sách tệp đầu ra/link, (3) Việc cần anh duyệt/đăng trình duyệt hoặc đưa Antigravity nếu có, (4) Điểm rút kinh nghiệm chính.',
+    '- Viết "retrospective" tổng kết quy trình (điểm tốt, lỗi/rework, thời gian/tối ưu) + 1–2 đề xuất nâng cấp cụ thể trong "upgrades" (nếu có điểm cải tiến thực sự hữu ích).',
+    '',
+    'CHỈ trả về ĐÚNG 1 khối JSON theo mẫu:',
+    '```json',
+    '{',
+    '  "decisions": [',
+    '    { "task_id": "uuid", "decision": "approve", "reason": "Đạt đủ tiêu chí nghiệm thu" }',
+    '  ],',
+    '  "director_report": "Báo cáo tổng hợp gửi Giám đốc...",',
+    '  "retrospective": {',
+    '    "title": "Biên bản rút kinh nghiệm ...",',
+    '    "summary": "Điểm tốt: ... | Vấn đề gặp phải: ... | Bài học áp dụng: ...",',
+    '    "department_code": "marketing",',
+    '    "tags": ["rut-kinh-nghiem"],',
+    '    "upgrades": [',
+    '      {',
+    '        "title": "Tiêu đề đề xuất cải tiến ngắn gọn",',
+    '        "category": "prompt",',
+    '        "department_code": "marketing",',
+    '        "current_behavior": "Hiện trạng",',
+    '        "proposed_change": "Đề xuất thay đổi cụ thể",',
+    '        "expected_impact": "Hiệu quả kỳ vọng"',
+    '      }',
+    '    ]',
+    '  }',
+    '}',
+    '```',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+export function buildCeoMonitorPrompt(
+  incidents: {
+    type: string;
+    severity: string;
+    task_id?: string;
+    task_code?: string;
+    executor?: string;
+    message: string;
+  }[]
+): string {
+  const list = incidents
+    .map(
+      (i, idx) =>
+        `${idx + 1}. [${i.severity.toUpperCase()} · ${i.type}] ${i.message}${
+          i.task_id ? ` (task_id=${i.task_id})` : ''
+        }`
+    )
+    .join('\n');
+
+  return [
+    'Bạn là AI CEO giám sát vận hành SocGO AI. KHÔNG dùng công cụ.',
+    'Hệ thống vừa phát hiện các sự cố sau trong vòng kiểm tra định kỳ:',
+    list,
+    '',
+    'Hãy đưa ra quyết định xử lý gọn nhất (tối đa 1 hành động cho mỗi sự cố). Chỉ dùng các action hợp lệ:',
+    '- "requeue_task": trả task kẹt về QUEUED (chỉ khi có task_id)',
+    '- "switch_executor": đổi executor sang "claude" và đưa QUEUED (khi executor bị lỗi liên tiếp, cần task_id)',
+    '- "escalate_director": báo Giám đốc xử lý (Worker offline, BLOCKED cần người thật, v.v.)',
+    '',
+    'CHỈ trả về ĐÚNG 1 khối JSON:',
+    '```json',
+    '{',
+    '  "summary": "Tóm tắt tình trạng sự cố (1-2 câu)",',
+    '  "action_taken": "Hướng xử lý đã áp dụng",',
+    '  "actions": [',
+    '    { "type": "requeue_task", "task_id": "uuid", "executor": "claude", "note": "Lý do ngắn" }',
+    '  ]',
+    '}',
+    '```',
+  ].join('\n');
+}
