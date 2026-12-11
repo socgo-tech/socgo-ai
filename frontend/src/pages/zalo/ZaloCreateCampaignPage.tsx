@@ -5,7 +5,16 @@ import { api } from '@/lib/api';
 import { useToast } from '@/context/ToastContext';
 import { ZaloNavTabs, ZALO_TASK_TYPE_LABELS } from '@/components/ZaloNavTabs';
 import { normalizeVi } from '@/lib/utils';
-import type { ZaloAccount, ZaloAiSource, ZaloCampaignTarget, ZaloGroup, ZaloLead, ZaloTaskType } from '@/types';
+import type {
+  CrmCustomer,
+  CrmPipelineStage,
+  ZaloAccount,
+  ZaloAiSource,
+  ZaloCampaignTarget,
+  ZaloGroup,
+  ZaloLead,
+  ZaloTaskType,
+} from '@/types';
 
 const STEPS = [
   'Loại tác vụ',
@@ -28,6 +37,8 @@ export function ZaloCreateCampaignPage() {
   const [accounts, setAccounts] = useState<ZaloAccount[]>([]);
   const [groups, setGroups] = useState<ZaloGroup[]>([]);
   const [contacts, setContacts] = useState<ZaloLead[]>([]);
+  const [crmCustomers, setCrmCustomers] = useState<CrmCustomer[]>([]);
+  const [crmStages, setCrmStages] = useState<CrmPipelineStage[]>([]);
   const [aiSources, setAiSources] = useState<ZaloAiSource[]>([]);
   const [submitting, setSubmitting] = useState(false);
 
@@ -36,15 +47,18 @@ export function ZaloCreateCampaignPage() {
   const [taskType, setTaskType] = useState<ZaloTaskType>(initialTask);
 
   // Step 2: Targets
-  const [targetSourceMode, setTargetSourceMode] = useState<'contacts' | 'ai_task' | 'groups' | 'manual'>(
+  const [targetSourceMode, setTargetSourceMode] = useState<'contacts' | 'crm' | 'groups' | 'manual'>(
     initialTask === 'post' || initialTask === 'group' ? 'groups' : 'contacts'
   );
-  const [selectedSourceTaskId, setSelectedSourceTaskId] = useState('');
   const [selectedGroupIds, setSelectedGroupIds] = useState<string[]>([]);
   const [selectedContactKeys, setSelectedContactKeys] = useState<string[]>([]);
   const [contactQuery, setContactQuery] = useState('');
   const [contactAccountFilter, setContactAccountFilter] = useState('');
   const [contactSourceFilter, setContactSourceFilter] = useState<'' | 'friend' | 'conversation'>('');
+  const [selectedCrmIds, setSelectedCrmIds] = useState<string[]>([]);
+  const [crmQuery, setCrmQuery] = useState('');
+  const [crmCategoryFilter, setCrmCategoryFilter] = useState('');
+  const [crmStageFilter, setCrmStageFilter] = useState('');
   const [targetsText, setTargetsText] = useState('');
   const [consentChecked, setConsentChecked] = useState(true);
 
@@ -73,13 +87,16 @@ export function ZaloCreateCampaignPage() {
       api.zaloListAccounts().catch(() => ({ data: [], global_paused: false })),
       api.zaloListGroups().catch(() => []),
       api.zaloListLeads().catch(() => []),
+      api.crmListCustomers().catch(() => ({ data: [] as CrmCustomer[], stages: [] as CrmPipelineStage[] })),
       api.zaloAiSources().catch(() => []),
-    ]).then(([accRes, grpList, leadList, aiList]) => {
+    ]).then(([accRes, grpList, leadList, crmRes, aiList]) => {
       setAccounts(accRes.data);
       setGroups(grpList);
       const selfIds = new Set(accRes.data.map((a) => a.zalo_id).filter(Boolean));
       const cleanContacts = leadList.filter((c) => c.uid && !selfIds.has(c.uid));
       setContacts(cleanContacts);
+      setCrmCustomers(crmRes.data || []);
+      setCrmStages(crmRes.stages || []);
       setAiSources(aiList);
       const onlineIds = accRes.data.filter((a) => a.status === 'active' && a.enabled).map((a) => a.id);
       setSelectedAccountIds(onlineIds);
@@ -87,6 +104,46 @@ export function ZaloCreateCampaignPage() {
   }, []);
 
   const contactKey = (c: ZaloLead) => `${c.account_id}:${c.uid}`;
+
+  const crmReachableCustomers = useMemo(
+    () => crmCustomers.filter((c) => Boolean((c.zalo_uid || '').trim() || (c.phone || '').trim())),
+    [crmCustomers]
+  );
+
+  const crmCategories = useMemo(() => {
+    const set = new Set<string>();
+    crmReachableCustomers.forEach((c) => {
+      const cat = (c.category || '').trim();
+      if (cat) set.add(cat);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'vi'));
+  }, [crmReachableCustomers]);
+
+  const crmStageMap = useMemo(
+    () => new Map(crmStages.map((s) => [s.stage_number, s])),
+    [crmStages]
+  );
+
+  const filteredCrmCustomers = useMemo(() => {
+    const q = normalizeVi(crmQuery.trim());
+    return crmReachableCustomers.filter((c) => {
+      if (crmCategoryFilter && (c.category || '').trim() !== crmCategoryFilter) return false;
+      if (crmStageFilter && String(c.stage_number) !== crmStageFilter) return false;
+      if (
+        q &&
+        !normalizeVi(c.full_name || '').includes(q) &&
+        !normalizeVi(c.code || '').includes(q) &&
+        !normalizeVi(c.phone || '').includes(q) &&
+        !normalizeVi(c.zalo_uid || '').includes(q) &&
+        !normalizeVi(c.company_name || '').includes(q) &&
+        !normalizeVi(c.category || '').includes(q) &&
+        !(c.tags || []).some((t) => normalizeVi(t).includes(q))
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [crmReachableCustomers, crmQuery, crmCategoryFilter, crmStageFilter]);
 
   const filteredContacts = useMemo(() => {
     const q = normalizeVi(contactQuery.trim());
@@ -105,19 +162,6 @@ export function ZaloCreateCampaignPage() {
       return true;
     });
   }, [contacts, contactQuery, contactAccountFilter, contactSourceFilter]);
-
-  // Import phones from completed AI task
-  const handleSelectAiTargetTask = (taskId: string) => {
-    setSelectedSourceTaskId(taskId);
-    const task = aiSources.find((t) => t.id === taskId);
-    if (!task) return;
-    if (task.extracted_phones.length > 0) {
-      setTargetsText(task.extracted_phones.join('\n'));
-      showToast(`Đã nạp ${task.extracted_phones.length} SĐT từ kết quả phiếu ${task.code}.`);
-    } else {
-      showToast(`Phiếu ${task.code} không có SĐT dạng chuẩn — anh có thể nhập thêm danh sách bên dưới.`);
-    }
-  };
 
   // Import content + attachments from completed AI task
   const handleSelectAiContentTask = (taskId: string) => {
@@ -159,6 +203,28 @@ export function ZaloCreateCampaignPage() {
           phone: c.phone && c.phone !== '—' ? c.phone : undefined,
           name: c.name || (c.phone && c.phone !== '—' ? c.phone : `Zalo ${c.uid.slice(-4)}`),
           basis: c.contact_basis || (c.source === 'friend' ? 'Danh bạ bạn bè Zalo' : 'Liên hệ đã tương tác Zalo'),
+        });
+      }
+      return out;
+    }
+    if (targetSourceMode === 'crm') {
+      const selectedSet = new Set(selectedCrmIds);
+      const seen = new Set<string>();
+      const out: ZaloCampaignTarget[] = [];
+      for (const c of crmReachableCustomers) {
+        if (!selectedSet.has(c.id)) continue;
+        const uid = (c.zalo_uid || '').trim() || undefined;
+        const rawPhone = (c.phone || '').trim();
+        const cleanedPhone = rawPhone ? rawPhone.replace(/[\s.-]/g, '').replace(/^(\+84|84)/, '0') : undefined;
+        const dedupKey = uid ? `uid:${uid}` : cleanedPhone ? `phone:${cleanedPhone}` : `id:${c.id}`;
+        if (seen.has(dedupKey)) continue;
+        seen.add(dedupKey);
+        out.push({
+          id: c.id,
+          uid,
+          phone: cleanedPhone,
+          name: c.full_name || cleanedPhone || c.code,
+          basis: c.category ? `Khách hàng CRM · ${c.category}` : 'Khách hàng CRM',
         });
       }
       return out;
@@ -223,12 +289,25 @@ export function ZaloCreateCampaignPage() {
     setSelectedContactKeys([]);
   };
 
+  const toggleCrmCustomer = (id: string) => {
+    setSelectedCrmIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const handleSelectAllFilteredCrm = () => {
+    setSelectedCrmIds((prev) => {
+      const next = new Set(prev);
+      filteredCrmCustomers.forEach((c) => next.add(c.id));
+      return Array.from(next);
+    });
+  };
+
+  const handleClearSelectedCrm = () => {
+    setSelectedCrmIds([]);
+  };
+
   const targetSourceLabel = (() => {
     if (targetSourceMode === 'contacts') return `Danh bạ Zalo đã đồng bộ (${selectedContactKeys.length} liên hệ)`;
-    if (targetSourceMode === 'ai_task') {
-      const t = aiSources.find((x) => x.id === selectedSourceTaskId);
-      return t ? `Kết quả phiếu AI ${t.code} – ${t.title}` : 'Kết quả công việc AI';
-    }
+    if (targetSourceMode === 'crm') return `Khách hàng CRM (${selectedCrmIds.length} khách đã chọn)`;
     if (targetSourceMode === 'groups') return `${selectedGroupIds.length} nhóm Zalo đã chọn`;
     return 'Danh sách nhập tay / CSV có căn cứ liên hệ';
   })();
@@ -279,7 +358,7 @@ export function ZaloCreateCampaignPage() {
         min_delay_sec: Number(minDelaySec) || 25,
         max_delay_sec: Number(maxDelaySec) || 60,
         distribution_mode: distributionMode,
-        source_task_id: selectedSourceTaskId || null,
+        source_task_id: null,
         content_task_id: selectedContentTaskId || null,
         draft: false,
       });
@@ -382,7 +461,7 @@ export function ZaloCreateCampaignPage() {
               <div>
                 <h2>02 · Xác định đối tượng</h2>
                 <p className="muted small">
-                  Chọn trực tiếp từ danh bạ Zalo của bạn, danh sách nhóm Zalo, kết quả công việc AI đã hoàn thành, hoặc nhập SĐT/CSV.
+                  Chọn trực tiếp từ danh bạ Zalo của bạn, Khách hàng CRM, danh sách nhóm Zalo, hoặc nhập SĐT/CSV.
                 </p>
               </div>
 
@@ -394,7 +473,7 @@ export function ZaloCreateCampaignPage() {
                   onChange={(e) => setTargetSourceMode(e.target.value as typeof targetSourceMode)}
                 >
                   <option value="contacts">Chọn từ danh bạ Zalo của tôi ({contacts.length} liên hệ)</option>
-                  <option value="ai_task">Lấy từ kết quả công việc AI (phiếu COMPLETED)</option>
+                  <option value="crm">Chọn từ Khách hàng CRM ({crmReachableCustomers.length} khách có SĐT/Zalo)</option>
                   <option value="groups">Chọn nhóm Zalo đã đồng bộ ({groups.length} nhóm)</option>
                   <option value="manual">Nhập danh sách SĐT / UID / CSV</option>
                 </select>
@@ -531,22 +610,145 @@ export function ZaloCreateCampaignPage() {
                 </div>
               )}
 
-              {targetSourceMode === 'ai_task' && (
-                <label className="small strong">
-                  Chọn phiếu công việc AI đã hoàn thành
-                  <select
-                    className="field"
-                    value={selectedSourceTaskId}
-                    onChange={(e) => handleSelectAiTargetTask(e.target.value)}
-                  >
-                    <option value="">— Chọn phiếu AI —</option>
-                    {aiSources.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.code} · {t.title} ({t.extracted_phones.length} SĐT)
-                      </option>
-                    ))}
-                  </select>
-                </label>
+              {targetSourceMode === 'crm' && (
+                <div className="stack" style={{ gap: 10 }}>
+                  <div className="between wrap" style={{ gap: 8 }}>
+                    <div className="small strong">
+                      Chọn từ Khách hàng CRM ({selectedCrmIds.length}/{crmReachableCustomers.length} đã chọn)
+                    </div>
+                    {crmReachableCustomers.length > 0 && (
+                      <div className="row wrap" style={{ gap: 6 }}>
+                        <button
+                          type="button"
+                          className="btn ghost sm"
+                          disabled={filteredCrmCustomers.length === 0}
+                          onClick={handleSelectAllFilteredCrm}
+                        >
+                          Chọn tất cả đang lọc ({filteredCrmCustomers.length})
+                        </button>
+                        {selectedCrmIds.length > 0 && (
+                          <button
+                            type="button"
+                            className="btn ghost sm"
+                            onClick={handleClearSelectedCrm}
+                          >
+                            Bỏ chọn ({selectedCrmIds.length})
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {crmReachableCustomers.length === 0 ? (
+                    <div className="empty">
+                      Chưa có Khách hàng CRM nào có SĐT hoặc Zalo UID. Vào{' '}
+                      <Link to="/crm" className="strong blue">
+                        Khách hàng CRM
+                      </Link>{' '}
+                      để thêm hoặc nhập danh sách khách hàng.
+                    </div>
+                  ) : (
+                    <>
+                      <div className="zalo-contact-filters">
+                        <div className="tasks-search-box" style={{ flex: '1 1 220px' }}>
+                          <Search className="tasks-search-ico" />
+                          <input
+                            type="search"
+                            placeholder="Tìm tên, mã KH, SĐT, công ty, nhãn..."
+                            aria-label="Tìm Khách hàng CRM"
+                            value={crmQuery}
+                            onChange={(e) => setCrmQuery(e.target.value)}
+                          />
+                          {crmQuery && (
+                            <button
+                              type="button"
+                              className="tasks-clear-x"
+                              aria-label="Xóa từ khóa tìm CRM"
+                              onClick={() => setCrmQuery('')}
+                            >
+                              <X style={{ width: 13, height: 13 }} />
+                            </button>
+                          )}
+                        </div>
+
+                        {crmCategories.length > 0 && (
+                          <select
+                            className="tasks-select"
+                            aria-label="Lọc theo danh mục CRM"
+                            value={crmCategoryFilter}
+                            onChange={(e) => setCrmCategoryFilter(e.target.value)}
+                          >
+                            <option value="">Tất cả danh mục</option>
+                            {crmCategories.map((cat) => (
+                              <option key={cat} value={cat}>
+                                {cat}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+
+                        {crmStages.length > 0 && (
+                          <select
+                            className="tasks-select"
+                            aria-label="Lọc theo giai đoạn CRM"
+                            value={crmStageFilter}
+                            onChange={(e) => setCrmStageFilter(e.target.value)}
+                          >
+                            <option value="">Tất cả giai đoạn</option>
+                            {crmStages.map((st) => (
+                              <option key={st.stage_number} value={String(st.stage_number)}>
+                                {st.short_name || st.name}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </div>
+
+                      {filteredCrmCustomers.length === 0 ? (
+                        <div className="empty">Không có khách hàng CRM nào khớp bộ lọc hiện tại.</div>
+                      ) : (
+                        <div className="zalo-contact-picker">
+                          {filteredCrmCustomers.map((c) => {
+                            const checked = selectedCrmIds.includes(c.id);
+                            const stage = crmStageMap.get(c.stage_number);
+                            return (
+                              <label
+                                key={c.id}
+                                className={`zalo-choice ${checked ? 'selected' : ''}`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => toggleCrmCustomer(c.id)}
+                                />
+                                <div style={{ minWidth: 0, flex: 1 }}>
+                                  <div className="row" style={{ gap: 6 }}>
+                                    <span className="strong small truncate">{c.full_name || c.code}</span>
+                                    {c.category && (
+                                      <span className="badge neutral" style={{ fontSize: 10 }}>
+                                        {c.category}
+                                      </span>
+                                    )}
+                                    {stage && (
+                                      <span className="badge blue" style={{ fontSize: 10 }}>
+                                        {stage.short_name || stage.name}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="tiny muted truncate">
+                                    {c.phone || c.zalo_uid}
+                                    {c.company_name ? ` · ${c.company_name}` : ''}
+                                    {c.tags && c.tags.length > 0 ? ` · ${c.tags.join(', ')}` : ''}
+                                  </div>
+                                </div>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
               )}
 
               {targetSourceMode === 'groups' && (
@@ -583,7 +785,7 @@ export function ZaloCreateCampaignPage() {
                 </div>
               )}
 
-              {(targetSourceMode === 'manual' || targetSourceMode === 'ai_task') && (
+              {targetSourceMode === 'manual' && (
                 <>
                   <label className="small strong">
                     Danh sách SĐT / UID (mỗi dòng 1 đối tượng, ví dụ: 0912345678 - Anh Tuấn)
