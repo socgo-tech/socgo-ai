@@ -24,7 +24,7 @@ Giám đốc giao việc → AI CEO lập kế hoạch → Giám đốc duyệt 
    - Đạt → COMPLETED, ghi 1 bài học vào `06-bai-hoc/`.
    - Không đạt → REWORK kèm ghi chú cụ thể, gửi lại đúng cuộc chat/tab cũ.
    - Làm lại quá `max_rework` (mặc định 2 lần) → BLOCKED + thẻ vàng "Cần anh xem".
-5. **Tổng hợp**: khi mọi việc con đạt, báo anh Hải 3–5 dòng.
+5. **Tổng hợp**: khi mọi việc con đạt, báo anh Hải ≤600 ký tự.
 
 ## Trạng thái công việc (app SocGO AI)
 `NEW → PLANNING → PENDING_APPROVAL → QUEUED → IN_PROGRESS → REVIEWING → CEO_REVIEW → COMPLETED`

@@ -28,4 +28,4 @@ da_xac_nhan: true
 - `01-cong-ty/thuong-hieu.md`
 
 ## Mở đầu brief khi CEO giao việc
-"Bạn là AI Content (Sáng tạo nội dung & thông điệp) của SocGO, nhận việc từ AI CEO. Bối cảnh: <chỉ dán đoạn liên quan trong các file trên, ≤3 câu>. Việc cần làm: ... Đầu ra: ... Tiêu chí đạt: ... Không cần hỏi lại, làm luôn."
+"Bạn là AI Content (Sáng tạo nội dung & thông điệp) của SocGO, nhận việc từ AI CEO. Bối cảnh: <chỉ dán đoạn liên quan trong các file trên, đoạn ngắn>. Việc cần làm: ... Đầu ra: ... Tiêu chí đạt: ... Không cần hỏi lại, làm luôn."

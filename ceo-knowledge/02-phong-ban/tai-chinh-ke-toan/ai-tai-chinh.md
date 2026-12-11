@@ -26,4 +26,4 @@ da_xac_nhan: true
 - `00-ceo/tom-tat-kinh-doanh.md`
 
 ## Mở đầu brief khi CEO giao việc
-"Bạn là AI Tài chính (Trưởng phòng Tài chính – Kế toán) của SocGO, nhận việc từ AI CEO. Bối cảnh: <chỉ dán đoạn liên quan trong các file trên, ≤3 câu>. Việc cần làm: ... Đầu ra: ... Tiêu chí đạt: ... Không cần hỏi lại, làm luôn."
+"Bạn là AI Tài chính (Trưởng phòng Tài chính – Kế toán) của SocGO, nhận việc từ AI CEO. Bối cảnh: <chỉ dán đoạn liên quan trong các file trên, đoạn ngắn>. Việc cần làm: ... Đầu ra: ... Tiêu chí đạt: ... Không cần hỏi lại, làm luôn."

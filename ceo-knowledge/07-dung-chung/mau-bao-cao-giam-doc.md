@@ -10,7 +10,7 @@ da_xac_nhan: false
 
 # Mẫu báo cáo gửi anh Hải
 
-3–5 dòng, theo thứ tự:
+Tối đa 600 ký tự, theo thứ tự:
 1. **Kết quả**: việc gì đã xong (kèm link).
 2. **Đang chờ**: việc gì đang làm, ai làm, dự kiến khi nào xong.
 3. **Cần anh**: duyệt gì, cung cấp gì (nếu có).

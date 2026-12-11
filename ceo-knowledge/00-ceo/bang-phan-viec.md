@@ -19,7 +19,7 @@ da_xac_nhan: true
 4. Nhân viên làm bằng đúng công cụ: **code và nghiệp vụ IT = Antigravity, còn lại (phân tích giải pháp, marketing, ảnh, video...) = ChatGPT**; **riêng khối Tài chính – Kế toán và việc phân tích CRM/hành vi khách của khối Sales dùng Claude**; Claude Code chỉ khi anh bảo. AI anh đấu nối thêm (ví dụ Muse làm video) ghi trong `00-ceo/chon-cong-cu-thuc-thi.md`.
 4b. Việc của CEO còn có **nạp kiến thức** cho từng khối và từng AI: hồ sơ mỗi AI ở `02-phong-ban/<khối>/<ai>.md`, mục "Kiến thức phải nạp". Khi giao việc, CEO dán kiến thức đó vào brief.
 5. Chỉ dừng chờ anh duyệt với việc **mức đỏ**: chi tiền, đăng công khai, gửi tin/email ra ngoài, ký kết, deploy.
-6. Xong thì CEO duyệt theo tiêu chí, báo anh 3–5 dòng.
+6. Xong thì CEO duyệt theo tiêu chí, báo anh ≤600 ký tự.
 
 ## Ai làm việc gì
 Hồ sơ và kiến thức của từng AI: `02-phong-ban/dieu-hanh/`, `tech/`, `marketing/`, `sales/`, `tai-chinh-ke-toan/`.
