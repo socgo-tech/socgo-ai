@@ -8417,3 +8417,147 @@ table td {
     flex-shrink: 0;
   }
 }
+
+/* ============================================================
+   SG-029 Tệp Giám đốc đính kèm (input_files) trong chi tiết phiếu
+   ============================================================ */
+.task-input-img-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
+  gap: 10px;
+  margin-top: 4px;
+}
+.task-input-img-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--surface-subtle);
+  display: flex;
+  flex-direction: column;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.task-input-img-card:hover {
+  border-color: var(--brand, #2563eb);
+  box-shadow: 0 2px 10px rgba(37, 99, 235, 0.1);
+}
+.task-input-img-btn {
+  position: relative;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  background: var(--surface);
+  cursor: zoom-in;
+  display: block;
+  overflow: hidden;
+}
+.task-input-img-btn:focus-visible {
+  outline: 2px solid var(--brand, #2563eb);
+  outline-offset: -2px;
+}
+.task-input-img-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transition: transform 0.2s ease;
+}
+.task-input-img-btn:hover .task-input-img-thumb {
+  transform: scale(1.03);
+}
+.task-input-img-zoom {
+  position: absolute;
+  right: 7px;
+  bottom: 7px;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.68);
+  color: #ffffff;
+  display: inline-grid;
+  place-items: center;
+  opacity: 0.85;
+  transition: opacity 0.15s ease, transform 0.15s ease;
+}
+.task-input-img-btn:hover .task-input-img-zoom {
+  opacity: 1;
+  transform: scale(1.06);
+}
+.task-input-img-fallback {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px;
+  text-align: center;
+  color: var(--muted);
+  background: var(--surface);
+}
+.task-input-img-fallback.is-error {
+  color: var(--danger, #dc2626);
+}
+.task-input-img-foot {
+  padding: 6px 8px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+.task-input-img-name {
+  display: block;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.task-input-file-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 4px;
+}
+.task-input-file-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  min-width: 0;
+}
+.task-input-file-ico {
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  background: rgba(37, 99, 235, 0.1);
+  color: var(--brand, #2563eb);
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+}
+.task-input-file-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.task-input-file-dl {
+  flex: none;
+}
+@keyframes task-input-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.task-input-spin {
+  animation: task-input-spin 0.9s linear infinite;
+}

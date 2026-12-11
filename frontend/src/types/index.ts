@@ -130,6 +130,7 @@ export interface Task {
   status: TaskStatus;
   rework_count: number;
   output_text: string;
+  input_files?: string[] | null;
   output_files: string[];
   executor?: string | null;
   plan_code?: string | null;
