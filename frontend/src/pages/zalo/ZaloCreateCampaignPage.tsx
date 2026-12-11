@@ -155,6 +155,7 @@ export function ZaloCreateCampaignPage() {
   const [gmGroupKey, setGmGroupKey] = useState('');
   const [gmMembers, setGmMembers] = useState<ZaloGroupMember[]>([]);
   const [gmMeta, setGmMeta] = useState<ZaloGroupMembersMeta | null>(null);
+  const [groupVis, setGroupVis] = useState<Record<string, { locked: boolean; total: number; visible: number }> | null>(null);
   const [gmLoading, setGmLoading] = useState(false);
   const [gmError, setGmError] = useState('');
   const [gmQuery, setGmQuery] = useState('');
@@ -396,15 +397,31 @@ export function ZaloCreateCampaignPage() {
   };
 
   const pickedCount = Object.keys(pickedMembers).length;
+  useEffect(() => {
+    if (targetSourceMode !== 'group_members' || groupVis !== null) return;
+    setGroupVis({});
+    api
+      .zaloGroupsMemberVisibility()
+      .then(setGroupVis)
+      .catch(() => setGroupVis({}));
+  }, [targetSourceMode, groupVis]);
+
   const groupsByAccount = useMemo(() => {
     const map = new Map<string, ZaloGroup[]>();
     groups.forEach((g) => {
       const k = g.account_name || 'Tài khoản Zalo';
       map.set(k, [...(map.get(k) || []), g]);
     });
-    map.forEach((list) => list.sort((a, b) => a.group_name.localeCompare(b.group_name, 'vi')));
+    const locked = (g: ZaloGroup) => (groupVis?.[`${g.account_id}|${g.group_id}`]?.locked ? 1 : 0);
+    map.forEach((list) =>
+      list.sort((a, b) => locked(a) - locked(b) || a.group_name.localeCompare(b.group_name, 'vi'))
+    );
     return Array.from(map.entries());
-  }, [groups]);
+  }, [groups, groupVis]);
+  const lockedGroupCount = useMemo(
+    () => Object.values(groupVis || {}).filter((v) => v.locked).length,
+    [groupVis]
+  );
 
   const buildTargetsList = (): ZaloCampaignTarget[] => {
     if (targetSourceMode === 'group_members') return Object.values(pickedMembers);
@@ -1106,11 +1123,16 @@ export function ZaloCreateCampaignPage() {
                           <option value="">— Chọn nhóm Zalo —</option>
                           {groupsByAccount.map(([accName, list]) => (
                             <optgroup key={accName} label={accName}>
-                              {list.map((g) => (
-                                <option key={g.id} value={`${g.account_id}|${g.group_id}`}>
-                                  {g.group_name} ({g.total_members} thành viên)
-                                </option>
-                              ))}
+                              {list.map((g) => {
+                                const v = groupVis?.[`${g.account_id}|${g.group_id}`];
+                                return (
+                                  <option key={g.id} value={`${g.account_id}|${g.group_id}`}>
+                                    {v?.locked ? '🔒 ' : v ? '✅ ' : ''}
+                                    {g.group_name} ({g.total_members} thành viên)
+                                    {v?.locked ? ' · nhóm khóa danh sách' : ''}
+                                  </option>
+                                );
+                              })}
                             </optgroup>
                           ))}
                         </select>
@@ -1127,13 +1149,18 @@ export function ZaloCreateCampaignPage() {
                         )}
                       </div>
 
+                      {groupVis && Object.keys(groupVis).length > 0 && (
+                        <div className="tiny muted">
+                          ✅ xem được đủ thành viên · 🔒 nhóm khóa danh sách ({lockedGroupCount}/{Object.keys(groupVis).length} nhóm): Zalo chỉ cho trưởng/phó nhóm xem thành viên, hệ thống chỉ lấy được quản trị viên và những người đã từng nhắn trong nhóm.
+                        </div>
+                      )}
                       {!gmGroupKey ? (
                         <div className="empty">
                           <Users className="icon" /> Chọn 1 nhóm để xem toàn bộ thành viên. Có thể chọn người ở nhiều nhóm khác nhau.
                         </div>
                       ) : gmLoading ? (
                         <div className="empty">
-                          <Loader2 className="icon spin" /> Đang lấy danh sách thành viên từ Zalo (nhóm đông có thể mất 10–30 giây)...
+                          <Loader2 className="icon spin" /> Đang lấy danh sách thành viên từ Zalo. Nhóm đông hoặc nhóm khóa danh sách có thể mất 30–60 giây vì phải đọc cả lịch sử tin nhắn nhóm...
                         </div>
                       ) : gmError ? (
                         <div className="zalo-note red">
@@ -1170,7 +1197,7 @@ export function ZaloCreateCampaignPage() {
                               <div className="small">
                                 Zalo chỉ cho tài khoản này xem <b>{gmMembers.length}</b> trên <b>{gmMeta.total_member}</b> thành viên.{' '}
                                 {gmMeta.lock_view_member
-                                  ? 'Nhóm đang bật chế độ "Chỉ trưởng/phó nhóm xem được danh sách thành viên", nên chỉ thấy quản trị viên và người đã nhắn trong nhóm.'
+                                  ? `Nhóm này bật chế độ "Chỉ trưởng/phó nhóm xem được danh sách thành viên". Zalo chặn ở máy chủ, kể cả trên app Zalo anh cũng chỉ thấy quản trị viên. Hệ thống đã gom thêm ${gmMeta.from_history || 0} người từng nhắn trong lịch sử nhóm. Muốn lấy đủ, cần nhờ trưởng nhóm cho anh làm phó nhóm, hoặc chọn nhóm có dấu ✅.`
                                   : !gmMeta.link_enabled
                                     ? 'Với nhóm đông, Zalo chỉ trả một phần danh sách. Nếu trưởng nhóm bật "Link tham gia nhóm", hệ thống sẽ lấy được thêm (em không tự bật vì sẽ đổi cài đặt nhóm).'
                                     : 'Zalo giới hạn danh sách trả về cho nhóm này.'}{' '}

@@ -305,6 +305,7 @@ export interface GroupMembersMeta {
   from_info: number;
   from_link: number;
   from_chat: number;
+  from_history: number;
   lock_view_member: boolean;
   link_enabled: boolean;
 }
@@ -1104,7 +1105,7 @@ class ZaloPersonalService {
     opts?: { force?: boolean; extraUids?: { uid: string; name: string; avatar: string | null }[] }
   ): Promise<{ members: { uid: string; name: string; avatar: string | null; is_admin: boolean }[]; meta: GroupMembersMeta }> {
     const cleanGid = String(groupId || '').replace(/^group_/, '').trim();
-    if (!cleanGid) return { members: [], meta: { total_member: 0, from_info: 0, from_link: 0, from_chat: 0, lock_view_member: false, link_enabled: false } };
+    if (!cleanGid) return { members: [], meta: { total_member: 0, from_info: 0, from_link: 0, from_chat: 0, from_history: 0, lock_view_member: false, link_enabled: false } };
     const cacheKey = `${accountId}:${cleanGid}`;
     const cached = this.allGroupMembersCache.get(cacheKey);
     if (!opts?.force && cached && Date.now() - cached.fetchedAt < 30 * 60 * 1000) {
@@ -1190,6 +1191,36 @@ class ZaloPersonalService {
       }
     }
 
+    // Nhóm khóa danh sách thành viên (chỉ trưởng/phó xem được): Zalo không trả danh sách,
+    // nhưng vẫn cho đọc lịch sử tin nhắn -> gom những người đã từng nhắn trong nhóm.
+    let fromHistory = 0;
+    if (totalMember > map.size && typeof api.getCloudMessage === 'function') {
+      const before = map.size;
+      try {
+        let cursor: string | undefined;
+        let isOld: number | boolean = false;
+        for (let page = 0; page < 60; page++) {
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const res: any = await withTimeout(api.getCloudMessage(cleanGid, cursor, { isOld }), 15_000);
+          const msgs = Array.isArray(res?.groupMsgs) ? res.groupMsgs : [];
+          for (const m of msgs) {
+            const d = m?.data || m;
+            if (m?.isSelf) continue;
+            add(d?.uidFrom, String(d?.dName || '').trim(), null);
+            if (Array.isArray(d?.mentions)) for (const mt of d.mentions) if (mt?.uid && mt.uid !== '-1') add(mt.uid);
+          }
+          if (!res?.hasMore || (msgs.length === 0 && res?.isFiltered) || !res?.lastMsgId || res.lastMsgId === cursor) break;
+          cursor = String(res.lastMsgId);
+          isOld = res.isOld ?? false;
+          if (map.size >= totalMember) break;
+          await new Promise((r) => setTimeout(r, 300));
+        }
+      } catch (err) {
+        logWarn(`[ZaloPersonal] Không đọc được lịch sử nhóm ${cleanGid}: ${(err as Error).message}`);
+      }
+      fromHistory = map.size - before;
+    }
+
     // Bổ sung người từng nhắn trong nhóm (lưu ở Hộp thư)
     let fromChat = 0;
     for (const u of opts?.extraUids || []) {
@@ -1200,7 +1231,7 @@ class ZaloPersonalService {
 
     // Phân giải tên + avatar theo lô 50 người (tối đa 5000 thành viên)
     const unresolved = Array.from(map.values())
-      .filter((m) => !m.name)
+      .filter((m) => !m.name || !m.avatar)
       .map((m) => m.uid)
       .slice(0, 5000);
     if (unresolved.length > 0 && typeof api.getGroupMembersInfo === 'function') {
@@ -1233,6 +1264,7 @@ class ZaloPersonalService {
       from_info: fromInfo,
       from_link: fromLink,
       from_chat: fromChat,
+      from_history: fromHistory,
       lock_view_member: lockViewMember,
       link_enabled: linkEnabled,
     };
@@ -1241,6 +1273,38 @@ class ZaloPersonalService {
     );
     this.allGroupMembersCache.set(cacheKey, { members, meta, fetchedAt: Date.now() });
     return { members, meta };
+  }
+
+  /** Nhóm nào khóa xem thành viên (chỉ trưởng/phó xem được) — gọi getGroupInfo theo lô. */
+  async getGroupsMemberVisibility(
+    accountId: string,
+    groupIds: string[]
+  ): Promise<Record<string, { locked: boolean; total: number; visible: number }>> {
+    const api = this.getSession(accountId);
+    const out: Record<string, { locked: boolean; total: number; visible: number }> = {};
+    if (!api || typeof api.getGroupInfo !== 'function') return out;
+    const ids = groupIds.map((g) => String(g).replace(/^group_/, '')).filter(Boolean);
+    for (let i = 0; i < ids.length; i += 20) {
+      const chunk = ids.slice(i, i + 20);
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const res: any = await Promise.race([
+          api.getGroupInfo(chunk),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 15_000)),
+        ]);
+        for (const gid of chunk) {
+          const g = res?.gridInfoMap?.[gid];
+          if (!g) continue;
+          const visible = new Set(
+            [...(g.memVerList || []), ...(g.memberIds || [])].map((x: unknown) => String(x).split('_')[0])
+          ).size;
+          out[gid] = { locked: Number(g?.setting?.lockViewMember) === 1, total: Number(g.totalMember) || 0, visible };
+        }
+      } catch {
+        // bỏ qua lô lỗi
+      }
+    }
+    return out;
   }
 
   async getGroupMembers(

@@ -672,6 +672,12 @@ export const api = {
     );
     return res;
   },
+  async zaloGroupsMemberVisibility() {
+    const res = await request<{ data: Record<string, { locked: boolean; total: number; visible: number }> }>(
+      '/zalo/groups/member-visibility'
+    );
+    return res.data;
+  },
   async zaloGroupMembers(accountId: string, groupId: string, refresh = false) {
     const res = await request<{ data: ZaloGroupMember[]; meta: ZaloGroupMembersMeta | null }>(
       `/zalo/groups/${encodeURIComponent(groupId)}/members?accountId=${encodeURIComponent(accountId)}${refresh ? '&refresh=1' : ''}`

@@ -557,6 +557,7 @@ export interface ZaloGroupMembersMeta {
   from_info: number;
   from_link: number;
   from_chat: number;
+  from_history?: number;
   lock_view_member: boolean;
   link_enabled: boolean;
 }

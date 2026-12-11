@@ -1224,6 +1224,26 @@ zaloRouter.patch('/inbox/:id', async (req, res, next) => {
 });
 
 // ---- 6. Groups & Leads ----
+// Nhóm nào cho xem đủ thành viên / nhóm nào bị khóa danh sách
+zaloRouter.get('/groups/member-visibility', async (req, res, next) => {
+  try {
+    const accountIds = String(req.query.accountIds || '')
+      .split(',')
+      .map((x) => x.trim())
+      .filter(Boolean);
+    const groups = await zaloRepo.listGroups();
+    const out: Record<string, { locked: boolean; total: number; visible: number }> = {};
+    for (const aid of accountIds.length ? accountIds : Array.from(new Set(groups.map((g) => g.account_id)))) {
+      const ids = groups.filter((g) => g.account_id === aid).map((g) => g.group_id);
+      const vis = await zaloPersonalService.getGroupsMemberVisibility(aid, ids).catch(() => ({}));
+      for (const [gid, v] of Object.entries(vis)) out[`${aid}|${gid}`] = v;
+    }
+    res.json({ data: out });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // Toàn bộ thành viên của 1 nhóm (chiến dịch kết bạn từ nhóm)
 zaloRouter.get('/groups/:groupId/members', async (req, res, next) => {
   try {
