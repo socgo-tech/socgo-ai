@@ -1004,6 +1004,7 @@ export interface AiGatewayUsage {
   succeeded_7d: number;
   failed_7d: number;
   avg_duration_sec_7d: number | null;
+  last_run_at: string | null;
   limit_per_day: number | null;
   blocked: boolean;
   connected: boolean;

@@ -12,6 +12,18 @@ function formatSec(sec: number | null): string {
   return m < 60 ? `${m} phút` : `${Math.floor(m / 60)} giờ ${m % 60} phút`;
 }
 
+function formatLastRunVn(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const ms = new Date(iso).getTime();
+  if (!Number.isFinite(ms)) return '—';
+  const vn = new Date(ms + 7 * 3600_000);
+  const hh = String(vn.getUTCHours()).padStart(2, '0');
+  const mm = String(vn.getUTCMinutes()).padStart(2, '0');
+  const dd = String(vn.getUTCDate()).padStart(2, '0');
+  const mo = String(vn.getUTCMonth() + 1).padStart(2, '0');
+  return `${hh}:${mm} ${dd}/${mo}`;
+}
+
 export function AiGatewayPanel() {
   const { showToast } = useToast();
   const [data, setData] = useState<AiGatewayData | null>(null);
@@ -86,7 +98,9 @@ export function AiGatewayPanel() {
                 <th>Hôm nay</th>
                 <th>7 ngày</th>
                 <th>Thành công</th>
+                <th>Lỗi 7 ngày</th>
                 <th>TB / lượt</th>
+                <th>Chạy gần nhất</th>
                 <th>Hạn mức / ngày</th>
               </tr>
             </thead>
@@ -117,7 +131,9 @@ export function AiGatewayPanel() {
                     </td>
                     <td>{u.runs_7d}</td>
                     <td>{rate === null ? '—' : `${rate}%`}</td>
+                    <td className={u.failed_7d > 0 ? 'gw-err' : undefined}>{u.failed_7d}</td>
                     <td>{formatSec(u.avg_duration_sec_7d)}</td>
+                    <td className={u.last_run_at ? 'gw-time' : 'muted'}>{formatLastRunVn(u.last_run_at)}</td>
                     <td>
                       {u.ai === 'antigravity' ? (
                         <span className="tiny muted">Không giới hạn</span>

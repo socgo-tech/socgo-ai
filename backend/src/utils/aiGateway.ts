@@ -46,6 +46,7 @@ export interface GatewayUsage {
   succeeded_7d: number;
   failed_7d: number;
   avg_duration_sec_7d: number | null;
+  last_run_at: string | null;
   limit_per_day: number | null;
   blocked: boolean;
 }
@@ -62,6 +63,15 @@ export function computeUsage(runs: TaskRun[], limitsRaw: unknown, now = new Date
       .filter((r) => r.finished_at && r.status === 'succeeded')
       .map((r) => (new Date(r.finished_at!).getTime() - new Date(r.started_at).getTime()) / 1000)
       .filter((s) => Number.isFinite(s) && s >= 0);
+    let lastRunAt: string | null = null;
+    let lastRunMs = -Infinity;
+    for (const r of mine) {
+      const ms = new Date(r.started_at).getTime();
+      if (Number.isFinite(ms) && ms > lastRunMs) {
+        lastRunMs = ms;
+        lastRunAt = r.started_at;
+      }
+    }
     const limit = limits[ai] ?? null;
     return {
       ai,
@@ -73,6 +83,7 @@ export function computeUsage(runs: TaskRun[], limitsRaw: unknown, now = new Date
       avg_duration_sec_7d: durations.length
         ? Math.round(durations.reduce((a, b) => a + b, 0) / durations.length)
         : null,
+      last_run_at: lastRunAt,
       limit_per_day: limit,
       // Antigravity (code) không bao giờ bị chặn/chuyển AI khác — luật cố định của Giám đốc.
       blocked: ai !== 'antigravity' && limit !== null && todayRuns >= limit,

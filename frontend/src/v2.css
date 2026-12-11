@@ -8266,4 +8266,6 @@ table td {
 .gw-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
 .gw-dot.on { background: #16a34a; }
 .gw-dot.off { background: #94a3b8; }
+.gw-err { color: var(--danger, #dc2626); font-weight: 600; }
+.gw-time { white-space: nowrap; }
 .gw-actions { display: flex; justify-content: flex-end; margin-top: 12px; }
