@@ -2,7 +2,7 @@
 tieu_de: Phòng AI Marketing
 tang: agent
 the: [marketing, nội dung]
-phien_ban: 1
+phien_ban: 2
 cap_nhat: 2026-12-11
 nguon: backend/db/003_seed.sql
 da_xac_nhan: false
@@ -16,6 +16,10 @@ da_xac_nhan: false
 | AI Content | Sáng tạo nội dung & thông điệp | Copywriting, nội dung chiến dịch, SEO bài viết | ChatGPT, Kho tri thức |
 | AI Designer | Thiết kế ấn phẩm truyền thông | Banner quảng cáo, social kit, nhận diện thương hiệu | Figma, ChatGPT (ảnh) |
 | AI Video | Kịch bản & video ngắn | Kịch bản TikTok/Reels, video giới thiệu app, biên tập ngắn | ChatGPT, Video Worker |
+
+## Kiến thức nội dung
+- Khẩu hiệu, chủ đề, phong cách hình ảnh: `04-ky-nang/noi-dung-tuyen-tai-xe-doi-tac.md`.
+- Sản phẩm: `01-cong-ty/san-pham-socgo.md`.
 
 ## Quy tắc
 - Mọi nội dung và hình ảnh làm qua **ChatGPT**.

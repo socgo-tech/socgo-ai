@@ -10,7 +10,7 @@ Các thư mục khớp với 6 tầng tri thức (`layer`) của bảng `knowled
 |---|---|---|
 | `00-ceo/` | ceo | Vai trò, nguyên tắc, quy trình điều phối, mức quyền, cách chọn công cụ của AI CEO |
 | `01-cong-ty/` | company | Thông tin công ty, thương hiệu, sơ đồ tổ chức, cấu hình vận hành |
-| `02-phong-ban/` | agent | Từng phòng ban và nhân sự AI: vai trò, kỹ năng, công cụ, checklist nghiệm thu |
+| `02-phong-ban/` | agent | Từng phòng ban (Tech, Marketing, Sales, Tài chính – Kế toán) và nhân sự AI: vai trò, kỹ năng, công cụ, checklist |
 | `03-du-an/` | project | Từng dự án: mục tiêu, phạm vi, quy ước, trạng thái |
 | `04-ky-nang/` | (skills) | Kỹ năng dùng lại: các bước, công cụ, tiêu chuẩn chất lượng, mẫu đầu ra |
 | `05-kenh/` | company | Quy tắc vận hành kênh Zalo, Email, Mạng xã hội, CRM |
@@ -45,20 +45,30 @@ Các thư mục khớp với 6 tầng tri thức (`layer`) của bảng `knowled
 - [00-ceo/muc-quyen-tu-chu.md](00-ceo/muc-quyen-tu-chu.md)
 - [00-ceo/chon-cong-cu-thuc-thi.md](00-ceo/chon-cong-cu-thuc-thi.md)
 - [00-ceo/tiet-kiem-token.md](00-ceo/tiet-kiem-token.md)
+- [00-ceo/tom-tat-kinh-doanh.md](00-ceo/tom-tat-kinh-doanh.md)
 - [01-cong-ty/tong-quan-socgo.md](01-cong-ty/tong-quan-socgo.md)
 - [01-cong-ty/thuong-hieu.md](01-cong-ty/thuong-hieu.md)
 - [01-cong-ty/so-do-to-chuc.md](01-cong-ty/so-do-to-chuc.md)
 - [01-cong-ty/he-thong-cong-cu.md](01-cong-ty/he-thong-cong-cu.md)
+- [01-cong-ty/san-pham-socgo.md](01-cong-ty/san-pham-socgo.md)
+- [01-cong-ty/chinh-sach-hop-tac.md](01-cong-ty/chinh-sach-hop-tac.md)
 - [02-phong-ban/tech.md](02-phong-ban/tech.md)
 - [02-phong-ban/marketing.md](02-phong-ban/marketing.md)
 - [02-phong-ban/sales.md](02-phong-ban/sales.md)
+- [02-phong-ban/tai-chinh-ke-toan/README.md](02-phong-ban/tai-chinh-ke-toan/README.md)
+- [02-phong-ban/tai-chinh-ke-toan/thue-hoa-don-doi-soat.md](02-phong-ban/tai-chinh-ke-toan/thue-hoa-don-doi-soat.md)
 - [03-du-an/socgo-ai-official.md](03-du-an/socgo-ai-official.md)
 - [03-du-an/socgo-nen-tang-dat-xe.md](03-du-an/socgo-nen-tang-dat-xe.md)
+- [03-du-an/he-thong-tinh-thue-doi-soat.md](03-du-an/he-thong-tinh-thue-doi-soat.md)
 - [04-ky-nang/kiem-thu-api.md](04-ky-nang/kiem-thu-api.md)
 - [04-ky-nang/noi-dung-chien-dich-ra-mat.md](04-ky-nang/noi-dung-chien-dich-ra-mat.md)
 - [04-ky-nang/sale-kit-doi-tac-van-tai.md](04-ky-nang/sale-kit-doi-tac-van-tai.md)
 - [04-ky-nang/giao-viec-chatgpt.md](04-ky-nang/giao-viec-chatgpt.md)
 - [04-ky-nang/giao-viec-antigravity.md](04-ky-nang/giao-viec-antigravity.md)
+- [04-ky-nang/tu-van-tai-xe.md](04-ky-nang/tu-van-tai-xe.md)
+- [04-ky-nang/tu-van-partner.md](04-ky-nang/tu-van-partner.md)
+- [04-ky-nang/tu-van-taxi-htx.md](04-ky-nang/tu-van-taxi-htx.md)
+- [04-ky-nang/noi-dung-tuyen-tai-xe-doi-tac.md](04-ky-nang/noi-dung-tuyen-tai-xe-doi-tac.md)
 - [05-kenh/zalo.md](05-kenh/zalo.md)
 - [05-kenh/email.md](05-kenh/email.md)
 - [05-kenh/mang-xa-hoi.md](05-kenh/mang-xa-hoi.md)

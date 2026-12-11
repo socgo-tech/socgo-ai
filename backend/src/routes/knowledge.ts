@@ -36,8 +36,8 @@ const createSkillSchema = z.object({
   output_template: z.string().optional().default(''),
   outputTemplate: z.string().optional(),
   version: z.number().int().min(1).optional().default(1),
-  department_code: z.enum(['tech', 'marketing', 'sales']).nullable().optional(),
-  departmentCode: z.enum(['tech', 'marketing', 'sales']).nullable().optional(),
+  department_code: z.string().regex(/^[a-z0-9][a-z0-9_-]{1,39}$/).nullable().optional(),
+  departmentCode: z.string().regex(/^[a-z0-9][a-z0-9_-]{1,39}$/).nullable().optional(),
   usage_count: z.number().int().min(0).optional().default(0),
 });
 

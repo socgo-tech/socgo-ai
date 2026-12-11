@@ -2,7 +2,7 @@
 tieu_de: Sơ đồ tổ chức và nhân sự AI
 tang: company
 the: [tổ chức, nhân sự AI]
-phien_ban: 1
+phien_ban: 2
 cap_nhat: 2026-12-11
 nguon: backend/db/003_seed.sql
 da_xac_nhan: false
@@ -23,9 +23,12 @@ Giám đốc (anh Hải)
     │   ├── AI Content
     │   ├── AI Designer
     │   └── AI Video
-    └── AI Sales (Trưởng phòng Kinh doanh)
-        ├── AI tìm khách
-        └── AI CSKH
+    ├── AI Sales (Trưởng phòng Kinh doanh)
+    │   ├── AI tìm khách
+    │   └── AI CSKH
+    └── AI Tài chính (Trưởng phòng Tài chính – Kế toán)   ← mới 11/12/2026
+        ├── AI Kế toán thuế
+        └── AI Đối soát
 ```
 
 Chi tiết vai trò, kỹ năng, công cụ từng người: xem `02-phong-ban/`.

@@ -2,7 +2,7 @@
 tieu_de: Phòng AI Sales
 tang: agent
 the: [sales, cskh, crm]
-phien_ban: 1
+phien_ban: 2
 cap_nhat: 2026-12-11
 nguon: backend/db/003_seed.sql
 da_xac_nhan: false
@@ -16,8 +16,14 @@ da_xac_nhan: false
 | AI tìm khách | Nghiên cứu & tìm khách tiềm năng | Nghiên cứu thị trường, danh sách đối tác vận tải, phân loại lead | Search Worker, CRM |
 | AI CSKH | Chăm sóc & tổng hợp phản hồi | Kịch bản hỗ trợ, phân tích phản hồi, xử lý sự cố tài xế | CRM, Kho tri thức, Hộp thư Zalo |
 
+## Kiến thức bán hàng
+- Sản phẩm: `01-cong-ty/san-pham-socgo.md`. Chính sách: `01-cong-ty/chinh-sach-hop-tac.md`.
+- Kịch bản: `04-ky-nang/tu-van-tai-xe.md` (AI tìm khách, AI CSKH), `04-ky-nang/tu-van-partner.md`, `04-ky-nang/tu-van-taxi-htx.md` (AI Sales).
+- Tài liệu gửi khách: Driver Sales Kit (11 trang), Partner Sale Kit (10 trang), Sales Kit Taxi/HTX (11 trang).
+
 ## Quy tắc
 - Nhắn tin, gọi điện, gửi email cho khách = mức đỏ. AI chỉ soạn gợi ý, anh Hải bấm "Duyệt gửi".
+- Không hứa thu nhập/doanh thu; mọi bảng số là minh họa trước thuế.
 - Phân loại lead theo nhãn Hot / Warm / Cool / Đã chốt trong CRM.
 
 > CẦN ANH HẢI BỔ SUNG: kịch bản tư vấn chuẩn, câu hỏi thường gặp của khách, chính sách giá/chiết khấu, quy trình chốt đơn.
