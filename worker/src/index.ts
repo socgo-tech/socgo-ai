@@ -176,7 +176,9 @@ function pickExecutor(explicit: string | null | undefined, deptCode?: string): C
   let normalized = (explicit || '').toLowerCase().trim();
   if (normalized === 'image') return 'image';
   // Antigravity (IDE) và ChatGPT không chạy được không giao diện -> dùng Codex CLI (tài khoản ChatGPT), dự phòng Claude
-  if (normalized === 'chatgpt' || normalized === 'antigravity') normalized = 'codex';
+  // Phiếu code (antigravity) không bao giờ giao AI khác
+  if (normalized === 'antigravity') return null;
+  if (normalized === 'chatgpt') normalized = 'codex';
   if (normalized === 'claude' || normalized === 'codex' || normalized === 'gemini') {
     if (ready.includes(normalized)) return normalized;
     if (ready.includes('claude')) {
@@ -248,7 +250,7 @@ async function notifyCeoNoCli(): Promise<void> {
 
 async function handleAutoCeo(): Promise<void> {
   if (ceoBusy || shuttingDown || !currentSettings.worker_enabled || !currentSettings.auto_ceo) return;
-  const ceoCli = pickExecutor('claude') || readyClis()[0] || null;
+  const ceoCli = pickExecutor('claude') || readyClis().filter((c) => c !== 'antigravity')[0] || null;
   if (!ceoCli || ceoCli === 'image') {
     await notifyCeoNoCli();
     return;
@@ -310,7 +312,7 @@ async function handleAutoCeo(): Promise<void> {
 
 async function handleCeoBatchReview(): Promise<void> {
   if (ceoReviewBusy || shuttingDown || !currentSettings.worker_enabled) return;
-  const ceoCli = pickExecutor('claude') || readyClis()[0] || null;
+  const ceoCli = pickExecutor('claude') || readyClis().filter((c) => c !== 'antigravity')[0] || null;
   if (!ceoCli || ceoCli === 'image') return;
 
   ceoReviewBusy = true;
@@ -420,7 +422,7 @@ async function handlePeriodicMonitor(): Promise<void> {
       return;
     }
 
-    const ceoCli = pickExecutor('claude') || readyClis()[0] || null;
+    const ceoCli = pickExecutor('claude') || readyClis().filter((c) => c !== 'antigravity')[0] || null;
     if (!ceoCli || ceoCli === 'image') {
       await workerApi.submitMonitorLog({
         status: 'incident',
@@ -741,7 +743,8 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
     });
 
     // If non-claude CLI fails and claude is authenticated, automatically fall back to claude sonnet
-    if (!execResult.ok && executor !== 'claude' && readyClis().includes('claude')) {
+    // Phiếu code chỉ Antigravity làm: tuyệt đối không fallback sang AI khác
+    if (!execResult.ok && executor !== 'claude' && executor !== 'antigravity' && readyClis().includes('claude')) {
       log(`CLI "${executor}" lỗi (${execResult.stderr.slice(0, 120)}), tự động fallback sang claude (${workerConfig.execModel})`, {
         task: task.code,
       });
