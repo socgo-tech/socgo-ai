@@ -19,7 +19,11 @@ export function requireWorkerAuth(req: Request, _res: Response, next: NextFuncti
       return a.length === b.length && crypto.timingSafeEqual(a, b);
     };
     if (!matches(config.workerToken) && !matches(config.workerTokenPc)) {
-      throw new AppError('x-worker-token không hợp lệ.', 401, 'WORKER_UNAUTHORIZED');
+      throw new AppError(
+        `x-worker-token không hợp lệ (máy chủ: mã PC ${config.workerTokenPc ? `có, ${config.workerTokenPc.length} ký tự` : 'chưa cấu hình'}; mã gửi lên ${provided.length} ký tự).`,
+        401,
+        'WORKER_UNAUTHORIZED'
+      );
     }
     next();
   } catch (err) {
