@@ -1,0 +1,35 @@
+---
+tieu_de: Sơ đồ tổ chức và nhân sự AI
+tang: company
+the: [tổ chức, nhân sự AI]
+phien_ban: 1
+cap_nhat: 2026-12-11
+nguon: backend/db/003_seed.sql
+da_xac_nhan: false
+---
+
+# Sơ đồ tổ chức
+
+```
+Giám đốc (anh Hải)
+└── AI CEO
+    ├── AI Tech (Trưởng phòng Kỹ thuật & PM Tech)
+    │   ├── AI BA
+    │   ├── AI UI/UX
+    │   ├── AI Frontend
+    │   ├── AI Backend
+    │   └── AI Tester
+    ├── AI Marketing (Trưởng phòng Marketing)
+    │   ├── AI Content
+    │   ├── AI Designer
+    │   └── AI Video
+    └── AI Sales (Trưởng phòng Kinh doanh)
+        ├── AI tìm khách
+        └── AI CSKH
+```
+
+Chi tiết vai trò, kỹ năng, công cụ từng người: xem `02-phong-ban/`.
+
+Ghi chú: văn phòng 3D (`van-phong-3d`) dùng danh sách hơi khác: AI CEO, Trợ lý CEO, AI Tech, Frontend, Backend, BA (tech); AI Marketing, Content, Video (mkt); AI Sale, Tư vấn, CSKH (sale).
+
+> CẦN ANH HẢI XÁC NHẬN: dùng chung một danh sách nhân sự cho cả hai hệ thống không?

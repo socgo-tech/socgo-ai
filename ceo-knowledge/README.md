@@ -1,0 +1,69 @@
+# Kho tri thức AI CEO SocGO
+
+Đây là "bộ não" của AI CEO SocGO: mọi kiến thức anh Hải đào tạo cho CEO được ghi thành file Markdown, phân loại theo thư mục dưới đây. AI CEO (Claude, Worker, prompt lập kế hoạch) đọc kho này trước khi lập kế hoạch và giao việc.
+
+## Cấu trúc thư mục
+
+Các thư mục khớp với 6 tầng tri thức (`layer`) của bảng `knowledge` trong app SocGO AI, để sau này nhập thẳng vào Kho tri thức.
+
+| Thư mục | Tầng (`layer`) | Chứa gì |
+|---|---|---|
+| `00-ceo/` | ceo | Vai trò, nguyên tắc, quy trình điều phối, mức quyền, cách chọn công cụ của AI CEO |
+| `01-cong-ty/` | company | Thông tin công ty, thương hiệu, sơ đồ tổ chức, cấu hình vận hành |
+| `02-phong-ban/` | agent | Từng phòng ban và nhân sự AI: vai trò, kỹ năng, công cụ, checklist nghiệm thu |
+| `03-du-an/` | project | Từng dự án: mục tiêu, phạm vi, quy ước, trạng thái |
+| `04-ky-nang/` | (skills) | Kỹ năng dùng lại: các bước, công cụ, tiêu chuẩn chất lượng, mẫu đầu ra |
+| `05-kenh/` | company | Quy tắc vận hành kênh Zalo, Email, Mạng xã hội, CRM |
+| `06-bai-hoc/` | task | Bài học rút ra sau mỗi việc (đạt/không đạt, vì sao) |
+| `07-dung-chung/` | shared | Mẫu chuẩn dùng chung: phiếu giao việc, báo cáo, kế hoạch |
+| `_inbox/` | — | Kiến thức anh Hải gửi nhưng chưa phân loại xong |
+
+## Quy tắc ghi tri thức
+
+1. Mỗi file một chủ đề, tên file tiếng Việt không dấu, nối bằng gạch ngang (ví dụ `quy-trinh-dieu-phoi.md`).
+2. Đầu mỗi file có khối thông tin:
+   ```yaml
+   ---
+   tieu_de: Tên chủ đề
+   tang: ceo | company | project | agent | task | shared
+   the: [thẻ 1, thẻ 2]
+   phien_ban: 1
+   cap_nhat: 2026-12-11
+   nguon: anh Hải | SPEC.md | ...
+   da_xac_nhan: true   # anh Hải đã xác nhận đúng
+   ---
+   ```
+3. Viết ngắn, rõ, có thể làm theo được. Ưu tiên gạch đầu dòng và bảng.
+4. **Không bao giờ** ghi mật khẩu, khóa API, token, cookie, số tài khoản hay dữ liệu cá nhân khách hàng vào kho này.
+5. Khi kiến thức thay đổi: sửa file, tăng `phien_ban`, cập nhật `cap_nhat`. Lịch sử thay đổi có trong Git.
+6. Chỗ nào còn thiếu thông tin thì ghi `> CẦN ANH HẢI BỔ SUNG: ...` để dễ tìm.
+
+## Mục lục
+
+- [00-ceo/vai-tro-va-nguyen-tac.md](00-ceo/vai-tro-va-nguyen-tac.md)
+- [00-ceo/quy-trinh-dieu-phoi.md](00-ceo/quy-trinh-dieu-phoi.md)
+- [00-ceo/muc-quyen-tu-chu.md](00-ceo/muc-quyen-tu-chu.md)
+- [00-ceo/chon-cong-cu-thuc-thi.md](00-ceo/chon-cong-cu-thuc-thi.md)
+- [00-ceo/tiet-kiem-token.md](00-ceo/tiet-kiem-token.md)
+- [01-cong-ty/tong-quan-socgo.md](01-cong-ty/tong-quan-socgo.md)
+- [01-cong-ty/thuong-hieu.md](01-cong-ty/thuong-hieu.md)
+- [01-cong-ty/so-do-to-chuc.md](01-cong-ty/so-do-to-chuc.md)
+- [01-cong-ty/he-thong-cong-cu.md](01-cong-ty/he-thong-cong-cu.md)
+- [02-phong-ban/tech.md](02-phong-ban/tech.md)
+- [02-phong-ban/marketing.md](02-phong-ban/marketing.md)
+- [02-phong-ban/sales.md](02-phong-ban/sales.md)
+- [03-du-an/socgo-ai-official.md](03-du-an/socgo-ai-official.md)
+- [03-du-an/socgo-nen-tang-dat-xe.md](03-du-an/socgo-nen-tang-dat-xe.md)
+- [04-ky-nang/kiem-thu-api.md](04-ky-nang/kiem-thu-api.md)
+- [04-ky-nang/noi-dung-chien-dich-ra-mat.md](04-ky-nang/noi-dung-chien-dich-ra-mat.md)
+- [04-ky-nang/sale-kit-doi-tac-van-tai.md](04-ky-nang/sale-kit-doi-tac-van-tai.md)
+- [04-ky-nang/giao-viec-chatgpt.md](04-ky-nang/giao-viec-chatgpt.md)
+- [04-ky-nang/giao-viec-antigravity.md](04-ky-nang/giao-viec-antigravity.md)
+- [05-kenh/zalo.md](05-kenh/zalo.md)
+- [05-kenh/email.md](05-kenh/email.md)
+- [05-kenh/mang-xa-hoi.md](05-kenh/mang-xa-hoi.md)
+- [05-kenh/crm.md](05-kenh/crm.md)
+- [06-bai-hoc/README.md](06-bai-hoc/README.md)
+- [07-dung-chung/mau-phieu-giao-viec.md](07-dung-chung/mau-phieu-giao-viec.md)
+- [07-dung-chung/mau-ke-hoach-json.md](07-dung-chung/mau-ke-hoach-json.md)
+- [07-dung-chung/mau-bao-cao-giam-doc.md](07-dung-chung/mau-bao-cao-giam-doc.md)
