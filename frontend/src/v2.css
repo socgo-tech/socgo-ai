@@ -9393,3 +9393,12 @@ table td {
   .zcl-actions { justify-content: flex-start; }
   .zcl-card .tablewrap { overflow: visible; }
 }
+.zcd-actions .btn.zcd-del { color: #dc2626; }
+.zcd-actions .btn.zcd-del:hover:not(:disabled) { border-color: #fca5a5; background: #fef2f2; }
+.zcd-pager { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
+.zcd-pager-btns { display: flex; align-items: center; gap: 4px; }
+.zcd-page { min-width: 32px; height: 32px; padding: 0 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font-size: 12.5px; cursor: pointer; font-variant-numeric: tabular-nums; }
+.zcd-page:hover { border-color: var(--primary); }
+.zcd-page.active { background: var(--primary); border-color: var(--primary); color: #fff; font-weight: 700; }
+.zcl-choice-btn.hl { box-shadow: 0 0 0 2px #0052d9; }
+.zcl-choice-btn.restart.hl { box-shadow: 0 0 0 2px #d97706; }

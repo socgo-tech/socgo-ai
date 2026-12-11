@@ -1,8 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
+  Pencil,
+  RotateCcw,
+  Trash2,
   CalendarClock,
   CheckCircle2,
   Clock,
@@ -25,7 +30,10 @@ import {
   ZALO_CAMPAIGN_STATUS_META,
   ZALO_TASK_TYPE_LABELS,
 } from '@/components/ZaloNavTabs';
+import { ZaloCampaignDeleteDialog, ZaloCampaignEditDialog } from '@/components/ZaloCampaignDialogs';
 import type { ZaloCampaignDetail, ZaloCampaignLog } from '@/types';
+
+const LOGS_PER_PAGE = 10;
 
 type LogFilter = 'all' | 'success' | 'error';
 
@@ -100,6 +108,10 @@ export function ZaloCampaignDetailPage() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [logFilter, setLogFilter] = useState<LogFilter>('all');
+  const [logPage, setLogPage] = useState(1);
+  const [editOpen, setEditOpen] = useState<null | 'continue' | 'restart'>(null);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const navigate = useNavigate();
 
   const loadData = useCallback(async () => {
     if (!id) return;
@@ -142,6 +154,12 @@ export function ZaloCampaignDetailPage() {
   const okLogs = useMemo(() => logs.filter((l) => OK_STATUSES.has(l.status)), [logs]);
   const errLogs = useMemo(() => logs.filter((l) => !OK_STATUSES.has(l.status) && l.status !== 'pending'), [logs]);
   const filteredLogs = logFilter === 'success' ? okLogs : logFilter === 'error' ? errLogs : logs;
+  const logPages = Math.max(1, Math.ceil(filteredLogs.length / LOGS_PER_PAGE));
+  const safeLogPage = Math.min(logPage, logPages);
+  const pagedLogs = filteredLogs.slice((safeLogPage - 1) * LOGS_PER_PAGE, safeLogPage * LOGS_PER_PAGE);
+  useEffect(() => {
+    setLogPage(1);
+  }, [logFilter]);
 
   // Lỗi phổ biến nhất để hiện cảnh báo + gợi ý
   const topError = useMemo(() => {
@@ -220,7 +238,7 @@ export function ZaloCampaignDetailPage() {
           {camp.status === 'paused' && (
             <button type="button" className="btn primary" disabled={busy} onClick={handleTogglePause}>
               <Play className="icon" />
-              Tiếp tục chạy
+              Chạy tiếp
             </button>
           )}
           {camp.status === 'pending_approval' && (
@@ -228,6 +246,18 @@ export function ZaloCampaignDetailPage() {
               Mở Phê duyệt
             </Link>
           )}
+          <button type="button" className="btn" onClick={() => setEditOpen('restart')} title="Gửi lại cho cả danh sách từ người đầu tiên">
+            <RotateCcw className="icon" />
+            Chạy lại
+          </button>
+          <button type="button" className="btn" onClick={() => setEditOpen('continue')}>
+            <Pencil className="icon" />
+            Sửa
+          </button>
+          <button type="button" className="btn zcd-del" onClick={() => setDeleteOpen(true)} title="Xóa chiến dịch" aria-label="Xóa chiến dịch">
+            <Trash2 className="icon" />
+            Xóa
+          </button>
         </div>
       </div>
 
@@ -455,7 +485,7 @@ export function ZaloCampaignDetailPage() {
           </div>
         ) : (
           <ul className="zcd-logs">
-            {filteredLogs.map((lg) => {
+            {pagedLogs.map((lg) => {
               const ok = OK_STATUSES.has(lg.status);
               const who = lg.recipient_name || lg.recipient_phone || lg.recipient_zalo_id || 'Người nhận';
               const err = ok ? null : explainError(lg.error_msg || '');
@@ -488,7 +518,69 @@ export function ZaloCampaignDetailPage() {
             })}
           </ul>
         )}
+        {filteredLogs.length > LOGS_PER_PAGE && (
+          <div className="zcd-pager">
+            <span className="zcd-muted">
+              {(safeLogPage - 1) * LOGS_PER_PAGE + 1}–{Math.min(safeLogPage * LOGS_PER_PAGE, filteredLogs.length)} / {filteredLogs.length} lượt
+            </span>
+            <div className="zcd-pager-btns">
+              <button
+                type="button"
+                className="zcl-icon"
+                aria-label="Trang trước"
+                disabled={safeLogPage <= 1}
+                onClick={() => setLogPage(safeLogPage - 1)}
+              >
+                <ChevronLeft />
+              </button>
+              {Array.from({ length: logPages }, (_, i) => i + 1)
+                .filter((n) => n === 1 || n === logPages || Math.abs(n - safeLogPage) <= 1)
+                .reduce<(number | 'gap')[]>((acc, n, i, arr) => {
+                  if (i > 0 && n - (arr[i - 1] as number) > 1) acc.push('gap');
+                  acc.push(n);
+                  return acc;
+                }, [])
+                .map((n, i) =>
+                  n === 'gap' ? (
+                    <span key={`g${i}`} className="zcd-muted">
+                      …
+                    </span>
+                  ) : (
+                    <button
+                      key={n}
+                      type="button"
+                      className={`zcd-page ${n === safeLogPage ? 'active' : ''}`}
+                      onClick={() => setLogPage(n)}
+                    >
+                      {n}
+                    </button>
+                  )
+                )}
+              <button
+                type="button"
+                className="zcl-icon"
+                aria-label="Trang sau"
+                disabled={safeLogPage >= logPages}
+                onClick={() => setLogPage(safeLogPage + 1)}
+              >
+                <ChevronRight />
+              </button>
+            </div>
+          </div>
+        )}
       </section>
+
+      <ZaloCampaignEditDialog
+        campaign={editOpen ? camp : null}
+        highlight={editOpen || undefined}
+        onClose={() => setEditOpen(null)}
+        onSaved={loadData}
+      />
+      <ZaloCampaignDeleteDialog
+        campaign={deleteOpen ? camp : null}
+        onClose={() => setDeleteOpen(false)}
+        onDeleted={() => navigate('/zalo/campaigns')}
+      />
     </div>
   );
 }
