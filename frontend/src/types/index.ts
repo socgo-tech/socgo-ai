@@ -428,6 +428,18 @@ export interface ZaloCampaignTarget {
   is_self?: boolean;
 }
 
+export interface ZaloCampaignMedia {
+  ref: string;
+  name: string;
+  kind: 'image' | 'video' | 'file';
+  url: string | null;
+  thumb_url: string | null;
+  duration?: number;
+  width?: number;
+  height?: number;
+  missing?: boolean;
+}
+
 export interface ZaloCampaign {
   id: string;
   company_id: string;
@@ -458,6 +470,7 @@ export interface ZaloCampaign {
   sent_today: number;
   last_run_at: string | null;
   approved_version: number;
+  media?: ZaloCampaignMedia[];
   created_by: string;
   created_at: string;
   updated_at: string;

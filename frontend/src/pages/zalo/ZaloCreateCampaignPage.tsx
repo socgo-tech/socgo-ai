@@ -5,6 +5,7 @@ import { api } from '@/lib/api';
 import { useToast } from '@/context/ToastContext';
 import { ZaloNavTabs, ZALO_TASK_TYPE_LABELS } from '@/components/ZaloNavTabs';
 import { getInitials, normalizeVi } from '@/lib/utils';
+import { ZaloMediaPicker } from '@/components/ZaloMediaPicker';
 import type {
   CrmCustomer,
   CrmPipelineStage,
@@ -12,6 +13,7 @@ import type {
   ZaloAiSource,
   ZaloCampaignTarget,
   ZaloGroup,
+  ZaloCampaignMedia,
   ZaloLead,
   ZaloTaskType,
 } from '@/types';
@@ -93,6 +95,7 @@ export function ZaloCreateCampaignPage() {
   );
   const [variantContent, setVariantContent] = useState('');
   const [attachments, setAttachments] = useState<string[]>([]);
+  const [media, setMedia] = useState<ZaloCampaignMedia[]>([]);
 
   // Step 4: Accounts & Schedule
   const [selectedAccountIds, setSelectedAccountIds] = useState<string[]>([]);
@@ -375,7 +378,7 @@ export function ZaloCreateCampaignPage() {
         targets,
         message_content: messageContent.trim(),
         variant_content: variantContent.trim(),
-        attachments,
+        attachments: [...attachments, ...media.map((m) => m.ref).filter((r) => !attachments.includes(r))],
         start_time: startTime,
         end_time: endTime,
         daily_limit: Number(dailyLimit) || 30,
@@ -914,6 +917,11 @@ export function ZaloCreateCampaignPage() {
                 />
               </label>
 
+              <div className="small strong">
+                Ảnh / video gửi kèm (tùy chọn)
+                <ZaloMediaPicker value={media} onChange={setMedia} />
+              </div>
+
               {attachments.length > 0 && (
                 <div className="zalo-note info">
                   <Info className="icon" />
@@ -1097,6 +1105,11 @@ export function ZaloCreateCampaignPage() {
                   Xem trước nội dung
                 </div>
                 <div className="zalo-preview">{messageContent}</div>
+                {media.length > 0 && (
+                  <div style={{ marginTop: 8 }}>
+                    <ZaloMediaPicker value={media} onChange={setMedia} disabled />
+                  </div>
+                )}
               </div>
 
               <label className="row" style={{ gap: 8, alignItems: 'flex-start', cursor: 'pointer' }}>

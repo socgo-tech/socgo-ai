@@ -26,6 +26,7 @@ import type {
   ZaloAiSource,
   ZaloCampaign,
   ZaloCampaignDetail,
+  ZaloCampaignMedia,
   ZaloChatMessage,
   ZaloConversation,
   ZaloGroup,
@@ -546,6 +547,19 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(data),
     });
+  },
+  async zaloUploadCampaignMedia(
+    file: File,
+    extra?: { thumb?: Blob | null; duration?: number; width?: number; height?: number }
+  ) {
+    const fd = new FormData();
+    fd.append('file', file);
+    if (extra?.thumb) fd.append('thumb', extra.thumb, 'thumb.jpg');
+    if (extra?.duration) fd.append('duration', String(Math.round(extra.duration)));
+    if (extra?.width) fd.append('width', String(extra.width));
+    if (extra?.height) fd.append('height', String(extra.height));
+    const res = await request<{ data: ZaloCampaignMedia }>('/zalo/campaign-media', { method: 'POST', body: fd });
+    return res.data;
   },
   async zaloDeleteCampaign(id: string) {
     return request<{ ok: boolean }>(`/zalo/campaigns/${encodeURIComponent(id)}`, { method: 'DELETE' });

@@ -15,6 +15,7 @@ import type { ZaloCampaign, ZaloCampaignTarget } from './types.js';
 import { zaloPersonalService } from './zaloPersonalService.js';
 import { zaloRepo } from './zaloRepo.js';
 import { extractSentMsgId, triggerZaloSchedulerTick } from './zaloScheduler.js';
+import { describeMedia, mediaKindOf, writeMediaMeta } from './campaignMedia.js';
 
 export const zaloRouter = Router();
 
@@ -33,6 +34,27 @@ const zaloUpload = multer({
     },
   }),
   limits: { fileSize: 20 * 1024 * 1024 },
+});
+
+// Ảnh / video cho chiến dịch (video .mp4 tối đa 50MB, kèm ảnh bìa do trình duyệt tạo)
+const campaignMediaUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => {
+      fs.mkdirSync(zaloMediaDir, { recursive: true });
+      cb(null, zaloMediaDir);
+    },
+    filename: (_req, file, cb) => {
+      const ext = path.extname(file.originalname || '').slice(0, 12).toLowerCase() || '.bin';
+      cb(null, `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${ext}`);
+    },
+  }),
+  limits: { fileSize: 50 * 1024 * 1024, files: 2 },
+  fileFilter: (_req, file, cb) => {
+    const name = (file.originalname || '').toLowerCase();
+    const ok = /\.(jpe?g|png|gif|webp|mp4)$/.test(name);
+    if (ok) cb(null, true);
+    else cb(new AppError('Chỉ nhận ảnh (JPG, PNG, GIF, WEBP) hoặc video MP4.', 400, 'BAD_FILE_TYPE'));
+  },
 });
 
 const TASK_TYPE_LABELS: Record<string, string> = {
@@ -231,6 +253,7 @@ zaloRouter.get('/campaigns', async (req, res, next) => {
     const enriched = campaigns.map((c) => ({
       ...c,
       approval: c.approval_id ? appMap.get(c.approval_id) || null : null,
+      media: describeMedia(c.attachments),
     }));
     res.json({ data: enriched });
   } catch (err) {
@@ -414,6 +437,7 @@ zaloRouter.get('/campaigns/:id', async (req, res, next) => {
       data: {
         ...camp,
         approval,
+        media: describeMedia(camp.attachments),
         by_account: byAccount,
         logs,
       },
@@ -470,6 +494,7 @@ const updateCampaignSchema = z.object({
   daily_limit: z.number().int().min(1).max(200).optional(),
   min_delay_sec: z.number().int().min(10).max(3600).optional(),
   max_delay_sec: z.number().int().min(10).max(3600).optional(),
+  attachments: z.array(z.string().max(300).refine((r) => !r.includes('..'), 'Tệp đính kèm không hợp lệ.')).max(10).optional(),
   // continue: giữ tiến độ, chạy tiếp người tiếp theo · restart: gửi lại từ người đầu tiên · save: chỉ lưu
   mode: z.enum(['continue', 'restart', 'save']).default('continue'),
 });
@@ -494,9 +519,11 @@ zaloRouter.patch('/campaigns/:id', async (req, res, next) => {
       if (fields[k] !== undefined) (patch as Record<string, unknown>)[k] = fields[k];
     });
 
+    const sameList = (a: string[] = [], b: string[] = []) => a.length === b.length && a.every((x, i) => x === b[i]);
     const contentChanged =
       (fields.message_content !== undefined && fields.message_content !== camp.message_content) ||
-      (fields.variant_content !== undefined && (fields.variant_content || '') !== (camp.variant_content || ''));
+      (fields.variant_content !== undefined && (fields.variant_content || '') !== (camp.variant_content || '')) ||
+      (fields.attachments !== undefined && !sameList(fields.attachments, camp.attachments || []));
 
     if (mode === 'restart') {
       Object.assign(patch, {
@@ -550,7 +577,7 @@ zaloRouter.patch('/campaigns/:id', async (req, res, next) => {
     const updated = await zaloRepo.updateCampaign(camp.id, patch);
     broadcastRealtime('zalo_campaigns', 'UPDATE', updated.id);
     if (updated.status === 'running') void triggerZaloSchedulerTick();
-    res.json({ data: updated, needs_approval: needsReapproval });
+    res.json({ data: { ...updated, media: describeMedia(updated.attachments || []) }, needs_approval: needsReapproval });
   } catch (err) {
     next(err);
   }
@@ -835,6 +862,46 @@ zaloRouter.post('/inbox/:id/suggest', async (req, res, next) => {
 });
 
 // Upload image/file attachment for Zalo Unified Inbox composer
+zaloRouter.post(
+  '/campaign-media',
+  campaignMediaUpload.fields([
+    { name: 'file', maxCount: 1 },
+    { name: 'thumb', maxCount: 1 },
+  ]),
+  async (req, res, next) => {
+    try {
+      const files = req.files as Record<string, Express.Multer.File[]> | undefined;
+      const main = files?.file?.[0];
+      if (!main) throw new AppError('Chưa chọn ảnh hoặc video.', 400, 'NO_FILES');
+      const thumb = files?.thumb?.[0];
+      let originalName = main.originalname || main.filename;
+      try {
+        const decoded = Buffer.from(originalName, 'latin1').toString('utf8');
+        if (decoded && !decoded.includes('\ufffd')) originalName = decoded;
+      } catch {
+        // giữ nguyên
+      }
+      const kind = mediaKindOf(main.filename);
+      const num = (v: unknown) => {
+        const n = Math.round(Number(v));
+        return Number.isFinite(n) && n > 0 ? n : undefined;
+      };
+      writeMediaMeta(main.path, {
+        kind,
+        original_name: originalName,
+        thumb: kind === 'video' && thumb ? thumb.filename : null,
+        duration: kind === 'video' ? num(req.body?.duration) : undefined,
+        width: num(req.body?.width),
+        height: num(req.body?.height),
+      });
+      const [info] = describeMedia([`zalo/${main.filename}`]);
+      res.status(201).json({ data: info });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 zaloRouter.post('/inbox/upload', zaloUpload.array('files', 5), async (req, res, next) => {
   try {
     const files = req.files as Express.Multer.File[] | undefined;

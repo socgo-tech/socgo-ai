@@ -2,6 +2,7 @@ import { repo } from '../db/index.js';
 import { logInfo, logWarn } from '../utils/logger.js';
 import { broadcastRealtime } from '../utils/realtime.js';
 import { personalizeZaloMessage } from './personalize.js';
+import { readMediaMeta, resolveMediaRef } from './campaignMedia.js';
 import type { ZaloAccount, ZaloCampaign, ZaloCampaignTarget } from './types.js';
 import { zaloPersonalService } from './zaloPersonalService.js';
 import { getTodayVnDate, zaloRepo } from './zaloRepo.js';
@@ -45,6 +46,52 @@ export function extractSentMsgId(res: unknown): string | null {
   const r = res as any;
   const id = r?.message?.msgId ?? r?.attachment?.[0]?.msgId ?? r?.msgId;
   return id !== undefined && id !== null && String(id) !== '' ? String(id) : null;
+}
+
+/**
+ * Gửi nội dung chiến dịch: chữ + ảnh/tệp qua sendMessage; video gửi riêng dạng phát trực tiếp.
+ * Chỉ có chữ + video -> gửi 1 tin video kèm chữ làm chú thích.
+ */
+async function sendCampaignContent(
+  accountId: string,
+  threadId: string,
+  isGroup: boolean,
+  text: string,
+  attachments: string[]
+): Promise<string | null> {
+  const resolved = (Array.isArray(attachments) ? attachments : [])
+    .map((ref) => resolveMediaRef(ref))
+    .filter((p): p is string => Boolean(p));
+  const videos = resolved.filter((p) => readMediaMeta(p).kind === 'video');
+  const others = resolved.filter((p) => !videos.includes(p));
+
+  let firstMsgId: string | null = null;
+  let textSent = false;
+  if (others.length > 0 || videos.length === 0) {
+    const sent = await zaloPersonalService.sendMessage(accountId, threadId, {
+      content: text,
+      isGroup,
+      filePaths: others,
+    });
+    firstMsgId = extractSentMsgId(sent?.res);
+    textSent = true;
+  }
+  for (const v of videos) {
+    const meta = readMediaMeta(v);
+    const thumbPath = meta.thumb ? resolveMediaRef(`zalo/${meta.thumb}`) : null;
+    const sent = await zaloPersonalService.sendVideoFile(accountId, threadId, {
+      videoPath: v,
+      thumbPath,
+      msg: textSent ? '' : text,
+      isGroup,
+      duration: meta.duration,
+      width: meta.width,
+      height: meta.height,
+    });
+    textSent = true;
+    if (!firstMsgId) firstMsgId = extractSentMsgId(sent?.res);
+  }
+  return firstMsgId;
 }
 
 function randomDelayMs(minSec: number, maxSec: number): number {
@@ -164,11 +211,7 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
     } else if (camp.task_type === 'post' || camp.task_type === 'group') {
       const gid = target.group_id || target.uid;
       if (!gid) throw new Error('Thiếu mã nhóm Zalo (group_id).');
-      await zaloPersonalService.sendMessage(chosenAcc.id, gid, {
-        content: finalMsg,
-        isGroup: true,
-        filePaths: Array.isArray(camp.attachments) ? camp.attachments : [],
-      });
+      await sendCampaignContent(chosenAcc.id, gid, true, finalMsg, camp.attachments);
       sendOk = true;
       logStatus = 'success';
       resolvedUid = gid;
@@ -184,12 +227,7 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
         resolvedName = target.name || found.displayName;
       }
       if (!threadId) throw new Error('Không tìm thấy UID người nhận Zalo.');
-      const sent = await zaloPersonalService.sendMessage(chosenAcc.id, threadId, {
-        content: finalMsg,
-        isGroup: false,
-        filePaths: Array.isArray(camp.attachments) ? camp.attachments : [],
-      });
-      const sentMsgId = extractSentMsgId(sent?.res);
+      const sentMsgId = await sendCampaignContent(chosenAcc.id, threadId, false, finalMsg, camp.attachments);
       sendOk = true;
       logStatus = 'success';
       resolvedUid = threadId;

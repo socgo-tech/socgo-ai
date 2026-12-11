@@ -3,7 +3,8 @@ import { Play, RotateCcw, Trash2 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useToast } from '@/context/ToastContext';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
-import type { ZaloCampaign } from '@/types';
+import { ZaloMediaPicker } from '@/components/ZaloMediaPicker';
+import type { ZaloCampaign, ZaloCampaignMedia } from '@/types';
 
 interface EditForm {
   title: string;
@@ -46,10 +47,15 @@ export function ZaloCampaignEditDialog({
   const { showToast } = useToast();
   const [form, setForm] = useState<EditForm | null>(null);
   const [saving, setSaving] = useState<'' | 'continue' | 'restart'>('');
+  const [media, setMedia] = useState<ZaloCampaignMedia[]>([]);
 
   useEffect(() => {
     setForm(campaign ? toForm(campaign) : null);
+    setMedia(campaign?.media ?? []);
   }, [campaign]);
+
+  const origRefs = (campaign?.media ?? []).map((m) => m.ref).join('|');
+  const mediaChanged = media.map((m) => m.ref).join('|') !== origRefs;
 
   const editing = campaign;
   const close = () => {
@@ -61,7 +67,8 @@ export function ZaloCampaignEditDialog({
   const contentChanged =
     editing && form
       ? form.message_content.trim() !== editing.message_content.trim() ||
-        form.variant_content.trim() !== (editing.variant_content || '').trim()
+        form.variant_content.trim() !== (editing.variant_content || '').trim() ||
+        mediaChanged
       : false;
 
   const submitEdit = async (mode: 'continue' | 'restart') => {
@@ -83,6 +90,7 @@ export function ZaloCampaignEditDialog({
         title: form.title.trim(),
         message_content: form.message_content.trim(),
         variant_content: form.variant_content.trim(),
+        ...(mediaChanged ? { attachments: media.map((m) => m.ref) } : {}),
         start_time: form.start_time,
         end_time: form.end_time,
         daily_limit: Math.max(1, Math.min(200, Number(form.daily_limit) || 30)),
@@ -129,6 +137,10 @@ export function ZaloCampaignEditDialog({
               />
               <small>Có thể dùng {'{ten}'} và {'{xung_ho}'} để tự thay theo từng người.</small>
             </label>
+            <div className="zcl-field full">
+              <span>Ảnh / video gửi kèm</span>
+              <ZaloMediaPicker value={media} onChange={setMedia} disabled={Boolean(saving)} />
+            </div>
             <label className="zcl-field full">
               <span>Mẫu thay thế (gửi xen kẽ, không bắt buộc)</span>
               <textarea

@@ -31,6 +31,7 @@ import {
   ZALO_TASK_TYPE_LABELS,
 } from '@/components/ZaloNavTabs';
 import { ZaloCampaignDeleteDialog, ZaloCampaignEditDialog } from '@/components/ZaloCampaignDialogs';
+import { ZaloMediaPicker } from '@/components/ZaloMediaPicker';
 import type { ZaloCampaignDetail, ZaloCampaignLog } from '@/types';
 
 const LOGS_PER_PAGE = 10;
@@ -383,6 +384,14 @@ export function ZaloCampaignDetailPage() {
           <div className="zcd-bubble">
             <HighlightVars text={camp.message_content} />
           </div>
+          {camp.media && camp.media.length > 0 && (
+            <>
+              <div className="zcd-label" style={{ marginTop: 12 }}>
+                Ảnh / video gửi kèm ({camp.media.length})
+              </div>
+              <ZaloMediaPicker value={camp.media} onChange={() => undefined} disabled />
+            </>
+          )}
           {camp.variant_content && (
             <>
               <div className="zcd-label" style={{ marginTop: 12 }}>

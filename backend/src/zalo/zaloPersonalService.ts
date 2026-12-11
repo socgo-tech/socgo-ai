@@ -301,6 +301,7 @@ function isRestrictionError(err: unknown): boolean {
 }
 
 class ZaloPersonalService {
+  private videoUploadCache = new Map<string, { videoUrl: string; thumbnailUrl: string }>();
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private activeSessions = new Map<string, any>();
   private pendingQRs = new Map<string, PendingQrState>();
@@ -1230,6 +1231,76 @@ class ZaloPersonalService {
       ]);
       return { ok: true, res };
     } catch (err) {
+      await this.handlePossibleRestriction(accountId, err);
+      throw err;
+    }
+  }
+
+  /**
+   * Gửi video dạng phát trực tiếp trong Zalo (không phải tệp tải về):
+   * tải video + ảnh bìa lên máy chủ Zalo rồi gọi sendVideo. Kết quả tải lên được nhớ theo tài khoản.
+   */
+  async sendVideoFile(
+    accountId: string,
+    threadId: string,
+    opts: {
+      videoPath: string;
+      thumbPath?: string | null;
+      msg?: string;
+      isGroup?: boolean;
+      duration?: number;
+      width?: number;
+      height?: number;
+    }
+  ) {
+    let api = this.getSession(accountId);
+    if (!api) {
+      await this.restoreSession(accountId);
+      api = this.getSession(accountId);
+    }
+    if (!api) throw new Error('Tài khoản Zalo chưa kết nối hoặc phiên đã hết hạn.');
+    if (typeof api.uploadAttachment !== 'function' || typeof api.sendVideo !== 'function') {
+      throw new Error('Phiên bản Zalo hiện tại chưa hỗ trợ gửi video.');
+    }
+    const cleanThreadId = String(threadId).replace(/^(group_|friend_|peer_)/, '').trim();
+    const tType = opts.isGroup ? ThreadType.Group : ThreadType.User;
+
+    const cacheKey = `${accountId}|${opts.videoPath}`;
+    let cached = this.videoUploadCache.get(cacheKey);
+    if (!cached) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const up: any[] = await api.uploadAttachment([opts.videoPath], cleanThreadId, tType);
+      const videoUrl = up?.find((u) => u?.fileType === 'video')?.fileUrl || up?.[0]?.fileUrl;
+      if (!videoUrl) throw new Error('Tải video lên Zalo thất bại.');
+      let thumbnailUrl = '';
+      if (opts.thumbPath && fs.existsSync(opts.thumbPath)) {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const th: any[] = await api.uploadAttachment([opts.thumbPath], cleanThreadId, tType);
+        thumbnailUrl = th?.[0]?.hdUrl || th?.[0]?.normalUrl || th?.[0]?.thumbUrl || '';
+      }
+      cached = { videoUrl, thumbnailUrl: thumbnailUrl || videoUrl };
+      this.videoUploadCache.set(cacheKey, cached);
+    }
+
+    try {
+      const res = await Promise.race([
+        api.sendVideo(
+          {
+            msg: opts.msg || undefined,
+            videoUrl: cached.videoUrl,
+            thumbnailUrl: cached.thumbnailUrl,
+            duration: opts.duration || undefined,
+            width: opts.width || undefined,
+            height: opts.height || undefined,
+          },
+          cleanThreadId,
+          tType
+        ),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('Quá thời gian gửi video Zalo (60s)')), 60_000)),
+      ]);
+      return { ok: true, res };
+    } catch (err) {
+      this.videoUploadCache.delete(cacheKey);
       await this.handlePossibleRestriction(accountId, err);
       throw err;
     }

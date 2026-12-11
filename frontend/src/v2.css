@@ -9402,3 +9402,26 @@ table td {
 .zcd-page.active { background: var(--primary); border-color: var(--primary); color: #fff; font-weight: 700; }
 .zcl-choice-btn.hl { box-shadow: 0 0 0 2px #0052d9; }
 .zcl-choice-btn.restart.hl { box-shadow: 0 0 0 2px #d97706; }
+
+/* ===== Zalo campaign media picker (zmp) ===== */
+.zmp { display: grid; gap: 6px; margin-top: 6px; font-weight: 400; }
+.zmp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; }
+.zmp-item, .zmp-add { position: relative; aspect-ratio: 1 / 1; border-radius: 10px; overflow: hidden; border: 1px solid var(--border); background: var(--surface-subtle); }
+.zmp-item.clickable { cursor: pointer; }
+.zmp-item.clickable:hover { border-color: #0068ff; box-shadow: 0 0 0 2px rgba(0, 104, 255, 0.15); }
+.zmp-item.missing { border-style: dashed; border-color: #ef4444; opacity: 0.7; }
+.zmp-item img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.zmp-ph { width: 100%; height: 100%; display: grid; place-items: center; padding: 6px; text-align: center; color: var(--muted, #64748b); font-size: 11px; word-break: break-all; }
+.zmp-ph svg { width: 26px; height: 26px; }
+.zmp-play { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 34px; height: 34px; border-radius: 50%; background: rgba(15, 23, 42, 0.6); color: #fff; display: grid; place-items: center; pointer-events: none; }
+.zmp-play svg { width: 16px; height: 16px; margin-left: 2px; fill: #fff; }
+.zmp-dur { position: absolute; right: 5px; bottom: 5px; padding: 1px 6px; border-radius: 6px; background: rgba(15, 23, 42, 0.7); color: #fff; font-size: 11px; font-weight: 600; pointer-events: none; }
+.zmp-remove { position: absolute; top: 4px; right: 4px; width: 22px; height: 22px; border-radius: 50%; border: 0; background: rgba(15, 23, 42, 0.65); color: #fff; display: grid; place-items: center; cursor: pointer; padding: 0; }
+.zmp-remove:hover { background: #ef4444; }
+.zmp-remove svg { width: 13px; height: 13px; }
+.zmp-item.loading { display: grid; place-items: center; align-content: center; gap: 4px; color: #0068ff; font-size: 11px; }
+.zmp-item.loading svg { width: 20px; height: 20px; }
+.zmp-add { display: grid; place-items: center; align-content: center; gap: 4px; border: 1.5px dashed #93b4f0; background: #f5f9ff; color: #0056e0; font-size: 11.5px; font-weight: 600; cursor: pointer; padding: 6px; text-align: center; }
+.zmp-add:hover { background: #eaf2ff; border-color: #0068ff; }
+.zmp-add svg { width: 22px; height: 22px; }
+.zmp-hint { font-size: 11.5px; color: var(--muted, #64748b); font-weight: 400; }
