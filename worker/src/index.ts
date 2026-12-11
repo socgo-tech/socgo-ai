@@ -217,10 +217,34 @@ async function sendHeartbeat(extraStatus?: string) {
   };
 }
 
+// Khi chưa có CLI AI nào đăng nhập, vẫn trả lời Giám đốc để không "im lặng" (mỗi tin nhắn báo 1 lần).
+async function notifyCeoNoCli(): Promise<void> {
+  ceoBusy = true;
+  try {
+    const claimed = await workerApi.claimCeoMessage();
+    if (!claimed.data) return;
+    log('Auto-CEO: chưa có CLI AI nào đăng nhập, báo lại Giám đốc', { messageId: claimed.data.message.id });
+    await workerApi.replyCeo({
+      text:
+        `Em (AI CEO) đã nhận chỉ đạo nhưng Worker "${workerConfig.workerName}" chưa đăng nhập Claude Code nên chưa xử lý được. ` +
+        'Anh cấu hình CLAUDE_CODE_OAUTH_TOKEN cho Worker rồi gửi lại yêu cầu giúp em nhé.',
+      projectId: claimed.data.message.project_id,
+      plan: null,
+    });
+  } catch (err) {
+    log('Lỗi báo thiếu CLI cho Auto-CEO', { error: err instanceof Error ? err.message : String(err) });
+  } finally {
+    ceoBusy = false;
+  }
+}
+
 async function handleAutoCeo(): Promise<void> {
   if (ceoBusy || shuttingDown || !currentSettings.worker_enabled || !currentSettings.auto_ceo) return;
   const ceoCli = pickExecutor('claude') || readyClis()[0] || null;
-  if (!ceoCli || ceoCli === 'image') return;
+  if (!ceoCli || ceoCli === 'image') {
+    await notifyCeoNoCli();
+    return;
+  }
 
   ceoBusy = true;
   try {

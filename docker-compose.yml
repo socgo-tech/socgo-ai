@@ -41,3 +41,26 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+  # AI CEO + nhân sự AI (Claude Code / Codex CLI) chạy 24/7 trên VPS
+  worker:
+    build:
+      context: ./worker
+      dockerfile: Dockerfile
+    container_name: socgo-ai-worker
+    restart: unless-stopped
+    depends_on:
+      - backend
+    env_file:
+      - ./worker/.env
+    environment:
+      - API_URL=http://backend:4000/api
+      - WORKSPACE_DIR=/workspace
+    volumes:
+      - ./worker-home:/home/node
+      - ./worker-workspace:/workspace
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
