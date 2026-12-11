@@ -10,14 +10,17 @@ import {
   ChevronRight,
   Clock,
   FolderKanban,
+  Lock,
   MessageCircle,
   Paperclip,
   ShieldCheck,
   Sparkles,
   Users,
   X,
+  Zap,
 } from 'lucide-react';
 import { api } from '@/lib/api';
+import { getAutoApproveBadge, type AutoApproveScope } from '@/lib/autoApprove';
 import { AiAvatar } from '@/components/AiAvatar';
 import { AttachmentPreviewStrip } from '@/components/AttachmentPreviewStrip';
 import { useAttachments } from '@/hooks/useAttachments';
@@ -62,7 +65,9 @@ export function DashboardPage() {
   const [sending, setSending] = useState(false);
   const [autoApproveEnabled, setAutoApproveEnabled] = useState(true);
   const [autoApproveDelay, setAutoApproveDelay] = useState(0);
+  const [autoApproveScope, setAutoApproveScope] = useState<AutoApproveScope>('all');
   const [savingAutoApprove, setSavingAutoApprove] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const attachments = useAttachments({
     maxCount: 10,
     maxSizeBytes: MAX_ATTACHMENT_SIZE_BYTES,
@@ -93,6 +98,7 @@ export function DashboardPage() {
         setAutoApproveDelay(
           Math.max(0, Math.floor(Number(settingsRes.settings.auto_approve_delay_minutes ?? 0) || 0))
         );
+        setAutoApproveScope(settingsRes.settings.auto_approve_scope === 'yellow_only' ? 'yellow_only' : 'all');
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Không thể tải dữ liệu tổng quan.');
@@ -109,6 +115,27 @@ export function DashboardPage() {
     ['projects', 'tasks', 'approvals', 'agents', 'workers', 'settings', 'zalo_accounts', 'zalo_campaigns'],
     loadData
   );
+
+  useEffect(() => {
+    if (!autoApproveEnabled || autoApproveDelay <= 0 || approvals.length === 0) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [autoApproveEnabled, autoApproveDelay, approvals.length]);
+
+  useEffect(() => {
+    if (!autoApproveEnabled || approvals.length === 0) return;
+    const hasOverdue = approvals.some((a) => {
+      if (autoApproveScope === 'yellow_only' && a.level === 'red') return false;
+      const delayMs = autoApproveDelay > 0 ? autoApproveDelay * 60_000 : 3_000;
+      return Date.now() - new Date(a.created_at).getTime() >= delayMs;
+    });
+    if (!hasOverdue) return;
+    const id = window.setInterval(() => {
+      void loadData();
+    }, 5000);
+    return () => window.clearInterval(id);
+  }, [autoApproveEnabled, autoApproveDelay, autoApproveScope, approvals, loadData, nowMs]);
 
   const submitQuickAssign = useCallback(async () => {
     if (sendingRef.current) return;
@@ -537,6 +564,15 @@ export function DashboardPage() {
               <div>
                 {approvals.slice(0, 4).map((item) => {
                   const isRed = item.level === 'red';
+                  const badge = getAutoApproveBadge({
+                    status: item.status,
+                    level: item.level,
+                    enabled: autoApproveEnabled,
+                    delayMinutes: autoApproveDelay,
+                    scope: autoApproveScope,
+                    createdAt: item.created_at,
+                    nowMs,
+                  });
                   return (
                     <article key={item.id} className="v2-decision-item">
                       <div className="row" style={{ alignItems: 'flex-start' }}>
@@ -545,9 +581,23 @@ export function DashboardPage() {
                         </span>
                         <div className="grow">
                           <h3>{item.title}</h3>
-                          <p className="tiny muted" style={{ marginTop: 2 }}>
-                            Mức {isRed ? 'đỏ' : 'vàng'} · {item.project?.name || 'SocGO'}
-                          </p>
+                          <div className="row wrap" style={{ gap: 6, marginTop: 4 }}>
+                            <span className="tiny muted">
+                              Mức {isRed ? 'đỏ' : 'vàng'} · {item.project?.name || 'SocGO'}
+                            </span>
+                            {badge && (
+                              <span className={`ap-auto-chip is-${badge.kind}`} title={badge.title}>
+                                {badge.kind === 'locked' ? (
+                                  <Lock style={{ width: 10, height: 10 }} />
+                                ) : badge.kind === 'instant' ? (
+                                  <Zap style={{ width: 10, height: 10 }} />
+                                ) : (
+                                  <Clock style={{ width: 10, height: 10 }} />
+                                )}
+                                {badge.text}
+                              </span>
+                            )}
+                          </div>
                         </div>
                       </div>
                       <button
@@ -679,10 +729,35 @@ export function DashboardPage() {
               </button>
             </div>
 
-            <div>
+            <div className="row wrap" style={{ gap: 8 }}>
               <span className={`badge ${selectedDecision.level === 'red' ? 'red' : 'amber'}`}>
                 Mức {selectedDecision.level === 'red' ? 'đỏ · Phê duyệt bắt buộc' : 'vàng · Cần kiểm soát'}
               </span>
+              {(() => {
+                const badge = getAutoApproveBadge({
+                  status: selectedDecision.status,
+                  level: selectedDecision.level,
+                  enabled: autoApproveEnabled,
+                  delayMinutes: autoApproveDelay,
+                  scope: autoApproveScope,
+                  createdAt: selectedDecision.created_at,
+                  nowMs,
+                  showWhenDisabled: true,
+                });
+                if (!badge) return null;
+                return (
+                  <span className={`ap-auto-chip is-${badge.kind}`} title={badge.title}>
+                    {badge.kind === 'locked' ? (
+                      <Lock style={{ width: 11, height: 11 }} />
+                    ) : badge.kind === 'instant' ? (
+                      <Zap style={{ width: 11, height: 11 }} />
+                    ) : (
+                      <Clock style={{ width: 11, height: 11 }} />
+                    )}
+                    {badge.text}
+                  </span>
+                );
+              })()}
             </div>
 
             <div className="v2-sample-box">

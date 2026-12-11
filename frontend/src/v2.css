@@ -4740,6 +4740,15 @@ table td {
   background: color-mix(in srgb, var(--danger, #dc2626) 11%, transparent);
   color: var(--danger, #dc2626);
 }
+.ap-auto-chip.is-paused {
+  background: rgba(100, 116, 139, 0.14);
+  color: var(--muted);
+}
+@media (max-width: 760px) {
+  .ceo-composer-countdown {
+    display: none;
+  }
+}
 .ap-pending-count {
   display: inline-flex;
   align-items: center;

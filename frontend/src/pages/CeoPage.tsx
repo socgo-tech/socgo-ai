@@ -10,6 +10,7 @@ import {
   ExternalLink,
   FileText,
   FolderKanban,
+  Lock,
   Menu,
   Paperclip,
   RefreshCw,
@@ -17,11 +18,13 @@ import {
   Send,
   ShieldCheck,
   X,
+  Zap,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useRealtime } from '@/context/RealtimeContext';
 import { useToast } from '@/context/ToastContext';
 import { APPROVAL_STATUS_META, formatDateVi, formatTimeVi, normalizeVi } from '@/lib/utils';
+import { getAutoApproveBadge, type AutoApproveScope } from '@/lib/autoApprove';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { AiAvatar } from '@/components/AiAvatar';
 import { AttachmentPreviewStrip } from '@/components/AttachmentPreviewStrip';
@@ -70,7 +73,9 @@ export function CeoPage() {
   // Tự duyệt nhanh ngay trên thanh soạn thảo AI CEO
   const [autoApproveEnabled, setAutoApproveEnabled] = useState(true);
   const [autoApproveDelay, setAutoApproveDelay] = useState(0);
+  const [autoApproveScope, setAutoApproveScope] = useState<AutoApproveScope>('all');
   const [savingAutoApprove, setSavingAutoApprove] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const loadData = useCallback(async () => {
     try {
@@ -91,6 +96,7 @@ export function CeoPage() {
         setAutoApproveDelay(
           Math.max(0, Math.floor(Number(settingsRes.settings.auto_approve_delay_minutes ?? 0) || 0))
         );
+        setAutoApproveScope(settingsRes.settings.auto_approve_scope === 'yellow_only' ? 'yellow_only' : 'all');
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Không thể tải hội thoại AI CEO.');
@@ -102,6 +108,60 @@ export function CeoPage() {
   }, [loadData]);
 
   useRealtime(['ceo_messages', 'approvals', 'ceo_monitor_logs', 'projects', 'tasks', 'settings'], loadData);
+
+  const pendingPlanEntries = useMemo(
+    () =>
+      messages.filter(
+        (m) => m.plan_data && m.approval_id && (m.approval?.status || 'pending') === 'pending'
+      ),
+    [messages]
+  );
+
+  useEffect(() => {
+    if (!autoApproveEnabled || autoApproveDelay <= 0 || pendingPlanEntries.length === 0) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [autoApproveEnabled, autoApproveDelay, pendingPlanEntries.length]);
+
+  useEffect(() => {
+    if (!autoApproveEnabled || pendingPlanEntries.length === 0) return;
+    const hasOverdue = pendingPlanEntries.some((m) => {
+      const level = m.approval?.level || m.plan_data?.level || 'yellow';
+      if (autoApproveScope === 'yellow_only' && level === 'red') return false;
+      const createdAt = m.approval?.created_at || m.created_at;
+      const delayMs = autoApproveDelay > 0 ? autoApproveDelay * 60_000 : 3_000;
+      return Date.now() - new Date(createdAt).getTime() >= delayMs;
+    });
+    if (!hasOverdue) return;
+    const id = window.setInterval(() => {
+      void loadData();
+    }, 5000);
+    return () => window.clearInterval(id);
+  }, [autoApproveEnabled, autoApproveDelay, autoApproveScope, pendingPlanEntries, loadData, nowMs]);
+
+  const soonestPlanCountdown = useMemo(() => {
+    if (!autoApproveEnabled || autoApproveDelay <= 0 || pendingPlanEntries.length === 0) return null;
+    let best: ReturnType<typeof getAutoApproveBadge> = null;
+    for (const m of pendingPlanEntries) {
+      const level = m.approval?.level || m.plan_data?.level || 'yellow';
+      const badge = getAutoApproveBadge({
+        status: 'pending',
+        level,
+        enabled: autoApproveEnabled,
+        delayMinutes: autoApproveDelay,
+        scope: autoApproveScope,
+        createdAt: m.approval?.created_at || m.created_at,
+        nowMs,
+      });
+      if (badge?.kind === 'countdown' && badge.remainingMs !== null) {
+        if (!best || (best.remainingMs !== null && badge.remainingMs < best.remainingMs)) {
+          best = badge;
+        }
+      }
+    }
+    return best;
+  }, [autoApproveEnabled, autoApproveDelay, autoApproveScope, pendingPlanEntries, nowMs]);
 
   const handleToggleAutoApprove = async () => {
     if (savingAutoApprove) return;
@@ -633,9 +693,34 @@ export function CeoPage() {
                               {/* Single clean footer: Actionable when pending, concise status when decided */}
                               {approvalStatus === 'pending' && msg.approval_id ? (
                                 <div className="ceo-plan-foot pending">
-                                  <div className="row" style={{ gap: 7, fontSize: 12, color: 'var(--warning)' }}>
+                                  <div className="row wrap" style={{ gap: 7, fontSize: 12, color: 'var(--warning)', minWidth: 0 }}>
                                     <ShieldCheck style={{ width: 15, height: 15, flex: 'none' }} />
                                     <span>Chờ anh phê duyệt trước khi giao các phòng triển khai.</span>
+                                    {(() => {
+                                      const badge = getAutoApproveBadge({
+                                        status: 'pending',
+                                        level: planLevel,
+                                        enabled: autoApproveEnabled,
+                                        delayMinutes: autoApproveDelay,
+                                        scope: autoApproveScope,
+                                        createdAt: approval?.created_at || msg.created_at,
+                                        nowMs,
+                                        showWhenDisabled: true,
+                                      });
+                                      if (!badge) return null;
+                                      return (
+                                        <span className={`ap-auto-chip is-${badge.kind}`} title={badge.title}>
+                                          {badge.kind === 'locked' ? (
+                                            <Lock style={{ width: 11, height: 11 }} />
+                                          ) : badge.kind === 'instant' ? (
+                                            <Zap style={{ width: 11, height: 11 }} />
+                                          ) : (
+                                            <Clock style={{ width: 11, height: 11 }} />
+                                          )}
+                                          {badge.text}
+                                        </span>
+                                      );
+                                    })()}
                                   </div>
                                   <div className="row wrap" style={{ gap: 8 }}>
                                     <button
@@ -777,25 +862,37 @@ export function CeoPage() {
                     </span>
                   </button>
                   {autoApproveEnabled && (
-                    <select
-                      className="field v2-composer-delay"
-                      aria-label="Thời gian chờ tự động duyệt"
-                      value={String(autoApproveDelay)}
-                      disabled={savingAutoApprove}
-                      onChange={(e) => void handleChangeAutoApproveDelay(Number(e.target.value))}
-                    >
-                      <option value="0">Ngay</option>
-                      <option value="5">Sau 5p</option>
-                      <option value="15">Sau 15p</option>
-                      <option value="30">Sau 30p</option>
-                      <option value="60">Sau 1g</option>
-                      <option value="180">Sau 3g</option>
-                      <option value="360">Sau 6g</option>
-                      <option value="1440">Sau 24g</option>
-                      {![0, 5, 15, 30, 60, 180, 360, 1440].includes(autoApproveDelay) && (
-                        <option value={String(autoApproveDelay)}>Sau {autoApproveDelay}p</option>
+                    <>
+                      <select
+                        className="field v2-composer-delay"
+                        aria-label="Thời gian chờ tự động duyệt"
+                        title="Cài đặt thời gian chờ tự động duyệt (đồng hồ đếm ngược hiện trực tiếp trên từng kế hoạch chờ duyệt)"
+                        value={String(autoApproveDelay)}
+                        disabled={savingAutoApprove}
+                        onChange={(e) => void handleChangeAutoApproveDelay(Number(e.target.value))}
+                      >
+                        <option value="0">Ngay</option>
+                        <option value="5">Sau 5p</option>
+                        <option value="15">Sau 15p</option>
+                        <option value="30">Sau 30p</option>
+                        <option value="60">Sau 1g</option>
+                        <option value="180">Sau 3g</option>
+                        <option value="360">Sau 6g</option>
+                        <option value="1440">Sau 24g</option>
+                        {![0, 5, 15, 30, 60, 180, 360, 1440].includes(autoApproveDelay) && (
+                          <option value={String(autoApproveDelay)}>Sau {autoApproveDelay}p</option>
+                        )}
+                      </select>
+                      {soonestPlanCountdown && (
+                        <span
+                          className="ap-auto-chip is-countdown ceo-composer-countdown"
+                          title={soonestPlanCountdown.title}
+                        >
+                          <Clock style={{ width: 11, height: 11 }} />
+                          {soonestPlanCountdown.text.replace(/^Tự duyệt sau /, 'Còn ')}
+                        </span>
                       )}
-                    </select>
+                    </>
                   )}
                 </div>
                 <button

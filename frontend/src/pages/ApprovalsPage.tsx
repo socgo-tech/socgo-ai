@@ -12,43 +12,19 @@ import {
   type DateRangeValue,
 } from '@/components/DateRangeFilter';
 import { APPROVAL_STATUS_META, formatDateVi, formatTimeVi, normalizeVi } from '@/lib/utils';
+import {
+  AUTO_APPROVE_DELAY_OPTIONS,
+  AUTO_APPROVE_PRESET_VALUES,
+  formatAutoApproveDelayVi,
+  getAutoApproveBadge,
+  type AutoApproveScope,
+} from '@/lib/autoApprove';
 import { ZALO_TASK_TYPE_LABELS } from '@/components/ZaloNavTabs';
 import type { Approval, ApprovalStatus } from '@/types';
 
-type AutoApproveScope = 'all' | 'yellow_only';
-
-const DELAY_PRESETS: { value: number; label: string }[] = [
-  { value: 0, label: 'Duyệt ngay (0 phút)' },
-  { value: 5, label: 'Sau 5 phút' },
-  { value: 15, label: 'Sau 15 phút' },
-  { value: 30, label: 'Sau 30 phút' },
-  { value: 60, label: 'Sau 1 giờ' },
-  { value: 180, label: 'Sau 3 giờ' },
-  { value: 360, label: 'Sau 6 giờ' },
-  { value: 720, label: 'Sau 12 giờ' },
-  { value: 1440, label: 'Sau 24 giờ' },
-];
-
-const PRESET_VALUES = new Set(DELAY_PRESETS.map((p) => p.value));
-
-function formatDelayVi(minutes: number): string {
-  if (minutes <= 0) return 'ngay lập tức';
-  if (minutes < 60) return `${minutes} phút`;
-  const h = Math.floor(minutes / 60);
-  const m = minutes % 60;
-  return m > 0 ? `${h} giờ ${m} phút` : `${h} giờ`;
-}
-
-function formatCountdownVi(remainingMs: number): string {
-  if (remainingMs <= 0) return 'Đang tự duyệt...';
-  const totalSec = Math.ceil(remainingMs / 1000);
-  const hours = Math.floor(totalSec / 3600);
-  const mins = Math.floor((totalSec % 3600) / 60);
-  const secs = totalSec % 60;
-  if (hours > 0) return `Tự duyệt sau ${hours}g ${mins}p`;
-  if (mins > 0) return `Tự duyệt sau ${mins}p ${secs < 10 ? `0${secs}` : secs}s`;
-  return `Tự duyệt sau ${secs}s`;
-}
+const DELAY_PRESETS = AUTO_APPROVE_DELAY_OPTIONS;
+const PRESET_VALUES = AUTO_APPROVE_PRESET_VALUES;
+const formatDelayVi = formatAutoApproveDelayVi;
 
 export function ApprovalsPage() {
   const { showToast } = useToast();
@@ -196,17 +172,30 @@ export function ApprovalsPage() {
     void saveAutoConfig({ auto_approve_delay_minutes: parsed }, msg);
   };
 
-  const getAutoBadge = (item: Approval): { text: string; kind: 'countdown' | 'instant' | 'locked' } | null => {
-    if (item.status !== 'pending' || !autoEnabled) return null;
-    if (autoScope === 'yellow_only' && item.level === 'red') {
-      return { text: 'Luôn chờ duyệt', kind: 'locked' };
-    }
-    if (autoDelayMinutes <= 0) {
-      return { text: 'Sắp tự duyệt', kind: 'instant' };
-    }
-    const deadlineMs = new Date(item.created_at).getTime() + autoDelayMinutes * 60_000;
-    return { text: formatCountdownVi(deadlineMs - nowMs), kind: 'countdown' };
-  };
+  const getAutoBadge = (item: Approval) =>
+    getAutoApproveBadge({
+      status: item.status,
+      level: item.level,
+      enabled: autoEnabled,
+      delayMinutes: autoDelayMinutes,
+      scope: autoScope,
+      createdAt: item.created_at,
+      nowMs,
+    });
+
+  useEffect(() => {
+    if (!autoEnabled || pendingList.length === 0) return;
+    const hasOverdue = pendingList.some((a) => {
+      if (autoScope === 'yellow_only' && a.level === 'red') return false;
+      const delayMs = autoDelayMinutes > 0 ? autoDelayMinutes * 60_000 : 3_000;
+      return Date.now() - new Date(a.created_at).getTime() >= delayMs;
+    });
+    if (!hasOverdue) return;
+    const timer = window.setInterval(() => {
+      void loadData();
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [autoEnabled, autoDelayMinutes, autoScope, pendingList, loadData, nowMs]);
 
   const autoSummaryText = useMemo(() => {
     if (!autoEnabled) {
