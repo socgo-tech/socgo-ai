@@ -1048,6 +1048,8 @@ export interface AiGatewayConnections {
   gemini_key_source: 'settings' | 'env' | 'none';
   gemini_key_hint: string;
   gemini_enabled: boolean;
+  gemini_mode: 'auto' | 'browser' | 'api';
+  gemini_url: string;
   gemini_text_model: string;
   gemini_image_model: string;
   gemini_video_model: string;

@@ -249,6 +249,8 @@ export interface CompanySettings {
   ai_gateway_limits?: Record<string, number> | null;
   gemini_api_key_enc?: string;
   gemini_enabled?: boolean;
+  gemini_mode?: 'auto' | 'browser' | 'api';
+  gemini_url?: string;
   gemini_text_model?: string;
   gemini_image_model?: string;
   gemini_video_model?: string;

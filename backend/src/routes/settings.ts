@@ -40,11 +40,13 @@ export function sanitizeCompanySettings(s: CompanySettings) {
     gemini_configured: Boolean(effectiveKey),
     gemini_key_source: dbKey ? ('settings' as const) : envKey ? ('env' as const) : ('none' as const),
     gemini_key_hint: effectiveKey ? maskApiKey(effectiveKey) : '',
-    gemini_enabled: Boolean(s.gemini_enabled ?? false),
+    gemini_enabled: Boolean(s.gemini_enabled ?? true),
+    gemini_mode: s.gemini_mode || 'auto',
+    gemini_url: s.gemini_url || 'https://gemini.google.com/app',
     gemini_text_model: s.gemini_text_model || 'gemini-2.5-flash',
     gemini_image_model: s.gemini_image_model || 'gemini-2.5-flash-image',
     gemini_video_model: s.gemini_video_model || 'veo-2.0-generate-001',
-    flow_enabled: Boolean(s.flow_enabled ?? false),
+    flow_enabled: Boolean(s.flow_enabled ?? true),
     flow_url: s.flow_url || 'https://labs.google/fx/tools/flow',
     flow_mode: s.flow_mode || 'auto',
     flow_online: isFlowRunnerOnline(s),
@@ -84,6 +86,8 @@ const updateSettingsSchema = z.object({
   gemini_api_key: z.string().trim().max(300).optional(),
   clear_gemini_key: z.boolean().optional(),
   gemini_enabled: z.boolean().optional(),
+  gemini_mode: z.enum(['auto', 'browser', 'api']).optional(),
+  gemini_url: z.string().trim().url('URL Gemini không hợp lệ.').max(300).optional(),
   gemini_text_model: z.string().trim().min(1).max(120).optional(),
   gemini_image_model: z.string().trim().min(1).max(120).optional(),
   gemini_video_model: z.string().trim().min(1).max(120).optional(),
@@ -274,8 +278,18 @@ settingsRouter.get('/gateway', async (_req, res, next) => {
         )
         .map((m) => ({ name: m.name, online: m.online }));
 
-      if (u.ai === 'gemini' && geminiApiReady) {
-        connected.unshift({ name: `Gemini API (${safeSettings.gemini_text_model})`, online: true });
+      if (u.ai === 'gemini') {
+        if (safeSettings.gemini_enabled || flowOnline) {
+          connected.unshift({
+            name: safeSettings.flow_worker_name
+              ? `${safeSettings.flow_worker_name} (Gemini Email Google)`
+              : 'Gemini Web (Chrome Email Google)',
+            online: flowOnline,
+          });
+        }
+        if (geminiApiReady) {
+          connected.push({ name: `Gemini API (${safeSettings.gemini_text_model})`, online: true });
+        }
       }
       if (u.ai === 'flow') {
         if (safeSettings.flow_enabled || flowOnline) {
@@ -308,6 +322,8 @@ settingsRouter.get('/gateway', async (_req, res, next) => {
           gemini_key_source: safeSettings.gemini_key_source,
           gemini_key_hint: safeSettings.gemini_key_hint,
           gemini_enabled: safeSettings.gemini_enabled,
+          gemini_mode: safeSettings.gemini_mode,
+          gemini_url: safeSettings.gemini_url,
           gemini_text_model: safeSettings.gemini_text_model,
           gemini_image_model: safeSettings.gemini_image_model,
           gemini_video_model: safeSettings.gemini_video_model,

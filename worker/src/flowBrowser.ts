@@ -1,11 +1,9 @@
 /**
- * Bộ tạo video AI Flow qua TRÌNH DUYỆT Chrome trên máy anh Hải (Google Labs Flow).
+ * Bộ trình duyệt Google AI trên máy anh Hải (1 lần đăng nhập Email Google dùng chung cho cả Gemini Web & AI Flow).
  *
  * Cách chạy (Windows):
- *   dang-nhap-flow.bat      -> mở Chrome riêng của SocGO để anh đăng nhập Google Flow (labs.google/fx/tools/flow) 1 lần
- *   start-flow-browser.bat  -> chạy worker: nhận phiếu làm video từ ceo.socgo.vn, giao Claude mở Chrome đó
- *                              (Playwright MCP), nhập prompt tạo video, đợi render xong, tải file .mp4 + chụp màn hình
- *                              rồi nộp kết quả về phiếu công việc.
+ *   dang-nhap-google.bat  -> mở Chrome riêng của SocGO (mở sẵn Gemini & Google Flow) để anh đăng nhập Email Google 1 lần
+ *   start-google-ai.bat   -> chạy worker nhận phiếu Content/Ảnh (Gemini) và Video (AI Flow) qua Chrome đã đăng nhập
  */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -14,19 +12,19 @@ import { workerConfig } from './config.js';
 import { workerApi } from './api.js';
 import { detectInstalledTools, runCli } from './cliRunner.js';
 
-const PROFILE_DIR = path.join(workerConfig.workspaceDir, 'flow-browser-profile');
-const JOBS_DIR = path.join(workerConfig.workspaceDir, 'flow-jobs');
+const PROFILE_DIR = path.join(workerConfig.workspaceDir, 'google-ai-profile');
+const JOBS_DIR = path.join(workerConfig.workspaceDir, 'google-ai-jobs');
 const BROWSER = (process.env.FLOW_BROWSER || 'chrome').trim();
 const JOB_TIMEOUT_MS = Number(process.env.FLOW_JOB_TIMEOUT_MS || 20 * 60_000);
 const MODEL = (process.env.FLOW_MODEL || workerConfig.execModel || 'sonnet').trim();
-const NAME = `${workerConfig.workerName}-Flow`;
+const NAME = `${workerConfig.workerName}-GoogleAI`;
 
 function log(msg: string) {
   const t = new Date().toLocaleTimeString('vi-VN');
-  console.log(`[${t}] [AI-FLOW] ${msg}`);
+  console.log(`[${t}] [GOOGLE-AI] ${msg}`);
 }
 
-interface ClaimedFlowTask {
+interface ClaimedGoogleTask {
   task: {
     id: string;
     code: string;
@@ -37,13 +35,15 @@ interface ClaimedFlowTask {
     acceptance_criteria: string;
   };
   runId: string;
+  provider: 'flow' | 'gemini';
+  task_kind: 'video' | 'image' | 'content';
   flow_url: string;
   dependency_outputs: { code: string; title: string; output_text: string }[];
 }
 
-type FlowClaimResult = ClaimedFlowTask | { wait_reason: string } | null;
+type ClaimResult = ClaimedGoogleTask | { wait_reason: string } | null;
 
-async function claimNextFlowTask(): Promise<FlowClaimResult> {
+async function claimNextTask(): Promise<ClaimResult> {
   const res = await fetch(`${workerConfig.apiUrl}/worker/flow/claim`, {
     method: 'POST',
     headers: { 'x-worker-token': workerConfig.workerToken, 'content-type': 'application/json' },
@@ -51,14 +51,14 @@ async function claimNextFlowTask(): Promise<FlowClaimResult> {
     signal: AbortSignal.timeout(60_000),
   });
   const json = (await res.json().catch(() => ({}))) as {
-    data?: FlowClaimResult;
+    data?: ClaimResult;
     error?: { message?: string };
   };
   if (!res.ok) throw new Error(json?.error?.message || `HTTP ${res.status}`);
   return json.data ?? null;
 }
 
-async function reportFlowResult(
+async function reportResult(
   taskId: string,
   payload: { ok: boolean; files?: string[]; need_login?: boolean; error?: string; summary?: string; runId?: string }
 ) {
@@ -70,36 +70,72 @@ async function reportFlowResult(
   });
   if (!res.ok) {
     const t = await res.text().catch(() => '');
-    throw new Error(`Báo kết quả AI Flow lỗi HTTP ${res.status}: ${t.slice(0, 200)}`);
+    throw new Error(`Báo kết quả Google AI lỗi HTTP ${res.status}: ${t.slice(0, 200)}`);
   }
 }
 
-function buildFlowPrompt(c: ClaimedFlowTask, outDir: string): string {
+function buildBrowserPrompt(c: ClaimedGoogleTask, outDir: string): string {
   const depText = c.dependency_outputs
     .map((d) => `- [${d.code}] ${d.title}: ${d.output_text.slice(0, 1200)}`)
     .join('\n');
 
-  return [
-    'Bạn là nhân viên AI Marketing của công ty SocGO. Hãy thao tác trên trình duyệt Chrome đã đăng nhập sẵn tài khoản Google để tạo video trên AI Flow bằng các công cụ trình duyệt (Playwright MCP).',
-    '',
+  const commonHeader = [
+    'Bạn là nhân viên AI Marketing của công ty SocGO. Bạn thao tác trên trình duyệt Chrome đã đăng nhập sẵn Email Google của anh Hải bằng các công cụ trình duyệt (Playwright MCP).',
     `PHIẾU CÔNG VIỆC: ${c.task.code} — ${c.task.title}`,
-    `MỤC TIÊU VIDEO: ${c.task.goal || c.task.title}`,
+    `MỤC TIÊU: ${c.task.goal || c.task.title}`,
     c.task.inputs ? `ĐẦU VÀO: ${c.task.inputs}` : '',
     depText ? `KỊCH BẢN / TÀI LIỆU TỪ PHIẾU TRƯỚC:\n${depText}` : '',
-    `ĐẦU RA KỲ VỌNG: ${c.task.expected_output || 'Video MP4 hoàn chỉnh + ảnh chụp màn hình'}`,
-    '',
-    'CÁC BƯỚC THỰC HIỆN:',
-    `1. Mở trang ${c.flow_url}. Chụp snapshot để kiểm tra trạng thái.`,
-    '2. Nếu thấy màn hình yêu cầu đăng nhập Google ("Sign in", "Đăng nhập"): KHÔNG tự nhập mật khẩu, dừng ngay và trả need_login=true.',
-    '3. Tạo project mới (New project / Create) trên Google Flow, chọn chế độ Text to Video (hoặc Frames to Video nếu cần), nhập prompt mô tả cảnh quay sắc nét bằng tiếng Anh (kèm lời thoại/chữ tiếng Việt đúng nếu có) dựa trên MỤC TIÊU & KỊCH BẢN ở trên.',
-    '4. Bấm Generate / Tạo video và đợi trình duyệt render xong (có thể chờ tối đa vài phút bằng các lượt wait/snapshot định kỳ).',
-    `5. Khi video hiện ra: bấm Download / Tải xuống (chọn MP4/720p hoặc 1080p) để lưu về thư mục tải xuống (${outDir}), đồng thời chụp ảnh màn hình kết quả đặt tên "ket-qua.png".`,
-    '',
-    'Dòng CUỐI CÙNG của câu trả lời PHẢI đúng mẫu JSON 1 dòng:',
-    'KET_QUA: {"ok": true, "need_login": false, "summary": "Tóm tắt ngắn gọn quá trình tạo video", "error": ""}',
+    `ĐẦU RA KỲ VỌNG: ${c.task.expected_output || 'Hoàn thành đúng yêu cầu thương hiệu SocGO'}`,
   ]
     .filter(Boolean)
     .join('\n');
+
+  if (c.provider === 'gemini' && c.task_kind === 'content') {
+    return [
+      commonHeader,
+      '',
+      'CÁC BƯỚC THỰC HIỆN TRÊN GEMINI WEB:',
+      `1. Mở ${c.flow_url}. Chụp snapshot kiểm tra trạng thái.`,
+      '2. Nếu thấy trang yêu cầu đăng nhập Google ("Sign in", "Đăng nhập"): KHÔNG tự nhập mật khẩu, dừng ngay và trả need_login=true.',
+      '3. Tạo cuộc trò chuyện mới (New chat), dán yêu cầu viết nội dung đầy đủ bằng tiếng Việt chuẩn thương hiệu SocGO vào ô chat và gửi.',
+      '4. Chờ Gemini trả lời xong hoàn toàn (nút stop hết quay / nội dung đầy đủ hiện ra), đọc toàn bộ câu trả lời của Gemini và chụp ảnh màn hình "ket-qua.png".',
+      '5. Đưa TOÀN BỘ nội dung bài viết/kịch bản Gemini vừa tạo vào trường "summary" của dòng JSON cuối cùng (escape newline thành \\n).',
+      '',
+      'Dòng CUỐI CÙNG của câu trả lời PHẢI đúng mẫu JSON 1 dòng:',
+      'KET_QUA: {"ok": true, "need_login": false, "summary": "<toàn bộ nội dung Gemini tạo>", "error": ""}',
+    ].join('\n');
+  }
+
+  if (c.provider === 'gemini' && c.task_kind === 'image') {
+    return [
+      commonHeader,
+      '',
+      'CÁC BƯỚC THIẾT KẾ ẢNH TRÊN GEMINI WEB:',
+      `1. Mở ${c.flow_url}. Chụp snapshot kiểm tra trạng thái.`,
+      '2. Nếu thấy trang đăng nhập Google ("Sign in", "Đăng nhập"): dừng ngay và trả need_login=true.',
+      '3. Tạo chat mới (New chat), chọn công cụ Tạo hình ảnh / Imagen (nếu có) và nhập prompt yêu cầu thiết kế ảnh chuyên nghiệp (bám sát màu thương hiệu SocGO xanh dương #2563EB và cam #F97316, chữ rõ nét không lỗi dấu).',
+      '4. Đợi ảnh render xong, bấm tải ảnh về thư mục tải xuống và chụp ảnh màn hình "ket-qua.png".',
+      `5. Đảm bảo tệp ảnh/screenshot lưu trong ${outDir}.`,
+      '',
+      'Dòng CUỐI CÙNG của câu trả lời PHẢI đúng mẫu JSON 1 dòng:',
+      'KET_QUA: {"ok": true, "need_login": false, "summary": "Đã thiết kế xong ảnh bằng Gemini Web", "error": ""}',
+    ].join('\n');
+  }
+
+  // Video qua AI Flow (hoặc Gemini Video)
+  return [
+    commonHeader,
+    '',
+    `CÁC BƯỚC TẠO VIDEO TRÊN ${c.provider === 'gemini' ? 'GEMINI' : 'AI FLOW'}:`,
+    `1. Mở trang ${c.flow_url}. Chụp snapshot để kiểm tra trạng thái.`,
+    '2. Nếu thấy màn hình yêu cầu đăng nhập Google ("Sign in", "Đăng nhập"): KHÔNG tự nhập mật khẩu, dừng ngay và trả need_login=true.',
+    '3. Tạo project/video mới (New project / Create), nhập prompt mô tả cảnh quay sắc nét (bằng tiếng Anh chuẩn điện ảnh, kèm chi tiết thương hiệu SocGO / lời thoại nếu cần) dựa trên MỤC TIÊU & KỊCH BẢN ở trên.',
+    '4. Bấm Generate / Tạo video và đợi trình duyệt render xong (kiểm tra định kỳ bằng wait/snapshot tới khi video xuất hiện).',
+    `5. Bấm Download / Tải xuống file .mp4 lưu vào ${outDir}, đồng thời chụp ảnh màn hình kết quả đặt tên "ket-qua.png".`,
+    '',
+    'Dòng CUỐI CÙNG của câu trả lời PHẢI đúng mẫu JSON 1 dòng:',
+    'KET_QUA: {"ok": true, "need_login": false, "summary": "Đã tạo video thành công", "error": ""}',
+  ].join('\n');
 }
 
 function parseResult(stdout: string): { ok: boolean; need_login?: boolean; summary?: string; error?: string } | null {
@@ -135,11 +171,11 @@ function collectMediaOutputs(dir: string): string[] {
   return found.slice(0, 5).map((x) => x.f);
 }
 
-async function runJob(c: ClaimedFlowTask): Promise<void> {
+async function runJob(c: ClaimedGoogleTask): Promise<void> {
   const jobDir = path.join(JOBS_DIR, c.task.id);
   const outDir = path.join(jobDir, 'out');
   fs.mkdirSync(outDir, { recursive: true });
-  log(`Bắt đầu tạo video AI Flow cho phiếu ${c.task.code}: ${c.task.title}`);
+  log(`Nhận phiếu ${c.task.code} -> ${c.provider === 'gemini' ? 'Gemini Web' : 'AI Flow'} (${c.task_kind})`);
 
   const mcpConfig = {
     mcpServers: {
@@ -152,7 +188,7 @@ async function runJob(c: ClaimedFlowTask): Promise<void> {
   const mcpFile = path.join(jobDir, 'mcp.json');
   fs.writeFileSync(mcpFile, JSON.stringify(mcpConfig, null, 2), 'utf8');
 
-  const res = await runCli('claude', buildFlowPrompt(c, outDir), jobDir, JOB_TIMEOUT_MS, {
+  const res = await runCli('claude', buildBrowserPrompt(c, outDir), jobDir, JOB_TIMEOUT_MS, {
     model: MODEL,
     maxTurns: 60,
     permissionMode: 'default',
@@ -168,56 +204,60 @@ async function runJob(c: ClaimedFlowTask): Promise<void> {
       const up = await workerApi.uploadWorkspaceFiles(generatedFiles);
       uploadedUrls = up.map((u) => u.url);
     } catch (err) {
-      log(`Upload file AI Flow lỗi: ${err instanceof Error ? err.message : err}`);
+      log(`Upload file Google AI lỗi: ${err instanceof Error ? err.message : err}`);
     }
   }
 
   if (parsed?.need_login) {
-    await reportFlowResult(c.task.id, {
+    await reportResult(c.task.id, {
       ok: false,
       need_login: true,
-      error: 'AI Flow yêu cầu đăng nhập tài khoản Google.',
+      error: 'Phiên Google (Gemini / AI Flow) yêu cầu đăng nhập lại bằng Email Google.',
       runId: c.runId,
     });
-    log(`Phiếu ${c.task.code}: cần đăng nhập Google Flow.`);
+    log(`Phiếu ${c.task.code}: cần đăng nhập Email Google (dang-nhap-google.bat).`);
     return;
   }
 
   if (parsed?.ok) {
-    await reportFlowResult(c.task.id, {
+    await reportResult(c.task.id, {
       ok: true,
       files: uploadedUrls,
       summary:
         parsed.summary ||
-        `Đã tạo video bằng AI Flow (${c.flow_url}) và đính kèm ${uploadedUrls.length} tệp kết quả.`,
+        `Đã hoàn thành bằng ${c.provider === 'gemini' ? 'Gemini Web' : 'AI Flow'} (${c.flow_url}).`,
       runId: c.runId,
     });
-    log(`Hoàn thành video AI Flow cho phiếu ${c.task.code}!`);
+    log(`Hoàn thành ${c.task.code} (${c.provider}/${c.task_kind})!`);
   } else {
-    await reportFlowResult(c.task.id, {
+    await reportResult(c.task.id, {
       ok: false,
       files: uploadedUrls,
-      error: parsed?.error || res.stderr.slice(0, 300) || 'Không hoàn tất tạo video trên AI Flow.',
+      error: parsed?.error || res.stderr.slice(0, 300) || `Không hoàn tất chạy trên ${c.provider}.`,
       runId: c.runId,
     });
-    log(`Lỗi AI Flow phiếu ${c.task.code}: ${parsed?.error || 'Thất bại'}`);
+    log(`Lỗi ${c.provider} phiếu ${c.task.code}: ${parsed?.error || 'Thất bại'}`);
   }
 }
 
-function openChromeForFlowLogin() {
+function openChromeForGoogleLogin() {
   fs.mkdirSync(PROFILE_DIR, { recursive: true });
   const exe =
     BROWSER === 'msedge'
       ? 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'
       : 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
-  const targetUrl = process.env.FLOW_URL || 'https://labs.google/fx/tools/flow';
-  log(`Mở trình duyệt để anh đăng nhập Google Flow (${targetUrl}). Xong hãy đóng cửa sổ Chrome đó.`);
-  spawn(exe, [`--user-data-dir=${PROFILE_DIR}`, targetUrl], { detached: true, stdio: 'ignore' }).unref();
+  const geminiUrl = process.env.GEMINI_URL || 'https://gemini.google.com/app';
+  const flowUrl = process.env.FLOW_URL || 'https://labs.google/fx/tools/flow';
+  log('Mở Chrome riêng của SocGO với 2 tab Gemini & Google Flow. Đăng nhập Email Google xong hãy đóng Chrome.');
+  spawn(exe, [`--user-data-dir=${PROFILE_DIR}`, geminiUrl, flowUrl], {
+    detached: true,
+    stdio: 'ignore',
+  }).unref();
 }
 
 async function main() {
   if (process.argv[2] === 'login') {
-    openChromeForFlowLogin();
+    openChromeForGoogleLogin();
     return;
   }
 
@@ -228,11 +268,11 @@ async function main() {
     process.exit(1);
   }
 
-  log(`Khởi động bộ AI Flow Browser (${NAME}). Kết nối tới ${workerConfig.apiUrl}`);
+  log(`Khởi động Google AI Browser (${NAME}) cho Gemini & AI Flow. Kết nối tới ${workerConfig.apiUrl}`);
   let lastWaitMsg = '';
   for (;;) {
     try {
-      const claimed = await claimNextFlowTask();
+      const claimed = await claimNextTask();
       if (claimed && 'wait_reason' in claimed) {
         if (claimed.wait_reason !== lastWaitMsg) {
           log(claimed.wait_reason);
@@ -245,7 +285,7 @@ async function main() {
         lastWaitMsg = '';
       }
     } catch (err) {
-      log(`Lỗi polling AI Flow: ${err instanceof Error ? err.message : err}`);
+      log(`Lỗi polling Google AI: ${err instanceof Error ? err.message : err}`);
     }
     await new Promise((r) => setTimeout(r, 15_000));
   }

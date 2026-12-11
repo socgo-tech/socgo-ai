@@ -32,7 +32,9 @@ export function AiGatewayPanel() {
   const [saving, setSaving] = useState(false);
 
   // Gemini connection form
-  const [geminiEnabled, setGeminiEnabled] = useState(false);
+  const [geminiEnabled, setGeminiEnabled] = useState(true);
+  const [geminiMode, setGeminiMode] = useState<'auto' | 'browser' | 'api'>('auto');
+  const [geminiUrl, setGeminiUrl] = useState('https://gemini.google.com/app');
   const [geminiApiKey, setGeminiApiKey] = useState('');
   const [geminiTextModel, setGeminiTextModel] = useState('gemini-2.5-flash');
   const [geminiImageModel, setGeminiImageModel] = useState('gemini-2.5-flash-image');
@@ -65,6 +67,8 @@ export function AiGatewayPanel() {
       });
       if (d.connections && !geminiInit) {
         setGeminiEnabled(d.connections.gemini_enabled);
+        setGeminiMode(d.connections.gemini_mode || 'auto');
+        setGeminiUrl(d.connections.gemini_url || 'https://gemini.google.com/app');
         setGeminiTextModel(d.connections.gemini_text_model || 'gemini-2.5-flash');
         setGeminiImageModel(d.connections.gemini_image_model || 'gemini-2.5-flash-image');
         setGeminiVideoModel(d.connections.gemini_video_model || 'veo-2.0-generate-001');
@@ -87,7 +91,9 @@ export function AiGatewayPanel() {
     setSavingGemini(true);
     try {
       const patch: Record<string, unknown> = {
-        gemini_enabled: clearKey ? false : geminiEnabled || Boolean(geminiApiKey.trim()),
+        gemini_enabled: clearKey ? geminiMode !== 'api' : geminiEnabled || Boolean(geminiApiKey.trim()),
+        gemini_mode: geminiMode,
+        gemini_url: geminiUrl.trim() || 'https://gemini.google.com/app',
         gemini_text_model: geminiTextModel.trim() || 'gemini-2.5-flash',
         gemini_image_model: geminiImageModel.trim() || 'gemini-2.5-flash-image',
         gemini_video_model: geminiVideoModel.trim() || 'veo-2.0-generate-001',
@@ -99,12 +105,11 @@ export function AiGatewayPanel() {
         patch.gemini_enabled = true;
       }
       await api.updateSettings(patch);
-      if (clearKey) {
-        setGeminiApiKey('');
-        setGeminiEnabled(false);
-        setGeminiTestInfo(null);
-        showToast('Đã xóa Gemini API Key.');
-      } else {
+        if (clearKey) {
+          setGeminiApiKey('');
+          setGeminiTestInfo(null);
+          showToast('Đã xóa Gemini API Key (vẫn giữ kết nối qua Email Google Chrome nếu đang bật).');
+        } else {
         if (geminiApiKey.trim()) setGeminiEnabled(true);
         setGeminiApiKey('');
         showToast('Đã lưu cấu hình AI Gemini (Content · Ảnh · Video Veo).');
@@ -203,18 +208,20 @@ export function AiGatewayPanel() {
           <div>
             <div className="row wrap" style={{ gap: 8 }}>
               <Sparkles style={{ width: 17, height: 17, color: 'var(--brand, #2563eb)' }} />
-              <h2>Kết nối AI Gemini (Content · Thiết kế ảnh · Video Veo)</h2>
-              <span className={`badge ${conn?.gemini_configured && conn?.gemini_enabled ? 'green' : 'neutral'}`}>
-                {conn?.gemini_configured && conn?.gemini_enabled
-                  ? `Đã kết nối (${conn.gemini_key_hint})`
-                  : conn?.gemini_configured
-                  ? `Đã lưu Key (${conn.gemini_key_hint}) · Đang tắt`
-                  : 'Chưa nhập API Key'}
+              <h2>Kết nối AI Gemini (Đăng nhập Email Google · Content · Thiết kế ảnh · Video)</h2>
+              <span className={`badge ${conn?.flow_online || (conn?.gemini_configured && conn?.gemini_enabled) ? 'green' : conn?.gemini_enabled ? 'blue' : 'neutral'}`}>
+                {conn?.flow_online
+                  ? `Chrome Email Google Online (${conn.flow_worker_name || 'Máy anh'})`
+                  : conn?.gemini_configured && conn?.gemini_enabled
+                  ? `API Key (${conn.gemini_key_hint})`
+                  : conn?.gemini_enabled
+                  ? 'Sẵn sàng qua Chrome Email Google'
+                  : 'Đang tắt'}
               </span>
             </div>
             <p className="tiny muted">
-              Khi AI CEO giao việc phòng Marketing (viết content, thiết kế ảnh, hoặc làm video Veo), hệ thống tự chạy qua
-              Gemini API bên cạnh ChatGPT.
+              Bổ sung thêm lựa chọn cho AI CEO giao phòng Marketing (không thay thế ChatGPT/Claude). Nếu ChatGPT bị lỗi khi
+              chạy, hệ thống tự động đổi sang <b>Gemini</b> (Content/Ảnh) hoặc <b>AI Flow</b> (Video).
             </p>
           </div>
           <label className="row" style={{ gap: 8, cursor: 'pointer' }}>
@@ -222,7 +229,7 @@ export function AiGatewayPanel() {
             <input
               type="checkbox"
               className="switch"
-              aria-label="Bật tắt AI Gemini API"
+              aria-label="Bật tắt AI Gemini"
               checked={geminiEnabled}
               onChange={(e) => setGeminiEnabled(e.target.checked)}
             />
@@ -231,63 +238,106 @@ export function AiGatewayPanel() {
 
         <div className="st-panel-body stack" style={{ gap: 12 }}>
           <div className="st-form-grid2">
-            <label className="st-field" style={{ gridColumn: '1 / -1' }}>
-              <span className="row" style={{ gap: 6 }}>
-                <KeyRound style={{ width: 13, height: 13 }} />
-                Gemini API Key (Google AI Studio)
-              </span>
-              <div className="row wrap" style={{ gap: 8 }}>
-                <input
-                  type="password"
-                  className="field grow"
-                  autoComplete="new-password"
-                  placeholder={
-                    conn?.gemini_configured
-                      ? `Đã lưu ${conn.gemini_key_hint} (nhập key mới nếu muốn thay)`
-                      : 'Dán Gemini API Key (bắt đầu bằng AIza...)'
-                  }
-                  value={geminiApiKey}
-                  onChange={(e) => setGeminiApiKey(e.target.value)}
-                />
-                {conn?.gemini_configured && (
-                  <button
-                    type="button"
-                    className="btn ghost sm"
-                    disabled={savingGemini}
-                    onClick={() => void saveGemini(true)}
-                  >
-                    <Trash2 style={{ width: 14, height: 14 }} />
-                    Xóa Key
-                  </button>
-                )}
-              </div>
-            </label>
-
             <label className="st-field">
-              <span>Model Content / Phân tích</span>
-              <select className="field" value={geminiTextModel} onChange={(e) => setGeminiTextModel(e.target.value)}>
-                <option value="gemini-2.5-flash">gemini-2.5-flash (Nhanh, ổn định)</option>
-                <option value="gemini-2.5-pro">gemini-2.5-pro (Chuyên sâu)</option>
-                <option value="gemini-2.0-flash">gemini-2.0-flash</option>
+              <span>Hình thức chạy AI Gemini</span>
+              <select
+                className="field"
+                value={geminiMode}
+                onChange={(e) => setGeminiMode(e.target.value as 'auto' | 'browser' | 'api')}
+              >
+                <option value="auto">Tự động (Ưu tiên đăng nhập Email Google trên Chrome; có Key thì dự phòng)</option>
+                <option value="browser">Chỉ đăng nhập Email Google trên Chrome máy anh (gemini.google.com)</option>
+                <option value="api">Chỉ dùng Gemini API Key (chạy 24/7 trên VPS)</option>
               </select>
             </label>
 
             <label className="st-field">
-              <span>Model Thiết kế ảnh</span>
-              <select className="field" value={geminiImageModel} onChange={(e) => setGeminiImageModel(e.target.value)}>
-                <option value="gemini-2.5-flash-image">gemini-2.5-flash-image (Nano Banana)</option>
-                <option value="imagen-3.0-generate-002">imagen-3.0-generate-002 (Imagen 3)</option>
-              </select>
-            </label>
-
-            <label className="st-field">
-              <span>Model Làm video (Veo)</span>
-              <select className="field" value={geminiVideoModel} onChange={(e) => setGeminiVideoModel(e.target.value)}>
-                <option value="veo-2.0-generate-001">veo-2.0-generate-001 (Veo 2)</option>
-                <option value="veo-3.0-generate-preview">veo-3.0-generate-preview (Veo 3)</option>
-              </select>
+              <span>URL Gemini Web (đăng nhập Email Google)</span>
+              <input
+                type="url"
+                className="field"
+                value={geminiUrl}
+                onChange={(e) => setGeminiUrl(e.target.value)}
+                placeholder="https://gemini.google.com/app"
+              />
             </label>
           </div>
+
+          <ol className="fbp-guide">
+            <li>
+              <b>Đăng nhập bằng Email Google (1 lần dùng chung cả Gemini &amp; AI Flow):</b> Trong thư mục{' '}
+              <code>D:\SocgoAI\socgo-ai</code> chạy <b>dang-nhap-google.bat</b> → Chrome riêng mở sẵn 2 tab <b>Gemini</b> &amp;{' '}
+              <b>Google Flow</b> → đăng nhập Email Google (tick Ghi nhớ) rồi đóng Chrome.
+            </li>
+            <li>
+              Chạy <b>start-google-ai.bat</b> để Worker tự động nhận phiếu Content/Ảnh (Gemini) và Video (AI Flow) khi AI CEO giao
+              hoặc khi ChatGPT lỗi tự chuyển qua.
+            </li>
+          </ol>
+
+          <details>
+            <summary className="tiny strong" style={{ cursor: 'pointer', color: 'var(--brand, #2563eb)' }}>
+              Tùy chọn bổ sung: Kết nối Gemini API Key (chạy tự động 24/7 trên VPS ngay cả khi tắt máy)
+            </summary>
+            <div className="st-form-grid2" style={{ marginTop: 10 }}>
+              <label className="st-field" style={{ gridColumn: '1 / -1' }}>
+                <span className="row" style={{ gap: 6 }}>
+                  <KeyRound style={{ width: 13, height: 13 }} />
+                  Gemini API Key (Google AI Studio — không bắt buộc nếu dùng Chrome Email Google)
+                </span>
+                <div className="row wrap" style={{ gap: 8 }}>
+                  <input
+                    type="password"
+                    className="field grow"
+                    autoComplete="new-password"
+                    placeholder={
+                      conn?.gemini_configured
+                        ? `Đã lưu ${conn.gemini_key_hint} (nhập key mới nếu muốn thay)`
+                        : 'Dán Gemini API Key (tùy chọn, bắt đầu bằng AIza...)'
+                    }
+                    value={geminiApiKey}
+                    onChange={(e) => setGeminiApiKey(e.target.value)}
+                  />
+                  {conn?.gemini_configured && (
+                    <button
+                      type="button"
+                      className="btn ghost sm"
+                      disabled={savingGemini}
+                      onClick={() => void saveGemini(true)}
+                    >
+                      <Trash2 style={{ width: 14, height: 14 }} />
+                      Xóa Key
+                    </button>
+                  )}
+                </div>
+              </label>
+
+              <label className="st-field">
+                <span>Model Content (API)</span>
+                <select className="field" value={geminiTextModel} onChange={(e) => setGeminiTextModel(e.target.value)}>
+                  <option value="gemini-2.5-flash">gemini-2.5-flash (Nhanh, ổn định)</option>
+                  <option value="gemini-2.5-pro">gemini-2.5-pro (Chuyên sâu)</option>
+                  <option value="gemini-2.0-flash">gemini-2.0-flash</option>
+                </select>
+              </label>
+
+              <label className="st-field">
+                <span>Model Thiết kế ảnh (API)</span>
+                <select className="field" value={geminiImageModel} onChange={(e) => setGeminiImageModel(e.target.value)}>
+                  <option value="gemini-2.5-flash-image">gemini-2.5-flash-image (Nano Banana)</option>
+                  <option value="imagen-3.0-generate-002">imagen-3.0-generate-002 (Imagen 3)</option>
+                </select>
+              </label>
+
+              <label className="st-field">
+                <span>Model Làm video Veo (API)</span>
+                <select className="field" value={geminiVideoModel} onChange={(e) => setGeminiVideoModel(e.target.value)}>
+                  <option value="veo-2.0-generate-001">veo-2.0-generate-001 (Veo 2)</option>
+                  <option value="veo-3.0-generate-preview">veo-3.0-generate-preview (Veo 3)</option>
+                </select>
+              </label>
+            </div>
+          </details>
 
           {geminiTestInfo && (
             <div className={`bpp-login`} style={geminiTestInfo.ok ? { background: '#f0faf4', borderColor: '#bbe5cb', color: '#166534' } : undefined}>
@@ -309,14 +359,16 @@ export function AiGatewayPanel() {
               rel="noreferrer"
               className="zo-text-link"
             >
-              Lấy Gemini API Key tại Google AI Studio
+              Lấy API Key (tùy chọn) tại Google AI Studio
               <ExternalLink style={{ width: 13, height: 13 }} />
             </a>
             <div className="row wrap" style={{ gap: 8 }}>
-              <button type="button" className="btn" onClick={() => void testGemini()} disabled={testingGemini || savingGemini}>
-                <RefreshCw style={{ width: 14, height: 14 }} />
-                {testingGemini ? 'Đang kiểm tra…' : 'Kiểm tra kết nối'}
-              </button>
+              {(geminiApiKey.trim() || conn?.gemini_configured) && (
+                <button type="button" className="btn" onClick={() => void testGemini()} disabled={testingGemini || savingGemini}>
+                  <RefreshCw style={{ width: 14, height: 14 }} />
+                  {testingGemini ? 'Đang kiểm tra…' : 'Kiểm tra API Key'}
+                </button>
+              )}
               <button type="button" className="btn primary" onClick={() => void saveGemini(false)} disabled={savingGemini}>
                 <Check style={{ width: 14, height: 14 }} />
                 {savingGemini ? 'Đang lưu…' : 'Lưu Gemini'}
@@ -331,18 +383,18 @@ export function AiGatewayPanel() {
           <div>
             <div className="row wrap" style={{ gap: 8 }}>
               <Clapperboard style={{ width: 17, height: 17, color: '#7c3aed' }} />
-              <h2>Kết nối AI Flow (Làm video Marketing)</h2>
+              <h2>Kết nối AI Flow (Làm video Marketing qua Email Google)</h2>
               <span className={`badge ${conn?.flow_online ? 'green' : conn?.gemini_configured && conn?.gemini_enabled && flowMode !== 'browser' ? 'blue' : 'neutral'}`}>
                 {conn?.flow_online
-                  ? `Flow Browser Online (${conn.flow_worker_name || 'Máy anh'})`
+                  ? `Chrome Email Google Online (${conn.flow_worker_name || 'Máy anh'})`
                   : conn?.gemini_configured && conn?.gemini_enabled && flowMode !== 'browser'
-                  ? 'Sẵn sàng qua Gemini Veo (dự phòng)'
-                  : 'Chưa bật Flow Browser'}
+                  ? 'Sẵn sàng qua Gemini Veo API (dự phòng)'
+                  : 'Chưa bật start-google-ai.bat'}
               </span>
             </div>
             <p className="tiny muted">
-              AI CEO giao phiếu làm video (<code>executor: "flow"</code>) cho phòng Marketing → chạy trực tiếp trên Google
-              Flow (trình duyệt máy anh) hoặc tự động dùng Gemini Veo API 24/7 trên VPS.
+              Dùng chung phiên đăng nhập Email Google ở trên để AI Flow (<code>labs.google/fx/tools/flow</code>) tạo video khi AI CEO
+              giao việc hoặc khi ChatGPT lỗi tự chuyển sang.
             </p>
           </div>
           <label className="row" style={{ gap: 8, cursor: 'pointer' }}>
@@ -362,7 +414,7 @@ export function AiGatewayPanel() {
             <div className="bpp-login">
               <div className="row" style={{ gap: 8 }}>
                 <ShieldAlert style={{ width: 16, height: 16 }} />
-                <span>Google Flow trên Chrome đang yêu cầu đăng nhập lại. Chạy <b>dang-nhap-flow.bat</b> rồi xác nhận:</span>
+                <span>Tài khoản Email Google trên Chrome đang yêu cầu đăng nhập lại. Chạy <b>dang-nhap-google.bat</b> rồi xác nhận:</span>
               </div>
               <button type="button" className="btn sm" onClick={() => void handleFlowReloginDone()}>
                 Đã đăng nhập lại
@@ -378,14 +430,14 @@ export function AiGatewayPanel() {
 
           <div className="st-form-grid2">
             <label className="st-field">
-              <span>Chế độ thực thi Video phòng Marketing</span>
+              <span>Chế độ thực thi Video AI Flow</span>
               <select
                 className="field"
                 value={flowMode}
                 onChange={(e) => setFlowMode(e.target.value as 'auto' | 'browser' | 'veo_fallback')}
               >
-                <option value="auto">Tự động (Ưu tiên AI Flow trên máy anh; tắt thì dùng Gemini Veo)</option>
-                <option value="browser">Chỉ chạy qua AI Flow trên trình duyệt Chrome máy anh</option>
+                <option value="auto">Tự động (Ưu tiên Chrome Email Google; tắt thì dùng Veo nếu có API Key)</option>
+                <option value="browser">Chỉ chạy qua Google Flow trên Chrome Email Google</option>
                 <option value="veo_fallback">Luôn chạy 24/7 qua Gemini Veo API trên VPS</option>
               </select>
             </label>
@@ -401,17 +453,6 @@ export function AiGatewayPanel() {
               />
             </label>
           </div>
-
-          <ol className="fbp-guide">
-            <li>
-              Muốn dùng trực tiếp <b>Google Flow</b> trên Chrome máy anh: trong thư mục <code>D:\SocgoAI\socgo-ai</code> chạy{' '}
-              <b>dang-nhap-flow.bat</b> để đăng nhập tài khoản Google (1 lần), rồi đóng Chrome.
-            </li>
-            <li>
-              Chạy <b>start-flow-browser.bat</b> để Worker nhận các phiếu làm video từ AI CEO giao cho phòng Marketing, tạo video &amp;
-              nộp file <code>.mp4</code> về phiếu việc.
-            </li>
-          </ol>
 
           <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
             <button type="button" className="btn primary" onClick={() => void saveFlow()} disabled={savingFlow}>

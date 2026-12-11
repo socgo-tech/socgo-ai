@@ -92,16 +92,16 @@ export function buildCeoPlanPrompt(
           '',
           '## Kết nối AI cho phòng Marketing (Content · Ảnh · Video):',
           `- ChatGPT / Codex CLI: Luôn sẵn sàng viết content, caption, kịch bản.`,
-          `- AI Gemini API: ${
+          `- AI Gemini (${context.aiConnections.geminiMode === 'api' ? 'API Key' : 'Email Google Chrome / API'}): ${
             context.aiConnections.geminiConnected
-              ? `ĐÃ KẾT NỐI (Content: ${context.aiConnections.geminiTextModel} · Thiết kế ảnh: ${context.aiConnections.geminiImageModel} · Video Veo: ${context.aiConnections.geminiVideoModel})`
-              : 'Chưa nhập API Key (có thể dùng khi đã cấu hình trong AI Gateway hoặc CLI OAuth)'
+              ? `ĐÃ SẴN SÀNG (Content, Thiết kế ảnh, Video)`
+              : 'Chưa bật (cấu hình trong AI Gateway)'
           }`,
-          `- AI Flow (Làm video): ${
+          `- AI Flow (Làm video qua Email Google): ${
             context.aiConnections.flowOnline
-              ? `ĐÃ BẬT TRÌNH DUYỆT FLOW (${context.aiConnections.flowUrl})`
-              : context.aiConnections.geminiConnected && context.aiConnections.flowMode !== 'browser'
-              ? `Sẵn sàng chạy tự động qua Gemini Veo API (dự phòng khi tắt trình duyệt Flow)`
+              ? `ĐÃ BẬT CHROME (${context.aiConnections.flowUrl})`
+              : context.aiConnections.flowEnabled
+              ? `ĐÃ BẬT (${context.aiConnections.flowUrl}${context.aiConnections.geminiApiConfigured ? ' · có Veo API dự phòng' : ''})`
               : `Chưa bật (${context.aiConnections.flowUrl})`
           }`,
         ].join('\n')

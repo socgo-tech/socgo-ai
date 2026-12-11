@@ -67,6 +67,8 @@ export interface ZaloAccountSummary {
 export interface AiConnectionsPayload {
   gemini_enabled: boolean;
   gemini_api_key: string;
+  gemini_mode: 'auto' | 'browser' | 'api';
+  gemini_url: string;
   gemini_text_model: string;
   gemini_image_model: string;
   gemini_video_model: string;
@@ -80,6 +82,9 @@ export interface AiConnectionsPayload {
 
 export interface CeoAiConnectionsSummary {
   geminiConnected: boolean;
+  geminiApiConfigured?: boolean;
+  geminiMode?: string;
+  geminiUrl?: string;
   geminiTextModel: string;
   geminiImageModel: string;
   geminiVideoModel: string;

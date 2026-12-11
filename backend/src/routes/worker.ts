@@ -925,11 +925,14 @@ workerRouter.post('/ceo/claim', async (_req, res, next) => {
     const geminiConnected = Boolean(settings.gemini_enabled && geminiKey);
     const flowOnline = isFlowRunnerOnline(settings);
     const aiConnections = {
-      geminiConnected,
+      geminiConnected: Boolean(settings.gemini_enabled && (geminiKey || flowOnline || settings.gemini_mode !== 'api')),
+      geminiApiConfigured: geminiConnected,
+      geminiMode: settings.gemini_mode || 'auto',
+      geminiUrl: settings.gemini_url || 'https://gemini.google.com/app',
       geminiTextModel: settings.gemini_text_model || 'gemini-2.5-flash',
       geminiImageModel: settings.gemini_image_model || 'gemini-2.5-flash-image',
       geminiVideoModel: settings.gemini_video_model || 'veo-2.0-generate-001',
-      flowEnabled: Boolean(settings.flow_enabled),
+      flowEnabled: Boolean(settings.flow_enabled ?? true),
       flowOnline,
       flowConnected: Boolean(settings.flow_enabled || flowOnline || geminiConnected),
       flowMode: settings.flow_mode || 'auto',
@@ -1779,15 +1782,17 @@ workerRouter.get('/ai-connections', async (_req, res, next) => {
   try {
     const settings = await repo.getSettings();
     const rawKey = resolveGeminiApiKey(settings);
-    const geminiEnabled = Boolean(settings.gemini_enabled && rawKey);
+    const geminiApiEnabled = Boolean(settings.gemini_enabled && rawKey);
     res.json({
       data: {
-        gemini_enabled: geminiEnabled,
-        gemini_api_key: geminiEnabled ? rawKey : '',
+        gemini_enabled: Boolean(settings.gemini_enabled ?? true),
+        gemini_api_key: geminiApiEnabled ? rawKey : '',
+        gemini_mode: settings.gemini_mode || 'auto',
+        gemini_url: settings.gemini_url || 'https://gemini.google.com/app',
         gemini_text_model: settings.gemini_text_model || 'gemini-2.5-flash',
         gemini_image_model: settings.gemini_image_model || 'gemini-2.5-flash-image',
         gemini_video_model: settings.gemini_video_model || 'veo-2.0-generate-001',
-        flow_enabled: Boolean(settings.flow_enabled),
+        flow_enabled: Boolean(settings.flow_enabled ?? true),
         flow_url: settings.flow_url || 'https://labs.google/fx/tools/flow',
         flow_mode: settings.flow_mode || 'auto',
         flow_online: isFlowRunnerOnline(settings),
@@ -1800,10 +1805,10 @@ workerRouter.get('/ai-connections', async (_req, res, next) => {
   }
 });
 
-// ---- AI Flow Browser Runner (tạo video trên Google Flow bằng Chrome trên máy Giám đốc) ----
+// ---- Google AI Browser Runner (Gemini Web + AI Flow chung 1 phiên đăng nhập Email Google trên Chrome máy anh) ----
 workerRouter.post('/flow/claim', async (req, res, next) => {
   try {
-    const workerName = String(req.body?.workerName || 'May-Anh-Hai-Flow').slice(0, 80);
+    const workerName = String(req.body?.workerName || 'May-Anh-Hai-Google').slice(0, 80);
     const settings = await repo.getSettings();
     await repo.updateSettings({
       flow_last_seen_at: new Date().toISOString(),
@@ -1815,7 +1820,7 @@ workerRouter.post('/flow/claim', async (req, res, next) => {
       res.json({
         data: {
           wait_reason:
-            'AI Flow đang cần đăng nhập lại tài khoản Google. Anh chạy dang-nhap-flow.bat rồi bấm "Đã đăng nhập lại" trong Cấu hình → AI Gateway.',
+            'Tài khoản Email Google (Gemini & AI Flow) đang cần đăng nhập lại. Anh chạy dang-nhap-google.bat rồi bấm "Đã đăng nhập lại" trong Cấu hình → AI Gateway.',
         },
       });
       return;
@@ -1829,13 +1834,20 @@ workerRouter.post('/flow/claim', async (req, res, next) => {
     ]);
     const taskById = new Map(tasks.map((t) => [t.id, t]));
     const projectById = new Map(projects.map((p) => [p.id, p]));
+    const geminiBrowserActive = Boolean(settings.gemini_enabled ?? true) && (settings.gemini_mode || 'auto') !== 'api';
+    const flowBrowserActive = Boolean(settings.flow_enabled ?? true) && (settings.flow_mode || 'auto') !== 'veo_fallback';
 
     const candidates = tasks
       .filter((t) => {
         if (t.status !== 'QUEUED' && t.status !== 'BLOCKED') return false;
         const exec = (t.executor || '').toLowerCase();
-        const isFlowTask = exec === 'flow' || t.task_category === 'video';
-        if (!isFlowTask) return false;
+        const isFlowTask = flowBrowserActive && (exec === 'flow' || t.task_category === 'video');
+        const isGeminiTask = geminiBrowserActive && exec === 'gemini';
+        const isChatgptFallbackCandidate =
+          t.status === 'BLOCKED' &&
+          (exec === 'chatgpt' || exec === 'codex') &&
+          (geminiBrowserActive || flowBrowserActive);
+        if (!isFlowTask && !isGeminiTask && !isChatgptFallbackCandidate) return false;
         const proj = projectById.get(t.project_id);
         if (proj?.status === 'paused') return false;
         const depsReady = (t.depends_on || []).every((depId) => taskById.get(depId)?.status === 'COMPLETED');
@@ -1848,22 +1860,60 @@ workerRouter.post('/flow/claim', async (req, res, next) => {
       })
       .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
 
-    const task = candidates[0] || null;
+    let task: Task | null = null;
+    let fallbackProviderHint: 'flow' | 'gemini' | null = null;
+    for (const cand of candidates) {
+      if (cand.status === 'BLOCKED') {
+        const logs = await repo.listTaskLogs(cand.id);
+        const lastBlock = [...logs].reverse().find((l) => l.action === 'BLOCKED');
+        const noteNorm = normalizeViText(lastBlock?.note || '');
+        const exec = (cand.executor || '').toLowerCase();
+        if (exec === 'chatgpt' || exec === 'codex') {
+          if (noteNorm.includes('chuyen sang ai flow')) {
+            fallbackProviderHint = 'flow';
+            task = cand;
+            break;
+          }
+          if (noteNorm.includes('chuyen sang ai gemini')) {
+            fallbackProviderHint = 'gemini';
+            task = cand;
+            break;
+          }
+          continue;
+        }
+        if (
+          noteNorm &&
+          !noteNorm.includes('flow') &&
+          !noteNorm.includes('gemini') &&
+          !noteNorm.includes('google') &&
+          !noteNorm.includes('trinh duyet') &&
+          !noteNorm.includes('video')
+        ) {
+          continue;
+        }
+      }
+      task = cand;
+      break;
+    }
+
     if (!task) {
       res.json({ data: null });
       return;
     }
 
-    // Nếu BLOCKED vì lý do thủ công khác (không phải chờ AI Flow / trình duyệt / chưa nối key), bỏ qua
-    if (task.status === 'BLOCKED') {
-      const logs = await repo.listTaskLogs(task.id);
-      const lastBlock = [...logs].reverse().find((l) => l.action === 'BLOCKED');
-      const noteNorm = normalizeViText(lastBlock?.note || '');
-      if (noteNorm && !noteNorm.includes('flow') && !noteNorm.includes('trinh duyet') && !noteNorm.includes('video')) {
-        res.json({ data: null });
-        return;
-      }
-    }
+    const execLower = (task.executor || '').toLowerCase();
+    const provider: 'flow' | 'gemini' =
+      fallbackProviderHint || (execLower === 'gemini' ? 'gemini' : 'flow');
+    const taskKind: 'video' | 'image' | 'content' =
+      task.task_category === 'video' || provider === 'flow'
+        ? 'video'
+        : task.task_category === 'image'
+        ? 'image'
+        : 'content';
+    const targetUrl =
+      provider === 'gemini'
+        ? settings.gemini_url || 'https://gemini.google.com/app'
+        : settings.flow_url || 'https://labs.google/fx/tools/flow';
 
     const updated = await repo.updateTask(task.id, { status: 'IN_PROGRESS' });
     const workerId = workers[0]?.id || null;
@@ -1872,9 +1922,9 @@ workerRouter.post('/flow/claim', async (req, res, next) => {
       const run = await repo.createTaskRun({
         task_id: task.id,
         worker_id: workerId,
-        executor: 'flow-browser',
+        executor: provider === 'gemini' ? 'gemini-browser' : 'flow-browser',
         attempt: (task.rework_count || 0) + 1,
-        prompt: `AI Flow Browser (${settings.flow_url || 'https://labs.google/fx/tools/flow'})`,
+        prompt: `${provider === 'gemini' ? 'Gemini Web' : 'AI Flow'} (${targetUrl})`,
         output: '',
         status: 'running',
         error: '',
@@ -1884,8 +1934,8 @@ workerRouter.post('/flow/claim', async (req, res, next) => {
     await repo.addTaskLog({
       task_id: task.id,
       actor: workerName,
-      action: 'FLOW_BROWSER_CLAIM',
-      note: `Bộ AI Flow trên máy anh (${workerName}) đã nhận phiếu tạo video.`,
+      action: provider === 'gemini' ? 'GEMINI_BROWSER_CLAIM' : 'FLOW_BROWSER_CLAIM',
+      note: `Trình duyệt Google (${workerName}) đã nhận phiếu ${task.code} chạy bằng ${provider === 'gemini' ? 'Gemini Web' : 'AI Flow'}.`,
     });
     broadcastRealtime('tasks', 'UPDATE', task.id);
 
@@ -1906,7 +1956,9 @@ workerRouter.post('/flow/claim', async (req, res, next) => {
       data: {
         task: updated,
         runId,
-        flow_url: settings.flow_url || 'https://labs.google/fx/tools/flow',
+        provider,
+        task_kind: taskKind,
+        flow_url: targetUrl,
         dependency_outputs: depOutputs,
         input_files: (task.input_files || []).map((ref) => `/uploads/${ref}`),
       },
