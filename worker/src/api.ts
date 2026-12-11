@@ -52,7 +52,7 @@ export const workerApi = {
     });
   },
 
-  claimTask(workerId: string) {
+  claimTask(workerId: string, autoExternal = false) {
     return req<{
       data: {
         task: {
@@ -68,6 +68,7 @@ export const workerApi = {
           autonomy: string;
           rework_count: number;
           executor: string | null;
+          task_category?: string | null;
           assignee?: { name: string; role: string } | null;
           department?: { code: string; name: string } | null;
           project?: { code: string; name: string; goal: string } | null;
@@ -78,7 +79,7 @@ export const workerApi = {
       } | null;
     }>('/worker/claim', {
       method: 'POST',
-      body: JSON.stringify({ workerId }),
+      body: JSON.stringify({ workerId, autoExternal }),
     });
   },
 

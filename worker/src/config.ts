@@ -18,6 +18,12 @@ export const workerConfig = {
   reviewModel: (process.env.CLAUDE_REVIEW_MODEL || 'haiku').trim(),
   execMaxTurns: Number(process.env.EXEC_MAX_TURNS || 12),
   reviewMaxTurns: Number(process.env.REVIEW_MAX_TURNS || 1),
+  // VPS: tự thực thi phiếu Antigravity/ChatGPT thay vì chờ làm tay
+  autoExternal: ['1', 'true', 'yes'].includes(String(process.env.AUTO_EXTERNAL || '').toLowerCase()),
+  // Phiếu code: clone repo, sửa trên nhánh ai/<mã phiếu> rồi push (cần GITHUB_TOKEN có quyền ghi repo)
+  gitRepo: (process.env.GIT_REPO || 'socgo-tech/socgo-ai').trim(),
+  githubToken: (process.env.GITHUB_TOKEN || '').trim(),
+  gitBaseBranch: (process.env.GIT_BASE_BRANCH || 'main').trim(),
 };
 
 if (!workerConfig.workerToken) {

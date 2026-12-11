@@ -1,8 +1,10 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { workerApi, type WorkerSettings } from './api.js';
 import {
   detectInstalledTools,
+  installCodexAuthFromEnv,
   killAllActiveCliProcesses,
   runCli,
   runImageExecutorPoC,
@@ -167,8 +169,10 @@ function classifyNonWorkerTask(task: {
 
 function pickExecutor(explicit: string | null | undefined, deptCode?: string): CliName | 'image' | null {
   const ready = readyClis();
-  const normalized = (explicit || '').toLowerCase().trim();
+  let normalized = (explicit || '').toLowerCase().trim();
   if (normalized === 'image') return 'image';
+  // Antigravity (IDE) và ChatGPT không chạy được không giao diện -> dùng Codex CLI (tài khoản ChatGPT), dự phòng Claude
+  if (normalized === 'chatgpt' || normalized === 'antigravity') normalized = 'codex';
   if (normalized === 'claude' || normalized === 'codex' || normalized === 'gemini') {
     if (ready.includes(normalized)) return normalized;
     if (ready.includes('claude')) {
@@ -462,6 +466,77 @@ async function handlePeriodicMonitor(): Promise<void> {
   }
 }
 
+function git(args: string[], cwd: string): string {
+  return execFileSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: 180_000,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+  }).trim();
+}
+
+function repoBranch(code: string): string {
+  return `ai/${code.toLowerCase().replace(/[^a-z0-9-]+/g, '-')}`;
+}
+
+/** Chuẩn bị mã nguồn cho phiếu code: clone/làm mới repo và chuyển sang nhánh ai/<mã phiếu>. */
+function prepareRepo(code: string, taskDir: string): string | null {
+  if (!workerConfig.githubToken) return null;
+  const repoDir = path.join(taskDir, 'repo');
+  const url = `https://x-access-token:${workerConfig.githubToken}@github.com/${workerConfig.gitRepo}.git`;
+  const branch = repoBranch(code);
+  try {
+    if (!fs.existsSync(path.join(repoDir, '.git'))) {
+      fs.rmSync(repoDir, { recursive: true, force: true });
+      git(['clone', '--depth', '50', '--branch', workerConfig.gitBaseBranch, url, repoDir], taskDir);
+    } else {
+      git(['remote', 'set-url', 'origin', url], repoDir);
+    }
+    git(['fetch', '--depth', '50', 'origin', workerConfig.gitBaseBranch], repoDir);
+    let hasRemoteBranch = false;
+    try {
+      git(['fetch', '--depth', '50', 'origin', `${branch}:refs/remotes/origin/${branch}`], repoDir);
+      hasRemoteBranch = true;
+    } catch {
+      // nhánh chưa tồn tại
+    }
+    git(['reset', '--hard'], repoDir);
+    git(['clean', '-fd'], repoDir);
+    git(['checkout', '-B', branch, hasRemoteBranch ? `origin/${branch}` : `origin/${workerConfig.gitBaseBranch}`], repoDir);
+    return repoDir;
+  } catch (err) {
+    log('Không chuẩn bị được repo cho phiếu code, chạy trong thư mục phiếu', {
+      code,
+      error: String(err).replace(workerConfig.githubToken, '***').slice(0, 300),
+    });
+    return null;
+  }
+}
+
+/** Commit thay đổi của AI và push lên nhánh ai/<mã phiếu>; trả về ghi chú cho báo cáo. */
+function commitAndPushRepo(repoDir: string, code: string, title: string): string {
+  const branch = repoBranch(code);
+  try {
+    git(['add', '-A'], repoDir);
+    const changed = git(['status', '--porcelain'], repoDir);
+    if (!changed) return `Không có thay đổi mã nguồn nào để đẩy lên nhánh ${branch}.`;
+    git(
+      ['-c', 'user.name=SocGO AI Worker', '-c', 'user.email=worker@socgo.vn', 'commit', '-q', '-m', `${code}: ${title}`],
+      repoDir
+    );
+    git(['push', '-q', 'origin', `HEAD:refs/heads/${branch}`], repoDir);
+    const files = git(['diff', '--stat', `origin/${workerConfig.gitBaseBranch}...HEAD`], repoDir);
+    return (
+      `Đã đẩy code lên nhánh \`${branch}\`: https://github.com/${workerConfig.gitRepo}/compare/${workerConfig.gitBaseBranch}...${branch}\n` +
+      'Chưa vào main: Giám đốc duyệt rồi merge để deploy.\n' +
+      files
+    );
+  } catch (err) {
+    return `Lỗi khi commit/push nhánh ${branch}: ${String(err).replace(workerConfig.githubToken, '***').slice(0, 300)}`;
+  }
+}
+
 async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
   const { task, run, logs, knowledge } = claimedData;
   const startedAt = Date.now();
@@ -545,7 +620,16 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
       return;
     }
 
-    const prompt = buildTaskExecutionPrompt(task, logs, knowledge);
+    const isCodeTask = task.task_category === 'code' || (task.executor || '').toLowerCase() === 'antigravity';
+    const repoDir = isCodeTask ? prepareRepo(task.code, taskDir) : null;
+    let prompt = buildTaskExecutionPrompt(task, logs, knowledge);
+    if (repoDir) {
+      prompt +=
+        `\n\n## Môi trường code\nThư mục hiện tại là mã nguồn repo ${workerConfig.gitRepo} (backend/ Express+TS, frontend/ React+Vite, worker/). ` +
+        'Sửa trực tiếp các tệp cần thiết, giữ phong cách code sẵn có, KHÔNG tự git commit/push (Worker sẽ commit lên nhánh riêng). ' +
+        'Cuối cùng tóm tắt ngắn các tệp đã sửa và cách kiểm tra.';
+    }
+    const execCwd = repoDir || taskDir;
     const execLabel = executor === 'claude' ? `claude (${workerConfig.execModel})` : executor;
     await workerApi.updateRun(run.id, { executor: execLabel, prompt });
 
@@ -554,7 +638,7 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
       task.department?.code === 'tech'
         ? Math.max(workerConfig.execMaxTurns, 15)
         : Math.min(workerConfig.execMaxTurns, 8);
-    let execResult = await runCli(executor, prompt, taskDir, workerConfig.execTimeoutMs, {
+    let execResult = await runCli(executor, prompt, execCwd, workerConfig.execTimeoutMs, {
       model: workerConfig.execModel,
       maxTurns: maxTurnsForTask,
     });
@@ -566,7 +650,7 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
       });
       executor = 'claude';
       await workerApi.updateRun(run.id, { executor: `claude (${workerConfig.execModel} fallback)` });
-      execResult = await runCli('claude', prompt, taskDir, workerConfig.execTimeoutMs, {
+      execResult = await runCli('claude', prompt, execCwd, workerConfig.execTimeoutMs, {
         model: workerConfig.execModel,
         maxTurns: maxTurnsForTask,
       });
@@ -590,6 +674,11 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
       });
       log(`Phiếu ${task.code} thất bại -> BLOCKED`, { errMsg });
       return;
+    }
+
+    if (repoDir) {
+      const pushNote = commitAndPushRepo(repoDir, task.code, task.title);
+      execResult = { ...execResult, stdout: `${execResult.stdout}\n\n---\n${pushNote}` };
     }
 
     const execSec = Math.round((Date.now() - startedAt) / 1000);
@@ -708,7 +797,7 @@ async function pollTick() {
     // Claim up to max_concurrency eligible tasks atomically and run each in its own child process
     const maxConcurrency = Math.min(10, Math.max(1, Number(currentSettings.max_concurrency) || 3));
     while (activeTasks.size < maxConcurrency && !shuttingDown) {
-      const claimed = await workerApi.claimTask(workerId);
+      const claimed = await workerApi.claimTask(workerId, workerConfig.autoExternal);
       if (!claimed.data) break;
       const { task } = claimed.data;
       if (activeTasks.has(task.id)) break;
@@ -753,6 +842,7 @@ async function gracefulShutdown(signal: string) {
 
 async function main() {
   fs.mkdirSync(workerConfig.workspaceDir, { recursive: true });
+  if (installCodexAuthFromEnv()) log('Đã nạp phiên đăng nhập Codex (ChatGPT) từ CODEX_AUTH_B64');
   refreshToolsIfStale(true);
   log('Phát hiện công cụ CLI', {
     tools: detectedTools.map((t) => ({

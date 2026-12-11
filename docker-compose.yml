@@ -56,6 +56,8 @@ services:
     environment:
       - API_URL=http://backend:4000/api
       - WORKSPACE_DIR=/workspace
+      - AUTO_EXTERNAL=1
+      - CODEX_BYPASS_SANDBOX=1
     volumes:
       - ./worker-home:/home/node
       - ./worker-workspace:/workspace

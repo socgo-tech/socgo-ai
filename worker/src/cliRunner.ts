@@ -70,6 +70,28 @@ function hasValidGeminiOAuth(): boolean {
   }
 }
 
+/** VPS: nạp phiên đăng nhập Codex (ChatGPT) từ biến CODEX_AUTH_B64 = base64 của ~/.codex/auth.json trên máy đã đăng nhập. */
+export function installCodexAuthFromEnv(): boolean {
+  const b64 = (process.env.CODEX_AUTH_B64 || '').trim();
+  if (!b64) return false;
+  try {
+    const json = Buffer.from(b64, 'base64').toString('utf8').replace(/^\uFEFF/, '');
+    JSON.parse(json);
+    const dir = path.join(os.homedir(), '.codex');
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'auth.json');
+    // Không ghi đè nếu Codex đã tự làm mới token sau lần nạp trước
+    const marker = path.join(dir, '.socgo-auth-src');
+    const fingerprint = String(b64.length) + b64.slice(-24);
+    if (fs.existsSync(file) && fs.existsSync(marker) && fs.readFileSync(marker, 'utf8') === fingerprint) return true;
+    fs.writeFileSync(file, json, { mode: 0o600 });
+    fs.writeFileSync(marker, fingerprint, { mode: 0o600 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function detectInstalledTools(): DetectedTool[] {
   const results: DetectedTool[] = [];
 
@@ -171,7 +193,9 @@ export function runCli(
       }
     } else if (cli === 'codex') {
       command = 'codex';
-      args = ['exec', '--skip-git-repo-check', '--full-auto', '--color', 'never', '-'];
+      // Trong Docker (VPS) sandbox của Codex không dùng được -> container đã là lớp cách ly
+      const sandboxArg = process.env.CODEX_BYPASS_SANDBOX === '1' ? '--dangerously-bypass-approvals-and-sandbox' : '--full-auto';
+      args = ['exec', '--skip-git-repo-check', sandboxArg, '--color', 'never', '-'];
     } else {
       command = 'gemini';
       args = [

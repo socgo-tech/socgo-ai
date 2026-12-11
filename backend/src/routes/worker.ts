@@ -38,6 +38,9 @@ const heartbeatSchema = z.object({
 
 const claimSchema = z.object({
   workerId: z.string().uuid(),
+  // Worker chạy 24/7 trên VPS tự thực thi luôn phiếu Antigravity/ChatGPT (qua Codex CLI, dự phòng Claude)
+  // thay vì để chờ Giám đốc làm tay trên máy tính.
+  autoExternal: z.boolean().optional().default(false),
 });
 
 const finishRunSchema = z.object({
@@ -224,6 +227,23 @@ workerRouter.post('/claim', async (req, res, next) => {
       repo.listProcessUpgrades('approved'),
     ]);
 
+    if (body.autoExternal) {
+      const waiting = [
+        ...(await repo.listTasks({ status: 'WAITING_ANTIGRAVITY' })),
+        ...(await repo.listTasks({ status: 'WAITING_CHATGPT' })),
+      ].filter((t) => t.task_category !== 'image');
+      for (const t of waiting) {
+        await repo.updateTask(t.id, { status: 'QUEUED' });
+        await repo.addTaskLog({
+          task_id: t.id,
+          actor: worker.name,
+          action: 'AUTO_EXTERNAL_REQUEUE',
+          note: `Worker online "${worker.name}" tự nhận phiếu ${t.status === 'WAITING_ANTIGRAVITY' ? 'Antigravity' : 'ChatGPT'} để thực thi tự động.`,
+        });
+        broadcastRealtime('tasks', 'UPDATE', t.id);
+      }
+    }
+
     let claimedTask: Task | null = null;
     for (let guard = 0; guard < 5; guard += 1) {
       const candidate = await repo.claimNextTask(worker.id);
@@ -242,6 +262,17 @@ workerRouter.post('/claim', async (req, res, next) => {
         executor: candidate.executor,
         departmentCode: candDept?.code,
       });
+
+      if (body.autoExternal && routing.category !== 'image' && (routing.shouldWaitAntigravity || routing.shouldWaitChatgpt)) {
+        const autoExecutor = routing.shouldWaitAntigravity ? 'antigravity' : 'chatgpt';
+        if (candidate.executor !== autoExecutor || candidate.task_category !== routing.category) {
+          await repo.updateTask(candidate.id, { executor: autoExecutor, task_category: routing.category });
+          candidate.executor = autoExecutor;
+          candidate.task_category = routing.category;
+        }
+        claimedTask = candidate;
+        break;
+      }
 
       if (routing.shouldWaitAntigravity) {
         const docPath = writeAntigravityTaskFile(candidate, {
