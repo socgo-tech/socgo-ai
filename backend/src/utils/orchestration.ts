@@ -19,7 +19,7 @@ export function normalizeViText(text: string): string {
 }
 
 export interface TaskRoutingDecision {
-  category: 'code' | 'zalo' | 'browser' | 'image' | 'content' | 'manual' | 'general';
+  category: 'code' | 'zalo' | 'browser' | 'image' | 'video' | 'content' | 'manual' | 'general';
   executor: string | null;
   shouldWaitAntigravity: boolean;
   shouldWaitChatgpt: boolean;
@@ -52,7 +52,9 @@ const BROWSER_KEYWORDS = [
 
 const CONTENT_TITLE_RE =
   /\b(bai dang|bai viet|bai facebook|noi dung|content|caption|hashtag|banner|poster|hinh anh|anh minh hoa|an pham|kich ban video|tin nhan cham soc|ban nhap tin)\b/i;
-const IMAGE_RE = /\b(banner|poster|hinh anh|anh minh hoa|an pham|thiet ke anh)\b/i;
+const IMAGE_RE = /\b(banner|poster|hinh anh|anh minh hoa|an pham|thiet ke anh|tao anh|ve anh)\b/i;
+const VIDEO_RE =
+  /\b(lam video|tao video|dung video|san xuat video|render video|video quang cao|video ngan|clip quang cao|clip ngan|video reel|video tiktok|video youtube|video ai|ai flow)\b/i;
 
 const DRAFTING_PREFIXES = [
   'viet ',
@@ -111,6 +113,21 @@ export function classifyTaskRouting(input: {
   if (exec === 'browser') {
     return { category: 'browser', executor: 'browser', shouldWaitAntigravity: false, shouldWaitChatgpt: false };
   }
+  if (exec === 'flow' || exec === 'veo') {
+    return { category: 'video', executor: 'flow', shouldWaitAntigravity: false, shouldWaitChatgpt: false };
+  }
+  if (exec === 'gemini') {
+    const tNorm = normalizeViText(input.title || '');
+    const fNorm = normalizeViText(`${input.title || ''} ${input.goal || ''} ${input.expected_output || ''}`);
+    const isDraft = DRAFTING_PREFIXES.some((p) => tNorm.startsWith(p));
+    const cat: TaskRoutingDecision['category'] =
+      !isDraft && VIDEO_RE.test(tNorm)
+        ? 'video'
+        : IMAGE_RE.test(tNorm) || (isDraft && IMAGE_RE.test(fNorm))
+        ? 'image'
+        : 'content';
+    return { category: cat, executor: 'gemini', shouldWaitAntigravity: false, shouldWaitChatgpt: false };
+  }
   if (exec === 'image') {
     return { category: 'image', executor: 'chatgpt', shouldWaitAntigravity: false, shouldWaitChatgpt: true };
   }
@@ -142,6 +159,10 @@ export function classifyTaskRouting(input: {
 
   if (!isDrafting && BROWSER_KEYWORDS.some((kw) => titleNorm.includes(kw))) {
     return { category: 'browser', executor: 'browser', shouldWaitAntigravity: false, shouldWaitChatgpt: false };
+  }
+
+  if (!isDrafting && !DOC_ONLY_RE.test(titleNorm) && (VIDEO_RE.test(titleNorm) || VIDEO_RE.test(fullNorm))) {
+    return { category: 'video', executor: 'flow', shouldWaitAntigravity: false, shouldWaitChatgpt: false };
   }
 
   // Content / hình ảnh → ChatGPT (trừ khi đã chỉ định browser/manual/antigravity ở trên)

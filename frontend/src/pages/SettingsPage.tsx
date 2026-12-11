@@ -401,7 +401,7 @@ export function SettingsPage() {
     {
       key: 'gateway',
       label: 'AI Gateway',
-      desc: 'Kết nối Claude, GPT, Gemini, Antigravity & hạn mức',
+      desc: 'Kết nối Claude, GPT, Gemini, AI Flow & hạn mức',
       icon: Network,
     },
     {

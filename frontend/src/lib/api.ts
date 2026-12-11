@@ -412,6 +412,26 @@ export const api = {
     const res = await request<{ data: AiGatewayData }>('/settings/gateway');
     return res.data;
   },
+  async testGeminiGateway(apiKey?: string) {
+    const res = await request<{
+      data: {
+        ok: boolean;
+        model_count: number;
+        capabilities: { text: boolean; image: boolean; video: boolean };
+        sample_models: string[];
+      };
+    }>('/settings/gateway/test-gemini', {
+      method: 'POST',
+      body: JSON.stringify(apiKey ? { api_key: apiKey } : {}),
+    });
+    return res.data;
+  },
+  async flowReloginDone() {
+    const res = await request<{ data: { ok: boolean } }>('/settings/gateway/flow-relogin-done', {
+      method: 'POST',
+    });
+    return res.data;
+  },
   async updateSettings(data: Record<string, unknown>) {
     const res = await request<{ data: { company: Company; settings: CompanySettings } }>('/settings', {
       method: 'PATCH',

@@ -21,6 +21,7 @@ import { resolveUploadRefs, uploadRefToPath } from '../utils/uploadRefs.js';
 import { getBlockedExecutors } from '../utils/aiGateway.js';
 import { autoApproveIfFullMode, isFullAutoApproveEnabled } from '../utils/autoApprove.js';
 import { claimBrowserJob, finishBrowserJob } from '../social/browserJobs.js';
+import { isFlowRunnerOnline, resolveGeminiApiKey } from './settings.js';
 import { zaloRepo } from '../zalo/zaloRepo.js';
 import { triggerZaloSchedulerTick } from '../zalo/zaloScheduler.js';
 import type { ZaloCampaignTarget } from '../zalo/types.js';
@@ -906,7 +907,7 @@ workerRouter.post('/ceo/claim', async (_req, res, next) => {
       return;
     }
 
-    const [company, departments, agents, projects, knowledge, upgrades, crmSummary, zaloAccountsRaw, zaloFriendsRaw] =
+    const [company, departments, agents, projects, knowledge, upgrades, crmSummary, zaloAccountsRaw, zaloFriendsRaw, settings] =
       await Promise.all([
         repo.getCompany(),
         repo.listDepartments(),
@@ -917,7 +918,23 @@ workerRouter.post('/ceo/claim', async (_req, res, next) => {
         crmRepo.getSummary().catch(() => null),
         zaloRepo.listAccounts().catch(() => []),
         zaloRepo.listFriends().catch(() => []),
+        repo.getSettings(),
       ]);
+
+    const geminiKey = resolveGeminiApiKey(settings);
+    const geminiConnected = Boolean(settings.gemini_enabled && geminiKey);
+    const flowOnline = isFlowRunnerOnline(settings);
+    const aiConnections = {
+      geminiConnected,
+      geminiTextModel: settings.gemini_text_model || 'gemini-2.5-flash',
+      geminiImageModel: settings.gemini_image_model || 'gemini-2.5-flash-image',
+      geminiVideoModel: settings.gemini_video_model || 'veo-2.0-generate-001',
+      flowEnabled: Boolean(settings.flow_enabled),
+      flowOnline,
+      flowConnected: Boolean(settings.flow_enabled || flowOnline || geminiConnected),
+      flowMode: settings.flow_mode || 'auto',
+      flowUrl: settings.flow_url || 'https://labs.google/fx/tools/flow',
+    };
 
     const friendCountByAcc = new Map<string, number>();
     for (const f of zaloFriendsRaw) {
@@ -957,6 +974,7 @@ workerRouter.post('/ceo/claim', async (_req, res, next) => {
           knowledge: rankedKnowledge,
           crmCategories: crmSummary?.by_category || [],
           zaloAccounts,
+          aiConnections,
         },
       },
     });
@@ -1752,6 +1770,232 @@ workerRouter.post('/zalo/launch-campaign', async (req, res, next) => {
         approval_id: approvalId,
       },
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+workerRouter.get('/ai-connections', async (_req, res, next) => {
+  try {
+    const settings = await repo.getSettings();
+    const rawKey = resolveGeminiApiKey(settings);
+    const geminiEnabled = Boolean(settings.gemini_enabled && rawKey);
+    res.json({
+      data: {
+        gemini_enabled: geminiEnabled,
+        gemini_api_key: geminiEnabled ? rawKey : '',
+        gemini_text_model: settings.gemini_text_model || 'gemini-2.5-flash',
+        gemini_image_model: settings.gemini_image_model || 'gemini-2.5-flash-image',
+        gemini_video_model: settings.gemini_video_model || 'veo-2.0-generate-001',
+        flow_enabled: Boolean(settings.flow_enabled),
+        flow_url: settings.flow_url || 'https://labs.google/fx/tools/flow',
+        flow_mode: settings.flow_mode || 'auto',
+        flow_online: isFlowRunnerOnline(settings),
+        flow_worker_name: settings.flow_worker_name || '',
+        flow_need_login: Boolean(settings.flow_need_login),
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ---- AI Flow Browser Runner (tạo video trên Google Flow bằng Chrome trên máy Giám đốc) ----
+workerRouter.post('/flow/claim', async (req, res, next) => {
+  try {
+    const workerName = String(req.body?.workerName || 'May-Anh-Hai-Flow').slice(0, 80);
+    const settings = await repo.getSettings();
+    await repo.updateSettings({
+      flow_last_seen_at: new Date().toISOString(),
+      flow_worker_name: workerName,
+    });
+    broadcastRealtime('settings', 'UPDATE', settings.id);
+
+    if (settings.flow_need_login) {
+      res.json({
+        data: {
+          wait_reason:
+            'AI Flow đang cần đăng nhập lại tài khoản Google. Anh chạy dang-nhap-flow.bat rồi bấm "Đã đăng nhập lại" trong Cấu hình → AI Gateway.',
+        },
+      });
+      return;
+    }
+
+    const [tasks, projects, approvals, workers] = await Promise.all([
+      repo.listTasks(),
+      repo.listProjects(),
+      repo.listApprovals(),
+      repo.listWorkers(),
+    ]);
+    const taskById = new Map(tasks.map((t) => [t.id, t]));
+    const projectById = new Map(projects.map((p) => [p.id, p]));
+
+    const candidates = tasks
+      .filter((t) => {
+        if (t.status !== 'QUEUED' && t.status !== 'BLOCKED') return false;
+        const exec = (t.executor || '').toLowerCase();
+        const isFlowTask = exec === 'flow' || t.task_category === 'video';
+        if (!isFlowTask) return false;
+        const proj = projectById.get(t.project_id);
+        if (proj?.status === 'paused') return false;
+        const depsReady = (t.depends_on || []).every((depId) => taskById.get(depId)?.status === 'COMPLETED');
+        if (!depsReady) return false;
+        if (t.autonomy === 'red') {
+          const hasApproved = approvals.some((a) => a.task_id === t.id && a.status === 'approved');
+          if (!hasApproved) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
+
+    const task = candidates[0] || null;
+    if (!task) {
+      res.json({ data: null });
+      return;
+    }
+
+    // Nếu BLOCKED vì lý do thủ công khác (không phải chờ AI Flow / trình duyệt / chưa nối key), bỏ qua
+    if (task.status === 'BLOCKED') {
+      const logs = await repo.listTaskLogs(task.id);
+      const lastBlock = [...logs].reverse().find((l) => l.action === 'BLOCKED');
+      const noteNorm = normalizeViText(lastBlock?.note || '');
+      if (noteNorm && !noteNorm.includes('flow') && !noteNorm.includes('trinh duyet') && !noteNorm.includes('video')) {
+        res.json({ data: null });
+        return;
+      }
+    }
+
+    const updated = await repo.updateTask(task.id, { status: 'IN_PROGRESS' });
+    const workerId = workers[0]?.id || null;
+    let runId = '';
+    if (workerId) {
+      const run = await repo.createTaskRun({
+        task_id: task.id,
+        worker_id: workerId,
+        executor: 'flow-browser',
+        attempt: (task.rework_count || 0) + 1,
+        prompt: `AI Flow Browser (${settings.flow_url || 'https://labs.google/fx/tools/flow'})`,
+        output: '',
+        status: 'running',
+        error: '',
+      });
+      runId = run.id;
+    }
+    await repo.addTaskLog({
+      task_id: task.id,
+      actor: workerName,
+      action: 'FLOW_BROWSER_CLAIM',
+      note: `Bộ AI Flow trên máy anh (${workerName}) đã nhận phiếu tạo video.`,
+    });
+    broadcastRealtime('tasks', 'UPDATE', task.id);
+
+    const cache = new Map<string, string[]>();
+    const depOutputs = (task.depends_on || [])
+      .map((id) => taskById.get(id))
+      .filter((d): d is Task => Boolean(d))
+      .map((d) => ({
+        code: d.code,
+        title: d.title,
+        output_text: truncateText(d.output_text || '', 2500),
+        output_files: (d.output_files || [])
+          .map((f) => resolveUploadFileUrl(f, d.company_id || task.company_id, cache))
+          .filter((u): u is string => Boolean(u)),
+      }));
+
+    res.json({
+      data: {
+        task: updated,
+        runId,
+        flow_url: settings.flow_url || 'https://labs.google/fx/tools/flow',
+        dependency_outputs: depOutputs,
+        input_files: (task.input_files || []).map((ref) => `/uploads/${ref}`),
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+workerRouter.post('/flow/jobs/:taskId/result', async (req, res, next) => {
+  try {
+    const task = await repo.getTask(req.params.taskId);
+    if (!task) throw new AppError('Không tìm thấy phiếu công việc.', 404, 'NOT_FOUND');
+
+    const ok = Boolean(req.body?.ok);
+    const needLogin = Boolean(req.body?.need_login);
+    const errorMsg = String(req.body?.error || '').trim();
+    const summary = String(req.body?.summary || '').trim();
+    const files: string[] = Array.isArray(req.body?.files)
+      ? req.body.files.map((f: unknown) => String(f)).filter(Boolean)
+      : [];
+    const runId = typeof req.body?.runId === 'string' ? req.body.runId : '';
+    const workerName = String(req.body?.workerName || 'May-Anh-Hai-Flow');
+
+    if (runId) {
+      await repo.updateTaskRun(runId, {
+        status: ok ? 'succeeded' : 'failed',
+        output: summary || errorMsg,
+        error: ok ? '' : errorMsg,
+        finished_at: new Date().toISOString(),
+      }).catch(() => {});
+    }
+
+    if (needLogin) {
+      await repo.updateSettings({
+        flow_need_login: true,
+        flow_last_error: 'Phiên đăng nhập Google Flow hết hạn — cần chạy dang-nhap-flow.bat để đăng nhập lại.',
+      });
+      await repo.updateTask(task.id, { status: 'BLOCKED' });
+      await repo.addTaskLog({
+        task_id: task.id,
+        actor: workerName,
+        action: 'BLOCKED',
+        note: 'AI Flow cần đăng nhập lại tài khoản Google (chạy dang-nhap-flow.bat).',
+      });
+      broadcastRealtime('settings', 'UPDATE');
+      broadcastRealtime('tasks', 'UPDATE', task.id);
+      res.json({ ok: true, need_login: true });
+      return;
+    }
+
+    if (ok) {
+      const mergedFiles = files.length > 0 ? Array.from(new Set([...task.output_files, ...files])) : task.output_files;
+      await repo.updateSettings({ flow_need_login: false, flow_last_error: '' });
+      await repo.updateTask(task.id, {
+        status: 'CEO_REVIEW',
+        output_text: summary || 'Đã tạo video bằng AI Flow thành công và đính kèm kết quả.',
+        output_files: mergedFiles,
+      });
+      await repo.addTaskLog({
+        task_id: task.id,
+        actor: workerName,
+        action: 'FLOW_VIDEO_DONE',
+        note: `AI Flow đã tạo xong video (${files.length} tệp đính kèm) → chuyển Chờ CEO kiểm tra.`,
+      });
+    } else {
+      await repo.updateSettings({ flow_last_error: errorMsg || 'Không tạo được video trên AI Flow.' });
+      await repo.updateTask(task.id, { status: 'BLOCKED' });
+      await repo.addTaskLog({
+        task_id: task.id,
+        actor: workerName,
+        action: 'BLOCKED',
+        note: `AI Flow gặp lỗi: ${errorMsg || 'Không rõ nguyên nhân'}.`,
+      });
+    }
+
+    broadcastRealtime('settings', 'UPDATE');
+    broadcastRealtime('tasks', 'UPDATE', task.id);
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+workerRouter.post('/flow/relogin-done', async (_req, res, next) => {
+  try {
+    await repo.updateSettings({ flow_need_login: false, flow_last_error: '' });
+    broadcastRealtime('settings', 'UPDATE');
+    res.json({ ok: true });
   } catch (err) {
     next(err);
   }

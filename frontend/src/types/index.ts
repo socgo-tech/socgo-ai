@@ -1043,8 +1043,26 @@ export interface CrmSummary {
 }
 
 // SG-018/019 · AI Gateway
+export interface AiGatewayConnections {
+  gemini_configured: boolean;
+  gemini_key_source: 'settings' | 'env' | 'none';
+  gemini_key_hint: string;
+  gemini_enabled: boolean;
+  gemini_text_model: string;
+  gemini_image_model: string;
+  gemini_video_model: string;
+  flow_enabled: boolean;
+  flow_url: string;
+  flow_mode: 'auto' | 'browser' | 'veo_fallback';
+  flow_online: boolean;
+  flow_worker_name: string;
+  flow_last_seen_at: string | null;
+  flow_need_login: boolean;
+  flow_last_error: string;
+}
+
 export interface AiGatewayUsage {
-  ai: 'claude' | 'codex' | 'gemini' | 'antigravity';
+  ai: 'claude' | 'codex' | 'gemini' | 'flow' | 'antigravity';
   label: string;
   runs_today: number;
   runs_7d: number;
@@ -1062,6 +1080,7 @@ export interface AiGatewayData {
   usage: AiGatewayUsage[];
   machines: { id: string; name: string; tools: string[]; online: boolean; last_seen_at: string }[];
   limits: Record<string, number>;
+  connections?: AiGatewayConnections;
   generated_at: string;
 }
 

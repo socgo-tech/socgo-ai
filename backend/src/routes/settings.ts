@@ -1,11 +1,58 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { repo } from '../db/index.js';
+import type { CompanySettings } from '../types.js';
 import { broadcastRealtime } from '../utils/realtime.js';
 import { computeUsage, normalizeLimits } from '../utils/aiGateway.js';
 import { runAutoApproveTick } from '../utils/autoApprove.js';
+import { decryptSessionData, encryptSessionData } from '../zalo/crypto.js';
 
 export const settingsRouter = Router();
+
+const FLOW_ONLINE_WINDOW_MS = 90_000;
+
+export function isFlowRunnerOnline(s: CompanySettings): boolean {
+  if (!s.flow_last_seen_at) return false;
+  const ms = new Date(s.flow_last_seen_at).getTime();
+  return Number.isFinite(ms) && Date.now() - ms <= FLOW_ONLINE_WINDOW_MS;
+}
+
+export function resolveGeminiApiKey(s: CompanySettings): string {
+  const fromDb = decryptSessionData(s.gemini_api_key_enc || '') || '';
+  if (fromDb.trim()) return fromDb.trim();
+  return (process.env.GEMINI_API_KEY || '').trim();
+}
+
+export function maskApiKey(raw: string): string {
+  const k = raw.trim();
+  if (!k) return '';
+  if (k.length <= 10) return '••••••';
+  return `${k.slice(0, 6)}••••${k.slice(-4)}`;
+}
+
+export function sanitizeCompanySettings(s: CompanySettings) {
+  const { gemini_api_key_enc: _enc, ...rest } = s;
+  const dbKey = (decryptSessionData(s.gemini_api_key_enc || '') || '').trim();
+  const envKey = (process.env.GEMINI_API_KEY || '').trim();
+  const effectiveKey = dbKey || envKey;
+  return {
+    ...rest,
+    gemini_configured: Boolean(effectiveKey),
+    gemini_key_source: dbKey ? ('settings' as const) : envKey ? ('env' as const) : ('none' as const),
+    gemini_key_hint: effectiveKey ? maskApiKey(effectiveKey) : '',
+    gemini_enabled: Boolean(s.gemini_enabled ?? false),
+    gemini_text_model: s.gemini_text_model || 'gemini-2.5-flash',
+    gemini_image_model: s.gemini_image_model || 'gemini-2.5-flash-image',
+    gemini_video_model: s.gemini_video_model || 'veo-2.0-generate-001',
+    flow_enabled: Boolean(s.flow_enabled ?? false),
+    flow_url: s.flow_url || 'https://labs.google/fx/tools/flow',
+    flow_mode: s.flow_mode || 'auto',
+    flow_online: isFlowRunnerOnline(s),
+    flow_worker_name: s.flow_worker_name || '',
+    flow_need_login: Boolean(s.flow_need_login ?? false),
+    flow_last_error: s.flow_last_error || '',
+  };
+}
 
 const scheduleSchema = z.object({
   id: z.string().min(1),
@@ -34,6 +81,15 @@ const updateSettingsSchema = z.object({
   auto_approve_delay_minutes: z.number().int().min(0).max(10080).optional(),
   auto_approve_scope: z.enum(['all', 'yellow_only', 'full']).optional(),
   ai_gateway_limits: z.record(z.string(), z.number().int().min(0).max(100000)).optional(),
+  gemini_api_key: z.string().trim().max(300).optional(),
+  clear_gemini_key: z.boolean().optional(),
+  gemini_enabled: z.boolean().optional(),
+  gemini_text_model: z.string().trim().min(1).max(120).optional(),
+  gemini_image_model: z.string().trim().min(1).max(120).optional(),
+  gemini_video_model: z.string().trim().min(1).max(120).optional(),
+  flow_enabled: z.boolean().optional(),
+  flow_url: z.string().trim().url('URL AI Flow không hợp lệ.').max(300).optional(),
+  flow_mode: z.enum(['auto', 'browser', 'veo_fallback']).optional(),
 });
 
 const updateDeptSchema = z.object({
@@ -53,7 +109,7 @@ settingsRouter.get('/', async (_req, res, next) => {
       data: {
         company,
         departments,
-        settings,
+        settings: sanitizeCompanySettings(settings),
         mode: repo.mode,
       },
     });
@@ -70,7 +126,16 @@ settingsRouter.patch('/', async (req, res, next) => {
       company = await repo.updateCompany(body.company_name);
     }
 
-    const { company_name: _cn, ...settingsPatch } = body;
+    const { company_name: _cn, gemini_api_key, clear_gemini_key, ...restPatch } = body;
+    const settingsPatch: Partial<CompanySettings> = { ...restPatch };
+    if (clear_gemini_key) {
+      settingsPatch.gemini_api_key_enc = '';
+      if (body.gemini_enabled === undefined) settingsPatch.gemini_enabled = false;
+    } else if (typeof gemini_api_key === 'string' && gemini_api_key.length > 0) {
+      settingsPatch.gemini_api_key_enc = encryptSessionData(gemini_api_key);
+      if (body.gemini_enabled === undefined) settingsPatch.gemini_enabled = true;
+    }
+
     const settings = await repo.updateSettings(settingsPatch);
     broadcastRealtime('settings', 'UPDATE', settings.id);
     if (
@@ -82,7 +147,7 @@ settingsRouter.patch('/', async (req, res, next) => {
         void runAutoApproveTick();
       }
     }
-    res.json({ data: { company, settings } });
+    res.json({ data: { company, settings: sanitizeCompanySettings(settings) } });
   } catch (err) {
     next(err);
   }
@@ -195,17 +260,41 @@ settingsRouter.get('/gateway', async (_req, res, next) => {
       const online = !Number.isNaN(lastMs) && now - lastMs <= 90_000 && w.status !== 'offline';
       return { id: w.id, name: w.name, tools: w.tools || [], online, last_seen_at: w.last_seen_at };
     });
+    const safeSettings = sanitizeCompanySettings(settings);
+    const flowOnline = safeSettings.flow_online;
+    const geminiApiReady = safeSettings.gemini_configured && safeSettings.gemini_enabled;
     const usage = computeUsage(runs, settings.ai_gateway_limits).map((u) => {
       const key = u.ai === 'antigravity' ? 'antigravity' : u.ai;
-      const connected = machines.filter((m) =>
-        (m.tools || []).some((t: string) => {
-          const tl = String(t).toLowerCase();
-          return tl.includes(key) && !tl.includes('chưa đăng nhập');
-        })
-      );
+      const connected = machines
+        .filter((m) =>
+          (m.tools || []).some((t: string) => {
+            const tl = String(t).toLowerCase();
+            return tl.includes(key) && !tl.includes('chưa đăng nhập');
+          })
+        )
+        .map((m) => ({ name: m.name, online: m.online }));
+
+      if (u.ai === 'gemini' && geminiApiReady) {
+        connected.unshift({ name: `Gemini API (${safeSettings.gemini_text_model})`, online: true });
+      }
+      if (u.ai === 'flow') {
+        if (safeSettings.flow_enabled || flowOnline) {
+          connected.unshift({
+            name: safeSettings.flow_worker_name || 'AI Flow (Chrome máy anh)',
+            online: flowOnline,
+          });
+        }
+        if (geminiApiReady && safeSettings.flow_mode !== 'browser') {
+          connected.push({
+            name: `Gemini Veo API (${safeSettings.gemini_video_model})`,
+            online: true,
+          });
+        }
+      }
+
       return {
         ...u,
-        machines: connected.map((m) => ({ name: m.name, online: m.online })),
+        machines: connected,
         connected: connected.some((m) => m.online),
       };
     });
@@ -214,9 +303,87 @@ settingsRouter.get('/gateway', async (_req, res, next) => {
         usage,
         machines,
         limits: normalizeLimits(settings.ai_gateway_limits),
+        connections: {
+          gemini_configured: safeSettings.gemini_configured,
+          gemini_key_source: safeSettings.gemini_key_source,
+          gemini_key_hint: safeSettings.gemini_key_hint,
+          gemini_enabled: safeSettings.gemini_enabled,
+          gemini_text_model: safeSettings.gemini_text_model,
+          gemini_image_model: safeSettings.gemini_image_model,
+          gemini_video_model: safeSettings.gemini_video_model,
+          flow_enabled: safeSettings.flow_enabled,
+          flow_url: safeSettings.flow_url,
+          flow_mode: safeSettings.flow_mode,
+          flow_online: safeSettings.flow_online,
+          flow_worker_name: safeSettings.flow_worker_name,
+          flow_last_seen_at: safeSettings.flow_last_seen_at ?? null,
+          flow_need_login: safeSettings.flow_need_login,
+          flow_last_error: safeSettings.flow_last_error,
+        },
         generated_at: new Date().toISOString(),
       },
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+settingsRouter.post('/gateway/test-gemini', async (req, res, next) => {
+  try {
+    const rawKey = typeof req.body?.api_key === 'string' ? req.body.api_key.trim() : '';
+    const settings = await repo.getSettings();
+    const apiKey = rawKey || resolveGeminiApiKey(settings);
+    if (!apiKey) {
+      res.status(400).json({
+        error: {
+          code: 'GEMINI_KEY_MISSING',
+          message: 'Chưa có Gemini API Key. Anh vui lòng dán API Key từ Google AI Studio rồi kiểm tra lại.',
+        },
+      });
+      return;
+    }
+
+    const r = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?pageSize=100&key=${encodeURIComponent(apiKey)}`,
+      { signal: AbortSignal.timeout(15_000) }
+    );
+    const json = (await r.json().catch(() => ({}))) as {
+      models?: { name?: string; supportedGenerationMethods?: string[] }[];
+      error?: { message?: string };
+    };
+    if (!r.ok) {
+      res.status(400).json({
+        error: {
+          code: 'GEMINI_AUTH_FAILED',
+          message: json?.error?.message || `Gemini API trả lỗi HTTP ${r.status}.`,
+        },
+      });
+      return;
+    }
+
+    const names = (json.models || []).map((m) => String(m.name || '').replace(/^models\//, ''));
+    const hasText = names.some((n) => n.startsWith('gemini-2'));
+    const hasImage = names.some((n) => n.includes('image') || n.includes('imagen'));
+    const hasVideo = names.some((n) => n.includes('veo'));
+
+    res.json({
+      data: {
+        ok: true,
+        model_count: names.length,
+        capabilities: { text: hasText, image: hasImage, video: hasVideo },
+        sample_models: names.filter((n) => n.includes('gemini-2.5') || n.includes('imagen') || n.includes('veo')).slice(0, 12),
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+settingsRouter.post('/gateway/flow-relogin-done', async (_req, res, next) => {
+  try {
+    const settings = await repo.updateSettings({ flow_need_login: false, flow_last_error: '' });
+    broadcastRealtime('settings', 'UPDATE', settings.id);
+    res.json({ data: { ok: true } });
   } catch (err) {
     next(err);
   }

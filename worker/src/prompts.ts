@@ -1,4 +1,9 @@
-import type { DependencyOutput, ProjectTaskSummary, ZaloAccountSummary } from './api.js';
+import type {
+  CeoAiConnectionsSummary,
+  DependencyOutput,
+  ProjectTaskSummary,
+  ZaloAccountSummary,
+} from './api.js';
 
 function formatShortDate(raw: string | null | undefined): string {
   if (!raw) return '—';
@@ -30,6 +35,7 @@ export function buildCeoPlanPrompt(
       won_count?: number;
     }[];
     zaloAccounts?: ZaloAccountSummary[];
+    aiConnections?: CeoAiConnectionsSummary;
   }
 ): string {
   const agentsList = context.agents
@@ -81,6 +87,25 @@ export function buildCeoPlanPrompt(
     knowledgeList,
     crmCategoriesList ? '\n## Danh mục dữ liệu khách hàng CRM hiện có:\n' + crmCategoriesList : '',
     zaloAccountsList ? '\n## Tài khoản Zalo cá nhân đã tích hợp sẵn trong hệ thống SocGO:\n' + zaloAccountsList : '',
+    context.aiConnections
+      ? [
+          '',
+          '## Kết nối AI cho phòng Marketing (Content · Ảnh · Video):',
+          `- ChatGPT / Codex CLI: Luôn sẵn sàng viết content, caption, kịch bản.`,
+          `- AI Gemini API: ${
+            context.aiConnections.geminiConnected
+              ? `ĐÃ KẾT NỐI (Content: ${context.aiConnections.geminiTextModel} · Thiết kế ảnh: ${context.aiConnections.geminiImageModel} · Video Veo: ${context.aiConnections.geminiVideoModel})`
+              : 'Chưa nhập API Key (có thể dùng khi đã cấu hình trong AI Gateway hoặc CLI OAuth)'
+          }`,
+          `- AI Flow (Làm video): ${
+            context.aiConnections.flowOnline
+              ? `ĐÃ BẬT TRÌNH DUYỆT FLOW (${context.aiConnections.flowUrl})`
+              : context.aiConnections.geminiConnected && context.aiConnections.flowMode !== 'browser'
+              ? `Sẵn sàng chạy tự động qua Gemini Veo API (dự phòng khi tắt trình duyệt Flow)`
+              : `Chưa bật (${context.aiConnections.flowUrl})`
+          }`,
+        ].join('\n')
+      : '',
     '',
     '## Quy tắc bắt buộc:',
     '- Quy tắc vai trò: AI CEO CHỈ phân tích, lập kế hoạch, điều phối các phòng ban và nghiệm thu — KHÔNG tự trực tiếp làm việc thực thi.',
@@ -92,10 +117,12 @@ export function buildCeoPlanPrompt(
     '- LUẬT CỐ ĐỊNH CỦA GIÁM ĐỐC (không ngoại lệ, không hỏi lại): MỌI việc code/IT (lập trình, sửa giao diện, API, database, sửa lỗi phần mềm) → CEO giao cho khối AI Tech (department "tech", người làm là nhân sự AI Tech) và executor LUÔN là "antigravity". Không bao giờ giao việc code cho Claude, ChatGPT/Codex, Gemini hay khối khác.',
     '- Chọn executor cho mỗi task:',
     '  * "antigravity": BẮT BUỘC cho mọi việc liên quan đến lập trình/sửa code, sửa giao diện React/CSS/UI, thêm/sửa API backend, database/SQL/migration, sửa bug phần mềm (hệ thống sẽ tự tạo file docs/tasks/<Mã>.md và đặt trạng thái Chờ Antigravity, không dùng Claude CLI tự code).',
-    '  * "chatgpt": BẮT BUỘC cho mọi việc viết nội dung (bài đăng, caption, kịch bản, tin nhắn chăm sóc, mô tả) và mọi việc tạo hình ảnh/banner/poster/ấn phẩm. Hệ thống tạo file prompt sẵn và đặt trạng thái Chờ ChatGPT; nhân viên vận hành giao việc qua ChatGPT.',
-    '  * "claude" | "codex" | "gemini": CHỈ cho phân tích dữ liệu/nghiệp vụ, nghiên cứu, tài liệu kỹ thuật, kế hoạch (không phải content hay hình ảnh).',
+    '  * "chatgpt": Dùng cho việc viết nội dung (bài đăng, caption, kịch bản, tin nhắn chăm sóc) hoặc tạo ảnh/prompt qua ChatGPT như hiện tại.',
+    '  * "gemini": Lựa chọn bổ sung cho phòng Marketing (AI Content / AI Marketing) để viết content, THIẾT KẾ ẢNH (Gemini Image/Imagen), hoặc LÀM VIDEO (Gemini Veo API). Có thể chọn "gemini" hoặc giữ "chatgpt" tùy yêu cầu của Giám đốc.',
+    '  * "flow": Lựa chọn cho phiếu LÀM VIDEO / DỰNG VIDEO / SẢN XUẤT VIDEO (video quảng cáo, clip ngắn, Reel, TikTok, YouTube Shorts) của phòng Marketing qua AI Flow (hoặc tự động chuyển Gemini Veo nếu chưa bật Chrome AI Flow). Lưu ý: phiếu *viết kịch bản video* đứng trước dùng "chatgpt" hoặc "gemini", rồi phiếu *làm video* phía sau (depends_on_index trỏ về phiếu kịch bản) dùng "flow" hoặc "gemini".',
+    '  * "claude" | "codex": Phân tích dữ liệu/nghiệp vụ, nghiên cứu, tài liệu kỹ thuật, kế hoạch.',
     '  * "claude": BẮT BUỘC cho mọi việc của khối AI Tài chính – Kế toán (phân tích nghiệp vụ, báo cáo, phương án tài chính) và mọi việc phân tích CRM/hành vi khách hàng của khối AI Sales.',
-    '  * Quy trình: Giám đốc → CEO điều phối → chia cho các khối (AI Tech / AI Marketing / AI Sales / AI Tài chính – Kế toán) → mỗi khối giao nhân viên → nhân viên dùng đúng công cụ: content & hình ảnh = ChatGPT, code = Antigravity, chiến dịch Zalo = zalo, thao tác Facebook/TikTok/YouTube = browser. Luôn ghi "executor" rõ cho từng task.',
+    '  * Quy trình: Giám đốc → CEO điều phối → chia cho các khối (AI Tech / AI Marketing / AI Sales / AI Tài chính – Kế toán) → mỗi khối giao nhân viên → nhân viên dùng đúng công cụ: content = ChatGPT hoặc Gemini, thiết kế ảnh = Gemini / ChatGPT, làm video = AI Flow hoặc Gemini Veo, code = Antigravity, chiến dịch Zalo = zalo, thao tác Facebook/TikTok/YouTube = browser. Luôn ghi "executor" rõ cho từng task.',
     '  * "zalo": BẮT BUỘC cho mọi phiếu chạy chiến dịch Zalo đã tích hợp trong hệ thống (nhắn tin bạn bè/khách hàng qua tài khoản Zalo đã kết nối như Hải Socgo, kết bạn hàng loạt, gửi tin theo lịch trình/giãn cách giây). Hệ thống sẽ TỰ ĐỘNG khởi tạo & chạy Chiến dịch Zalo thật trong module /zalo sau khi Giám đốc (hoặc Tự duyệt) phê duyệt phiếu mức red — KHÔNG dùng "browser" cho việc gửi tin nhắn Zalo nếu tài khoản đã kết nối! Chỉ ghi chú ở task chuẩn bị trước đó (vd "Soạn nội dung và lập danh sách bạn bè nhận tin Zalo") với executor="claude" (KHÔNG đặt executor="browser" cho phiếu soạn nội dung/lập danh sách).',
     '  * "browser": CHỈ dùng cho việc cần thao tác trình duyệt bên ngoài chưa có API tích hợp (Facebook tìm nhóm/đăng bài, TikTok, YouTube, gọi điện trực tiếp). Worker sẽ dừng để AI CEO hoặc Giám đốc thao tác tay.',
     '- Dùng depends_on_index (mảng chỉ số 0-based của các task đứng trước) nếu task sau phụ thuộc task trước.',
@@ -126,7 +153,7 @@ export function buildCeoPlanPrompt(
     '        "acceptance_criteria": "Tiêu chí 1; Tiêu chí 2",',
     '        "autonomy": "green",',
     '        "depends_on_index": [],',
-    '        "executor": "chatgpt | antigravity | claude | zalo | browser"',
+    '        "executor": "chatgpt | gemini | flow | antigravity | claude | zalo | browser"',
     '      }',
     '    ]',
     '  }',

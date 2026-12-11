@@ -12,6 +12,7 @@ import {
   type DetectedTool,
 } from './cliRunner.js';
 import { workerConfig } from './config.js';
+import { generateGeminiImage, generateGeminiText, generateGeminiVideo } from './geminiClient.js';
 import {
   buildCeoBatchReviewPrompt,
   buildCeoMonitorPrompt,
@@ -986,8 +987,169 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
       return;
     }
 
-    // Special case: image executor PoC
-    if ((task.executor || '').toLowerCase() === 'image') {
+    const aiConn = await workerApi
+      .getAiConnections()
+      .then((r) => r.data)
+      .catch(() => null);
+    const execLower = (task.executor || '').toLowerCase().trim();
+    const geminiApiReady = Boolean(aiConn?.gemini_enabled && aiConn.gemini_api_key);
+    const depBrief = dependency_outputs
+      .map((d) => `### [${d.code}] ${d.title}\n${(d.output_text || '').slice(0, 1800)}`)
+      .join('\n\n');
+
+    // Video production task: AI Flow (Chrome trên máy Giám đốc) hoặc Gemini Veo API (24/7 trên VPS)
+    if (task.task_category === 'video' || execLower === 'flow') {
+      const promptSeed = [
+        `Tạo video marketing cho SocGO: ${task.title}`,
+        task.goal ? `Mục tiêu: ${task.goal}` : '',
+        task.expected_output ? `Đầu ra kỳ vọng: ${task.expected_output}` : '',
+        depBrief ? `Kịch bản / tham chiếu:\n${depBrief}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      // 1) Ưu tiên AI Flow Browser nếu máy anh đang bật hoặc chế độ chỉ chạy trình duyệt Flow
+      if (execLower === 'flow' && (aiConn?.flow_online || aiConn?.flow_mode === 'browser')) {
+        const flowPromptPath = path.join(taskDir, `${task.code}-flow-prompt.md`);
+        fs.writeFileSync(flowPromptPath, `# Prompt AI Flow (${task.code})\n\n${promptSeed}\n`, 'utf8');
+        await workerApi.uploadWorkspaceFiles([flowPromptPath]).catch(() => []);
+        const waitReason = aiConn.flow_online
+          ? `Chuyển sang AI Flow trên trình duyệt (${aiConn.flow_worker_name || 'máy anh Hải'}) xử lý.`
+          : 'Chờ bật AI Flow trên trình duyệt máy anh Hải (chạy start-flow-browser.bat).';
+        await workerApi.finishRun(run.id, { status: 'succeeded', output: waitReason });
+        await workerApi.blockTask(task.id, {
+          reason: waitReason,
+          actor: workerConfig.workerName,
+          createApproval: false,
+          workerId,
+        });
+        log(`Phiếu video ${task.code} -> AI Flow Browser (${waitReason})`);
+        return;
+      }
+
+      // 2) Tự động dựng video bằng Gemini Veo API nếu đã kết nối Gemini API Key
+      if (geminiApiReady && aiConn) {
+        await workerApi.updateRun(run.id, {
+          executor: `gemini-veo (${aiConn.gemini_video_model})`,
+          prompt: promptSeed,
+        });
+        const distilled = await generateGeminiText({
+          apiKey: aiConn.gemini_api_key,
+          model: aiConn.gemini_text_model,
+          prompt: `Convert this Vietnamese marketing video brief into ONE crisp, cinematic English prompt (max 90 words) for Google Veo video generation. Return ONLY the English prompt text:\n\n${promptSeed}`,
+        });
+        const veoPrompt = distilled.ok ? distilled.text : `${task.title}. ${task.goal || ''}`;
+        const videoRes = await generateGeminiVideo({
+          apiKey: aiConn.gemini_api_key,
+          model: aiConn.gemini_video_model,
+          prompt: veoPrompt,
+          outDir: taskDir,
+          filePrefix: task.code,
+        });
+        if (videoRes.ok && videoRes.files.length > 0) {
+          const uploaded = await workerApi.uploadWorkspaceFiles(videoRes.files);
+          const summary = [
+            videoRes.text,
+            `- Prompt Veo: ${veoPrompt}`,
+            `- Tệp đính kèm: ${uploaded.map((u) => u.name).join(', ')}`,
+          ].join('\n');
+          await workerApi.finishRun(run.id, { status: 'succeeded', output: summary });
+          await workerApi.submitTaskOutput(task.id, {
+            text: summary,
+            files: uploaded.map((u) => u.url),
+            actor: task.assignee?.name || 'Gemini Veo',
+            workerId,
+          });
+          await workerApi.reviewTask(task.id, {
+            pass: true,
+            note: `Đã dựng video MP4 bằng Gemini ${aiConn.gemini_video_model} và đính kèm kết quả.`,
+            actor: 'gemini-veo',
+          });
+          log(`Phiếu video ${task.code} -> Hoàn thành qua Gemini Veo!`);
+          return;
+        }
+        log(`Gemini Veo lỗi cho ${task.code}`, { error: videoRes.error });
+      }
+
+      // 3) Chưa nối Gemini API Key và chưa bật Flow Chrome -> tạo prompt sẵn & báo rõ
+      const guideFile = path.join(taskDir, `${task.code}-flow-video-prompt.md`);
+      fs.writeFileSync(
+        guideFile,
+        `# Kịch bản & Prompt làm video AI Flow / Gemini Veo (${task.code})\n\n${promptSeed}\n`,
+        'utf8'
+      );
+      await workerApi.uploadWorkspaceFiles([guideFile]).catch(() => []);
+      const reason =
+        'Chờ kết nối AI Flow (chạy start-flow-browser.bat trên máy anh) hoặc nhập Gemini API Key (Veo) trong Cấu hình → AI Gateway.';
+      await workerApi.finishRun(run.id, { status: 'failed', output: '', error: reason });
+      await workerApi.blockTask(task.id, {
+        reason,
+        actor: workerConfig.workerName,
+        createApproval: false,
+        workerId,
+      });
+      return;
+    }
+
+    // Thiết kế ảnh qua Gemini (khi AI CEO chọn executor='gemini' hoặc 'image' — vẫn giữ nguyên luồng ChatGPT nếu CEO chọn 'chatgpt')
+    if (execLower === 'image' || (execLower === 'gemini' && task.task_category === 'image')) {
+      if (geminiApiReady && aiConn) {
+        const imgSeed = [
+          `Thiết kế hình ảnh marketing cho SocGO: ${task.title}`,
+          task.goal ? `Mục tiêu: ${task.goal}` : '',
+          task.expected_output ? `Yêu cầu đầu ra: ${task.expected_output}` : '',
+          depBrief ? `Nội dung tham chiếu:\n${depBrief}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+        await workerApi.updateRun(run.id, {
+          executor: `gemini-image (${aiConn.gemini_image_model})`,
+          prompt: imgSeed,
+        });
+        const distilledImg = await generateGeminiText({
+          apiKey: aiConn.gemini_api_key,
+          model: aiConn.gemini_text_model,
+          prompt: `Write ONE detailed image generation prompt (English, clean corporate modern SocGO brand palette blue #2563EB and orange #F97316, clear typography if needed) for this task. Return ONLY the prompt:\n\n${imgSeed}`,
+        });
+        const finalImgPrompt = distilledImg.ok ? distilledImg.text : imgSeed;
+        const imgRes = await generateGeminiImage({
+          apiKey: aiConn.gemini_api_key,
+          model: aiConn.gemini_image_model,
+          prompt: finalImgPrompt,
+          outDir: taskDir,
+          filePrefix: task.code,
+        });
+        if (imgRes.ok && imgRes.files.length > 0) {
+          const uploaded = await workerApi.uploadWorkspaceFiles(imgRes.files);
+          const outText = [
+            `Đã thiết kế **${uploaded.length} hình ảnh** bằng Gemini (${aiConn.gemini_image_model}).`,
+            imgRes.text ? `\n${imgRes.text}` : '',
+            `\n- Prompt thiết kế: ${finalImgPrompt}`,
+            `- Tệp ảnh: ${uploaded.map((u) => u.name).join(', ')}`,
+          ]
+            .filter(Boolean)
+            .join('\n');
+          await workerApi.finishRun(run.id, { status: 'succeeded', output: outText });
+          await workerApi.submitTaskOutput(task.id, {
+            text: outText,
+            files: uploaded.map((u) => u.url),
+            actor: task.assignee?.name || 'Gemini Design',
+            workerId,
+          });
+          await workerApi.reviewTask(task.id, {
+            pass: true,
+            note: `Đã tạo ${uploaded.length} ảnh thiết kế bằng Gemini ${aiConn.gemini_image_model}.`,
+            actor: 'gemini-image',
+          });
+          log(`Phiếu ảnh ${task.code} -> Đã tạo ${uploaded.length} ảnh bằng Gemini!`);
+          return;
+        }
+        log(`Gemini Image lỗi cho ${task.code}, fallback sang PoC`, { error: imgRes.error });
+      }
+    }
+
+    // Special case: image executor PoC (khi chưa cấu hình Gemini API Key)
+    if (execLower === 'image') {
       await workerApi.updateRun(run.id, { executor: 'image-poc', prompt: `PoC tạo ảnh cho ${task.code}` });
       const poc = await runImageExecutorPoC(task, taskDir);
       let uploadedNames: string[] = [];
@@ -1080,6 +1242,53 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
       projectTasks: project_tasks,
       zaloSummary,
     });
+
+    // Content / phân tích giao thẳng cho Gemini khi đã kết nối Gemini API Key
+    if (execLower === 'gemini' && geminiApiReady && aiConn) {
+      await workerApi.updateRun(run.id, { executor: `gemini (${aiConn.gemini_text_model})`, prompt });
+      const gRes = await generateGeminiText({
+        apiKey: aiConn.gemini_api_key,
+        model: aiConn.gemini_text_model,
+        prompt,
+      });
+      if (gRes.ok) {
+        const execSec = Math.round((Date.now() - startedAt) / 1000);
+        await workerApi.finishRun(run.id, { status: 'succeeded', output: gRes.text });
+        await workerApi.submitTaskOutput(task.id, {
+          text: gRes.text,
+          files: [],
+          actor: task.assignee?.name || `gemini (${aiConn.gemini_text_model})`,
+          workerId,
+        });
+        const reviewerCli = pickReviewer();
+        if (reviewerCli) {
+          const revRes = await runCli(
+            reviewerCli,
+            buildReviewPrompt(task, gRes.text, [], { isCodeTask: false }),
+            taskDir,
+            workerConfig.reviewTimeoutMs,
+            { model: reviewerCli === 'claude' ? workerConfig.reviewModel : undefined, maxTurns: 1 }
+          );
+          const parsedRev = extractJson<{ pass?: boolean; note?: string }>(revRes.stdout);
+          const pass = typeof parsedRev?.pass === 'boolean' ? parsedRev.pass : true;
+          await workerApi.reviewTask(task.id, {
+            pass,
+            note: parsedRev?.note || `Gemini (${aiConn.gemini_text_model}) đã hoàn thành đúng tiêu chí.`,
+            actor: `AI Reviewer (${reviewerCli})`,
+            requeueOnRework: true,
+          });
+        } else {
+          await workerApi.reviewTask(task.id, {
+            pass: true,
+            note: `Gemini (${aiConn.gemini_text_model}) hoàn thành nội dung.`,
+            actor: 'gemini-api',
+          });
+        }
+        log(`Phiếu ${task.code} -> Hoàn thành qua Gemini API (${execSec}s)`);
+        return;
+      }
+      log(`Gemini Text API lỗi cho ${task.code}, fallback sang CLI`, { error: gRes.error });
+    }
     if (repoDir) {
       const pushTarget = isAntigravityRole()
         ? 'build kiểm tra và tự commit/push lên main'

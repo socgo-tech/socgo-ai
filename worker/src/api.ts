@@ -64,6 +64,32 @@ export interface ZaloAccountSummary {
   friend_count: number;
 }
 
+export interface AiConnectionsPayload {
+  gemini_enabled: boolean;
+  gemini_api_key: string;
+  gemini_text_model: string;
+  gemini_image_model: string;
+  gemini_video_model: string;
+  flow_enabled: boolean;
+  flow_url: string;
+  flow_mode: 'auto' | 'browser' | 'veo_fallback';
+  flow_online: boolean;
+  flow_worker_name: string;
+  flow_need_login: boolean;
+}
+
+export interface CeoAiConnectionsSummary {
+  geminiConnected: boolean;
+  geminiTextModel: string;
+  geminiImageModel: string;
+  geminiVideoModel: string;
+  flowEnabled: boolean;
+  flowOnline: boolean;
+  flowConnected: boolean;
+  flowMode: string;
+  flowUrl: string;
+}
+
 export interface ZaloContextPayload {
   accounts: ZaloAccountSummary[];
   friends: {
@@ -231,6 +257,7 @@ export const workerApi = {
             won_count?: number;
           }[];
           zaloAccounts?: ZaloAccountSummary[];
+          aiConnections?: CeoAiConnectionsSummary;
         };
       } | null;
     }>('/worker/ceo/claim', {
@@ -395,6 +422,10 @@ export const workerApi = {
 
   getZaloContext() {
     return req<{ data: ZaloContextPayload }>('/worker/zalo/context');
+  },
+
+  getAiConnections() {
+    return req<{ data: AiConnectionsPayload }>('/worker/ai-connections');
   },
 
   launchZaloCampaign(payload: {

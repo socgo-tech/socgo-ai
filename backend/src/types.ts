@@ -247,6 +247,18 @@ export interface CompanySettings {
   auto_approve_delay_minutes?: number;
   auto_approve_scope?: 'all' | 'yellow_only' | 'full';
   ai_gateway_limits?: Record<string, number> | null;
+  gemini_api_key_enc?: string;
+  gemini_enabled?: boolean;
+  gemini_text_model?: string;
+  gemini_image_model?: string;
+  gemini_video_model?: string;
+  flow_enabled?: boolean;
+  flow_url?: string;
+  flow_mode?: 'auto' | 'browser' | 'veo_fallback';
+  flow_last_seen_at?: string | null;
+  flow_worker_name?: string;
+  flow_need_login?: boolean;
+  flow_last_error?: string;
   updated_at: string;
 }
 
