@@ -165,6 +165,9 @@ export function ZaloCreateCampaignPage() {
   const [pickedMembers, setPickedMembers] = useState<Record<string, ZaloCampaignTarget>>({});
   const [fileInfo, setFileInfo] = useState('');
   const [selectedGroupIds, setSelectedGroupIds] = useState<string[]>([]);
+  const [groupQuery, setGroupQuery] = useState('');
+  const [groupAccountFilter, setGroupAccountFilter] = useState('');
+  const [groupOnlySelected, setGroupOnlySelected] = useState(false);
   const [selectedContactKeys, setSelectedContactKeys] = useState<string[]>([]);
   const [contactQuery, setContactQuery] = useState('');
   const [contactAccountFilter, setContactAccountFilter] = useState('');
@@ -219,6 +222,34 @@ export function ZaloCreateCampaignPage() {
   }, []);
 
   const contactKey = (c: ZaloLead) => `${c.account_id}:${c.uid}`;
+
+  const groupAccounts = useMemo(() => {
+    const m = new Map<string, string>();
+    groups.forEach((g) => m.set(g.account_id, g.account_name || 'Tài khoản Zalo'));
+    return Array.from(m.entries());
+  }, [groups]);
+  const visibleGroups = useMemo(() => {
+    const q = normalizeVi(groupQuery.trim());
+    return groups
+      .filter((g) => {
+        if (groupAccountFilter && g.account_id !== groupAccountFilter) return false;
+        if (groupOnlySelected && !selectedGroupIds.includes(g.group_id)) return false;
+        if (q && !normalizeVi(g.group_name || '').includes(q)) return false;
+        return true;
+      })
+      .sort((a, b) => b.total_members - a.total_members);
+  }, [groups, groupQuery, groupAccountFilter, groupOnlySelected, selectedGroupIds]);
+  const selectableVisibleGroups = useMemo(
+    () => visibleGroups.filter((g) => !(g.post_permission === 'readonly' && taskType === 'post')),
+    [visibleGroups, taskType]
+  );
+  const allVisibleGroupsSelected =
+    selectableVisibleGroups.length > 0 && selectableVisibleGroups.every((g) => selectedGroupIds.includes(g.group_id));
+  const someVisibleGroupsSelected = selectableVisibleGroups.some((g) => selectedGroupIds.includes(g.group_id));
+  const selectedGroupMembers = useMemo(
+    () => groups.filter((g) => selectedGroupIds.includes(g.group_id)).reduce((n, g) => n + (g.total_members || 0), 0),
+    [groups, selectedGroupIds]
+  );
 
   const crmReachableCustomers = useMemo(
     () => crmCustomers.filter((c) => Boolean((c.zalo_uid || '').trim() || (c.phone || '').trim())),
@@ -1029,35 +1060,148 @@ export function ZaloCreateCampaignPage() {
               )}
 
               {targetSourceMode === 'groups' && (
-                <div className="stack" style={{ gap: 8 }}>
-                  <div className="small strong">Chọn nhóm Zalo ({selectedGroupIds.length} đã chọn)</div>
+                <div className="stack" style={{ gap: 10 }}>
                   {groups.length === 0 ? (
-                    <div className="empty">Chưa có nhóm Zalo nào. Vào Tài khoản Zalo bấm Đồng bộ.</div>
-                  ) : (
-                    <div className="grid2">
-                      {groups.map((g) => {
-                        const disabled = g.post_permission === 'readonly' && taskType === 'post';
-                        return (
-                          <label
-                            key={g.id}
-                            className={`zalo-choice ${selectedGroupIds.includes(g.group_id) ? 'selected' : ''} ${disabled ? 'disabled' : ''}`}
-                          >
-                            <input
-                              type="checkbox"
-                              disabled={disabled}
-                              checked={selectedGroupIds.includes(g.group_id)}
-                              onChange={() => toggleGroup(g.group_id)}
-                            />
-                            <div>
-                              <div className="strong small">{g.group_name}</div>
-                              <div className="tiny muted">
-                                {g.total_members} thành viên · {g.account_name}
-                              </div>
-                            </div>
-                          </label>
-                        );
-                      })}
+                    <div className="empty">
+                      Chưa có nhóm Zalo nào. Vào{' '}
+                      <Link to="/zalo/accounts" className="strong blue">
+                        Tài khoản Zalo
+                      </Link>{' '}
+                      bấm <b>Đồng bộ</b>.
                     </div>
+                  ) : (
+                    <>
+                      <div className="zgp-toolbar">
+                        <div className="tasks-search-box" style={{ flex: '1 1 240px' }}>
+                          <Search className="tasks-search-ico" />
+                          <input
+                            type="search"
+                            placeholder="Tìm tên nhóm..."
+                            aria-label="Tìm nhóm Zalo"
+                            value={groupQuery}
+                            onChange={(e) => setGroupQuery(e.target.value)}
+                          />
+                        </div>
+                        {groupAccounts.length > 1 && (
+                          <select
+                            className="field"
+                            style={{ width: 'auto', minWidth: 170 }}
+                            value={groupAccountFilter}
+                            onChange={(e) => setGroupAccountFilter(e.target.value)}
+                          >
+                            <option value="">Tất cả tài khoản</option>
+                            {groupAccounts.map(([id, name]) => (
+                              <option key={id} value={id}>
+                                {name}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                        <div className="zgp-tabs" role="tablist">
+                          <button
+                            type="button"
+                            className={!groupOnlySelected ? 'active' : ''}
+                            onClick={() => setGroupOnlySelected(false)}
+                          >
+                            Tất cả ({groups.length})
+                          </button>
+                          <button
+                            type="button"
+                            className={groupOnlySelected ? 'active' : ''}
+                            onClick={() => setGroupOnlySelected(true)}
+                          >
+                            Đã chọn ({selectedGroupIds.length})
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="zgp-bar">
+                        <label className="zgp-checkall">
+                          <input
+                            type="checkbox"
+                            checked={allVisibleGroupsSelected}
+                            ref={(el) => {
+                              if (el) el.indeterminate = someVisibleGroupsSelected && !allVisibleGroupsSelected;
+                            }}
+                            disabled={selectableVisibleGroups.length === 0}
+                            onChange={(e) => {
+                              const ids = selectableVisibleGroups.map((g) => g.group_id);
+                              setSelectedGroupIds((prev) =>
+                                e.target.checked
+                                  ? Array.from(new Set([...prev, ...ids]))
+                                  : prev.filter((x) => !ids.includes(x))
+                              );
+                            }}
+                          />
+                          <span>
+                            Chọn tất cả {groupQuery || groupAccountFilter ? 'đang lọc' : ''} ({selectableVisibleGroups.length})
+                          </span>
+                        </label>
+                        <span className="tiny muted">
+                          Đã chọn <b>{selectedGroupIds.length}</b> nhóm · tổng khoảng <b>{selectedGroupMembers.toLocaleString('vi-VN')}</b> thành viên
+                        </span>
+                        {selectedGroupIds.length > 0 && (
+                          <button type="button" className="btn ghost sm" onClick={() => setSelectedGroupIds([])}>
+                            Bỏ chọn tất cả
+                          </button>
+                        )}
+                      </div>
+
+                      {selectedGroupIds.length > 0 && (
+                        <div className="zgp-chips">
+                          {selectedGroupIds.map((gid) => {
+                            const g = groups.find((x) => x.group_id === gid);
+                            return (
+                              <span key={gid} className="zgp-chip" title={g?.group_name || gid}>
+                                <span className="truncate">{g?.group_name || gid}</span>
+                                <button type="button" aria-label="Bỏ nhóm" onClick={() => toggleGroup(gid)}>
+                                  <X />
+                                </button>
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {visibleGroups.length === 0 ? (
+                        <div className="empty">
+                          {groupOnlySelected ? 'Chưa chọn nhóm nào.' : 'Không có nhóm nào khớp từ khóa.'}
+                        </div>
+                      ) : (
+                        <div className="zgp-list">
+                          {visibleGroups.map((g) => {
+                            const disabled = g.post_permission === 'readonly' && taskType === 'post';
+                            const checked = selectedGroupIds.includes(g.group_id);
+                            return (
+                              <label
+                                key={g.id}
+                                className={`zgp-row ${checked ? 'selected' : ''} ${disabled ? 'disabled' : ''}`}
+                                title={disabled ? 'Nhóm chỉ cho trưởng/phó nhóm đăng bài' : g.group_name}
+                              >
+                                <input
+                                  type="checkbox"
+                                  disabled={disabled}
+                                  checked={checked}
+                                  onChange={() => toggleGroup(g.group_id)}
+                                />
+                                <ZaloContactAvatar src={g.avatar} name={g.group_name} />
+                                <div className="zgp-info">
+                                  <div className="strong small truncate">{g.group_name}</div>
+                                  <div className="tiny muted truncate">
+                                    {g.total_members.toLocaleString('vi-VN')} thành viên · {g.account_name}
+                                  </div>
+                                </div>
+                                {disabled ? (
+                                  <span className="badge neutral">Không được đăng</span>
+                                ) : g.post_permission === 'confirm' ? (
+                                  <span className="badge amber">Cần duyệt bài</span>
+                                ) : null}
+                              </label>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </>
                   )}
                 </div>
               )}
@@ -1416,16 +1560,40 @@ export function ZaloCreateCampaignPage() {
                           checked={checked}
                           onChange={() => toggleAccount(acc.id)}
                         />
-                        <div>
-                          <div className="strong small">{acc.name}</div>
-                          <div className="tiny muted">
+                        <span className="zacc-ava">
+                          <ZaloContactAvatar src={acc.avatar} name={acc.name} />
+                          <i className={`zacc-dot ${acc.status === 'active' && acc.enabled ? 'on' : acc.status === 'restricted' ? 'bad' : ''}`} />
+                        </span>
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div className="strong small truncate">{acc.name}</div>
+                          <div className="tiny muted truncate">
                             {acc.status === 'active'
                               ? 'Online'
                               : acc.status === 'restricted'
                               ? 'Hạn chế'
-                              : 'Offline'}{' '}
-                            · {acc.account_group} · Đã dùng {acc.sent_today}/{acc.daily_stranger_limit}
+                              : 'Offline'}
+                            {acc.account_group ? ` · ${acc.account_group}` : ''}
                           </div>
+                          {(() => {
+                            const kind = taskType === 'friend' || (taskType === 'group' && gmAction === 'friend')
+                              ? 'friend'
+                              : taskType === 'post'
+                                ? 'post'
+                                : 'message';
+                            const used = kind === 'friend' ? acc.friends_sent_today : kind === 'post' ? acc.posts_sent_today : acc.sent_today;
+                            const limit = kind === 'friend' ? acc.daily_friend_limit : kind === 'post' ? acc.daily_group_post_limit : acc.daily_stranger_limit;
+                            const pct = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
+                            return (
+                              <div className="zacc-quota">
+                                <span className="tiny muted">
+                                  Hôm nay {used}/{limit} {kind === 'friend' ? 'lời mời' : kind === 'post' ? 'bài' : 'tin'}
+                                </span>
+                                <span className="zacc-bar">
+                                  <i style={{ width: `${pct}%` }} className={pct >= 90 ? 'full' : ''} />
+                                </span>
+                              </div>
+                            );
+                          })()}
                         </div>
                       </label>
                     );

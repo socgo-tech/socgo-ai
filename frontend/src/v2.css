@@ -9457,3 +9457,39 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
 .zcp-field { display: grid; gap: 3px; font-size: 12px; font-weight: 600; color: var(--ink); }
 .zcp-field .field { min-height: 34px; font-size: 13px; font-weight: 400; }
 .zcp .zalo-kv strong { text-align: right; word-break: break-word; }
+
+/* Chọn nhóm Zalo (chiến dịch Đăng nhóm) */
+.zgp-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.zgp-tabs { display: inline-flex; padding: 3px; border-radius: 10px; background: var(--surface-subtle); border: 1px solid var(--border); }
+.zgp-tabs button { border: 0; background: transparent; padding: 6px 12px; border-radius: 8px; font: inherit; font-size: 12.5px; font-weight: 600; color: var(--muted); cursor: pointer; white-space: nowrap; }
+.zgp-tabs button.active { background: var(--surface); color: #0056e0; box-shadow: var(--shadow-sm); }
+.zgp-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-subtle); }
+.zgp-checkall { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 700; color: var(--ink); cursor: pointer; }
+.zgp-checkall input { width: 16px; height: 16px; }
+.zgp-bar .tiny { flex: 1; min-width: 160px; }
+.zgp-chips { display: flex; flex-wrap: wrap; gap: 6px; max-height: 96px; overflow: auto; }
+.zgp-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 260px; padding: 3px 4px 3px 10px; border-radius: 999px; background: #eaf2ff; color: #0040b0; font-size: 12px; font-weight: 600; border: 1px solid #c7dbff; }
+.zgp-chip button { border: 0; background: transparent; color: inherit; width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; cursor: pointer; padding: 0; flex: none; }
+.zgp-chip button:hover { background: #0056e0; color: #fff; }
+.zgp-chip svg { width: 12px; height: 12px; }
+.zgp-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 8px; max-height: 460px; overflow: auto; padding: 2px; }
+.zgp-row { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); cursor: pointer; transition: border-color .15s, background .15s; min-width: 0; }
+.zgp-row:hover { border-color: #93b4f0; }
+.zgp-row.selected { border-color: #0068ff; background: #f3f8ff; }
+.zgp-row.disabled { opacity: .55; cursor: not-allowed; }
+.zgp-row input { width: 16px; height: 16px; flex: none; }
+.zgp-row .zalo-contact-avatar { width: 36px; height: 36px; flex: none; }
+.zgp-info { min-width: 0; flex: 1; }
+[data-theme='dark'] .zgp-row.selected { background: rgba(0, 104, 255, 0.12); }
+[data-theme='dark'] .zgp-chip { background: rgba(0, 104, 255, 0.15); color: #9cc2ff; border-color: #2b4a80; }
+
+/* Tài khoản gửi ở bước 4 */
+.zacc-ava { position: relative; flex: none; }
+.zacc-ava .zalo-contact-avatar { width: 40px; height: 40px; }
+.zacc-dot { position: absolute; right: -1px; bottom: -1px; width: 11px; height: 11px; border-radius: 50%; background: #94a3b8; border: 2px solid var(--surface); }
+.zacc-dot.on { background: #16a34a; }
+.zacc-dot.bad { background: #dc2626; }
+.zacc-quota { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+.zacc-bar { flex: 1; height: 5px; border-radius: 99px; background: var(--surface-subtle); overflow: hidden; border: 1px solid var(--border); }
+.zacc-bar i { display: block; height: 100%; background: #0068ff; border-radius: inherit; }
+.zacc-bar i.full { background: #dc2626; }
