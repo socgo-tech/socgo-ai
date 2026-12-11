@@ -20,6 +20,7 @@ import {
 import { api } from '@/lib/api';
 import { AiAvatar } from '@/components/AiAvatar';
 import { useRealtime } from '@/context/RealtimeContext';
+import { useAttachments, AttachmentPreview } from '@/lib/useAttachments';
 import { useToast } from '@/context/ToastContext';
 import { APPROVAL_STATUS_META } from '@/lib/utils';
 import type { Approval, ApprovalStatus, Project, ReportSummary, Task } from '@/types';
@@ -56,7 +57,7 @@ export function DashboardPage() {
 
   const [quickText, setQuickText] = useState('');
   const [selectedProjectId, setSelectedProjectId] = useState('');
-  const [files, setFiles] = useState<File[]>([]);
+  const { files, addFiles, removeFile, clearFiles, handlePaste } = useAttachments({ onError: showToast });
   const [sending, setSending] = useState(false);
 
   // V2 Decision Drawer state
@@ -116,7 +117,7 @@ export function DashboardPage() {
       });
       setQuickText('');
       if (quickTextareaRef.current) quickTextareaRef.current.value = '';
-      setFiles([]);
+      clearFiles();
       showToast('Đã gửi yêu cầu giao việc tới AI CEO.');
       navigate('/ceo');
     } catch (err) {
@@ -224,6 +225,7 @@ export function DashboardPage() {
                   placeholder="Ví dụ: Lập kế hoạch tuyển 20 tài xế đối tác tại miền Bắc trong tháng 1/2027… (Enter để gửi)"
                   value={quickText}
                   onChange={(e) => setQuickText(e.target.value)}
+                  onPaste={handlePaste}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                       e.preventDefault();
@@ -231,6 +233,13 @@ export function DashboardPage() {
                     }
                   }}
                 />
+                {files.length > 0 && (
+                  <div className="ceo-file-strip">
+                    {files.map((f, idx) => (
+                      <AttachmentPreview key={`${f.name}-${idx}`} file={f} onRemove={() => removeFile(idx)} />
+                    ))}
+                  </div>
+                )}
                 <div className="v2-composer-footer">
                   <div className="row wrap" style={{ gap: 8 }}>
                     <label className="btn ghost sm" style={{ cursor: 'pointer' }} title="Đính kèm tệp">
@@ -240,7 +249,10 @@ export function DashboardPage() {
                         type="file"
                         multiple
                         hidden
-                        onChange={(e) => setFiles(Array.from(e.target.files || []))}
+                        onChange={(e) => {
+                          addFiles(Array.from(e.target.files || []));
+                          e.target.value = '';
+                        }}
                       />
                     </label>
                     <select
@@ -257,9 +269,6 @@ export function DashboardPage() {
                         </option>
                       ))}
                     </select>
-                    {files.length > 0 && (
-                      <span className="tiny muted">{files.map((f) => f.name).join(', ')}</span>
-                    )}
                   </div>
 
                   <button className="btn primary" type="submit" disabled={sending}>

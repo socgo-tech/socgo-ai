@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useRealtime } from '@/context/RealtimeContext';
+import { useAttachments, AttachmentPreview } from '@/lib/useAttachments';
 import { useToast } from '@/context/ToastContext';
 import { APPROVAL_STATUS_META, formatDateVi, formatTimeVi } from '@/lib/utils';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
@@ -42,7 +43,7 @@ export function CeoPage() {
   const [filterProjectId, setFilterProjectId] = useState<string>('');
   const [composeProjectId, setComposeProjectId] = useState<string>('');
   const [text, setText] = useState('');
-  const [files, setFiles] = useState<File[]>([]);
+  const { files, addFiles, removeFile, clearFiles, handlePaste } = useAttachments({ onError: showToast });
   const [sending, setSending] = useState(false);
   const [mobileListOpen, setMobileListOpen] = useState(false);
 
@@ -142,7 +143,7 @@ export function CeoPage() {
         });
         setText('');
         if (textareaRef.current) textareaRef.current.value = '';
-        setFiles([]);
+        clearFiles();
         await loadData();
         showToast('Đã gửi chỉ đạo tới AI CEO.');
       } catch (err) {
@@ -536,20 +537,7 @@ export function CeoPage() {
             {files.length > 0 && (
               <div className="ceo-file-strip">
                 {files.map((f, idx) => (
-                  <span key={`${f.name}-${idx}`} className="ceo-att-chip">
-                    <Paperclip style={{ width: 11, height: 11 }} />
-                    <span className="truncate" style={{ maxWidth: 160 }}>
-                      {f.name}
-                    </span>
-                    <button
-                      type="button"
-                      className="ceo-file-rm"
-                      aria-label={`Gỡ ${f.name}`}
-                      onClick={() => setFiles((prev) => prev.filter((_, i) => i !== idx))}
-                    >
-                      <X style={{ width: 11, height: 11 }} />
-                    </button>
-                  </span>
+                  <AttachmentPreview key={`${f.name}-${idx}`} file={f} onRemove={() => removeFile(idx)} />
                 ))}
               </div>
             )}
@@ -566,6 +554,7 @@ export function CeoPage() {
               value={text}
               disabled={sending}
               onChange={(e) => setText(e.target.value)}
+              onPaste={handlePaste}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
@@ -584,8 +573,7 @@ export function CeoPage() {
                     multiple
                     hidden
                     onChange={(e) => {
-                      const picked = Array.from(e.target.files || []);
-                      if (picked.length > 0) setFiles((prev) => [...prev, ...picked]);
+                      addFiles(Array.from(e.target.files || []));
                       e.target.value = '';
                     }}
                   />
