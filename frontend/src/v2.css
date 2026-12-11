@@ -2335,6 +2335,166 @@ table td {
   border: 1px solid var(--border);
 }
 
+/* SG-029: Tệp Giám đốc đính kèm (input_files) trong chi tiết phiếu công việc */
+.tasks-input-img-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 4px;
+}
+.tasks-input-img-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--surface-subtle);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.tasks-input-thumb-btn {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 132px;
+  padding: 0;
+  border: 0;
+  background: var(--surface-subtle);
+  cursor: pointer;
+  overflow: hidden;
+}
+.tasks-input-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transition: transform 0.2s ease;
+}
+.tasks-input-thumb-btn:hover .tasks-input-thumb {
+  transform: scale(1.03);
+}
+.tasks-input-zoom-badge {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: rgba(15, 23, 42, 0.72);
+  color: #ffffff;
+  display: inline-grid;
+  place-items: center;
+  opacity: 0.85;
+  transition: opacity 0.15s ease;
+}
+.tasks-input-thumb-btn:hover .tasks-input-zoom-badge {
+  opacity: 1;
+}
+.tasks-input-thumb-fallback {
+  height: 132px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+  background: var(--surface-subtle);
+}
+.tasks-input-thumb-fallback.is-error {
+  color: var(--danger);
+}
+.tasks-input-img-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+  min-width: 0;
+}
+.tasks-input-caption {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink);
+}
+.tasks-input-icon-dl {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  flex: none;
+}
+.tasks-input-icon-dl:hover:not(:disabled) {
+  background: var(--surface-hover, rgba(148, 163, 184, 0.16));
+  color: var(--brand, #0056e0);
+}
+.tasks-input-icon-dl:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.tasks-input-file-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 4px;
+}
+.tasks-input-file-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface-subtle);
+  min-width: 0;
+}
+.tasks-input-file-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+.tasks-input-file-ico {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--brand, #0056e0);
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+}
+.tasks-input-file-name {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tasks-input-dl-btn {
+  flex: none;
+}
+@media (max-width: 520px) {
+  .tasks-input-img-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 @media (max-width: 1100px) {
   .tasks-board {
     grid-template-columns: repeat(3, minmax(0, 1fr));

@@ -26,6 +26,7 @@ import { useToast } from '@/context/ToastContext';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { AiAvatar } from '@/components/AiAvatar';
 import { CrmSuggestions } from '@/components/CrmSuggestions';
+import { TaskInputFiles } from '@/components/TaskInputFiles';
 import { TaskCardTimer, TaskStatusTimeline } from '@/components/TaskStatusTimer';
 import {
   DateRangeFilter,
@@ -864,6 +865,7 @@ export function TasksPage() {
                     <h4>Đầu vào</h4>
                     <p className="small muted">{selectedTask.inputs || 'Chưa cập nhật.'}</p>
                   </div>
+                  <TaskInputFiles files={selectedTask.input_files} />
                   <div className="tasks-spec-block">
                     <h4>Đầu ra kỳ vọng</h4>
                     <p className="small muted">{selectedTask.expected_output || 'Chưa cập nhật.'}</p>

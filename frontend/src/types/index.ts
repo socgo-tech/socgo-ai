@@ -140,6 +140,7 @@ export interface Task {
   status_changed_at?: string | null;
   completed_at?: string | null;
   status_history?: TaskStatusHistoryEntry[] | null;
+  input_files?: string[] | null;
   created_at: string;
   updated_at: string;
   assignee?: Agent | null;
