@@ -1,16 +1,88 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { AlertCircle, CheckCircle2, Pause, PieChart, Play, Send } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowLeft,
+  CalendarClock,
+  CheckCircle2,
+  Clock,
+  Gauge,
+  Hourglass,
+  Lightbulb,
+  ListChecks,
+  MessageCircle,
+  Pause,
+  Play,
+  ShieldCheck,
+  ShieldAlert,
+  Users,
+} from 'lucide-react';
 import { api } from '@/lib/api';
 import { useRealtime } from '@/context/RealtimeContext';
 import { useToast } from '@/context/ToastContext';
-import { formatTimeVi } from '@/lib/utils';
 import {
   ZaloNavTabs,
   ZALO_CAMPAIGN_STATUS_META,
   ZALO_TASK_TYPE_LABELS,
 } from '@/components/ZaloNavTabs';
-import type { ZaloCampaignDetail } from '@/types';
+import type { ZaloCampaignDetail, ZaloCampaignLog } from '@/types';
+
+type LogFilter = 'all' | 'success' | 'error';
+
+const OK_STATUSES = new Set(['success', 'already_friends']);
+
+/** Giải thích lỗi Zalo bằng lời dễ hiểu + gợi ý xử lý. */
+function explainError(msg: string): { text: string; hint: string } {
+  const m = (msg || '').toLowerCase();
+  if (m.includes('tham số không hợp lệ') || m.includes('invalid param')) {
+    return {
+      text: 'Zalo từ chối lượt gửi này',
+      hint: 'Thường do người nhận chặn tin nhắn từ người lạ, hoặc mã Zalo của người nhận không khớp với tài khoản gửi. Nên chọn người đã là bạn bè, hoặc dùng loại "Kết bạn Zalo" trước.',
+    };
+  }
+  if (m.includes('chưa kết nối') || m.includes('hết hạn')) {
+    return { text: 'Tài khoản Zalo mất kết nối', hint: 'Vào Tài khoản Zalo, quét lại mã QR để đăng nhập lại.' };
+  }
+  if (m.includes('không tìm thấy uid') || m.includes('không tìm thấy')) {
+    return { text: 'Không tìm thấy người nhận trên Zalo', hint: 'Kiểm tra lại số điện thoại hoặc người này tắt tìm kiếm qua số điện thoại.' };
+  }
+  if (m.includes('quá thời gian')) {
+    return { text: 'Zalo phản hồi quá chậm', hint: 'Hệ thống sẽ tiếp tục ở lượt sau; nếu lặp lại nhiều lần hãy kiểm tra mạng / tài khoản.' };
+  }
+  return { text: msg || 'Lỗi không rõ', hint: '' };
+}
+
+function formatStamp(iso?: string | null): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return d.toDateString() === new Date().toDateString() ? time : `${time} · ${pad(d.getDate())}/${pad(d.getMonth() + 1)}`;
+}
+
+/** Tô sáng biến cá nhân hóa như {ten}, {xung_ho}. */
+function HighlightVars({ text }: { text: string }) {
+  const parts = text.split(/(\{[a-zA-Z_]+\})/g);
+  return (
+    <>
+      {parts.map((p, i) =>
+        /^\{[a-zA-Z_]+\}$/.test(p) ? (
+          <span key={i} className="zcd-var">
+            {p}
+          </span>
+        ) : (
+          <React.Fragment key={i}>{p}</React.Fragment>
+        )
+      )}
+    </>
+  );
+}
+
+function initials(name: string): string {
+  const parts = (name || '?').trim().split(/\s+/);
+  return ((parts[0]?.[0] || '') + (parts.length > 1 ? parts[parts.length - 1][0] : '')).toUpperCase() || '?';
+}
 
 export function ZaloCampaignDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -18,6 +90,7 @@ export function ZaloCampaignDetailPage() {
   const [camp, setCamp] = useState<ZaloCampaignDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [logFilter, setLogFilter] = useState<LogFilter>('all');
 
   const loadData = useCallback(async () => {
     if (!id) return;
@@ -56,6 +129,25 @@ export function ZaloCampaignDetailPage() {
     }
   };
 
+  const logs: ZaloCampaignLog[] = camp?.logs ?? [];
+  const okLogs = useMemo(() => logs.filter((l) => OK_STATUSES.has(l.status)), [logs]);
+  const errLogs = useMemo(() => logs.filter((l) => !OK_STATUSES.has(l.status) && l.status !== 'pending'), [logs]);
+  const filteredLogs = logFilter === 'success' ? okLogs : logFilter === 'error' ? errLogs : logs;
+
+  // Lỗi phổ biến nhất để hiện cảnh báo + gợi ý
+  const topError = useMemo(() => {
+    const counts = new Map<string, number>();
+    errLogs.forEach((l) => {
+      const key = l.error_msg || 'Lỗi không rõ';
+      counts.set(key, (counts.get(key) || 0) + 1);
+    });
+    let best: { msg: string; count: number } | null = null;
+    counts.forEach((count, msg) => {
+      if (!best || count > best.count) best = { msg, count };
+    });
+    return best as { msg: string; count: number } | null;
+  }, [errLogs]);
+
   if (loading) {
     return <div className="card">Đang tải chi tiết chiến dịch Zalo...</div>;
   }
@@ -72,24 +164,46 @@ export function ZaloCampaignDetailPage() {
   }
 
   const st = ZALO_CAMPAIGN_STATUS_META[camp.status] || { label: camp.status, badge: '' };
-  const pct = camp.target_count > 0 ? Math.round((camp.sent_count / camp.target_count) * 100) : 0;
-  const successRate = camp.sent_count > 0 ? Math.round((camp.success_count / camp.sent_count) * 100) : 0;
   const isApproved = camp.approval?.status === 'approved';
+  const total = Math.max(0, camp.target_count || 0);
+  const processed = Math.max(0, camp.sent_count || 0);
+  const success = Math.max(0, camp.success_count || 0);
+  const errors = Math.max(0, camp.error_count || 0);
+  const remaining = Math.max(0, total - processed);
+  const pct = total > 0 ? Math.round((processed / total) * 100) : 0;
+  const successRate = processed > 0 ? Math.round((success / processed) * 100) : 0;
+  const errorRate = processed > 0 ? Math.round((errors / processed) * 100) : 0;
+  const seg = (n: number) => (total > 0 ? `${(n / total) * 100}%` : '0%');
+  const avgDelay = Math.round(((camp.min_delay_sec || 0) + (camp.max_delay_sec || 0)) / 2);
+  const etaMin = remaining > 0 && avgDelay > 0 ? Math.ceil((remaining * avgDelay) / 60) : 0;
+  const etaText =
+    etaMin <= 0 ? '—' : etaMin < 60 ? `~${etaMin} phút` : `~${Math.floor(etaMin / 60)} giờ ${etaMin % 60} phút`;
 
   return (
-    <>
-      <div className="pagehead">
-        <div>
-          <div className="eyebrow">KÊNH ZALO · CHI TIẾT CHIẾN DỊCH</div>
-          <h1>{camp.title}</h1>
-          <p>Theo dõi tiến độ thực hiện, phân bổ theo tài khoản và nhật ký từng lượt gửi.</p>
-        </div>
-        <div className="row wrap">
-          <Link className="btn" to="/zalo/campaigns">
-            Danh sách
+    <div className="zcd">
+      {/* Header */}
+      <div className="zcd-head">
+        <div className="zcd-head-main">
+          <Link to="/zalo/campaigns" className="zcd-back">
+            <ArrowLeft style={{ width: 14, height: 14 }} />
+            Chiến dịch Zalo
           </Link>
+          <div className="zcd-title-row">
+            <h1>{camp.title}</h1>
+            <span className={`badge ${st.badge}`}>{st.label}</span>
+          </div>
+          <div className="zcd-sub">
+            <span className="zcd-code">{camp.code}</span>
+            <span>{ZALO_TASK_TYPE_LABELS[camp.task_type] || camp.task_type}</span>
+            <span className={`zcd-approval ${isApproved ? 'ok' : 'no'}`}>
+              {isApproved ? <ShieldCheck style={{ width: 13, height: 13 }} /> : <ShieldAlert style={{ width: 13, height: 13 }} />}
+              {isApproved ? 'Đã được Giám đốc duyệt' : 'Chưa duyệt, đang chặn gửi'}
+            </span>
+          </div>
+        </div>
+        <div className="zcd-actions">
           {camp.status === 'running' && (
-            <button type="button" className="btn danger" disabled={busy} onClick={handleTogglePause}>
+            <button type="button" className="btn" disabled={busy} onClick={handleTogglePause}>
               <Pause className="icon" />
               Tạm dừng
             </button>
@@ -97,12 +211,12 @@ export function ZaloCampaignDetailPage() {
           {camp.status === 'paused' && (
             <button type="button" className="btn primary" disabled={busy} onClick={handleTogglePause}>
               <Play className="icon" />
-              Tiếp tục
+              Tiếp tục chạy
             </button>
           )}
           {camp.status === 'pending_approval' && (
             <Link className="btn primary" to="/approvals">
-              Mở Phê duyệt mức đỏ
+              Mở Phê duyệt
             </Link>
           )}
         </div>
@@ -110,218 +224,265 @@ export function ZaloCampaignDetailPage() {
 
       <ZaloNavTabs />
 
-      <div className="row wrap" style={{ marginBottom: 14, gap: 8 }}>
-        <span className={`badge ${st.badge}`}>{st.label}</span>
-        <span className={`badge ${isApproved ? 'green' : 'red'}`}>
-          {isApproved ? 'Đã duyệt bởi Giám đốc' : 'Chưa duyệt (chặn gửi)'}
-        </span>
-        <span className="tiny muted">
-          Mã {camp.code} · Phiên bản v{camp.approved_version} · {camp.start_time}–{camp.end_time} (UTC+7)
-        </span>
+      {/* Tiến độ tổng thể */}
+      <section className="card zcd-hero">
+        <div className="zcd-hero-top">
+          <div>
+            <div className="zcd-label">Tiến độ chiến dịch</div>
+            <div className="zcd-hero-num">
+              {pct}
+              <small>%</small>
+            </div>
+            <div className="zcd-muted">
+              Đã xử lý <b>{processed}</b> / {total} người · còn lại <b>{remaining}</b>
+            </div>
+          </div>
+          <div className="zcd-hero-meta">
+            <div>
+              <CalendarClock style={{ width: 14, height: 14 }} />
+              Giờ chạy <b>{camp.start_time}–{camp.end_time}</b>
+            </div>
+            <div>
+              <Hourglass style={{ width: 14, height: 14 }} />
+              Giãn cách <b>{camp.min_delay_sec}–{camp.max_delay_sec} giây</b>
+            </div>
+            <div>
+              <Gauge style={{ width: 14, height: 14 }} />
+              Tối đa <b>{camp.daily_limit} lượt/tài khoản/ngày</b>
+            </div>
+            <div>
+              <Clock style={{ width: 14, height: 14 }} />
+              Dự kiến xong <b>{etaText}</b>
+            </div>
+          </div>
+        </div>
+        <div className="zcd-stack" role="img" aria-label={`Thành công ${success}, lỗi ${errors}, còn lại ${remaining}`}>
+          <i className="ok" style={{ width: seg(success) }} />
+          <i className="err" style={{ width: seg(errors) }} />
+        </div>
+        <div className="zcd-legend">
+          <span>
+            <i className="ok" /> Thành công {success}
+          </span>
+          <span>
+            <i className="err" /> Lỗi {errors}
+          </span>
+          <span>
+            <i className="rest" /> Chưa gửi {remaining}
+          </span>
+          <span className="zcd-source">
+            <Users style={{ width: 13, height: 13 }} /> {camp.target_source || 'Danh sách đã chọn'}
+          </span>
+        </div>
+      </section>
+
+      {/* Chỉ số */}
+      <div className="zcd-kpis">
+        <div className="zcd-kpi">
+          <span className="zcd-kpi-ico blue">
+            <ListChecks />
+          </span>
+          <div>
+            <div className="zcd-label">Đã xử lý</div>
+            <div className="zcd-kpi-num">{processed}</div>
+            <div className="zcd-muted">trên {total} người</div>
+          </div>
+        </div>
+        <div className="zcd-kpi">
+          <span className="zcd-kpi-ico green">
+            <CheckCircle2 />
+          </span>
+          <div>
+            <div className="zcd-label">Thành công</div>
+            <div className="zcd-kpi-num">{success}</div>
+            <div className="zcd-muted">{processed > 0 ? `${successRate}% số lượt` : 'Chưa có lượt nào'}</div>
+          </div>
+        </div>
+        <div className={`zcd-kpi ${errors > 0 ? 'is-error' : ''}`}>
+          <span className="zcd-kpi-ico red">
+            <AlertCircle />
+          </span>
+          <div>
+            <div className="zcd-label">Lỗi</div>
+            <div className="zcd-kpi-num">{errors}</div>
+            <div className="zcd-muted">{processed > 0 ? `${errorRate}% số lượt` : 'Không có lỗi'}</div>
+          </div>
+        </div>
+        <div className="zcd-kpi">
+          <span className="zcd-kpi-ico purple">
+            <MessageCircle />
+          </span>
+          <div>
+            <div className="zcd-label">Khách phản hồi</div>
+            <div className="zcd-kpi-num">{camp.reply_count}</div>
+            <div className="zcd-muted">xem trong Hộp thư hợp nhất</div>
+          </div>
+        </div>
       </div>
 
-      <div className="grid4">
-        <section className="card stat">
-          <div className="between">
-            <span className="label">Tiến độ</span>
-            <span className="tileicon">
-              <PieChart className="icon" />
-            </span>
+      {topError && (
+        <div className="zcd-alert">
+          <AlertCircle style={{ width: 18, height: 18, flex: 'none' }} />
+          <div>
+            <b>
+              {topError.count}/{processed} lượt bị lỗi: {explainError(topError.msg).text}
+            </b>
+            {explainError(topError.msg).hint && (
+              <p className="zcd-hint">
+                <Lightbulb style={{ width: 14, height: 14, flex: 'none', marginTop: 2 }} />
+                <span>{explainError(topError.msg).hint}</span>
+              </p>
+            )}
           </div>
-          <div className="num">{pct}%</div>
-          <div className="delta">
-            {camp.sent_count} / {camp.target_count} đối tượng
-          </div>
-        </section>
+        </div>
+      )}
 
-        <section className="card stat">
-          <div className="between">
-            <span className="label">Đã gửi</span>
-            <span className="tileicon purple">
-              <Send className="icon" />
-            </span>
+      <div className="zcd-grid">
+        {/* Nội dung */}
+        <section className="card zcd-card">
+          <div className="zcd-card-head">
+            <h2>Nội dung gửi</h2>
+            <span className="zcd-muted">Chữ màu xanh sẽ tự thay theo từng người</span>
           </div>
-          <div className="num">{camp.sent_count}</div>
-          <div className="delta">{camp.reply_count} phản hồi đã ghi nhận</div>
-        </section>
-
-        <section className="card stat">
-          <div className="between">
-            <span className="label">Thành công</span>
-            <span className="tileicon green">
-              <CheckCircle2 className="icon" />
-            </span>
-          </div>
-          <div className="num">{camp.success_count}</div>
-          <div className="delta">{camp.sent_count > 0 ? `${successRate}% lượt xử lý` : '—'}</div>
-        </section>
-
-        <section className="card stat">
-          <div className="between">
-            <span className="label">Lỗi</span>
-            <span className="tileicon orange">
-              <AlertCircle className="icon" />
-            </span>
-          </div>
-          <div className="num" style={{ color: camp.error_count > 0 ? '#b91c1c' : undefined }}>
-            {camp.error_count}
-          </div>
-          <div className="delta">Không tự chuyển tài khoản khi hạn chế</div>
-        </section>
-      </div>
-
-      <div className="zalo-split">
-        <section className="card">
-          <div className="between" style={{ marginBottom: 12 }}>
-            <h2>Tiến độ tổng thể</h2>
-            <strong>
-              {camp.sent_count} / {camp.target_count}
-            </strong>
-          </div>
-          <div className="progress" style={{ marginBottom: 14 }}>
-            <i style={{ width: `${pct}%` }} />
-          </div>
-          <div className="zalo-kv">
-            <span className="muted">Loại tác vụ</span>
-            <strong>{ZALO_TASK_TYPE_LABELS[camp.task_type] || camp.task_type}</strong>
-          </div>
-          <div className="zalo-kv">
-            <span className="muted">Nguồn đối tượng</span>
-            <strong>{camp.target_source || 'Danh sách đã chọn'}</strong>
-          </div>
-          <div className="zalo-kv">
-            <span className="muted">Lịch thực hiện</span>
-            <strong>
-              {camp.start_time}–{camp.end_time} · Giãn cách {camp.min_delay_sec}–{camp.max_delay_sec}s
-            </strong>
-          </div>
-          <div className="zalo-kv">
-            <span className="muted">Trần nội bộ</span>
-            <strong>{camp.daily_limit} lượt / tài khoản / ngày</strong>
-          </div>
-        </section>
-
-        <section className="card">
-          <h2>Nội dung chiến dịch</h2>
-          <div className="zalo-preview" style={{ marginTop: 12 }}>
-            {camp.message_content}
+          <div className="zcd-bubble">
+            <HighlightVars text={camp.message_content} />
           </div>
           {camp.variant_content && (
-            <div style={{ marginTop: 10 }}>
-              <div className="tiny muted">Biến thể:</div>
-              <div className="zalo-preview" style={{ marginTop: 4 }}>
-                {camp.variant_content}
+            <>
+              <div className="zcd-label" style={{ marginTop: 12 }}>
+                Mẫu thay thế (gửi xen kẽ)
               </div>
+              <div className="zcd-bubble alt">
+                <HighlightVars text={camp.variant_content} />
+              </div>
+            </>
+          )}
+        </section>
+
+        {/* Tài khoản */}
+        <section className="card zcd-card">
+          <div className="zcd-card-head">
+            <h2>Tài khoản gửi</h2>
+            <span className="zcd-muted">{camp.by_account.length} tài khoản</span>
+          </div>
+          {camp.by_account.length === 0 ? (
+            <div className="zcd-empty">Chưa có tài khoản nào thực thi chiến dịch này.</div>
+          ) : (
+            <div className="zcd-accounts">
+              {camp.by_account.map((row) => {
+                const capPct =
+                  row.daily_limit > 0 ? Math.min(100, Math.round((row.sent_today / row.daily_limit) * 100)) : 0;
+                const online = row.status === 'active';
+                const restricted = row.status === 'restricted';
+                return (
+                  <div key={row.account_id} className="zcd-acc">
+                    <div className="zcd-acc-top">
+                      <span className="zcd-avatar">{initials(row.name)}</span>
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div className="zcd-acc-name">{row.name}</div>
+                        <span className={`zcd-dot ${online ? 'on' : restricted ? 'bad' : ''}`}>
+                          {online ? 'Đang hoạt động' : restricted ? 'Bị hạn chế' : 'Ngoại tuyến'}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="zcd-acc-stats">
+                      <div>
+                        <b>{row.processed}</b>
+                        <span>Đã xử lý</span>
+                      </div>
+                      <div className="ok">
+                        <b>{row.success}</b>
+                        <span>Thành công</span>
+                      </div>
+                      <div className={row.error > 0 ? 'err' : ''}>
+                        <b>{row.error}</b>
+                        <span>Lỗi</span>
+                      </div>
+                    </div>
+                    <div className="zcd-cap">
+                      <div className="between">
+                        <span className="zcd-muted">Hạn mức hôm nay</span>
+                        <span className="zcd-muted">
+                          <b>{row.sent_today}</b>/{row.daily_limit}
+                        </span>
+                      </div>
+                      <div className="zcd-capbar">
+                        <i style={{ width: `${capPct}%` }} />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
         </section>
       </div>
 
-      <section className="card" style={{ marginBottom: 16 }}>
-        <div className="between" style={{ marginBottom: 14 }}>
-          <h2>Tiến độ theo tài khoản</h2>
-        </div>
-        {camp.by_account.length === 0 ? (
-          <div className="empty">Chưa có tài khoản nào thực thi chiến dịch này.</div>
-        ) : (
-          <div className="tablewrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Tài khoản</th>
-                  <th>Trạng thái</th>
-                  <th>Đã xử lý</th>
-                  <th>Thành công</th>
-                  <th>Lỗi</th>
-                  <th>Trần ngày</th>
-                </tr>
-              </thead>
-              <tbody>
-                {camp.by_account.map((row) => {
-                  const capPct = row.daily_limit > 0 ? Math.min(100, Math.round((row.sent_today / row.daily_limit) * 100)) : 0;
-                  return (
-                    <tr key={row.account_id}>
-                      <td>
-                        <b>{row.name}</b>
-                      </td>
-                      <td>
-                        <span className={`badge ${row.status === 'active' ? 'green' : row.status === 'restricted' ? 'red' : ''}`}>
-                          {row.status === 'active' ? 'Online' : row.status === 'restricted' ? 'Hạn chế' : 'Offline'}
-                        </span>
-                      </td>
-                      <td>{row.processed}</td>
-                      <td>{row.success}</td>
-                      <td>{row.error}</td>
-                      <td style={{ minWidth: 120 }}>
-                        <div className="tiny muted">
-                          {row.sent_today}/{row.daily_limit}
-                        </div>
-                        <div className="progress">
-                          <i style={{ width: `${capPct}%` }} />
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+      {/* Nhật ký */}
+      <section className="card zcd-card">
+        <div className="zcd-card-head">
+          <h2>Nhật ký gửi</h2>
+          <div className="zcd-filter" role="tablist" aria-label="Lọc nhật ký">
+            {(
+              [
+                ['all', `Tất cả (${logs.length})`],
+                ['success', `Thành công (${okLogs.length})`],
+                ['error', `Lỗi (${errLogs.length})`],
+              ] as [LogFilter, string][]
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={logFilter === key}
+                className={logFilter === key ? 'active' : ''}
+                onClick={() => setLogFilter(key)}
+              >
+                {label}
+              </button>
+            ))}
           </div>
-        )}
-      </section>
-
-      <section className="card">
-        <div className="between" style={{ marginBottom: 14 }}>
-          <h2>Nhật ký từng lượt gửi ({camp.logs.length})</h2>
         </div>
-        {camp.logs.length === 0 ? (
-          <div className="empty">Chưa có lượt gửi nào được ghi nhận.</div>
+        {filteredLogs.length === 0 ? (
+          <div className="zcd-empty">
+            {logs.length === 0 ? 'Chưa có lượt gửi nào. Hệ thống sẽ gửi dần trong khung giờ chạy.' : 'Không có lượt nào ở mục này.'}
+          </div>
         ) : (
-          <div className="tablewrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Thời gian</th>
-                  <th>Tài khoản</th>
-                  <th>Đối tượng</th>
-                  <th>Kết quả</th>
-                  <th>Ghi chú / Nội dung</th>
-                </tr>
-              </thead>
-              <tbody>
-                {camp.logs.map((lg) => (
-                  <tr key={lg.id}>
-                    <td>{formatTimeVi(lg.sent_at)}</td>
-                    <td>{lg.sender_name || '—'}</td>
-                    <td>
-                      <div className="strong small">{lg.recipient_name || lg.recipient_phone || lg.recipient_zalo_id}</div>
-                      {lg.recipient_phone && <div className="tiny muted">{lg.recipient_phone}</div>}
-                    </td>
-                    <td>
-                      <span
-                        className={`badge ${
-                          lg.status === 'success' || lg.status === 'already_friends' ? 'green' : 'red'
-                        }`}
-                      >
-                        {lg.status === 'success'
-                          ? 'Thành công'
-                          : lg.status === 'already_friends'
-                          ? 'Đã là bạn'
-                          : 'Lỗi'}
+          <ul className="zcd-logs">
+            {filteredLogs.map((lg) => {
+              const ok = OK_STATUSES.has(lg.status);
+              const who = lg.recipient_name || lg.recipient_phone || lg.recipient_zalo_id || 'Người nhận';
+              const err = ok ? null : explainError(lg.error_msg || '');
+              return (
+                <li key={lg.id} className={ok ? 'ok' : 'err'}>
+                  <span className="zcd-avatar sm">{initials(who)}</span>
+                  <div className="zcd-log-main">
+                    <div className="zcd-log-top">
+                      <b className="truncate">{who}</b>
+                      <span className={`zcd-pill ${ok ? 'ok' : 'err'}`}>
+                        {lg.status === 'already_friends' ? 'Đã là bạn' : ok ? 'Thành công' : 'Lỗi'}
                       </span>
-                    </td>
-                    <td className="small muted">
-                      {lg.error_msg ||
-                        (lg.has_replied
-                          ? 'Khách đã phản hồi · ' + lg.message_content.slice(0, 80)
-                          : lg.message_content.slice(0, 100))}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                      {lg.has_replied && <span className="zcd-pill reply">Đã phản hồi</span>}
+                    </div>
+                    <div className="zcd-log-sub">
+                      {formatStamp(lg.sent_at)} · từ {lg.sender_name || '—'}
+                      {lg.recipient_phone ? ` · ${lg.recipient_phone}` : ''}
+                    </div>
+                    {err ? (
+                      <div className="zcd-log-err" title={lg.error_msg || ''}>
+                        {err.text}
+                        {lg.error_msg && err.text !== lg.error_msg ? ` (${lg.error_msg})` : ''}
+                      </div>
+                    ) : (
+                      <div className="zcd-log-msg">{lg.message_content}</div>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
         )}
       </section>
-    </>
+    </div>
   );
 }
