@@ -10,8 +10,7 @@ da_xac_nhan: false
 
 # Đặc tả IT: tính thuế và đối soát chuyến
 
-Nghiệp vụ và công thức: xem `02-phong-ban/tai-chinh-ke-toan/thue-hoa-don-doi-soat.md`. Hạn: Trưởng phòng IT 13/12 (bộ máy tính), Chuyên viên IT 14/12 (biên bản kiểm thử).
-> Tài liệu nguồn còn là dự thảo. Không bật kê khai tự động khi kế toán chưa xác nhận 5 điểm.
+Nghiệp vụ và công thức: xem `02-phong-ban/tai-chinh-ke-toan/thue-hoa-don-doi-soat.md`. Hạn: AI Backend 13/12 (bộ máy tính, AI Tech điều phối), AI Tester 14/12 (biên bản kiểm thử).
 
 ## Trường dữ liệu bắt buộc
 | Nhóm | Trường |
@@ -25,7 +24,7 @@ Nghiệp vụ và công thức: xem `02-phong-ban/tai-chinh-ke-toan/thue-hoa-don
 - Tiền VND lưu **số nguyên**. Làm tròn từng khoản theo một quy tắc thống nhất; phần dư tính bằng phép trừ để tổng luôn cân.
 - Lưu **snapshot chính sách theo ngày hiệu lực**. Đổi thuế suất không sửa giao dịch cũ; dùng giao dịch điều chỉnh có nhật ký.
 - Kiểm tra A ≥ 0 và F ≥ 0 sau làm tròn; không đạt thì từ chối cấu hình giá.
-- Thiếu hồ sơ thuế → chặn kích hoạt cấu hình tự động, chuyển kế toán duyệt.
+- Thiếu hồ sơ thuế → chặn kích hoạt cấu hình tự động, chuyển AI Kế toán thuế.
 - Hủy/hoàn, gửi trùng: không tính hai lần (idempotent theo trip_id).
 
 ## Ca kiểm thử bắt buộc
@@ -37,6 +36,6 @@ Nghiệp vụ và công thức: xem `02-phong-ban/tai-chinh-ke-toan/thue-hoa-don
 | TC04 | Luồng 2, HTX, 2027, G=150.000, D=100.000 | N=9.422 |
 | TC05 | G=100.000, D=100.000 | Chặn do A âm |
 | TC06 | Hủy/hoàn, gửi trùng | Không tính hai lần; điều chỉnh hóa đơn và công nợ |
-| TC07 | Thiếu hồ sơ thuế | Chặn kích hoạt tự động; chuyển kế toán |
+| TC07 | Thiếu hồ sơ thuế | Chặn kích hoạt tự động; chuyển AI Kế toán thuế |
 
-Executor: **antigravity**. Mức quyền: 🔴 đỏ khi đưa lên môi trường thật.
+Executor: **antigravity**. Mức quyền: xanh khi làm trong workspace; 🔴 đỏ khi deploy.

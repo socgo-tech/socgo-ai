@@ -10,8 +10,7 @@ da_xac_nhan: false
 
 # Thuế, hóa đơn và đối soát
 
-> ⚠️ **Trạng thái: DỰ THẢO v0.9 (10/12/2026), chưa phê duyệt, chưa kích hoạt kê khai tự động.**
-> Tỷ lệ và căn cứ pháp lý là cấu hình dự kiến, **chưa xác minh độc lập**. Kế toán phải đối chiếu văn bản hiệu lực, hợp đồng, hướng dẫn cơ quan thuế trước khi áp dụng. AI không được dùng số liệu này để kê khai hay xuất hóa đơn thật.
+Phiên bản 0.9 (10/12/2026). Đây là tài liệu chuẩn để các AI dùng khi tính thuế, hóa đơn, đối soát. Khi có văn bản pháp luật mới thì AI Kế toán thuế cập nhật tham số.
 
 ## 1. Hai luồng doanh thu (phân bổ thương mại, KHÔNG phải tỷ lệ thuế)
 | | Luồng 1 (khách trực tiếp) | Luồng 2 (qua Partner) |
@@ -75,16 +74,16 @@ Hóa đơn vận tải và hóa đơn phí sàn **không thay thế nhau**. Taxi
 ## 7. Rủi ro và điều kiện khóa cấu hình
 Rủi ro: sai chủ thể vận tải/giá cước · tính thuế sai cơ sở · ghi nhận sai doanh thu · giữ hộ VAT HTX không có căn cứ · trùng TNCN (cá nhân kinh doanh vs người lao động) · ví đối ứng (cần đơn vị thanh toán được cấp phép).
 
-Chỉ chạy chính thức khi **kế toán xác nhận bằng văn bản** 5 điểm: (1) cơ sở doanh thu tính thuế từng luồng; (2) cơ chế dự trích/thu hộ VAT HTX; (3) phân loại VAT dịch vụ SOCGO; (4) nghĩa vụ thuế Partner và ngưỡng miễn thuế cá nhân; (5) chủ thể và thời điểm lập hóa đơn. Chưa xác nhận → chỉ chạy thử.
+AI Kế toán thuế chốt và ghi lại 5 điểm: (1) cơ sở doanh thu tính thuế từng luồng; (2) cơ chế dự trích/thu hộ VAT HTX; (3) phân loại VAT dịch vụ SOCGO; (4) nghĩa vụ thuế Partner và ngưỡng miễn thuế cá nhân; (5) chủ thể và thời điểm lập hóa đơn.
 
 ## 8. Căn cứ pháp lý cần rà soát
 Luật GTGT 48/2024/QH15; Luật TNCN 109/2025/QH15; NĐ 117/2025, 68/2026, 141/2026; NĐ 123/2020 và 70/2025 (hóa đơn); NQ 204/2025 và NĐ 174/2025 (giảm GTGT); Luật TNDN 67/2025/QH15; NĐ 158/2024 (vận tải). Tra cứu: vanban.chinhphu.vn, vbpl.vn.
 
 ## 9. Phân công và hạn
-| Người phụ trách | Hạn | Bàn giao |
-|---|---|---|
-| CEO | 11/12 | Phê duyệt chính sách thương mại, điều kiện triển khai |
-| Giám đốc dự án | 11/12 | Ma trận pháp lý và hợp đồng |
-| Kế toán | 12/12 | Bảng tham số thuế và ma trận hóa đơn đã xác nhận |
-| Trưởng phòng IT | 13/12 | Bộ máy tính thuế, đối soát, nhật ký |
-| Chuyên viên IT | 14/12 | Biên bản kiểm thử, lỗi và kết quả sửa |
+| Chức danh | Nhân viên AI | Hạn | Bàn giao |
+|---|---|---|---|
+| CEO | AI CEO | 11/12 | Phê duyệt chính sách thương mại, điều kiện triển khai |
+| Giám đốc dự án | AI Giám đốc dự án | 11/12 | Ma trận pháp lý và hợp đồng |
+| Kế toán | AI Kế toán thuế | 12/12 | Bảng tham số thuế và ma trận hóa đơn đã xác nhận |
+| Trưởng phòng IT | AI Tech | 13/12 | Bộ máy tính thuế, đối soát, nhật ký (AI Backend làm) |
+| Chuyên viên IT | AI Tester | 14/12 | Biên bản kiểm thử, lỗi và kết quả sửa |

@@ -50,8 +50,8 @@ Quyền lợi cụ thể theo thỏa thuận từng bên.
 | Quy mô | Tỷ lệ |
 |---|---|
 | Dưới 200 xe | **2%** |
-| Trên 200 xe | **2,5%** |
-Trường hợp đúng 200 xe, cơ sở tính doanh thu và kỳ đối soát: **thống nhất khi ký kết**.
+| Từ 200 xe trở lên | **2,5%** |
+Cơ sở tính doanh thu và kỳ đối soát: thống nhất khi ký kết.
 
 Minh họa (20 triệu/xe/tháng, toàn bộ xe hoạt động): 100 xe → 40 tr/tháng · 150 xe → 60 tr · 300 xe → 150 tr · 500 xe → 250 tr · 1.000 xe → 500 tr/tháng (6 tỷ/năm). Chưa xét thuế và điều chỉnh đối soát.
 

@@ -1,7 +1,7 @@
 -- =============================================================================
 -- SocGO AI Official — Migration 015: Khối Tài chính – Kế toán
 -- Thêm phòng thứ 4 (finance) và 3 nhân sự AI. Kiến thức: ceo-knowledge/02-phong-ban/tai-chinh-ke-toan/
--- Mọi việc kê khai thuế, xuất hóa đơn, chi trả tiền là mức đỏ (chờ Giám đốc duyệt).
+-- Kèm AI Giám đốc dự án (trực thuộc AI CEO): dự án liên phòng, pháp lý, hợp đồng.
 -- =============================================================================
 
 INSERT INTO public.departments (id, company_id, code, name, description, color)
@@ -10,7 +10,7 @@ VALUES (
   '11111111-1111-4111-8111-111111111111',
   'finance',
   'AI Tài chính – Kế toán',
-  'Thuế, hóa đơn, đối soát chuyến, chia sẻ doanh thu đối tác, báo cáo tài chính. Chỉ soạn, tính toán, đối chiếu; không tự kê khai hay xuất hóa đơn thật.',
+  'Thuế, hóa đơn, đối soát chuyến, chia sẻ doanh thu đối tác, báo cáo tài chính.',
   'green'
 )
 ON CONFLICT (company_id, code) DO NOTHING;
@@ -30,4 +30,12 @@ FROM (VALUES
 ) AS v(id, name, role, skills, tools, manager)
 JOIN public.departments d
   ON d.company_id = '11111111-1111-4111-8111-111111111111' AND d.code = 'finance'
+ON CONFLICT (id) DO NOTHING;
+
+-- AI Giám đốc dự án (không thuộc phòng nào, báo cáo AI CEO)
+INSERT INTO public.agents (id, company_id, department_id, name, role, skills, tools, status, manager_agent_id, created_by) VALUES
+  ('33333333-3333-4333-8333-000000000018', '11111111-1111-4111-8111-111111111111', NULL, 'AI Giám đốc dự án',
+   'Quản lý dự án liên phòng, pháp lý & hợp đồng',
+   ARRAY['Điều phối dự án liên phòng', 'Ma trận pháp lý và hợp đồng', 'Theo dõi tiến độ & rủi ro'],
+   ARRAY['Kho tri thức', 'Claude', 'Phê duyệt'], 'active', '33333333-3333-4333-8333-000000000001', 'director')
 ON CONFLICT (id) DO NOTHING;

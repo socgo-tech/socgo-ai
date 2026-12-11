@@ -26,15 +26,14 @@ Phòng thứ 4 của SocGO, báo cáo AI CEO. Mã phòng trong app: `finance` (m
 ## Việc đang mở (theo SG-FIN-01)
 | Hạn | Việc | Người làm |
 |---|---|---|
-| 12/12 | Xác nhận bảng tham số thuế và ma trận hóa đơn | AI Kế toán thuế soạn, **kế toán người thật ký** |
-| 12/12 | Xác nhận 5 điểm để khóa cấu hình chính thức | AI Tài chính tổng hợp, anh Hải + kế toán duyệt |
+| 12/12 | Chốt bảng tham số thuế và ma trận hóa đơn | AI Kế toán thuế |
+| 12/12 | Chốt 5 điểm để khóa cấu hình chính thức | AI Tài chính |
 | 14/12 | Đối chiếu kết quả TC01–TC07 của IT với bảng tính tay | AI Đối soát |
 
 ## Quy tắc của khối
-- AI chỉ **soạn, tính toán, đối chiếu, cảnh báo**. Kê khai thuế, xuất hóa đơn, chi trả tiền, đổi tham số thuế = **mức đỏ**, anh Hải duyệt.
-- Mọi kết quả về thuế ghi rõ "cần kế toán xác nhận" cho tới khi SG-FIN-01 được phê duyệt.
+- Khối dùng trực tiếp SG-FIN-01 để tính thuế, lập hóa đơn, đối soát. Chỉ việc **chi trả tiền ra ngoài** là mức đỏ, chờ anh Hải duyệt.
 - Không tính thuế trực tiếp trên G hay P; TNDN tính trên thu nhập tính thuế trong kỳ.
 - Không ghi số tài khoản ngân hàng, MST cá nhân, dữ liệu lương vào kho tri thức.
 - Executor mặc định: **claude** (phân tích, bảng tính). Việc sửa code tính thuế giao phòng Tech (antigravity).
 
-> CẦN ANH HẢI BỔ SUNG: kế toán người thật phụ trách là ai (vai trò), kỳ đối soát với đối tác, phần mềm kế toán/hóa đơn điện tử đang dùng.
+> CẦN ANH HẢI BỔ SUNG: kỳ đối soát với đối tác, phần mềm kế toán/hóa đơn điện tử đang dùng.

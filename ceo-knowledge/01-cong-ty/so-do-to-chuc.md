@@ -13,6 +13,7 @@ da_xac_nhan: false
 ```
 Giám đốc (anh Hải)
 └── AI CEO
+    ├── AI Giám đốc dự án (dự án liên phòng, pháp lý, hợp đồng)   ← mới 11/12/2026
     ├── AI Tech (Trưởng phòng Kỹ thuật & PM Tech)
     │   ├── AI BA
     │   ├── AI UI/UX
@@ -31,7 +32,7 @@ Giám đốc (anh Hải)
         └── AI Đối soát
 ```
 
-Chi tiết vai trò, kỹ năng, công cụ từng người: xem `02-phong-ban/`.
+Ai làm việc gì: `00-ceo/bang-phan-viec.md`. Chi tiết vai trò, kỹ năng, công cụ từng người: xem `02-phong-ban/`.
 
 Ghi chú: văn phòng 3D (`van-phong-3d`) dùng danh sách hơi khác: AI CEO, Trợ lý CEO, AI Tech, Frontend, Backend, BA (tech); AI Marketing, Content, Video (mkt); AI Sale, Tư vấn, CSKH (sale).
 

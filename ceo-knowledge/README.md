@@ -40,6 +40,7 @@ Các thư mục khớp với 6 tầng tri thức (`layer`) của bảng `knowled
 
 ## Mục lục
 
+- [00-ceo/bang-phan-viec.md](00-ceo/bang-phan-viec.md) ⭐ CEO đọc đầu tiên: ai làm việc gì
 - [00-ceo/vai-tro-va-nguyen-tac.md](00-ceo/vai-tro-va-nguyen-tac.md)
 - [00-ceo/quy-trinh-dieu-phoi.md](00-ceo/quy-trinh-dieu-phoi.md)
 - [00-ceo/muc-quyen-tu-chu.md](00-ceo/muc-quyen-tu-chu.md)

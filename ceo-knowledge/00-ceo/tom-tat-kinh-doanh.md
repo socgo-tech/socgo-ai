@@ -20,7 +20,7 @@ da_xac_nhan: false
 |---|---|---|---|
 | Tài xế | Driver Sales Kit | App SocGo Driver; giới thiệu tài xế hưởng 0,5% | Sales (AI tìm khách, AI CSKH) + Marketing |
 | Partner (admin nhóm, chủ đội xe, nhà xe, đại lý, CTV) | Partner Sale Kit | Phí giới thiệu chuyến, affiliate 0,5% trọn đời, công nghệ quản trị | AI Sales |
-| Hãng Taxi / HTX vận tải | Sales Kit Taxi/HTX | 2% (<200 xe) / 2,5% (>200 xe) doanh thu chuyến đủ điều kiện | AI Sales (B2B) |
+| Hãng Taxi / HTX vận tải | Sales Kit Taxi/HTX | 2% (dưới 200 xe) / 2,5% (từ 200 xe) doanh thu chuyến đủ điều kiện | AI Sales (B2B) |
 
 ## Kiến thức đã tách cho từng AI
 | AI | Đọc file |
@@ -30,12 +30,12 @@ da_xac_nhan: false
 | AI Tech, AI Backend, AI Tester | `03-du-an/he-thong-tinh-thue-doi-soat.md` |
 | AI Tài chính, AI Kế toán thuế, AI Đối soát | `02-phong-ban/tai-chinh-ke-toan/` |
 
-## Việc CEO cần theo dõi ngay (theo SG-FIN-01)
-- **11/12**: CEO phê duyệt chính sách thương mại và điều kiện triển khai; Giám đốc dự án xong ma trận pháp lý & hợp đồng.
-- **12/12**: Kế toán xác nhận tham số thuế & ma trận hóa đơn.
-- **13/12**: Trưởng phòng IT xong bộ máy tính thuế, đối soát, nhật ký.
-- **14/12**: Chuyên viên IT nộp biên bản kiểm thử TC01–TC07.
-- Chưa có xác nhận văn bản của kế toán → hệ thống **chỉ chạy thử**, không kê khai tự động.
+## Việc CEO cần giao ngay (theo SG-FIN-01)
+- **11/12**: AI CEO duyệt chính sách thương mại; AI Giám đốc dự án làm ma trận pháp lý & hợp đồng.
+- **12/12**: AI Kế toán thuế chốt tham số thuế & ma trận hóa đơn.
+- **13/12**: AI Backend (AI Tech điều phối) dựng bộ máy tính thuế, đối soát, nhật ký.
+- **14/12**: AI Tester nộp biên bản kiểm thử TC01–TC07; AI Đối soát đối chiếu.
+Cách chia phiếu: xem ví dụ cuối `00-ceo/bang-phan-viec.md`.
 
 ## Rủi ro CEO phải chặn
 - Hứa thu nhập/doanh thu với tài xế, đối tác (mọi bảng số là minh họa).
@@ -43,4 +43,3 @@ da_xac_nhan: false
 - Nhầm tài xế người lao động với cá nhân kinh doanh (trùng TNCN).
 - SOCGO tự quyết giá cước khi chỉ là phần mềm kết nối.
 
-> CẦN ANH HẢI XÁC NHẬN: ai là "Giám đốc dự án" và "Trưởng phòng IT" trong SG-FIN-01 (người thật hay AI)? Trường hợp đúng 200 xe áp dụng 2% hay 2,5%?

@@ -13,7 +13,7 @@ da_xac_nhan: false
 **Người dùng**: AI Sales (trưởng phòng làm trực tiếp, việc B2B) · Tài liệu gửi kèm: Sales Kit Taxi/HTX (11 trang). Chính sách: `01-cong-ty/chinh-sach-hop-tac.md` mục 3.
 
 ## Thông điệp chính
-SOCGO **bổ sung kênh khai thác chuyến, không thay thế** tổng đài, thương hiệu, hệ thống điều hành hiện có. Chia sẻ **2% (dưới 200 xe) / 2,5% (trên 200 xe)** doanh thu chuyến đủ điều kiện.
+SOCGO **bổ sung kênh khai thác chuyến, không thay thế** tổng đài, thương hiệu, hệ thống điều hành hiện có. Chia sẻ **2% (dưới 200 xe) / 2,5% (từ 200 xe trở lên)** doanh thu chuyến đủ điều kiện.
 
 ## Mạch tư vấn
 1. Thế mạnh sẵn có: nguồn khách tổng đài, đội xe & thời gian xe rảnh, kinh nghiệm điều phối, thị trường địa phương.
@@ -25,8 +25,8 @@ SOCGO **bổ sung kênh khai thác chuyến, không thay thế** tổng đài, t
 7. Kêu gọi 4 bước ký kết.
 
 ## Câu hỏi khách hay hỏi (chuẩn bị trước)
-- Đúng 200 xe tính tỷ lệ nào? → Thống nhất khi ký kết.
-- "Doanh thu đủ điều kiện" là gì, kỳ đối soát bao lâu? → Theo thỏa thuận; tham chiếu `02-phong-ban/tai-chinh-ke-toan/thue-hoa-don-doi-soat.md` (đang dự thảo, chưa trích số thuế cho khách).
+- Đúng 200 xe tính tỷ lệ nào? → 2,5%.
+- "Doanh thu đủ điều kiện" là gì, kỳ đối soát bao lâu? → Theo thỏa thuận; tham chiếu `02-phong-ban/tai-chinh-ke-toan/thue-hoa-don-doi-soat.md` (đang dự thảo, chưa có ví dụ cụ thể).
 - Ai xuất hóa đơn vận tải? → HTX/DNVT xuất hóa đơn vận tải cho khách; SOCGO xuất hóa đơn phí nền tảng.
 
 ## Quy tắc
