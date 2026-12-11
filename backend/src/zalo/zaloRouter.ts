@@ -412,6 +412,20 @@ zaloRouter.get('/campaigns/:id', async (req, res, next) => {
       });
     }
 
+    // Liên kết từng lượt gửi với hội thoại trong Hộp thư + tin trả lời của khách
+    const convLinks = await zaloRepo
+      .findCampaignLogConversations(logs)
+      .catch(() => new Map<string, { conversation_id: string; reply_text: string | null; reply_at: string | null }>());
+    const logsOut = logs.map((l) => {
+      const link = convLinks.get(l.id);
+      return {
+        ...l,
+        conversation_id: link?.conversation_id ?? null,
+        reply_text: link?.reply_text ?? null,
+        reply_at: link?.reply_at ?? l.replied_at ?? null,
+      };
+    });
+
     const accMap = new Map(accounts.map((a) => [a.id, a]));
     const selectedIds =
       camp.account_ids.length > 0
@@ -424,6 +438,7 @@ zaloRouter.get('/campaigns/:id', async (req, res, next) => {
       return {
         account_id: aid,
         name: acc?.name || aLogs[0]?.sender_name || 'Tài khoản Zalo',
+        avatar: acc?.avatar || null,
         status: acc?.status || 'disconnected',
         processed: aLogs.length,
         success: aLogs.filter((l) => l.status === 'success' || l.status === 'already_friends').length,
@@ -439,7 +454,7 @@ zaloRouter.get('/campaigns/:id', async (req, res, next) => {
         approval,
         media: describeMedia(camp.attachments),
         by_account: byAccount,
-        logs,
+        logs: logsOut,
       },
     });
   } catch (err) {

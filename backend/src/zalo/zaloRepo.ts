@@ -702,6 +702,52 @@ class ZaloRepository {
     return out;
   }
 
+  /**
+   * Tìm hội thoại trong Hộp thư ứng với từng lượt gửi (theo tài khoản + UID người nhận)
+   * và tin trả lời đầu tiên của khách sau thời điểm gửi.
+   */
+  async findCampaignLogConversations(
+    logs: { id: string; account_id: string | null; recipient_zalo_id: string | null; sent_at: string; has_replied: boolean }[]
+  ): Promise<Map<string, { conversation_id: string; reply_text: string | null; reply_at: string | null }>> {
+    const out = new Map<string, { conversation_id: string; reply_text: string | null; reply_at: string | null }>();
+    const norm = (u: string | null) => String(u || '').replace(/^(group_|friend_|peer_)/, '').trim();
+    const usable = logs.filter((l) => l.account_id && norm(l.recipient_zalo_id));
+    if (usable.length === 0) return out;
+    const cid = await this.ensureCompanyId();
+    const convs = await getPool().query<{ id: string; account_id: string; peer_id: string }>(
+      `SELECT id, account_id, peer_id FROM public.zalo_conversations
+        WHERE company_id = $1 AND account_id = ANY($2::uuid[]) AND peer_id = ANY($3::text[])`,
+      [cid, Array.from(new Set(usable.map((l) => l.account_id as string))), Array.from(new Set(usable.map((l) => norm(l.recipient_zalo_id))))]
+    );
+    const convMap = new Map(convs.rows.map((c) => [`${c.account_id}|${c.peer_id}`, c.id]));
+    const replied: { logId: string; convId: string; sentAt: string }[] = [];
+    for (const l of usable) {
+      const convId = convMap.get(`${l.account_id}|${norm(l.recipient_zalo_id)}`);
+      if (!convId) continue;
+      out.set(l.id, { conversation_id: convId, reply_text: null, reply_at: null });
+      if (l.has_replied) replied.push({ logId: l.id, convId, sentAt: l.sent_at });
+    }
+    if (replied.length > 0) {
+      const res = await getPool().query<{ log_id: string; content: string; message_type: string; created_at: string }>(
+        `SELECT r.log_id, m.content, m.message_type, m.created_at
+           FROM unnest($1::text[], $2::uuid[], $3::timestamptz[]) AS r(log_id, conv_id, sent_at)
+           CROSS JOIN LATERAL (
+             SELECT content, message_type, created_at FROM public.zalo_chat_messages
+              WHERE conversation_id = r.conv_id AND is_self = false AND created_at >= r.sent_at
+              ORDER BY created_at ASC LIMIT 1
+           ) m`,
+        [replied.map((r) => r.logId), replied.map((r) => r.convId), replied.map((r) => r.sentAt)]
+      );
+      for (const row of res.rows) {
+        const cur = out.get(row.log_id);
+        if (!cur) continue;
+        cur.reply_text = row.content || (row.message_type !== 'text' ? `[${row.message_type}]` : '');
+        cur.reply_at = new Date(row.created_at).toISOString();
+      }
+    }
+    return out;
+  }
+
   async deleteCampaign(id: string): Promise<void> {
     const sb = this.getClient();
     const { error } = await sb.from('zalo_campaigns').delete().eq('id', id);

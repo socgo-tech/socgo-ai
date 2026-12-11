@@ -52,6 +52,15 @@ function formatUpdated(iso?: string | null): string {
   return `${pad(d.getDate())}/${pad(d.getMonth() + 1)} ${time}`;
 }
 
+function formatCreated(iso?: string | null, withTime = false): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const date = `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`;
+  return withTime ? `${date} ${pad(d.getHours())}:${pad(d.getMinutes())}` : date;
+}
+
 export function ZaloCampaignsPage() {
   const { showToast } = useToast();
   const navigate = useNavigate();
@@ -264,6 +273,7 @@ export function ZaloCampaignsPage() {
                   <th>Trạng thái</th>
                   <th>Tiến độ</th>
                   <th>Kết quả</th>
+                  <th>Ngày tạo</th>
                   <th>Cập nhật</th>
                   <th className="right">Thao tác</th>
                 </tr>
@@ -325,6 +335,10 @@ export function ZaloCampaignsPage() {
                             <MessageCircle /> {c.reply_count}
                           </span>
                         </div>
+                      </td>
+                      <td className="zcl-created" title={formatCreated(c.created_at, true)}>
+                        <span className="zcl-m-label">Tạo </span>
+                        {formatCreated(c.created_at)}
                       </td>
                       <td className="zcl-updated">{formatUpdated(c.updated_at)}</td>
                       <td onClick={(e) => e.stopPropagation()}>

@@ -487,6 +487,9 @@ export interface ZaloCampaignLog {
   recipient_zalo_id: string | null;
   recipient_name: string | null;
   recipient_avatar?: string | null;
+  conversation_id?: string | null;
+  reply_text?: string | null;
+  reply_at?: string | null;
   status: 'success' | 'error' | 'blocked' | 'already_friends' | 'pending';
   error_msg: string;
   sent_at: string;
@@ -499,6 +502,7 @@ export interface ZaloCampaignDetail extends ZaloCampaign {
   by_account: {
     account_id: string;
     name: string;
+    avatar?: string | null;
     status: string;
     processed: number;
     success: number;

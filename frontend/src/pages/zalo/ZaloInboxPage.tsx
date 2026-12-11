@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, NavLink } from 'react-router-dom';
+import { Link, NavLink, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
   AtSign,
@@ -586,6 +586,9 @@ export function ZaloInboxPage() {
   const [conversations, setConversations] = useState<ZaloConversation[]>([]);
   conversationsRef.current = conversations;
   const [selectedId, setSelectedId] = useState<string>('');
+  // Mở thẳng một hội thoại khi đi từ trang chiến dịch (?conv=<id>)
+  const [searchParams] = useSearchParams();
+  const focusConvRef = useRef<string>(searchParams.get('conv') || '');
   const [messages, setMessages] = useState<ZaloChatMessage[]>([]);
   const [hasMoreMessages, setHasMoreMessages] = useState(false);
   const [loadingMoreMessages, setLoadingMoreMessages] = useState(false);
@@ -683,6 +686,13 @@ export function ZaloInboxPage() {
         campaignId: campaignFilter || undefined,
       });
       setConversations(convList);
+      const focusId = focusConvRef.current;
+      if (focusId && convList.some((c) => c.id === focusId)) {
+        focusConvRef.current = '';
+        selectedIdRef.current = focusId;
+        setSelectedId(focusId);
+        setMobileChatOpen(true);
+      }
       setSelectedId((prev) => {
         if (prev && convList.some((c) => c.id === prev)) {
           selectedIdRef.current = prev;

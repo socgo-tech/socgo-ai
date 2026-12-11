@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   AlertCircle,
@@ -36,7 +36,7 @@ import type { ZaloCampaignDetail, ZaloCampaignLog } from '@/types';
 
 const LOGS_PER_PAGE = 10;
 
-type LogFilter = 'all' | 'success' | 'error';
+type LogFilter = 'all' | 'success' | 'error' | 'replied';
 
 const OK_STATUSES = new Set(['success', 'already_friends']);
 
@@ -154,7 +154,14 @@ export function ZaloCampaignDetailPage() {
   const logs: ZaloCampaignLog[] = camp?.logs ?? [];
   const okLogs = useMemo(() => logs.filter((l) => OK_STATUSES.has(l.status)), [logs]);
   const errLogs = useMemo(() => logs.filter((l) => !OK_STATUSES.has(l.status) && l.status !== 'pending'), [logs]);
-  const filteredLogs = logFilter === 'success' ? okLogs : logFilter === 'error' ? errLogs : logs;
+  const repliedLogs = useMemo(() => logs.filter((l) => l.has_replied), [logs]);
+  const filteredLogs =
+    logFilter === 'success' ? okLogs : logFilter === 'error' ? errLogs : logFilter === 'replied' ? repliedLogs : logs;
+  const logsRef = useRef<HTMLElement>(null);
+  const showLogs = (f: LogFilter) => {
+    setLogFilter(f);
+    window.setTimeout(() => logsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 30);
+  };
   const logPages = Math.max(1, Math.ceil(filteredLogs.length / LOGS_PER_PAGE));
   const safeLogPage = Math.min(logPage, logPages);
   const pagedLogs = filteredLogs.slice((safeLogPage - 1) * LOGS_PER_PAGE, safeLogPage * LOGS_PER_PAGE);
@@ -315,7 +322,7 @@ export function ZaloCampaignDetailPage() {
 
       {/* Chỉ số */}
       <div className="zcd-kpis">
-        <div className="zcd-kpi">
+        <button type="button" className={`zcd-kpi clickable ${logFilter === 'all' ? 'active' : ''}`} onClick={() => showLogs('all')} title="Xem tất cả lượt đã xử lý">
           <span className="zcd-kpi-ico blue">
             <ListChecks />
           </span>
@@ -324,8 +331,8 @@ export function ZaloCampaignDetailPage() {
             <div className="zcd-kpi-num">{processed}</div>
             <div className="zcd-muted">trên {total} người</div>
           </div>
-        </div>
-        <div className="zcd-kpi">
+        </button>
+        <button type="button" className={`zcd-kpi clickable ${logFilter === 'success' ? 'active' : ''}`} onClick={() => showLogs('success')} title="Xem các lượt gửi thành công">
           <span className="zcd-kpi-ico green">
             <CheckCircle2 />
           </span>
@@ -334,8 +341,8 @@ export function ZaloCampaignDetailPage() {
             <div className="zcd-kpi-num">{success}</div>
             <div className="zcd-muted">{processed > 0 ? `${successRate}% số lượt` : 'Chưa có lượt nào'}</div>
           </div>
-        </div>
-        <div className={`zcd-kpi ${errors > 0 ? 'is-error' : ''}`}>
+        </button>
+        <button type="button" className={`zcd-kpi clickable ${errors > 0 ? 'is-error' : ''} ${logFilter === 'error' ? 'active' : ''}`} onClick={() => showLogs('error')} title="Xem các lượt bị lỗi">
           <span className="zcd-kpi-ico red">
             <AlertCircle />
           </span>
@@ -344,17 +351,17 @@ export function ZaloCampaignDetailPage() {
             <div className="zcd-kpi-num">{errors}</div>
             <div className="zcd-muted">{processed > 0 ? `${errorRate}% số lượt` : 'Không có lỗi'}</div>
           </div>
-        </div>
-        <div className="zcd-kpi">
+        </button>
+        <button type="button" className={`zcd-kpi clickable ${logFilter === 'replied' ? 'active' : ''}`} onClick={() => showLogs('replied')} title="Xem khách đã phản hồi">
           <span className="zcd-kpi-ico purple">
             <MessageCircle />
           </span>
           <div>
             <div className="zcd-label">Khách phản hồi</div>
-            <div className="zcd-kpi-num">{camp.reply_count}</div>
-            <div className="zcd-muted">xem trong Hộp thư hợp nhất</div>
+            <div className="zcd-kpi-num">{Math.max(camp.reply_count || 0, repliedLogs.length)}</div>
+            <div className="zcd-muted">bấm để xem tin trả lời</div>
           </div>
-        </div>
+        </button>
       </div>
 
       {topError && (
@@ -422,7 +429,7 @@ export function ZaloCampaignDetailPage() {
                 return (
                   <div key={row.account_id} className="zcd-acc">
                     <div className="zcd-acc-top">
-                      <span className="zcd-avatar">{initials(row.name)}</span>
+                      <PersonAvatar name={row.name} src={row.avatar} />
                       <div style={{ minWidth: 0, flex: 1 }}>
                         <div className="zcd-acc-name">{row.name}</div>
                         <span className={`zcd-dot ${online ? 'on' : restricted ? 'bad' : ''}`}>
@@ -464,7 +471,7 @@ export function ZaloCampaignDetailPage() {
       </div>
 
       {/* Nhật ký */}
-      <section className="card zcd-card">
+      <section className="card zcd-card zcd-logs-card" ref={logsRef}>
         <div className="zcd-card-head">
           <h2>Nhật ký gửi</h2>
           <div className="zcd-filter" role="tablist" aria-label="Lọc nhật ký">
@@ -473,6 +480,7 @@ export function ZaloCampaignDetailPage() {
                 ['all', `Tất cả (${logs.length})`],
                 ['success', `Thành công (${okLogs.length})`],
                 ['error', `Lỗi (${errLogs.length})`],
+                ['replied', `Phản hồi (${repliedLogs.length})`],
               ] as [LogFilter, string][]
             ).map(([key, label]) => (
               <button
@@ -520,6 +528,22 @@ export function ZaloCampaignDetailPage() {
                       </div>
                     ) : (
                       <div className="zcd-log-msg">{lg.message_content}</div>
+                    )}
+                    {lg.has_replied && (
+                      <div className="zcd-reply">
+                        <MessageCircle />
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div className="zcd-reply-head">
+                            Khách trả lời{lg.reply_at ? ` · ${formatStamp(lg.reply_at)}` : ''}
+                          </div>
+                          <div className="zcd-reply-text">{lg.reply_text || 'Khách đã nhắn lại, bấm để xem hội thoại.'}</div>
+                        </div>
+                      </div>
+                    )}
+                    {lg.conversation_id && (
+                      <Link className="zcd-convlink" to={`/zalo/inbox?conv=${encodeURIComponent(lg.conversation_id)}`}>
+                        Xem hội thoại <ChevronRight />
+                      </Link>
                     )}
                   </div>
                 </li>

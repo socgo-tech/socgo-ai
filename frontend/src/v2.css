@@ -9342,6 +9342,8 @@ table td {
 .zcl-result .zero { color: var(--muted); }
 .zcl-result .reply { color: #6d28d9; }
 .zcl-updated { font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+.zcl-created { font-size: 12.5px; color: var(--ink); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.zcl-m-label { display: none; color: var(--muted); }
 .zcl-actions { display: flex; justify-content: flex-end; align-items: center; gap: 4px; }
 .zcl-icon { width: 32px; height: 32px; display: inline-grid; place-items: center; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; }
 .zcl-icon svg { width: 15px; height: 15px; }
@@ -9389,7 +9391,9 @@ table td {
   .zcl-table td:nth-child(3) { grid-column: 1 / -1; }
   .zcl-table td:nth-child(4) { grid-column: 1; align-self: center; }
   .zcl-table td:nth-child(5) { grid-column: 2; justify-self: end; align-self: center; }
-  .zcl-table td:nth-child(6) { grid-column: 1 / -1; }
+  .zcl-table td:nth-child(6) { display: none !important; }
+  .zcl-table td:nth-child(7) { grid-column: 1 / -1; }
+  .zcl-m-label { display: inline !important; }
   .zcl-actions { justify-content: flex-start; }
   .zcl-card .tablewrap { overflow: visible; }
 }
@@ -9425,3 +9429,17 @@ table td {
 .zmp-add:hover { background: #eaf2ff; border-color: #0068ff; }
 .zmp-add svg { width: 22px; height: 22px; }
 .zmp-hint { font-size: 11.5px; color: var(--muted, #64748b); font-weight: 400; }
+
+/* KPI bấm được + phản hồi khách trong nhật ký */
+button.zcd-kpi.clickable { font: inherit; text-align: left; cursor: pointer; width: 100%; transition: border-color .15s, box-shadow .15s, transform .15s; }
+button.zcd-kpi.clickable:hover { border-color: #93b4f0; box-shadow: 0 4px 14px rgba(0, 86, 224, 0.1); transform: translateY(-1px); }
+button.zcd-kpi.clickable.active { border-color: #0068ff; box-shadow: 0 0 0 2px rgba(0, 104, 255, 0.18); }
+button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.18); }
+.zcd-logs-card { scroll-margin-top: 80px; }
+.zcd-reply { display: flex; gap: 8px; margin-top: 8px; padding: 8px 10px; border-radius: 4px 12px 12px 12px; background: #f5f0ff; border: 1px solid #e4d8ff; }
+.zcd-reply > svg { width: 15px; height: 15px; color: #7c3aed; flex: none; margin-top: 2px; }
+.zcd-reply-head { font-size: 11.5px; font-weight: 700; color: #6d28d9; }
+.zcd-reply-text { font-size: 13px; color: var(--ink); white-space: pre-wrap; word-break: break-word; }
+.zcd-convlink { display: inline-flex; align-items: center; gap: 2px; margin-top: 6px; font-size: 12.5px; font-weight: 600; color: #0056e0; text-decoration: none; }
+.zcd-convlink:hover { text-decoration: underline; }
+.zcd-convlink svg { width: 14px; height: 14px; }
