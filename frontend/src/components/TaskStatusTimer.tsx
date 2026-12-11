@@ -72,11 +72,13 @@ export function formatDurationVi(ms: number): string {
   return 'dưới 1 phút';
 }
 
-export function formatStamp(ms: number | null): string {
+export function formatStamp(ms: number | null, opts?: { hideTodayDate?: boolean }): string {
   if (ms == null) return '—';
   const d = new Date(ms);
   const pad = (n: number) => String(n).padStart(2, '0');
-  return `${pad(d.getHours())}:${pad(d.getMinutes())} · ${pad(d.getDate())}/${pad(d.getMonth() + 1)}`;
+  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  if (opts?.hideTodayDate && d.toDateString() === new Date().toDateString()) return time;
+  return `${time} ${pad(d.getDate())}/${pad(d.getMonth() + 1)}`;
 }
 
 /** Dòng thời gian trên thẻ kanban: giờ bắt đầu ở cột hiện tại + đồng hồ đếm. */
@@ -92,7 +94,7 @@ export function TaskCardTimer({ task }: { task: Task }) {
       <div className="tasks-card-timer done" title="Thời điểm hoàn thành và tổng thời gian từ lúc tạo phiếu">
         <span className="tasks-card-timer-start">
           <CheckCircle2 style={{ width: 12, height: 12 }} />
-          Xong {formatStamp(doneAt)}
+          Xong {formatStamp(doneAt, { hideTodayDate: true })}
         </span>
         {total != null && <span className="tasks-card-timer-clock">Tổng {formatDurationVi(total)}</span>}
       </div>
@@ -104,11 +106,11 @@ export function TaskCardTimer({ task }: { task: Task }) {
     <div className="tasks-card-timer" title="Giờ bắt đầu ở trạng thái này và thời gian đã trôi qua">
       <span className="tasks-card-timer-start">
         <Clock style={{ width: 12, height: 12 }} />
-        Bắt đầu {formatStamp(start)}
+        Bắt đầu {formatStamp(start, { hideTodayDate: true })}
       </span>
       {start != null && (
         <span className="tasks-card-timer-clock running">
-          <Timer style={{ width: 12, height: 12 }} />
+          <Timer style={{ width: 11, height: 11 }} />
           {formatClock(now - start)}
         </span>
       )}
