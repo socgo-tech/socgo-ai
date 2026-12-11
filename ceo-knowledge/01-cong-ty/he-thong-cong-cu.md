@@ -16,6 +16,7 @@ da_xac_nhan: false
 - Cổng điều khiển cho Claude: đối tượng `window.socgo` trên trang đã đăng nhập (`inbox`, `reply`, `listTasks`, `createTask`, `review`, `requestApproval`, `addKnowledge`, `searchKnowledge`, `summary`, các hàm Zalo...).
 
 ## SocGO AI Worker
+> Ghi chú 11/12/2026: theo anh Hải, việc triển khai chỉ dùng **Antigravity và ChatGPT** (xem `00-ceo/chon-cong-cu-thuc-thi.md`). Các CLI dưới đây là phần cũ của Worker.
 - Chạy trên máy Windows của anh Hải (`start-worker.bat`), gọi các CLI: Claude Code (`claude -p`), Codex (`codex exec`), Gemini (`gemini -p`).
 - Workspace: `C:\Users\dell\SocGO-Workspace\<mã-việc>\`. Timeout 15 phút/lần chạy.
 - Nút tạm dừng toàn bộ trên web (`worker_enabled=false`).
@@ -24,7 +25,7 @@ da_xac_nhan: false
 - Thư mục `C:\Users\dell\Desktop\van-phong-3d`, chạy ở `http://localhost:5173`.
 - Cổng điều khiển: `office.inbox()`, `office.board()`, `office.plan(...)`, `office.move(...)`, `office.submitToBoss(...)`.
 
-## Nhân sự thực thi bên ngoài
+## Công cụ thực thi (chính)
 - **ChatGPT** (chatgpt.com, đã đăng nhập trong trình duyệt app Claude): nội dung, đặc tả, thiết kế, ảnh.
 - **Antigravity**: code. Prompt luôn yêu cầu làm theo SPEC.md, tự chạy thử, ghi kết quả vào TEST_REPORT.md.
 

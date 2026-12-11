@@ -10,12 +10,14 @@ da_xac_nhan: false
 
 # Phòng AI Marketing
 
+Hồ sơ từng AI: `ai-marketing.md`, `ai-content.md`, `ai-designer.md`, `ai-video.md`.
+
 | Nhân sự | Vai trò | Kỹ năng | Công cụ |
 |---|---|---|---|
-| AI Marketing | Trưởng phòng Marketing | Chiến lược ra mắt, kế hoạch truyền thông, tối ưu chuyển đổi | ChatGPT, Kho tri thức, Analytics |
-| AI Content | Sáng tạo nội dung & thông điệp | Copywriting, nội dung chiến dịch, SEO bài viết | ChatGPT, Kho tri thức |
-| AI Designer | Thiết kế ấn phẩm truyền thông | Banner quảng cáo, social kit, nhận diện thương hiệu | Figma, ChatGPT (ảnh) |
-| AI Video | Kịch bản & video ngắn | Kịch bản TikTok/Reels, video giới thiệu app, biên tập ngắn | ChatGPT, Video Worker |
+| AI Marketing | Trưởng phòng Marketing | Chiến lược ra mắt, kế hoạch truyền thông, tối ưu chuyển đổi | ChatGPT |
+| AI Content | Sáng tạo nội dung & thông điệp | Copywriting, nội dung chiến dịch, SEO bài viết | ChatGPT |
+| AI Designer | Thiết kế ấn phẩm truyền thông | Banner quảng cáo, social kit, nhận diện thương hiệu | ChatGPT |
+| AI Video | Kịch bản & video ngắn | Kịch bản TikTok/Reels, video giới thiệu app, biên tập ngắn | ChatGPT |
 
 ## Kiến thức nội dung
 - Khẩu hiệu, chủ đề, phong cách hình ảnh: `04-ky-nang/noi-dung-tuyen-tai-xe-doi-tac.md`.

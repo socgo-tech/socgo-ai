@@ -10,11 +10,13 @@ da_xac_nhan: false
 
 # Phòng AI Sales
 
+Hồ sơ từng AI: `ai-sales.md`, `ai-tim-khach.md`, `ai-cskh.md`.
+
 | Nhân sự | Vai trò | Kỹ năng | Công cụ |
 |---|---|---|---|
-| AI Sales | Trưởng phòng Kinh doanh | Phát triển đối tác vận tải, xây dựng Sale Kit, quản lý pipeline | CRM, ChatGPT |
-| AI tìm khách | Nghiên cứu & tìm khách tiềm năng | Nghiên cứu thị trường, danh sách đối tác vận tải, phân loại lead | Search Worker, CRM |
-| AI CSKH | Chăm sóc & tổng hợp phản hồi | Kịch bản hỗ trợ, phân tích phản hồi, xử lý sự cố tài xế | CRM, Kho tri thức, Hộp thư Zalo |
+| AI Sales | Trưởng phòng Kinh doanh | Phát triển đối tác vận tải, xây dựng Sale Kit, quản lý pipeline | ChatGPT |
+| AI tìm khách | Nghiên cứu & tìm khách tiềm năng | Nghiên cứu thị trường, danh sách đối tác vận tải, phân loại lead | ChatGPT |
+| AI CSKH | Chăm sóc & tổng hợp phản hồi | Kịch bản hỗ trợ, phân tích phản hồi, xử lý sự cố tài xế | ChatGPT |
 
 ## Kiến thức bán hàng
 - Sản phẩm: `01-cong-ty/san-pham-socgo.md`. Chính sách: `01-cong-ty/chinh-sach-hop-tac.md`.

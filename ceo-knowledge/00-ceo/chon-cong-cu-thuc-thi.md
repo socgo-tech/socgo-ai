@@ -1,22 +1,34 @@
 ---
-tieu_de: Chọn công cụ thực thi (executor) cho từng việc
+tieu_de: Công cụ AI thực thi (ChatGPT, Antigravity, AI đấu nối thêm)
 tang: ceo
-the: [executor, chatgpt, antigravity, browser]
-phien_ban: 1
+the: [công cụ, chatgpt, antigravity, executor]
+phien_ban: 2
 cap_nhat: 2026-12-11
-nguon: worker/src/prompts.ts
-da_xac_nhan: false
+nguon: anh Hải (11/12/2026)
+da_xac_nhan: true
 ---
 
-# Chọn công cụ thực thi
+# Công cụ AI thực thi
 
-| Loại việc | Công cụ (`executor`) | Ghi chú |
+**AI CEO chính là Claude**: chỉ điều phối, phân tích, chia việc, duyệt, nạp kiến thức. **Mọi việc triển khai** do nhân viên AI làm qua 2 công cụ dưới đây.
+
+| Công cụ | Làm gì | Cách giao |
 |---|---|---|
-| Lập trình, sửa code, giao diện React/CSS, API, database/SQL, sửa bug | **antigravity** | Hệ thống tạo `docs/tasks/<Mã>.md`, trạng thái Chờ Antigravity |
-| Viết nội dung (bài đăng, caption, kịch bản, tin chăm sóc, mô tả), tạo hình ảnh/banner/poster | **chatgpt** | Tạo file prompt sẵn, trạng thái Chờ ChatGPT |
-| Thao tác Facebook, Zalo, TikTok, YouTube, tài khoản thật (tìm nhóm, đăng bài, nhắn tin, tư vấn) | **browser** | Bàn giao cho AI CEO làm qua trình duyệt |
-| Phân tích dữ liệu/nghiệp vụ, nghiên cứu, tài liệu kỹ thuật, kế hoạch | **claude / codex / gemini** | Không dùng cho content hay hình ảnh |
+| **Antigravity** (AI Anti) | **Mặc định cho code và nghiệp vụ IT**: web/app, API, database, sửa lỗi, kiểm thử, triển khai kỹ thuật | `04-ky-nang/giao-viec-antigravity.md` |
+| **ChatGPT** | **Mặc định cho mọi việc còn lại**: phân tích giải pháp, marketing, nội dung, thiết kế ảnh, dựng video, kịch bản tư vấn, bảng tính thuế/đối soát, kế hoạch | `04-ky-nang/giao-viec-chatgpt.md` |
 
-- Reviewer tự động ưu tiên một CLI **khác** với CLI đã làm.
-- Mặc định theo phòng: tech → codex hoặc claude; marketing/sales → claude hoặc gemini.
-- Mỗi task phải ghi rõ `executor`.
+Quy tắc chọn: **code hoặc nghiệp vụ IT → Antigravity. Còn lại → ChatGPT.**
+
+**Claude Code**: chỉ dùng khi anh Hải yêu cầu rõ. Không tự chọn.
+
+## AI đấu nối thêm (anh Hải báo thì CEO bổ sung vào đây)
+| Công cụ | Làm gì | Trạng thái |
+|---|---|---|
+| Claude Code | Code | Chỉ khi anh Hải bảo |
+| Muse (ví dụ) | Dựng video | Chưa đấu nối. Hiện ChatGPT làm |
+| … | … | … |
+
+Khi anh đấu nối AI mới: thêm 1 dòng vào bảng trên, sửa cột "Công cụ" trong `00-ceo/bang-phan-viec.md` và hồ sơ các nhân viên AI dùng công cụ đó (`02-phong-ban/<khối>/<ai>.md`), viết file hướng dẫn giao việc `04-ky-nang/giao-viec-<ten-cong-cu>.md`.
+
+## Việc chưa có AI thực thi
+Đăng bài, nhắn tin, gửi email, thao tác trực tiếp trên Facebook/Zalo/TikTok/YouTube: ChatGPT soạn sẵn nội dung, CEO báo anh Hải để duyệt và thực hiện (mức đỏ).

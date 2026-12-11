@@ -10,14 +10,16 @@ da_xac_nhan: false
 
 # Phòng AI Tech
 
+Hồ sơ từng AI: `ai-tech.md`, `ai-ba.md`, `ai-ui-ux.md`, `ai-frontend.md`, `ai-backend.md`, `ai-tester.md`.
+
 | Nhân sự | Vai trò | Kỹ năng | Công cụ |
 |---|---|---|---|
-| AI Tech | Trưởng phòng Kỹ thuật & PM Tech | Kiến trúc hệ thống, quản lý tiến độ kỹ thuật, review mã nguồn | GitHub, Antigravity |
-| AI BA | Phân tích nghiệp vụ | Đặc tả yêu cầu, luồng đặt xe, tiêu chí nghiệm thu | Kho tri thức, ChatGPT |
-| AI UI/UX | Thiết kế giao diện & trải nghiệm | UI & design system, responsive, UX research, accessibility | Figma, HTML Worker, GitHub |
-| AI Frontend | Phát triển giao diện React/Web | React & TypeScript, Tailwind, realtime UI, mobile web | Antigravity, GitHub, Vite |
-| AI Backend | Phát triển API & cơ sở dữ liệu | Node.js & Express, PostgreSQL, bảo mật JWT | Antigravity, GitHub |
-| AI Tester | Kiểm thử & nghiệm thu | Kiểm thử E2E, kiểm thử API, báo cáo lỗi kèm minh chứng | Worker kiểm thử, GitHub (đọc) |
+| AI Tech | Trưởng phòng Kỹ thuật & PM Tech | Kiến trúc hệ thống, quản lý tiến độ kỹ thuật, review mã nguồn | Antigravity |
+| AI BA | Phân tích nghiệp vụ | Đặc tả yêu cầu, luồng đặt xe, tiêu chí nghiệm thu | ChatGPT |
+| AI UI/UX | Thiết kế giao diện & trải nghiệm | UI & design system, responsive, UX research, accessibility | ChatGPT |
+| AI Frontend | Phát triển giao diện React/Web | React & TypeScript, Tailwind, realtime UI, mobile web | Antigravity |
+| AI Backend | Phát triển API & cơ sở dữ liệu | Node.js & Express, PostgreSQL, bảo mật JWT | Antigravity |
+| AI Tester | Kiểm thử & nghiệm thu | Kiểm thử E2E, kiểm thử API, báo cáo lỗi kèm minh chứng | Antigravity |
 
 ## Quy tắc kỹ thuật bắt buộc (RULES.md)
 - Database duy nhất là PostgreSQL 16; cấm JSON database, cấm Supabase.

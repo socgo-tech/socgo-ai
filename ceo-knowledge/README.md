@@ -1,6 +1,6 @@
 # Kho tri thức AI CEO SocGO
 
-Đây là "bộ não" của AI CEO SocGO: mọi kiến thức anh Hải đào tạo cho CEO được ghi thành file Markdown, phân loại theo thư mục dưới đây. AI CEO (Claude, Worker, prompt lập kế hoạch) đọc kho này trước khi lập kế hoạch và giao việc.
+Đây là "bộ não" của AI CEO SocGO (AI CEO chính là Claude): mọi kiến thức anh Hải đào tạo cho CEO được ghi thành file Markdown, phân loại theo thư mục dưới đây. AI CEO (Claude, Worker, prompt lập kế hoạch) đọc kho này trước khi lập kế hoạch và giao việc.
 
 ## Cấu trúc thư mục
 
@@ -10,7 +10,7 @@ Các thư mục khớp với 6 tầng tri thức (`layer`) của bảng `knowled
 |---|---|---|
 | `00-ceo/` | ceo | Vai trò, nguyên tắc, quy trình điều phối, mức quyền, cách chọn công cụ của AI CEO |
 | `01-cong-ty/` | company | Thông tin công ty, thương hiệu, sơ đồ tổ chức, cấu hình vận hành |
-| `02-phong-ban/` | agent | Từng phòng ban (Tech, Marketing, Sales, Tài chính – Kế toán) và nhân sự AI: vai trò, kỹ năng, công cụ, checklist |
+| `02-phong-ban/` | agent | Mỗi khối một thư mục (`dieu-hanh`, `tech`, `marketing`, `sales`, `tai-chinh-ke-toan`): `README.md` của khối + **1 file hồ sơ cho mỗi AI** (vai trò, công cụ, việc nhận, kiến thức phải nạp) |
 | `03-du-an/` | project | Từng dự án: mục tiêu, phạm vi, quy ước, trạng thái |
 | `04-ky-nang/` | (skills) | Kỹ năng dùng lại: các bước, công cụ, tiêu chuẩn chất lượng, mẫu đầu ra |
 | `05-kenh/` | company | Quy tắc vận hành kênh Zalo, Email, Mạng xã hội, CRM |
@@ -44,7 +44,7 @@ Các thư mục khớp với 6 tầng tri thức (`layer`) của bảng `knowled
 - [00-ceo/vai-tro-va-nguyen-tac.md](00-ceo/vai-tro-va-nguyen-tac.md)
 - [00-ceo/quy-trinh-dieu-phoi.md](00-ceo/quy-trinh-dieu-phoi.md)
 - [00-ceo/muc-quyen-tu-chu.md](00-ceo/muc-quyen-tu-chu.md)
-- [00-ceo/chon-cong-cu-thuc-thi.md](00-ceo/chon-cong-cu-thuc-thi.md)
+- [00-ceo/chon-cong-cu-thuc-thi.md](00-ceo/chon-cong-cu-thuc-thi.md) (ChatGPT, Antigravity, AI đấu nối thêm)
 - [00-ceo/tiet-kiem-token.md](00-ceo/tiet-kiem-token.md)
 - [00-ceo/tom-tat-kinh-doanh.md](00-ceo/tom-tat-kinh-doanh.md)
 - [01-cong-ty/tong-quan-socgo.md](01-cong-ty/tong-quan-socgo.md)
@@ -53,9 +53,10 @@ Các thư mục khớp với 6 tầng tri thức (`layer`) của bảng `knowled
 - [01-cong-ty/he-thong-cong-cu.md](01-cong-ty/he-thong-cong-cu.md)
 - [01-cong-ty/san-pham-socgo.md](01-cong-ty/san-pham-socgo.md)
 - [01-cong-ty/chinh-sach-hop-tac.md](01-cong-ty/chinh-sach-hop-tac.md)
-- [02-phong-ban/tech.md](02-phong-ban/tech.md)
-- [02-phong-ban/marketing.md](02-phong-ban/marketing.md)
-- [02-phong-ban/sales.md](02-phong-ban/sales.md)
+- [02-phong-ban/dieu-hanh/README.md](02-phong-ban/dieu-hanh/README.md)
+- [02-phong-ban/tech/README.md](02-phong-ban/tech/README.md)
+- [02-phong-ban/marketing/README.md](02-phong-ban/marketing/README.md)
+- [02-phong-ban/sales/README.md](02-phong-ban/sales/README.md)
 - [02-phong-ban/tai-chinh-ke-toan/README.md](02-phong-ban/tai-chinh-ke-toan/README.md)
 - [02-phong-ban/tai-chinh-ke-toan/thue-hoa-don-doi-soat.md](02-phong-ban/tai-chinh-ke-toan/thue-hoa-don-doi-soat.md)
 - [03-du-an/socgo-ai-official.md](03-du-an/socgo-ai-official.md)

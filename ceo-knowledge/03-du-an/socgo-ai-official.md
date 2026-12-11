@@ -22,7 +22,7 @@ da_xac_nhan: false
 
 ## Kiến trúc hiện tại
 - `frontend/` Vite + React + TS (5175), `backend/` Express + TS (4000), `worker/` Node gọi CLI.
-- PostgreSQL 16 trong Docker. Quy tắc kỹ thuật: xem `02-phong-ban/tech.md`.
+- PostgreSQL 16 trong Docker. Quy tắc kỹ thuật: xem `02-phong-ban/tech/README.md`.
 
 ## Việc còn tồn đọng (rà soát code 2026-12-11)
 - Đổi mật khẩu mặc định của tài khoản Giám đốc.

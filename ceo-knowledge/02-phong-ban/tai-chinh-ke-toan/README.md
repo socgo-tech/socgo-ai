@@ -14,9 +14,11 @@ Phòng thứ 4 của SocGO, báo cáo AI CEO. Mã phòng trong app: `finance` (m
 
 | Nhân sự | Vai trò | Kỹ năng | Công cụ |
 |---|---|---|---|
-| AI Tài chính | Trưởng phòng Tài chính – Kế toán | Chính sách thuế vận tải & nền tảng, kiểm soát doanh thu – chi phí, báo cáo tài chính cho Giám đốc | Kho tri thức, Claude, Báo cáo |
-| AI Kế toán thuế | Thuế & hóa đơn | Tính VAT/TNCN theo luồng chuyến, ma trận hóa đơn, rà soát căn cứ pháp lý | Kho tri thức, Claude |
-| AI Đối soát | Đối soát chuyến & chia sẻ doanh thu đối tác | Đối soát giao dịch – hóa đơn – ngân hàng, tính chia sẻ Partner/Taxi/HTX, theo dõi affiliate 0,5% | Kho tri thức, CRM, Claude |
+| AI Tài chính | Trưởng phòng Tài chính – Kế toán | Chính sách thuế vận tải & nền tảng, kiểm soát doanh thu – chi phí, báo cáo tài chính cho Giám đốc | ChatGPT |
+| AI Kế toán thuế | Thuế & hóa đơn | Tính VAT/TNCN theo luồng chuyến, ma trận hóa đơn, rà soát căn cứ pháp lý | ChatGPT |
+| AI Đối soát | Đối soát chuyến & chia sẻ doanh thu đối tác | Đối soát giao dịch – hóa đơn – ngân hàng, tính chia sẻ Partner/Taxi/HTX, theo dõi affiliate 0,5% | ChatGPT |
+
+Hồ sơ từng AI: `ai-tai-chinh.md`, `ai-ke-toan-thue.md`, `ai-doi-soat.md`.
 
 ## Tài liệu của khối
 - [thue-hoa-don-doi-soat.md](thue-hoa-don-doi-soat.md): hướng dẫn nội bộ SG-FIN-01 (dự thảo v0.9) – luồng doanh thu, tham số thuế, công thức, ví dụ, ma trận hóa đơn, quy trình, rủi ro.
@@ -34,6 +36,6 @@ Phòng thứ 4 của SocGO, báo cáo AI CEO. Mã phòng trong app: `finance` (m
 - Khối dùng trực tiếp SG-FIN-01 để tính thuế, lập hóa đơn, đối soát. Chỉ việc **chi trả tiền ra ngoài** là mức đỏ, chờ anh Hải duyệt.
 - Không tính thuế trực tiếp trên G hay P; TNDN tính trên thu nhập tính thuế trong kỳ.
 - Không ghi số tài khoản ngân hàng, MST cá nhân, dữ liệu lương vào kho tri thức.
-- Executor mặc định: **claude** (phân tích, bảng tính). Việc sửa code tính thuế giao phòng Tech (antigravity).
+- Công cụ: **ChatGPT** (phân tích, bảng tính). Việc sửa code tính thuế giao phòng Tech (Antigravity).
 
 > CẦN ANH HẢI BỔ SUNG: kỳ đối soát với đối tác, phần mềm kế toán/hóa đơn điện tử đang dùng.

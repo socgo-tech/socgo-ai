@@ -21,7 +21,7 @@ Mỗi phiếu bắt buộc có đủ các mục:
 | Đầu vào | Tài liệu, dữ liệu, link |
 | Đầu ra kỳ vọng | Sản phẩm cụ thể bàn giao |
 | Tiêu chí nghiệm thu | Liệt kê, đo được |
-| Công cụ (executor) | chatgpt / antigravity / browser / claude |
+| Công cụ (executor) | chatgpt / antigravity / AI đấu nối thêm |
 | Hạn | Ngày |
 | Mức quyền | green / yellow / red |
 | Phụ thuộc | Việc phải xong trước |
