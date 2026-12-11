@@ -541,6 +541,12 @@ export const api = {
     });
     return res.data;
   },
+  async zaloUpdateCampaign(id: string, data: Record<string, unknown>) {
+    return request<{ data: ZaloCampaign; needs_approval: boolean }>(`/zalo/campaigns/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    });
+  },
   async zaloDeleteCampaign(id: string) {
     return request<{ ok: boolean }>(`/zalo/campaigns/${encodeURIComponent(id)}`, { method: 'DELETE' });
   },

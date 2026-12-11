@@ -168,6 +168,7 @@ export interface ZaloCampaign {
   sent_today: number;
   last_run_at: string | null;
   last_run_date: string | null;
+  run_started_at?: string | null;
   approved_version: number;
   created_by: string;
   created_at: string;

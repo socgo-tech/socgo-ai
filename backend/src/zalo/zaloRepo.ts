@@ -666,6 +666,7 @@ class ZaloRepository {
       `SELECT 1 FROM public.zalo_campaign_logs
         WHERE campaign_id = $1
           AND status IN ('success', 'already_friends')
+          AND sent_at >= COALESCE((SELECT run_started_at FROM public.zalo_campaigns WHERE id = $1), '-infinity'::timestamptz)
           AND (($2::text IS NOT NULL AND recipient_zalo_id = $2) OR ($3::text IS NOT NULL AND recipient_phone = $3))
         LIMIT 1`,
       [campaignId, uid || null, phone || null]

@@ -11,7 +11,7 @@ import { AppError } from '../utils/errors.js';
 import { broadcastRealtime } from '../utils/realtime.js';
 import { sanitizeAccount } from './crypto.js';
 import { buildAiCskhDraftReply } from './personalize.js';
-import type { ZaloCampaignTarget } from './types.js';
+import type { ZaloCampaign, ZaloCampaignTarget } from './types.js';
 import { zaloPersonalService } from './zaloPersonalService.js';
 import { zaloRepo } from './zaloRepo.js';
 import { extractSentMsgId, triggerZaloSchedulerTick } from './zaloScheduler.js';
@@ -455,6 +455,102 @@ zaloRouter.post('/campaigns/:id/resume', async (req, res, next) => {
     broadcastRealtime('zalo_campaigns', 'UPDATE', updated.id);
     void triggerZaloSchedulerTick();
     res.json({ data: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const updateCampaignSchema = z.object({
+  title: z.string().trim().min(1, 'Tên chiến dịch không được để trống.').optional(),
+  message_content: z.string().trim().min(1, 'Nội dung chiến dịch không được để trống.').optional(),
+  variant_content: z.string().optional(),
+  account_ids: z.array(z.string().uuid()).optional(),
+  start_time: z.string().regex(/^\d{1,2}:\d{2}$/).optional(),
+  end_time: z.string().regex(/^\d{1,2}:\d{2}$/).optional(),
+  daily_limit: z.number().int().min(1).max(200).optional(),
+  min_delay_sec: z.number().int().min(10).max(3600).optional(),
+  max_delay_sec: z.number().int().min(10).max(3600).optional(),
+  // continue: giữ tiến độ, chạy tiếp người tiếp theo · restart: gửi lại từ người đầu tiên · save: chỉ lưu
+  mode: z.enum(['continue', 'restart', 'save']).default('continue'),
+});
+
+// Sửa chiến dịch: đổi nội dung -> cần duyệt lại (mức đỏ); chạy tiếp hoặc chạy lại từ đầu
+zaloRouter.patch('/campaigns/:id', async (req, res, next) => {
+  try {
+    const camp = await zaloRepo.getCampaign(req.params.id);
+    if (!camp) throw new AppError('Không tìm thấy chiến dịch Zalo.', 404, 'NOT_FOUND');
+    const body = updateCampaignSchema.parse(req.body);
+    const { mode, ...fields } = body;
+    if (
+      fields.min_delay_sec !== undefined &&
+      fields.max_delay_sec !== undefined &&
+      fields.max_delay_sec < fields.min_delay_sec
+    ) {
+      throw new AppError('Giãn cách tối đa phải lớn hơn hoặc bằng tối thiểu.', 400, 'VALIDATION_ERROR');
+    }
+
+    const patch: Partial<ZaloCampaign> = {};
+    (Object.keys(fields) as (keyof typeof fields)[]).forEach((k) => {
+      if (fields[k] !== undefined) (patch as Record<string, unknown>)[k] = fields[k];
+    });
+
+    const contentChanged =
+      (fields.message_content !== undefined && fields.message_content !== camp.message_content) ||
+      (fields.variant_content !== undefined && (fields.variant_content || '') !== (camp.variant_content || ''));
+
+    if (mode === 'restart') {
+      Object.assign(patch, {
+        sent_count: 0,
+        success_count: 0,
+        error_count: 0,
+        reply_count: 0,
+        sent_today: 0,
+        run_started_at: new Date().toISOString(),
+      });
+    }
+
+    const targetCount = Array.isArray(camp.targets) ? camp.targets.length : camp.target_count;
+    const progressAfter = mode === 'restart' ? 0 : camp.sent_count;
+    const hasWorkLeft = progressAfter < targetCount;
+
+    let approval = camp.approval_id ? await repo.getApproval(camp.approval_id) : null;
+    const needsReapproval = contentChanged && camp.status !== 'draft' && hasWorkLeft;
+    if (needsReapproval) {
+      // Nội dung gửi ra ngoài đã đổi -> luôn cần Giám đốc duyệt lại (mức đỏ)
+      const newVersion = (camp.approved_version || 1) + 1;
+      const title = fields.title ?? camp.title;
+      approval = await repo.createApproval({
+        title: `[Kênh Zalo] ${camp.code} – ${title} (sửa lần ${newVersion - 1})`,
+        content: [
+          `Chiến dịch Zalo (${camp.code}) đã được sửa nội dung, cần duyệt lại trước khi gửi tiếp.`,
+          `Cách chạy sau khi duyệt: ${mode === 'restart' ? 'Chạy lại từ đầu' : 'Chạy tiếp từ người tiếp theo'}`,
+          `Số đối tượng: ${targetCount}`,
+          '',
+          'Nội dung mới:',
+          fields.message_content ?? camp.message_content,
+        ].join('\n'),
+        level: 'red',
+        plan_version: newVersion,
+      });
+      broadcastRealtime('approvals', 'INSERT', approval.id);
+      patch.approval_id = approval.id;
+      patch.approved_version = newVersion;
+    }
+
+    let nextStatus: ZaloCampaign['status'] = camp.status;
+    if (!hasWorkLeft) nextStatus = 'completed';
+    else if (needsReapproval) nextStatus = 'pending_approval';
+    else if (camp.status === 'draft') nextStatus = 'draft';
+    else if (mode === 'save') {
+      if (camp.status === 'completed') nextStatus = 'paused';
+    } else if (approval?.status === 'approved') nextStatus = 'running';
+    else nextStatus = 'pending_approval';
+    patch.status = nextStatus;
+
+    const updated = await zaloRepo.updateCampaign(camp.id, patch);
+    broadcastRealtime('zalo_campaigns', 'UPDATE', updated.id);
+    if (updated.status === 'running') void triggerZaloSchedulerTick();
+    res.json({ data: updated, needs_approval: needsReapproval });
   } catch (err) {
     next(err);
   }

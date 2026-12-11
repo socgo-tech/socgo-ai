@@ -31,10 +31,10 @@ export const ZALO_TASK_TYPE_LABELS: Record<string, string> = {
 };
 
 export const ZALO_CAMPAIGN_STATUS_META: Record<string, { label: string; badge: string }> = {
-  draft: { label: 'Bản nháp', badge: '' },
-  pending_approval: { label: 'Chờ duyệt', badge: 'red' },
-  running: { label: 'Đang chạy', badge: 'green' },
-  paused: { label: 'Tạm dừng', badge: 'yellow' },
-  completed: { label: 'Hoàn thành', badge: 'green' },
-  rejected: { label: 'Từ chối', badge: 'red' },
+  draft: { label: 'Bản nháp', badge: 'zst zst-draft' },
+  pending_approval: { label: 'Chờ duyệt', badge: 'zst zst-pending' },
+  running: { label: 'Đang chạy', badge: 'zst zst-running' },
+  paused: { label: 'Tạm dừng', badge: 'zst zst-paused' },
+  completed: { label: 'Hoàn thành', badge: 'zst zst-done' },
+  rejected: { label: 'Từ chối', badge: 'zst zst-rejected' },
 };

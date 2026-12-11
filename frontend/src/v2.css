@@ -9290,3 +9290,106 @@ table td {
   .zcd-hero-pct { min-width: 70px; }
   .zcd-chips .zcd-chip-src { margin-left: 0; }
 }
+
+/* ===== Màu trạng thái chiến dịch Zalo (mỗi trạng thái 1 màu riêng) ===== */
+.badge.zst { border: 1px solid transparent; font-weight: 600; }
+.badge.zst::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none; }
+.badge.zst-running { background: #e8f0ff; color: #0052d9; border-color: #c7dafe; }
+.badge.zst-running::before { animation: zst-pulse 1.6s ease-in-out infinite; }
+.badge.zst-done { background: #e7f7ee; color: #15803d; border-color: #bbe5cb; }
+.badge.zst-paused { background: #fff6e0; color: #b45309; border-color: #fde2a7; }
+.badge.zst-pending { background: #f3edff; color: #6d28d9; border-color: #ddd0fd; }
+.badge.zst-draft { background: #f1f5f9; color: #475569; border-color: #e2e8f0; }
+.badge.zst-rejected { background: #fdecec; color: #b91c1c; border-color: #f8c9c9; }
+@keyframes zst-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+.zst-dot-running { background: #0052d9; }
+.zst-dot-completed { background: #16a34a; }
+.zst-dot-paused { background: #d97706; }
+.zst-dot-pending_approval { background: #7c3aed; }
+.zst-dot-draft { background: #94a3b8; }
+.zst-dot-rejected { background: #dc2626; }
+
+/* ===== Danh sách chiến dịch Zalo (zcl) ===== */
+.zcl { display: flex; flex-direction: column; gap: 12px; }
+.zcl .pagehead, .zcl .tabs, .zcl .tasks-toolbar { margin-bottom: 0; }
+.zcl-pills { display: flex; flex-wrap: wrap; gap: 8px; }
+.zcl-pill { display: inline-flex; align-items: center; gap: 7px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font-size: 12.5px; cursor: pointer; }
+.zcl-pill b { font-variant-numeric: tabular-nums; color: var(--ink); }
+.zcl-pill:hover { border-color: var(--primary); }
+.zcl-pill.active { background: var(--primary-soft); border-color: var(--primary); color: var(--primary-text); }
+.zcl-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.zcl-card { padding: 14px 16px; }
+.zcl-card-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+.zcl-card-head h2 { font-size: 15px; font-weight: 700; margin: 0; color: var(--ink); }
+.zcl-table th { font-size: 12px; white-space: nowrap; }
+.zcl-table th.right { text-align: right; }
+.zcl-table td { vertical-align: middle; }
+.zcl-row { cursor: pointer; }
+.zcl-row:hover td { background: var(--surface-subtle); }
+.zcl-title { font-weight: 700; color: var(--ink); font-size: 14px; }
+.zcl-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-top: 4px; font-size: 12px; color: var(--muted); }
+.zcl-prog-top { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
+.zcl-prog-top b { color: var(--ink); font-variant-numeric: tabular-nums; }
+.zcl-bar { display: flex; height: 7px; border-radius: 999px; overflow: hidden; background: var(--surface-subtle); border: 1px solid var(--border); }
+.zcl-bar i { display: block; height: 100%; }
+.zcl-bar i.ok { background: #16a34a; }
+.zcl-bar i.err { background: #ef4444; }
+.zcl-result { display: flex; gap: 10px; font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.zcl-result span { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; }
+.zcl-result svg { width: 14px; height: 14px; }
+.zcl-result .ok { color: #15803d; }
+.zcl-result .err { color: #dc2626; }
+.zcl-result .zero { color: var(--muted); }
+.zcl-result .reply { color: #6d28d9; }
+.zcl-updated { font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+.zcl-actions { display: flex; justify-content: flex-end; align-items: center; gap: 4px; }
+.zcl-icon { width: 32px; height: 32px; display: inline-grid; place-items: center; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; }
+.zcl-icon svg { width: 15px; height: 15px; }
+.zcl-icon:hover:not(:disabled) { border-color: var(--primary); color: var(--primary-text); background: var(--primary-soft); }
+.zcl-icon.danger:hover:not(:disabled) { border-color: #fca5a5; color: #dc2626; background: #fef2f2; }
+.zcl-icon.warn { color: #b45309; }
+.zcl-icon.go { color: #15803d; }
+.zcl-icon:disabled { opacity: .5; cursor: default; }
+
+.zcl-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.zcl-field { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; }
+.zcl-field > span { font-weight: 600; color: var(--ink); }
+.zcl-field small { color: var(--muted); font-size: 11.5px; }
+.zcl-field.full { grid-column: 1 / -1; }
+.zcl-field textarea { resize: vertical; min-height: 60px; }
+.zcl-range { display: flex; align-items: center; gap: 6px; }
+.zcl-range .field { min-width: 0; }
+.zcl-note { margin-top: 12px; padding: 9px 12px; border-radius: 10px; font-size: 12.5px; }
+.zcl-note.warn { background: #fff6e0; border: 1px solid #fde2a7; color: #92400e; }
+.zcl-choice { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 14px; }
+.zcl-choice-btn { display: flex; gap: 10px; align-items: flex-start; text-align: left; padding: 12px; border-radius: 12px; border: 1px solid #c7dafe; background: #f3f7ff; cursor: pointer; color: var(--ink); }
+.zcl-choice-btn svg { width: 18px; height: 18px; flex: none; color: #0052d9; margin-top: 1px; }
+.zcl-choice-btn b { display: block; font-size: 13.5px; }
+.zcl-choice-btn span { display: block; font-size: 12px; color: var(--muted); margin-top: 2px; }
+.zcl-choice-btn:hover:not(:disabled) { border-color: #0052d9; }
+.zcl-choice-btn.restart { border-color: #fde2a7; background: #fffaf0; }
+.zcl-choice-btn.restart svg { color: #b45309; }
+.zcl-choice-btn.restart:hover:not(:disabled) { border-color: #d97706; }
+.zcl-choice-btn:disabled { opacity: .6; cursor: default; }
+.zcl-modal-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+@media (max-width: 640px) {
+  .zcl-form, .zcl-choice { grid-template-columns: 1fr; }
+}
+.modalbox.v2-modal.zcl-edit-modal { width: min(calc(100vw - 32px), 680px); }
+@media (max-width: 720px) {
+  .zcl .tasks-filter-selects { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; width: 100%; min-width: 0; }
+  .zcl .tasks-filter-selects > * { min-width: 0 !important; width: 100% !important; max-width: 100%; }
+  .zcl-table thead { display: none; }
+  .zcl-table, .zcl-table tbody { display: block; width: 100% !important; min-width: 0 !important; }
+  .zcl-table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 10px; padding: 12px 2px; border-top: 1px solid var(--border); }
+  .zcl-table tr:first-child { border-top: 0; }
+  .zcl-table td { display: block; padding: 0 !important; border: 0 !important; min-width: 0 !important; }
+  .zcl-table td:nth-child(1) { grid-column: 1; }
+  .zcl-table td:nth-child(2) { grid-column: 2; justify-self: end; }
+  .zcl-table td:nth-child(3) { grid-column: 1 / -1; }
+  .zcl-table td:nth-child(4) { grid-column: 1; align-self: center; }
+  .zcl-table td:nth-child(5) { grid-column: 2; justify-self: end; align-self: center; }
+  .zcl-table td:nth-child(6) { grid-column: 1 / -1; }
+  .zcl-actions { justify-content: flex-start; }
+  .zcl-card .tablewrap { overflow: visible; }
+}
