@@ -20,6 +20,7 @@ da_xac_nhan: true
 - Nội dung tuyển tài xế, đối tác
 
 ## Kiến thức phải nạp (đọc trước khi làm)
+- `01-cong-ty/thuong-hieu.md (mục Logo)`
 - `01-cong-ty/kham-pha-va-tai-xe-chuan-gu.md`
 - `01-cong-ty/mo-hinh-socgo.md`
 - `04-ky-nang/noi-dung-tuyen-tai-xe-doi-tac.md`

@@ -77,7 +77,7 @@ export function buildCeoPlanPrompt(
     'CHỈ trả về MỘT khối JSON hợp lệ duy nhất (không kèm văn bản thừa ngoài JSON) theo đúng cấu trúc:',
     '```json',
     '{',
-    '  "reply_text": "Tóm tắt bằng tiếng Việt gửi Giám đốc về kế hoạch đề xuất (tối đa 600 ký tự)",',
+    '  "reply_text": "Tóm tắt bằng tiếng Việt gửi Giám đốc về kế hoạch đề xuất (tối đa 800 ký tự)",',
     '  "plan": {',
     '    "code": "KH-001",',
     '    "title": "Tên kế hoạch ngắn gọn",',

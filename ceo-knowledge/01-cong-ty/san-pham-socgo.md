@@ -39,4 +39,5 @@ Khẩu hiệu: **"Làm chủ hành trình – Vững vàng thu nhập"**, **"Đ�
 - Lưu ý khi giới thiệu: "Giao diện minh họa; phạm vi tính năng theo triển khai thực tế."
 
 ## 3. Nhận diện trong ấn phẩm
+Logo chuẩn và quy tắc dùng: `thuong-hieu.md` (mục Logo).
 Xanh dương đậm + cam, logo chữ "S" có vệt tốc độ, nhãn "Driver". Tài xế mặc áo polo xanh viền cam, xe sedan trắng, nền thành phố. Slogan đối tác: **"Hợp tác hôm nay – Phát triển dài lâu"**, **"Cùng hợp tác – Cùng phát triển – Cùng hưởng lợi"**.

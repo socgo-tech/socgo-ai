@@ -17,7 +17,7 @@ da_xac_nhan: true
 ## Nhận những việc
 - Nhận việc từ anh Hải, lập kế hoạch, giao phiếu cho nhân viên AI
 - Duyệt kết quả theo tiêu chí nghiệm thu
-- Báo anh ≤600 ký tự
+- Báo anh ≤800 ký tự
 - Nạp kiến thức mới vào đúng khối, đúng AI
 
 ## Kiến thức phải nạp (đọc trước khi làm)

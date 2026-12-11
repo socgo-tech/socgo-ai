@@ -26,6 +26,7 @@ Chạy rỗng chiều về · Nhận chuyến linh hoạt · Tuyến quen · Tà
 Ảnh ngang 16:9, nền trời xanh và thành phố, tài xế áo polo xanh dương viền cam, xe sedan trắng, khung chữ cam bo tròn, icon xanh. Logo "S Driver" góc trên trái.
 
 ## Bắt buộc
+- Ấn phẩm cho tài xế dùng **logo Driver**; cho khách/đối tác dùng **logo Khách hàng** (`01-cong-ty/thuong-hieu.md`).
 - Số liệu thu nhập kèm câu "minh họa, không phải cam kết thu nhập".
 - Hình ảnh tính năng Partner kèm "giao diện minh họa".
 - Đăng công khai = mức đỏ, chờ anh Hải duyệt.

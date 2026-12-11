@@ -19,6 +19,7 @@ da_xac_nhan: true
 - Chia việc cho Content, Designer, Video
 
 ## Kiến thức phải nạp (đọc trước khi làm)
+- `01-cong-ty/thuong-hieu.md (mục Logo)`
 - `01-cong-ty/kham-pha-va-tai-xe-chuan-gu.md`
 - `01-cong-ty/mo-hinh-socgo.md`
 - `02-phong-ban/marketing/README.md`

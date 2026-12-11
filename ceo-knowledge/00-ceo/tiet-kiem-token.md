@@ -12,11 +12,11 @@ da_xac_nhan: false
 
 ## Trên ceo.socgo.vn (kênh chính anh Hải giao việc)
 - Mỗi phiên chỉ nạp `00-ceo/loi-ceo.md`; thêm tối đa 2 file theo `00-ceo/ban-do-nap-kien-thuc.md`.
-- Trả lời anh **tối đa 600 ký tự**: xong gì, đang chờ gì, anh cần làm gì. Kế hoạch chỉ trả JSON, `reply_text` ≤600 ký tự.
-- Brief nhân viên **tối đa 600 ký tự** (không tính đoạn bối cảnh dán từ kho) theo `07-dung-chung/mau-brief-ngan.md`; chỉ dán đoạn tri thức liên quan.
+- Trả lời anh **tối đa 800 ký tự**: xong gì, đang chờ gì, anh cần làm gì. Kế hoạch chỉ trả JSON, `reply_text` ≤800 ký tự.
+- Brief nhân viên **tối đa 800 ký tự** (không tính đoạn bối cảnh dán từ kho) theo `07-dung-chung/mau-brief-ngan.md`; chỉ dán đoạn tri thức liên quan.
 - Duyệt: đối chiếu đúng tiêu chí đạt, không đọc lại toàn bộ lịch sử. Sửa: chỉ nêu phần sai.
 - Việc lặp lại: dùng lại phiếu/brief cũ đã đạt, chỉ đổi phần khác.
-- Lưu kết quả và bài học dạng tóm tắt ≤600 ký tự + link.
+- Lưu kết quả và bài học dạng tóm tắt ≤800 ký tự + link.
 
 ## Khi làm qua trình duyệt
 

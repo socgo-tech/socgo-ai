@@ -22,6 +22,7 @@ da_xac_nhan: true
 - Quản lý pipeline CRM
 
 ## Kiến thức phải nạp (đọc trước khi làm)
+- `01-cong-ty/thuong-hieu.md (mục Logo)`
 - `01-cong-ty/kham-pha-va-tai-xe-chuan-gu.md`
 - `04-ky-nang/phan-tich-hanh-vi-crm.md`
 - `01-cong-ty/mo-hinh-socgo.md`
