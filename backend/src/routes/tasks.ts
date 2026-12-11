@@ -292,6 +292,10 @@ tasksRouter.patch('/:id', async (req, res, next) => {
     }
     if (body.output_text !== undefined) patch.output_text = body.output_text;
     if (body.output_files !== undefined) patch.output_files = body.output_files;
+    if (body.depends_on !== undefined || body.dependsOn !== undefined) {
+      const deps = Array.from(new Set(body.dependsOn ?? body.depends_on ?? [])).filter((id) => id !== current.id);
+      patch.depends_on = deps;
+    }
 
     const updated = await repo.updateTask(current.id, patch);
     await repo.addTaskLog({

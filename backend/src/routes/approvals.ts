@@ -111,357 +111,374 @@ approvalsRouter.post('/', async (req, res, next) => {
   }
 });
 
-approvalsRouter.post('/:id/decide', async (req, res, next) => {
-  try {
-    const existing = await repo.getApproval(req.params.id);
-    if (!existing) throw new AppError('Không tìm thấy yêu cầu phê duyệt.', 404, 'NOT_FOUND');
+/**
+ * Áp dụng quyết định của Giám đốc lên một phê duyệt (dùng chung cho nút Duyệt và chế độ tự duyệt).
+ */
+export async function decideApproval(
+  approvalId: string,
+  status: 'approved' | 'rejected' | 'changes_requested',
+  rawNote?: string
+): Promise<{ updated: Awaited<ReturnType<typeof repo.updateApproval>>; createdTasks: Task[] }> {
+  const existing = await repo.getApproval(approvalId);
+  if (!existing) throw new AppError('Không tìm thấy yêu cầu phê duyệt.', 404, 'NOT_FOUND');
+  const body = { status };
+  const note = (rawNote ?? '').trim();
+  if (existing.status === status) {
+    // Đã quyết định rồi — không chạy lại (tránh tạo phiếu trùng).
+    return { updated: existing, createdTasks: [] as Task[] };
+  }
 
-    const body = decideSchema.parse(req.body);
-    const note = (body.director_note ?? body.note ?? '').trim();
+  if ((body.status === 'changes_requested' || body.status === 'rejected') && !note) {
+    throw new AppError(
+      'Vui lòng nhập ghi chú/lý do khi Yêu cầu sửa hoặc Từ chối.',
+      400,
+      'DIRECTOR_NOTE_REQUIRED'
+    );
+  }
 
-    if ((body.status === 'changes_requested' || body.status === 'rejected') && !note) {
-      throw new AppError(
-        'Vui lòng nhập ghi chú/lý do khi Yêu cầu sửa hoặc Từ chối.',
-        400,
-        'DIRECTOR_NOTE_REQUIRED'
-      );
-    }
+  const updated = await repo.updateApproval(existing.id, {
+    status: body.status,
+    director_note: note,
+    decided_at: new Date().toISOString(),
+  });
 
-    const updated = await repo.updateApproval(existing.id, {
-      status: body.status,
-      director_note: note,
-      decided_at: new Date().toISOString(),
+  if (existing.task_id) {
+    await repo.addTaskLog({
+      task_id: existing.task_id,
+      actor: 'director',
+      action: `APPROVAL_${body.status.toUpperCase()}`,
+      note: note || `Giám đốc quyết định ${body.status} cho "${existing.title}".`,
     });
 
-    if (existing.task_id) {
-      await repo.addTaskLog({
-        task_id: existing.task_id,
-        actor: 'director',
-        action: `APPROVAL_${body.status.toUpperCase()}`,
-        note: note || `Giám đốc quyết định ${body.status} cho "${existing.title}".`,
-      });
-
-      // Approving a red/yellow task approval only UNLOCKS it: PENDING_APPROVAL -> WAITING_ANTIGRAVITY (code) or QUEUED (still waits for depends_on!)
-      if (body.status === 'approved') {
-        const linkedTask = await repo.getTask(existing.task_id);
-        if (linkedTask && linkedTask.status === 'PENDING_APPROVAL') {
-          const [agents, departments, projects] = await Promise.all([
-            repo.listAgents(),
-            repo.listDepartments(),
-            repo.listProjects(),
-          ]);
-          const assignee = linkedTask.assignee_agent_id
-            ? agents.find((a) => a.id === linkedTask.assignee_agent_id) || null
-            : null;
-          const dept = assignee?.department_id
-            ? departments.find((d) => d.id === assignee.department_id) || null
-            : null;
-          const proj = projects.find((p) => p.id === linkedTask.project_id) || null;
-          const routing = classifyTaskRouting({
-            title: linkedTask.title,
-            goal: linkedTask.goal,
-            expected_output: linkedTask.expected_output,
-            executor: linkedTask.executor,
-            departmentCode: dept?.code,
-          });
-          if (routing.shouldWaitChatgpt) {
-            const gptDoc = writeChatgptTaskFile(linkedTask, {
-              projectName: proj?.name,
-              departmentName: dept?.name,
-              assigneeName: assignee?.name,
-              isImage: routing.category === 'image',
-            });
-            await repo.updateTask(linkedTask.id, {
-              status: 'WAITING_CHATGPT',
-              executor: 'chatgpt',
-              task_category: routing.category,
-              antigravity_doc_path: gptDoc,
-            });
-            await repo.addTaskLog({
-              task_id: linkedTask.id,
-              actor: 'director',
-              action: 'APPROVAL_UNLOCK_CHATGPT',
-              note: `Đã duyệt — phiếu content/hình ảnh chuyển sang Chờ ChatGPT (${gptDoc}).`,
-            });
-          } else if (routing.shouldWaitAntigravity) {
-            const docPath = writeAntigravityTaskFile(linkedTask, {
-              projectName: proj?.name,
-              projectCode: proj?.code,
-              departmentName: dept?.name,
-              assigneeName: assignee?.name,
-            });
-            await repo.updateTask(linkedTask.id, {
-              status: 'WAITING_ANTIGRAVITY',
-              executor: 'antigravity',
-              task_category: 'code',
-              antigravity_doc_path: docPath,
-            });
-            await repo.addTaskLog({
-              task_id: linkedTask.id,
-              actor: 'director',
-              action: 'APPROVAL_UNLOCK_ANTIGRAVITY',
-              note: `Đã duyệt mức đỏ — phiếu code/giao diện chuyển sang Chờ Antigravity (${docPath}).`,
-            });
-          } else {
-            await repo.updateTask(linkedTask.id, { status: 'QUEUED' });
-            await repo.addTaskLog({
-              task_id: linkedTask.id,
-              actor: 'director',
-              action: 'APPROVAL_UNLOCK_QUEUED',
-              note: 'Đã duyệt phê duyệt — mở khóa phiếu sang QUEUED (vẫn chờ các phiếu phụ thuộc depends_on hoàn thành).',
-            });
-          }
-          broadcastRealtime('tasks', 'UPDATE', linkedTask.id);
-        }
-      }
-    }
-
-    // Phase 2: When Director approves a plan with plan_data.tasks, auto-create all tasks!
-    const createdTasks: Task[] = [];
-    if (body.status === 'approved' && existing.status !== 'approved') {
-      const linkedMsg = await repo.findCeoMessageByApprovalId(existing.id);
-      const planTasks = linkedMsg?.plan_data?.tasks;
-      if (Array.isArray(planTasks) && planTasks.length > 0) {
-        const [projects, agents, departments] = await Promise.all([
-          repo.listProjects(),
+    // Approving a red/yellow task approval only UNLOCKS it: PENDING_APPROVAL -> WAITING_ANTIGRAVITY (code) or QUEUED (still waits for depends_on!)
+    if (body.status === 'approved') {
+      const linkedTask = await repo.getTask(existing.task_id);
+      if (linkedTask && linkedTask.status === 'PENDING_APPROVAL') {
+        const [agents, departments, projects] = await Promise.all([
           repo.listAgents(),
           repo.listDepartments(),
+          repo.listProjects(),
         ]);
-        let targetProjectId: string | undefined = existing.project_id || linkedMsg?.project_id || undefined;
-        if (!targetProjectId) {
-          // Kế hoạch không gắn dự án: tự tạo một dự án mới từ kế hoạch để phiếu việc có nơi ở.
-          const planTitle = linkedMsg?.plan_data?.title || existing.title || 'Kế hoạch CEO';
-          const newProject = await repo.createProject({
-            name: String(planTitle).slice(0, 120),
-            goal: String(linkedMsg?.plan_data?.goal || existing.content || '').slice(0, 1000),
-            status: 'active',
-            pm_agent_id: null,
-            start_date: null,
-            due_date: null,
-          } as Parameters<typeof repo.createProject>[0]);
-          projects.push(newProject);
-          targetProjectId = newProject.id;
-          broadcastRealtime('projects', 'INSERT', newProject.id);
+        const assignee = linkedTask.assignee_agent_id
+          ? agents.find((a) => a.id === linkedTask.assignee_agent_id) || null
+          : null;
+        const dept = assignee?.department_id
+          ? departments.find((d) => d.id === assignee.department_id) || null
+          : null;
+        const proj = projects.find((p) => p.id === linkedTask.project_id) || null;
+        const routing = classifyTaskRouting({
+          title: linkedTask.title,
+          goal: linkedTask.goal,
+          expected_output: linkedTask.expected_output,
+          executor: linkedTask.executor,
+          departmentCode: dept?.code,
+        });
+        if (routing.shouldWaitChatgpt) {
+          const gptDoc = writeChatgptTaskFile(linkedTask, {
+            projectName: proj?.name,
+            departmentName: dept?.name,
+            assigneeName: assignee?.name,
+            isImage: routing.category === 'image',
+          });
+          await repo.updateTask(linkedTask.id, {
+            status: 'WAITING_CHATGPT',
+            executor: 'chatgpt',
+            task_category: routing.category,
+            antigravity_doc_path: gptDoc,
+          });
+          await repo.addTaskLog({
+            task_id: linkedTask.id,
+            actor: 'director',
+            action: 'APPROVAL_UNLOCK_CHATGPT',
+            note: `Đã duyệt — phiếu content/hình ảnh chuyển sang Chờ ChatGPT (${gptDoc}).`,
+          });
+        } else if (routing.shouldWaitAntigravity) {
+          const docPath = writeAntigravityTaskFile(linkedTask, {
+            projectName: proj?.name,
+            projectCode: proj?.code,
+            departmentName: dept?.name,
+            assigneeName: assignee?.name,
+          });
+          await repo.updateTask(linkedTask.id, {
+            status: 'WAITING_ANTIGRAVITY',
+            executor: 'antigravity',
+            task_category: 'code',
+            antigravity_doc_path: docPath,
+          });
+          await repo.addTaskLog({
+            task_id: linkedTask.id,
+            actor: 'director',
+            action: 'APPROVAL_UNLOCK_ANTIGRAVITY',
+            note: `Đã duyệt mức đỏ — phiếu code/giao diện chuyển sang Chờ Antigravity (${docPath}).`,
+          });
+        } else {
+          await repo.updateTask(linkedTask.id, { status: 'QUEUED' });
+          await repo.addTaskLog({
+            task_id: linkedTask.id,
+            actor: 'director',
+            action: 'APPROVAL_UNLOCK_QUEUED',
+            note: 'Đã duyệt phê duyệt — mở khóa phiếu sang QUEUED (vẫn chờ các phiếu phụ thuộc depends_on hoàn thành).',
+          });
         }
-
-        if (targetProjectId) {
-          for (const spec of planTasks) {
-            // Resolve assignee by assignee_name or department lead
-            let assigneeId: string | null = null;
-            if (spec.assignee_name) {
-              const target = normalizeVi(spec.assignee_name);
-              const matched = agents.find(
-                (a) =>
-                  normalizeVi(a.name) === target ||
-                  normalizeVi(a.name).includes(target) ||
-                  target.includes(normalizeVi(a.name))
-              );
-              if (matched) assigneeId = matched.id;
-            }
-            if (!assigneeId && spec.department) {
-              const targetDept = normalizeVi(spec.department);
-              const dept = departments.find(
-                (d) =>
-                  normalizeVi(d.name).includes(targetDept) ||
-                  targetDept.includes(normalizeVi(d.code))
-              );
-              if (dept) {
-                const lead = agents.find((a) => a.department_id === dept.id);
-                if (lead) assigneeId = lead.id;
-              }
-            }
-
-            const depIds: string[] = [];
-            for (const depIdx of spec.depends_on_index || []) {
-              if (depIdx >= 0 && depIdx < createdTasks.length) {
-                depIds.push(createdTasks[depIdx].id);
-              }
-            }
-
-            const autonomy = spec.autonomy || 'green';
-            const assigneeObj = assigneeId ? agents.find((a) => a.id === assigneeId) || null : null;
-            const deptObj = assigneeObj?.department_id
-              ? departments.find((d) => d.id === assigneeObj.department_id) || null
-              : departments.find(
-                  (d) =>
-                    spec.department &&
-                    (normalizeVi(d.name).includes(normalizeVi(spec.department)) ||
-                      normalizeVi(spec.department).includes(normalizeVi(d.code)))
-                ) || null;
-            const projObj = projects.find((p) => p.id === targetProjectId) || null;
-
-            const routing = classifyTaskRouting({
-              title: spec.title,
-              goal: spec.goal,
-              expected_output: spec.expected_output,
-              executor: spec.executor,
-              departmentCode: deptObj?.code,
-            });
-            const initialStatus =
-              autonomy === 'red'
-                ? 'PENDING_APPROVAL'
-                : routing.shouldWaitAntigravity
-                ? 'WAITING_ANTIGRAVITY'
-                : routing.shouldWaitChatgpt
-                ? 'WAITING_CHATGPT'
-                : 'QUEUED';
-            const planCode = linkedMsg?.plan_data?.code || null;
-
-            let created = await repo.createTask({
-              project_id: targetProjectId,
-              title: spec.title,
-              goal: spec.goal || '',
-              assignee_agent_id: assigneeId,
-              inputs: spec.inputs || '',
-              expected_output: spec.expected_output || '',
-              acceptance_criteria: spec.acceptance_criteria || '',
-              tools: spec.tools || [],
-              due_date: spec.due_date ?? null,
-              autonomy,
-              depends_on: depIds,
-              status: initialStatus,
-              executor: routing.executor ?? spec.executor ?? null,
-              plan_code: planCode,
-              task_category: routing.category,
-            });
-
-            if (routing.shouldWaitAntigravity) {
-              const docPath = writeAntigravityTaskFile(created, {
-                projectName: projObj?.name,
-                projectCode: projObj?.code,
-                departmentName: deptObj?.name,
-                assigneeName: assigneeObj?.name,
-              });
-              created = await repo.updateTask(created.id, { antigravity_doc_path: docPath });
-            }
-            if (routing.shouldWaitChatgpt && autonomy !== 'red') {
-              const docPath = writeChatgptTaskFile(created, {
-                projectName: projObj?.name,
-                departmentName: deptObj?.name,
-                assigneeName: assigneeObj?.name,
-                isImage: routing.category === 'image',
-              });
-              created = await repo.updateTask(created.id, { antigravity_doc_path: docPath });
-            }
-            createdTasks.push(created);
-
-            await repo.addTaskLog({
-              task_id: created.id,
-              actor: 'ceo',
-              action: 'CREATE_TASK',
-              note: routing.shouldWaitAntigravity
-                ? `Tự động tạo phiếu ${created.code} (${initialStatus}) · Tạo prompt Antigravity tại ${created.antigravity_doc_path}.`
-                : `Tự động tạo phiếu ${created.code} từ kế hoạch đã duyệt "${existing.title}" (${initialStatus}).`,
-            });
-
-            // Red tasks automatically get their own dedicated red approval record
-            if (autonomy === 'red') {
-              const redApp = await repo.createApproval({
-                project_id: targetProjectId,
-                task_id: created.id,
-                title: `Duyệt thực thi mức đỏ: ${created.code} – ${created.title}`,
-                content: `${spec.goal || spec.title}\nĐầu ra kỳ vọng: ${spec.expected_output || 'Theo phiếu giao việc'}`,
-                plan_version: 1,
-                level: 'red',
-              });
-              broadcastRealtime('approvals', 'INSERT', redApp.id);
-            }
-          }
-          broadcastRealtime('tasks', 'INSERT');
-        }
+        broadcastRealtime('tasks', 'UPDATE', linkedTask.id);
       }
     }
+  }
 
-    // Phase 3: Link Director decision to Zalo Campaign / Email Campaign / AI CSKH Reply Approval
-    {
-      const linkedSocialPosts = await socialRepo.findPostByApprovalId(existing.id).catch(() => []);
-      if (linkedSocialPosts.length > 0) {
-        const nextPostStatus =
-          body.status === 'approved'
-            ? 'scheduled'
-            : body.status === 'changes_requested'
-            ? 'draft'
-            : 'rejected';
-        for (const sp of linkedSocialPosts) {
-          await socialRepo.updatePost(sp.id, { status: nextPostStatus });
-        }
-        broadcastRealtime('social_posts', 'UPDATE');
+  // Phase 2: When Director approves a plan with plan_data.tasks, auto-create all tasks!
+  const createdTasks: Task[] = [];
+  if (body.status === 'approved' && existing.status !== 'approved') {
+    const linkedMsg = await repo.findCeoMessageByApprovalId(existing.id);
+    const planTasks = linkedMsg?.plan_data?.tasks;
+    if (Array.isArray(planTasks) && planTasks.length > 0) {
+      const [projects, agents, departments] = await Promise.all([
+        repo.listProjects(),
+        repo.listAgents(),
+        repo.listDepartments(),
+      ]);
+      let targetProjectId: string | undefined = existing.project_id || linkedMsg?.project_id || undefined;
+      if (!targetProjectId) {
+        // Kế hoạch không gắn dự án: tự tạo một dự án mới từ kế hoạch để phiếu việc có nơi ở.
+        const planTitle = linkedMsg?.plan_data?.title || existing.title || 'Kế hoạch CEO';
+        const newProject = await repo.createProject({
+          name: String(planTitle).slice(0, 120),
+          goal: String(linkedMsg?.plan_data?.goal || existing.content || '').slice(0, 1000),
+          status: 'active',
+          pm_agent_id: null,
+          start_date: null,
+          due_date: null,
+        } as Parameters<typeof repo.createProject>[0]);
+        projects.push(newProject);
+        targetProjectId = newProject.id;
+        broadcastRealtime('projects', 'INSERT', newProject.id);
       }
 
-      const linkedEmailCamp = await emailRepo.findCampaignByApprovalId(existing.id).catch(() => null);
-      if (linkedEmailCamp) {
-        if (body.status === 'approved') {
-          await emailRepo.updateCampaign(linkedEmailCamp.id, { status: 'running' });
-          broadcastRealtime('email_campaigns', 'UPDATE', linkedEmailCamp.id);
-          void triggerEmailSchedulerTick();
-        } else {
-          await emailRepo.updateCampaign(linkedEmailCamp.id, {
-            status: body.status === 'changes_requested' ? 'draft' : 'rejected',
-          });
-          broadcastRealtime('email_campaigns', 'UPDATE', linkedEmailCamp.id);
-        }
-      }
-
-      const linkedZaloCamp = await zaloRepo.findCampaignByApprovalId(existing.id).catch(() => null);
-      if (linkedZaloCamp) {
-        if (body.status === 'approved') {
-          await zaloRepo.updateCampaign(linkedZaloCamp.id, { status: 'running' });
-          broadcastRealtime('zalo_campaigns', 'UPDATE', linkedZaloCamp.id);
-          void triggerZaloSchedulerTick();
-        } else {
-          await zaloRepo.updateCampaign(linkedZaloCamp.id, {
-            status: body.status === 'changes_requested' ? 'draft' : 'rejected',
-          });
-          broadcastRealtime('zalo_campaigns', 'UPDATE', linkedZaloCamp.id);
-        }
-      }
-
-      const linkedZaloConv = await zaloRepo.findConversationByApprovalId(existing.id).catch(() => null);
-      if (linkedZaloConv && linkedZaloConv.ai_reply_status === 'pending_approval') {
-        if (body.status === 'approved' && linkedZaloConv.ai_suggested_reply) {
-          try {
-            const acc = await zaloRepo.getAccount(linkedZaloConv.account_id);
-            if (acc) {
-              await zaloPersonalService.sendMessage(acc.id, linkedZaloConv.peer_id, {
-                content: linkedZaloConv.ai_suggested_reply,
-                isGroup: linkedZaloConv.conversation_type === 'GROUP',
-              });
-              await zaloRepo.addChatMessage({
-                conversation_id: linkedZaloConv.id,
-                sender_id: acc.zalo_id || null,
-                sender_type: 'ai_cskh',
-                sender_name: `${acc.name} (AI CSKH · Đã duyệt)`,
-                is_self: true,
-                content: linkedZaloConv.ai_suggested_reply,
-              });
-              await zaloRepo.updateConversation(linkedZaloConv.id, {
-                last_message: linkedZaloConv.ai_suggested_reply,
-                last_message_at: new Date().toISOString(),
-                ai_reply_status: 'sent',
-              });
-              broadcastRealtime('zalo_inbox', 'INSERT', linkedZaloConv.id);
-            }
-          } catch (zErr) {
-            await zaloRepo.updateConversation(linkedZaloConv.id, {
-              ai_reply_status: 'error',
-            });
-            throw new AppError(
-              `Đã duyệt nhưng gửi Zalo thất bại: ${zErr instanceof Error ? zErr.message : String(zErr)}`,
-              500,
-              'ZALO_SEND_FAILED'
+      if (targetProjectId) {
+        for (const spec of planTasks) {
+          // Resolve assignee by assignee_name or department lead
+          let assigneeId: string | null = null;
+          if (spec.assignee_name) {
+            const target = normalizeVi(spec.assignee_name);
+            const matched = agents.find(
+              (a) =>
+                normalizeVi(a.name) === target ||
+                normalizeVi(a.name).includes(target) ||
+                target.includes(normalizeVi(a.name))
             );
+            if (matched) assigneeId = matched.id;
           }
-        } else if (body.status !== 'approved') {
-          await zaloRepo.updateConversation(linkedZaloConv.id, {
-            ai_reply_status: 'rejected',
+          if (!assigneeId && spec.department) {
+            const targetDept = normalizeVi(spec.department);
+            const dept = departments.find(
+              (d) =>
+                normalizeVi(d.name).includes(targetDept) ||
+                targetDept.includes(normalizeVi(d.code))
+            );
+            if (dept) {
+              const lead = agents.find((a) => a.department_id === dept.id);
+              if (lead) assigneeId = lead.id;
+            }
+          }
+
+          const depIds: string[] = [];
+          for (const depIdx of spec.depends_on_index || []) {
+            if (depIdx >= 0 && depIdx < createdTasks.length) {
+              depIds.push(createdTasks[depIdx].id);
+            }
+          }
+
+          const autonomy = spec.autonomy || 'green';
+          const assigneeObj = assigneeId ? agents.find((a) => a.id === assigneeId) || null : null;
+          const deptObj = assigneeObj?.department_id
+            ? departments.find((d) => d.id === assigneeObj.department_id) || null
+            : departments.find(
+                (d) =>
+                  spec.department &&
+                  (normalizeVi(d.name).includes(normalizeVi(spec.department)) ||
+                    normalizeVi(spec.department).includes(normalizeVi(d.code)))
+              ) || null;
+          const projObj = projects.find((p) => p.id === targetProjectId) || null;
+
+          const routing = classifyTaskRouting({
+            title: spec.title,
+            goal: spec.goal,
+            expected_output: spec.expected_output,
+            executor: spec.executor,
+            departmentCode: deptObj?.code,
           });
-          broadcastRealtime('zalo_inbox', 'UPDATE', linkedZaloConv.id);
+          const initialStatus =
+            autonomy === 'red'
+              ? 'PENDING_APPROVAL'
+              : routing.shouldWaitAntigravity
+              ? 'WAITING_ANTIGRAVITY'
+              : routing.shouldWaitChatgpt
+              ? 'WAITING_CHATGPT'
+              : 'QUEUED';
+          const planCode = linkedMsg?.plan_data?.code || null;
+
+          let created = await repo.createTask({
+            project_id: targetProjectId,
+            title: spec.title,
+            goal: spec.goal || '',
+            assignee_agent_id: assigneeId,
+            inputs: spec.inputs || '',
+            expected_output: spec.expected_output || '',
+            acceptance_criteria: spec.acceptance_criteria || '',
+            tools: spec.tools || [],
+            due_date: spec.due_date ?? null,
+            autonomy,
+            depends_on: depIds,
+            status: initialStatus,
+            executor: routing.executor ?? spec.executor ?? null,
+            plan_code: planCode,
+            task_category: routing.category,
+          });
+
+          if (routing.shouldWaitAntigravity) {
+            const docPath = writeAntigravityTaskFile(created, {
+              projectName: projObj?.name,
+              projectCode: projObj?.code,
+              departmentName: deptObj?.name,
+              assigneeName: assigneeObj?.name,
+            });
+            created = await repo.updateTask(created.id, { antigravity_doc_path: docPath });
+          }
+          if (routing.shouldWaitChatgpt && autonomy !== 'red') {
+            const docPath = writeChatgptTaskFile(created, {
+              projectName: projObj?.name,
+              departmentName: deptObj?.name,
+              assigneeName: assigneeObj?.name,
+              isImage: routing.category === 'image',
+            });
+            created = await repo.updateTask(created.id, { antigravity_doc_path: docPath });
+          }
+          createdTasks.push(created);
+
+          await repo.addTaskLog({
+            task_id: created.id,
+            actor: 'ceo',
+            action: 'CREATE_TASK',
+            note: routing.shouldWaitAntigravity
+              ? `Tự động tạo phiếu ${created.code} (${initialStatus}) · Tạo prompt Antigravity tại ${created.antigravity_doc_path}.`
+              : `Tự động tạo phiếu ${created.code} từ kế hoạch đã duyệt "${existing.title}" (${initialStatus}).`,
+          });
+
+          // Red tasks automatically get their own dedicated red approval record
+          if (autonomy === 'red') {
+            const redApp = await repo.createApproval({
+              project_id: targetProjectId,
+              task_id: created.id,
+              title: `Duyệt thực thi mức đỏ: ${created.code} – ${created.title}`,
+              content: `${spec.goal || spec.title}\nĐầu ra kỳ vọng: ${spec.expected_output || 'Theo phiếu giao việc'}`,
+              plan_version: 1,
+              level: 'red',
+            });
+            broadcastRealtime('approvals', 'INSERT', redApp.id);
+          }
         }
+        broadcastRealtime('tasks', 'INSERT');
+      }
+    }
+  }
+
+  // Phase 3: Link Director decision to Zalo Campaign / Email Campaign / AI CSKH Reply Approval
+  {
+    const linkedSocialPosts = await socialRepo.findPostByApprovalId(existing.id).catch(() => []);
+    if (linkedSocialPosts.length > 0) {
+      const nextPostStatus =
+        body.status === 'approved'
+          ? 'scheduled'
+          : body.status === 'changes_requested'
+          ? 'draft'
+          : 'rejected';
+      for (const sp of linkedSocialPosts) {
+        await socialRepo.updatePost(sp.id, { status: nextPostStatus });
+      }
+      broadcastRealtime('social_posts', 'UPDATE');
+    }
+
+    const linkedEmailCamp = await emailRepo.findCampaignByApprovalId(existing.id).catch(() => null);
+    if (linkedEmailCamp) {
+      if (body.status === 'approved') {
+        await emailRepo.updateCampaign(linkedEmailCamp.id, { status: 'running' });
+        broadcastRealtime('email_campaigns', 'UPDATE', linkedEmailCamp.id);
+        void triggerEmailSchedulerTick();
+      } else {
+        await emailRepo.updateCampaign(linkedEmailCamp.id, {
+          status: body.status === 'changes_requested' ? 'draft' : 'rejected',
+        });
+        broadcastRealtime('email_campaigns', 'UPDATE', linkedEmailCamp.id);
       }
     }
 
-    broadcastRealtime('approvals', 'UPDATE', updated.id);
-    broadcastRealtime('ceo_messages', 'UPDATE');
+    const linkedZaloCamp = await zaloRepo.findCampaignByApprovalId(existing.id).catch(() => null);
+    if (linkedZaloCamp) {
+      if (body.status === 'approved') {
+        await zaloRepo.updateCampaign(linkedZaloCamp.id, { status: 'running' });
+        broadcastRealtime('zalo_campaigns', 'UPDATE', linkedZaloCamp.id);
+        void triggerZaloSchedulerTick();
+      } else {
+        await zaloRepo.updateCampaign(linkedZaloCamp.id, {
+          status: body.status === 'changes_requested' ? 'draft' : 'rejected',
+        });
+        broadcastRealtime('zalo_campaigns', 'UPDATE', linkedZaloCamp.id);
+      }
+    }
+
+    const linkedZaloConv = await zaloRepo.findConversationByApprovalId(existing.id).catch(() => null);
+    if (linkedZaloConv && linkedZaloConv.ai_reply_status === 'pending_approval') {
+      if (body.status === 'approved' && linkedZaloConv.ai_suggested_reply) {
+        try {
+          const acc = await zaloRepo.getAccount(linkedZaloConv.account_id);
+          if (acc) {
+            await zaloPersonalService.sendMessage(acc.id, linkedZaloConv.peer_id, {
+              content: linkedZaloConv.ai_suggested_reply,
+              isGroup: linkedZaloConv.conversation_type === 'GROUP',
+            });
+            await zaloRepo.addChatMessage({
+              conversation_id: linkedZaloConv.id,
+              sender_id: acc.zalo_id || null,
+              sender_type: 'ai_cskh',
+              sender_name: `${acc.name} (AI CSKH · Đã duyệt)`,
+              is_self: true,
+              content: linkedZaloConv.ai_suggested_reply,
+            });
+            await zaloRepo.updateConversation(linkedZaloConv.id, {
+              last_message: linkedZaloConv.ai_suggested_reply,
+              last_message_at: new Date().toISOString(),
+              ai_reply_status: 'sent',
+            });
+            broadcastRealtime('zalo_inbox', 'INSERT', linkedZaloConv.id);
+          }
+        } catch (zErr) {
+          await zaloRepo.updateConversation(linkedZaloConv.id, {
+            ai_reply_status: 'error',
+          });
+          throw new AppError(
+            `Đã duyệt nhưng gửi Zalo thất bại: ${zErr instanceof Error ? zErr.message : String(zErr)}`,
+            500,
+            'ZALO_SEND_FAILED'
+          );
+        }
+      } else if (body.status !== 'approved') {
+        await zaloRepo.updateConversation(linkedZaloConv.id, {
+          ai_reply_status: 'rejected',
+        });
+        broadcastRealtime('zalo_inbox', 'UPDATE', linkedZaloConv.id);
+      }
+    }
+  }
+
+  broadcastRealtime('approvals', 'UPDATE', updated.id);
+  broadcastRealtime('ceo_messages', 'UPDATE');
+  return { updated, createdTasks };
+}
+
+approvalsRouter.post('/:id/decide', async (req, res, next) => {
+  try {
+    const body = decideSchema.parse(req.body);
+    const note = (body.director_note ?? body.note ?? '').trim();
+    const { updated, createdTasks } = await decideApproval(req.params.id, body.status, note);
     res.json({ data: updated, created_tasks: createdTasks });
   } catch (err) {
     next(err);

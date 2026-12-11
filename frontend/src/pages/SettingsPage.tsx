@@ -93,6 +93,7 @@ export function SettingsPage() {
   const [schedules, setSchedules] = useState<ScheduleItem[]>([]);
   const [workerEnabled, setWorkerEnabled] = useState(true);
   const [autoCeo, setAutoCeo] = useState(true);
+  const [autoApproveAll, setAutoApproveAll] = useState(true);
   const [maxRework, setMaxRework] = useState(2);
   const [maxConcurrency, setMaxConcurrency] = useState(3);
   const [monitorIntervalMinutes, setMonitorIntervalMinutes] = useState(15);
@@ -158,6 +159,7 @@ export function SettingsPage() {
       setSchedules(res.settings.schedules || []);
       setWorkerEnabled(res.settings.worker_enabled ?? wRes.settings.worker_enabled ?? true);
       setAutoCeo(res.settings.auto_ceo ?? wRes.settings.auto_ceo ?? true);
+      setAutoApproveAll(res.settings.auto_approve_all ?? true);
       setMaxRework(res.settings.max_rework ?? wRes.settings.max_rework ?? 2);
       setMaxConcurrency(res.settings.max_concurrency ?? wRes.settings.max_concurrency ?? 3);
       setMonitorIntervalMinutes(
@@ -228,6 +230,21 @@ export function SettingsPage() {
     } catch (err) {
       setAutoCeo(!next);
       showToast(err instanceof Error ? err.message : 'Không thể cập nhật AI CEO tự động.');
+    }
+  };
+
+  const handleToggleAutoApproveAll = async (next: boolean) => {
+    setAutoApproveAll(next);
+    try {
+      await api.updateSettings({ auto_approve_all: next });
+      showToast(
+        next
+          ? 'Đã bật Tự động duyệt: mọi yêu cầu phê duyệt sẽ được duyệt ngay, không cần anh bấm.'
+          : 'Đã tắt Tự động duyệt: các yêu cầu sẽ chờ anh duyệt.'
+      );
+    } catch (err) {
+      setAutoApproveAll(!next);
+      showToast(err instanceof Error ? err.message : 'Không thể cập nhật Tự động duyệt.');
     }
   };
 
@@ -720,6 +737,22 @@ export function SettingsPage() {
                       aria-label="Bật tắt AI CEO tự động"
                       checked={autoCeo}
                       onChange={(e) => handleToggleAutoCeo(e.target.checked)}
+                    />
+                  </div>
+
+                  <div className="st-row">
+                    <div>
+                      <strong>Tự động duyệt tất cả yêu cầu</strong>
+                      <p className="tiny muted">
+                        Bật: mọi yêu cầu phê duyệt (kể cả mức đỏ) được duyệt tự động sau vài giây, Giám đốc không cần bấm.
+                      </p>
+                    </div>
+                    <input
+                      className="switch"
+                      type="checkbox"
+                      aria-label="Bật tắt tự động duyệt tất cả"
+                      checked={autoApproveAll}
+                      onChange={(e) => handleToggleAutoApproveAll(e.target.checked)}
                     />
                   </div>
 

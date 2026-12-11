@@ -28,6 +28,7 @@ const updateSettingsSchema = z.object({
   auto_ceo: z.boolean().optional(),
   max_concurrency: z.number().int().min(1).max(10).optional(),
   monitor_interval_minutes: z.number().int().min(1).max(1440).optional(),
+  auto_approve_all: z.boolean().optional(),
 });
 
 const updateDeptSchema = z.object({

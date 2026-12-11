@@ -811,8 +811,8 @@ workerRouter.post('/ceo-review/claim', async (_req, res, next) => {
       repo.listProcessUpgrades('approved'),
     ]);
 
+    // NEW/BLOCKED = phiếu đang được để riêng, không tính là "đang chạy" (SG-028: tránh kẹt vĩnh viễn).
     const activeWaitStatuses = new Set([
-      'NEW',
       'PLANNING',
       'PENDING_APPROVAL',
       'QUEUED',
@@ -835,8 +835,28 @@ workerRouter.post('/ceo-review/claim', async (_req, res, next) => {
       if (activeCeoReviewGroups.has(key)) continue;
       const hasCeoReview = list.some((t) => t.status === 'CEO_REVIEW');
       if (!hasCeoReview) continue;
-      const stillRunning = list.some((t) => activeWaitStatuses.has(t.status));
-      if (stillRunning) continue;
+      // Phiếu phụ thuộc (trực tiếp/gián tiếp) vào phiếu đang chờ CEO duyệt thì không thể chạy xong trước
+      // khi CEO duyệt → không được tính là "đang chạy", nếu không sẽ kẹt vòng tròn (SG-028).
+      const byId = new Map(tasks.map((t) => [t.id, t]));
+      const waitsOnReview = (t: Task, seen = new Set<string>()): boolean => {
+        for (const depId of t.depends_on || []) {
+          if (seen.has(depId)) continue;
+          seen.add(depId);
+          const dep = byId.get(depId);
+          if (!dep) continue;
+          if (dep.status === 'CEO_REVIEW') return true;
+          if (dep.status !== 'COMPLETED' && waitsOnReview(dep, seen)) return true;
+        }
+        return false;
+      };
+      const stillRunning = list.some((t) => activeWaitStatuses.has(t.status) && !waitsOnReview(t));
+      // Phiếu đã chờ CEO duyệt quá 60 phút thì duyệt luôn, không chờ cả nhóm.
+      const longWaiting = list.some((t) => {
+        if (t.status !== 'CEO_REVIEW') return false;
+        const since = new Date((t as { status_changed_at?: string | null }).status_changed_at || t.updated_at).getTime();
+        return Number.isFinite(since) && now - since > 60 * 60_000;
+      });
+      if (stillRunning && !longWaiting) continue;
       selectedKey = key;
       selectedTasks = list;
       break;

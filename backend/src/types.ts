@@ -242,6 +242,7 @@ export interface CompanySettings {
   monitor_interval_minutes?: number;
   last_monitor_run_at?: string | null;
   last_monitor_status?: string;
+  auto_approve_all?: boolean;
   updated_at: string;
 }
 
