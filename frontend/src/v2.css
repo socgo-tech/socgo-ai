@@ -3088,6 +3088,17 @@ table td {
   background: color-mix(in srgb, var(--warning, #d97706) 16%, transparent);
   color: var(--warning, #b45309);
 }
+.ceo-thread-time {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 3px;
+  font-size: 10.5px;
+  line-height: 1.3;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+}
 .ceo-thread-ext {
   width: 26px;
   height: 26px;

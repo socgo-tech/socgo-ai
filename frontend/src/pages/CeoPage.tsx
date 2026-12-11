@@ -290,6 +290,18 @@ export function CeoPage() {
                             <span className="ceo-thread-badge is-paused">Tạm dừng</span>
                           ) : null}
                         </div>
+                        <div
+                          className="ceo-thread-time"
+                          title={`Khởi tạo: ${formatTimeVi(p.created_at)} · ${formatDateVi(p.created_at)}${
+                            p.due_date ? ` | Hạn: ${formatDateVi(p.due_date)}` : ''
+                          }`}
+                        >
+                          <Clock style={{ width: 10, height: 10, flex: 'none' }} />
+                          <span className="truncate">
+                            {formatTimeVi(p.created_at)} · {formatDateVi(p.created_at)}
+                            {p.due_date ? ` · Hạn ${formatDateVi(p.due_date)}` : ''}
+                          </span>
+                        </div>
                       </div>
                     </button>
                     <Link
