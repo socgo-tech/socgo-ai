@@ -2934,10 +2934,16 @@ table td {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
   padding: 10px;
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+.ceo-rail-list::-webkit-scrollbar {
+  display: none;
 }
 .ceo-rail-sep {
   display: flex;
