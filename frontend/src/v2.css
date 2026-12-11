@@ -8249,3 +8249,9 @@ table td {
 }
 .tasks-timeline-table tr:last-child td { border-bottom: 0; }
 .tasks-timeline-table tr.current td:last-child { color: #0056e0; font-weight: 700; }
+.tasks-stat-divider {
+  width: 1px;
+  align-self: stretch;
+  margin: 2px 2px;
+  background: var(--border);
+}

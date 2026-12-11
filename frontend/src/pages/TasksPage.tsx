@@ -55,7 +55,7 @@ import {
 
 type LaneKey = 'todo' | 'doing' | 'review' | 'rework' | 'done';
 type ViewMode = 'board' | 'list';
-type QuickFocus = 'all' | 'active' | 'attention' | 'done';
+type QuickFocus = 'all' | 'attention' | LaneKey;
 
 const LANES: { key: LaneKey; label: string; dotColor: string; accentClass: string }[] = [
   { key: 'todo', label: 'Chờ thực hiện', dotColor: '#64748b', accentClass: 'lane-slate' },
@@ -279,15 +279,17 @@ export function TasksPage() {
   // Summary metrics across current server-filtered task set
   const metrics = useMemo(() => {
     const total = tasks.length;
-    const completed = tasks.filter((t) => t.status === 'COMPLETED').length;
-    const active = tasks.filter((t) =>
-      ['QUEUED', 'IN_PROGRESS', 'REVIEWING', 'REWORK', 'READY', 'NEW'].includes(t.status)
-    ).length;
+    const byLane: Record<LaneKey, number> = { todo: 0, doing: 0, review: 0, rework: 0, done: 0 };
+    tasks.forEach((t) => {
+      const lane = TASK_STATUS_META[t.status]?.lane;
+      if (lane) byLane[lane] += 1;
+    });
+    const completed = byLane.done;
     const attention = tasks.filter(
       (t) => t.status === 'BLOCKED' || t.status === 'PENDING_APPROVAL' || (t.autonomy === 'red' && t.status !== 'COMPLETED')
     ).length;
     const pct = total > 0 ? Math.round((completed / total) * 100) : 0;
-    return { total, completed, active, attention, pct };
+    return { total, completed, byLane, attention, pct };
   }, [tasks]);
 
   const visibleTasks = useMemo(() => {
@@ -302,9 +304,6 @@ export function TasksPage() {
       ) {
         return false;
       }
-      if (quickFocus === 'active') {
-        return ['QUEUED', 'IN_PROGRESS', 'REVIEWING', 'REWORK', 'READY', 'NEW'].includes(t.status);
-      }
       if (quickFocus === 'attention') {
         return (
           t.status === 'BLOCKED' ||
@@ -312,8 +311,8 @@ export function TasksPage() {
           (t.autonomy === 'red' && t.status !== 'COMPLETED')
         );
       }
-      if (quickFocus === 'done') {
-        if (t.status !== 'COMPLETED') return false;
+      if (quickFocus !== 'all' && TASK_STATUS_META[t.status].lane !== quickFocus) {
+        return false;
       }
       if (
         isDateRangeActive(dateRange) &&
@@ -386,15 +385,21 @@ export function TasksPage() {
             <strong className="tasks-stat-val">{metrics.total}</strong>
           </button>
 
-          <button
-            type="button"
-            className={`tasks-stat-pill ${quickFocus === 'active' ? 'active' : ''}`}
-            onClick={() => setQuickFocus(quickFocus === 'active' ? 'all' : 'active')}
-          >
-            <Clock style={{ width: 14, height: 14, color: 'var(--primary-text)' }} />
-            <span className="tasks-stat-label">Đang triển khai</span>
-            <strong className="tasks-stat-val">{metrics.active}</strong>
-          </button>
+          {LANES.map((lane) => (
+            <button
+              key={lane.key}
+              type="button"
+              className={`tasks-stat-pill ${quickFocus === lane.key ? 'active' : ''}`}
+              onClick={() => setQuickFocus(quickFocus === lane.key ? 'all' : lane.key)}
+              title={`Chỉ xem cột ${lane.label}`}
+            >
+              <span className="tasks-lane-dot" style={{ background: lane.dotColor }} />
+              <span className="tasks-stat-label">{lane.label}</span>
+              <strong className="tasks-stat-val">{metrics.byLane[lane.key]}</strong>
+            </button>
+          ))}
+
+          <span className="tasks-stat-divider" aria-hidden="true" />
 
           <button
             type="button"
@@ -402,6 +407,7 @@ export function TasksPage() {
               quickFocus === 'attention' ? 'active' : ''
             }`}
             onClick={() => setQuickFocus(quickFocus === 'attention' ? 'all' : 'attention')}
+            title="Phiếu bị chặn, chờ duyệt hoặc mức Đỏ chưa xong (nằm rải rác trong các cột)"
           >
             <ShieldAlert
               style={{
@@ -412,16 +418,6 @@ export function TasksPage() {
             />
             <span className="tasks-stat-label">Cần chú ý</span>
             <strong className="tasks-stat-val">{metrics.attention}</strong>
-          </button>
-
-          <button
-            type="button"
-            className={`tasks-stat-pill ${quickFocus === 'done' ? 'active' : ''}`}
-            onClick={() => setQuickFocus(quickFocus === 'done' ? 'all' : 'done')}
-          >
-            <CheckCircle2 style={{ width: 14, height: 14, color: 'var(--success)' }} />
-            <span className="tasks-stat-label">Hoàn thành</span>
-            <strong className="tasks-stat-val">{metrics.completed}</strong>
           </button>
         </div>
 
