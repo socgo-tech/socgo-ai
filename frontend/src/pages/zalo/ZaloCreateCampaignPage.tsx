@@ -27,14 +27,15 @@ const SOURCES_BY_TASK: Record<ZaloTaskType, TargetSourceMode[]> = {
   // Kết bạn: người CHƯA là bạn -> không lấy từ danh bạ bạn bè
   friend: ['crm', 'manual', 'group_members'],
   message: ['contacts', 'crm', 'manual'],
-  group: ['groups'],
+  // Tương tác nhóm: chọn nhóm -> chọn thành viên -> nhắn tin hoặc kết bạn
+  group: ['group_members'],
   post: ['groups'],
 };
 
 const SOURCE_HINT: Record<ZaloTaskType, string> = {
   friend: 'Kết bạn với người chưa có trong danh bạ: chọn từ Khách hàng CRM, tải tệp Excel/CSV, hoặc chọn thành viên trong nhóm Zalo.',
   message: 'Chọn từ danh bạ Zalo của bạn, Khách hàng CRM, hoặc tải tệp Excel/CSV.',
-  group: 'Chọn các nhóm Zalo mà tài khoản đã tham gia.',
+  group: 'Chọn 1 nhóm Zalo, hệ thống hiện danh sách thành viên. Tích chọn người rồi chọn Gửi tin nhắn hoặc Kết bạn.',
   post: 'Chọn các nhóm Zalo cho phép đăng bài.',
 };
 
@@ -160,6 +161,7 @@ export function ZaloCreateCampaignPage() {
   const [gmError, setGmError] = useState('');
   const [gmQuery, setGmQuery] = useState('');
   const [gmHideFriends, setGmHideFriends] = useState(true);
+  const [gmAction, setGmAction] = useState<'message' | 'friend'>('message');
   const [pickedMembers, setPickedMembers] = useState<Record<string, ZaloCampaignTarget>>({});
   const [fileInfo, setFileInfo] = useState('');
   const [selectedGroupIds, setSelectedGroupIds] = useState<string[]>([]);
@@ -354,14 +356,15 @@ export function ZaloCreateCampaignPage() {
     return groups.find((g) => g.account_id === aid && g.group_id === gid) || null;
   }, [gmGroupKey, groups]);
 
+  const wantsFriend = taskType === 'friend' || (taskType === 'group' && gmAction === 'friend');
   const filteredMembers = useMemo(() => {
     const q = normalizeVi(gmQuery.trim());
     return gmMembers.filter((m) => {
-      if (gmHideFriends && taskType === 'friend' && m.is_friend) return false;
+      if (gmHideFriends && wantsFriend && m.is_friend) return false;
       if (q && !normalizeVi(m.name).includes(q) && !m.uid.includes(q)) return false;
       return true;
     });
-  }, [gmMembers, gmQuery, gmHideFriends, taskType]);
+  }, [gmMembers, gmQuery, gmHideFriends, wantsFriend]);
 
   const memberTarget = (m: ZaloGroupMember): ZaloCampaignTarget => ({
     uid: m.uid,
@@ -424,7 +427,9 @@ export function ZaloCreateCampaignPage() {
   );
 
   const buildTargetsList = (): ZaloCampaignTarget[] => {
-    if (targetSourceMode === 'group_members') return Object.values(pickedMembers);
+    if (targetSourceMode === 'group_members') {
+      return Object.values(pickedMembers).map((t) => (taskType === 'group' ? { ...t, action: gmAction } : t));
+    }
     if (targetSourceMode === 'contacts') {
       const selectedSet = new Set(selectedContactKeys);
       const seenUid = new Set<string>();
@@ -545,7 +550,10 @@ export function ZaloCreateCampaignPage() {
     if (targetSourceMode === 'contacts') return `Danh bạ Zalo đã đồng bộ (${selectedContactKeys.length} liên hệ)`;
     if (targetSourceMode === 'crm') return `Khách hàng CRM (${selectedCrmIds.length} khách đã chọn)`;
     if (targetSourceMode === 'groups') return `${selectedGroupIds.length} nhóm Zalo đã chọn`;
-    if (targetSourceMode === 'group_members') return `Thành viên nhóm Zalo (${pickedCount} người đã chọn)`;
+    if (targetSourceMode === 'group_members')
+      return taskType === 'group'
+        ? `Thành viên nhóm Zalo (${pickedCount} người) · ${gmAction === 'friend' ? 'Kết bạn' : 'Gửi tin nhắn'}`
+        : `Thành viên nhóm Zalo (${pickedCount} người đã chọn)`;
     return 'Danh sách nhập tay / CSV có căn cứ liên hệ';
   })();
 
@@ -666,7 +674,7 @@ export function ZaloCreateCampaignPage() {
                   [
                     ['friend', 'Kết bạn Zalo', 'Lời mời kết bạn có căn cứ liên hệ (tối đa 20/ngày)'],
                     ['message', 'Nhắn bạn bè / Người lạ', 'Gửi tin cá nhân hóa cho liên hệ đã đồng ý (tối đa 30/ngày)'],
-                    ['group', 'Tương tác nhóm', 'Tương tác phù hợp nội quy nhóm đã tham gia'],
+                    ['group', 'Tương tác nhóm', 'Chọn thành viên trong nhóm để nhắn tin riêng hoặc kết bạn'],
                     ['post', 'Đăng nhóm Zalo', 'Đăng nội dung vào nhóm cho phép đăng (tối đa 10/ngày)'],
                   ] as const
                 ).map(([val, heading, desc]) => (
@@ -681,7 +689,7 @@ export function ZaloCreateCampaignPage() {
                       onChange={() => {
                         setTaskType(val);
                         if (!SOURCES_BY_TASK[val].includes(targetSourceMode)) setTargetSourceMode(SOURCES_BY_TASK[val][0]);
-                        setDailyLimit(val === 'friend' ? 20 : val === 'post' || val === 'group' ? 10 : 30);
+                        setDailyLimit(val === 'friend' ? 20 : val === 'post' ? 10 : 30);
                       }}
                     />
                     <div>
@@ -1095,6 +1103,37 @@ export function ZaloCreateCampaignPage() {
 
               {targetSourceMode === 'group_members' && (
                 <div className="stack" style={{ gap: 10 }}>
+                  {taskType === 'group' && (
+                    <div>
+                      <div className="small strong" style={{ marginBottom: 6 }}>
+                        Làm gì với các thành viên được chọn?
+                      </div>
+                      <div className="grid2">
+                        {(
+                          [
+                            ['message', 'Gửi tin nhắn riêng', 'Nhắn tin cá nhân hóa cho từng thành viên (tối đa 30/ngày/tài khoản)'],
+                            ['friend', 'Gửi lời mời kết bạn', 'Kết bạn kèm lời chào với từng thành viên (tối đa 20/ngày/tài khoản)'],
+                          ] as const
+                        ).map(([val, head, desc]) => (
+                          <label key={val} className={`zalo-choice ${gmAction === val ? 'selected' : ''}`}>
+                            <input
+                              type="radio"
+                              name="zalo_group_action"
+                              checked={gmAction === val}
+                              onChange={() => {
+                                setGmAction(val);
+                                setDailyLimit(val === 'friend' ? 20 : 30);
+                              }}
+                            />
+                            <div>
+                              <div className="strong small">{head}</div>
+                              <div className="tiny muted">{desc}</div>
+                            </div>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                   <div className="between wrap" style={{ gap: 8 }}>
                     <div className="small strong">Chọn nhóm, rồi chọn thành viên ({pickedCount} người đã chọn)</div>
                     {pickedCount > 0 && (
@@ -1180,7 +1219,7 @@ export function ZaloCreateCampaignPage() {
                                 onChange={(e) => setGmQuery(e.target.value)}
                               />
                             </div>
-                            {taskType === 'friend' && (
+                            {wantsFriend && (
                               <label className="row small" style={{ gap: 6, cursor: 'pointer' }}>
                                 <input
                                   type="checkbox"
@@ -1191,7 +1230,7 @@ export function ZaloCreateCampaignPage() {
                               </label>
                             )}
                           </div>
-                          {gmMeta && gmMeta.total_member > gmMembers.length && (
+                          {gmMeta && gmMeta.total_member > gmMembers.length + 1 && (
                             <div className="zalo-note info">
                               <Info className="icon" />
                               <div className="small">
@@ -1207,10 +1246,10 @@ export function ZaloCreateCampaignPage() {
                           )}
                           <div className="between wrap" style={{ gap: 8 }}>
                             <span className="tiny muted">
-                              {gmMeta && gmMeta.total_member > gmMembers.length
+                              {gmMeta && gmMeta.total_member > gmMembers.length + 1
                                 ? `Lấy được ${gmMembers.length}/${gmMeta.total_member} thành viên`
                                 : `Nhóm có ${gmMembers.length} thành viên`}
-                              {taskType === 'friend' ? ` · ${gmMembers.filter((m) => m.is_friend).length} người đã là bạn bè` : ''}
+                              {` · ${gmMembers.filter((m) => m.is_friend).length} người đã là bạn bè`}
                               {' '}· đang hiện {filteredMembers.length}
                             </span>
                             <div className="row wrap" style={{ gap: 6 }}>

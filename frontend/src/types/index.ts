@@ -426,6 +426,8 @@ export interface ZaloCampaignTarget {
   name?: string;
   basis?: string;
   is_self?: boolean;
+  /** Chiến dịch Tương tác nhóm: việc làm với thành viên nhóm (nhắn tin hoặc kết bạn) */
+  action?: 'message' | 'friend';
 }
 
 export interface ZaloCampaignMedia {

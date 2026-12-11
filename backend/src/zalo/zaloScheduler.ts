@@ -40,6 +40,20 @@ function accountHasQuota(acc: ZaloAccount, taskType: ZaloCampaign['task_type'], 
   return acc.sent_today < Math.min(acc.daily_stranger_limit, campDailyLimit);
 }
 
+/**
+ * Chiến dịch Tương tác nhóm có thể nhắm tới THÀNH VIÊN của nhóm (target có uid, không có group_id):
+ * khi đó mỗi lượt là nhắn tin riêng hoặc gửi lời mời kết bạn cho thành viên đó.
+ */
+function effectiveTaskType(
+  campType: ZaloCampaign['task_type'],
+  target?: ZaloCampaignTarget
+): ZaloCampaign['task_type'] {
+  if (campType === 'group' && target && !target.group_id && target.uid) {
+    return target.action === 'friend' ? 'friend' : 'message';
+  }
+  return campType;
+}
+
 /** Lấy msgId Zalo trả về sau khi gửi (zca-js: { message: { msgId }, attachment: [...] }). */
 export function extractSentMsgId(res: unknown): string | null {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -139,9 +153,11 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
     camp.account_ids.length > 0
       ? accounts.filter((a) => camp.account_ids.includes(a.id))
       : accounts;
+  const nextTarget = targets[camp.sent_count];
+  const effType = effectiveTaskType(camp.task_type, nextTarget);
   const eligible = pool.filter(
     (a) =>
-      accountHasQuota(a, camp.task_type, camp.daily_limit) &&
+      accountHasQuota(a, effType, camp.daily_limit) &&
       (accountCooldownUntil.get(a.id) || 0) <= Date.now()
   );
 
@@ -196,8 +212,9 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
   let resolvedUid = target.uid || target.group_id || '';
   let resolvedName = target.name || target.phone || resolvedUid || 'Đối tượng Zalo';
 
+  const taskType = effectiveTaskType(camp.task_type, target);
   try {
-    if (camp.task_type === 'friend') {
+    if (taskType === 'friend') {
       const res = await zaloPersonalService.sendFriendRequest(chosenAcc.id, {
         phone: target.phone,
         userId: target.uid,
@@ -208,7 +225,7 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
       resolvedUid = res.uid || resolvedUid;
       resolvedName = res.displayName || resolvedName;
       logStatus = res.alreadyFriends ? 'already_friends' : 'success';
-    } else if (camp.task_type === 'post' || camp.task_type === 'group') {
+    } else if (taskType === 'post' || taskType === 'group') {
       const gid = target.group_id || target.uid;
       if (!gid) throw new Error('Thiếu mã nhóm Zalo (group_id).');
       await sendCampaignContent(chosenAcc.id, gid, true, finalMsg, camp.attachments);
@@ -282,7 +299,7 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
   });
 
   if (sendOk) {
-    await zaloRepo.incrementAccountDailyUsage(chosenAcc.id, camp.task_type);
+    await zaloRepo.incrementAccountDailyUsage(chosenAcc.id, taskType);
   }
 
   await zaloRepo.recordCampaignSendResult(camp.id, {

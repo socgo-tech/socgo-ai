@@ -270,6 +270,7 @@ const targetSchema = z.object({
   name: z.string().optional(),
   basis: z.string().optional(),
   is_self: z.boolean().optional(),
+  action: z.enum(['message', 'friend']).optional(),
 });
 
 const createCampaignSchema = z.object({
