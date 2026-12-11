@@ -32,6 +32,8 @@ services:
     environment:
       - NODE_ENV=production
       - PORT=4000
+      # Mã băm SHA-256 của mã Worker Antigravity trên máy anh Hải (không phải mã gốc)
+      - WORKER_TOKEN_PC_SHA256=962b5fe4cabe6584a2e9030f1eeb24843d114a9673dc58da7a34ed9ba28ab4de
     ports:
       - "127.0.0.1:4000:4000"
     volumes:

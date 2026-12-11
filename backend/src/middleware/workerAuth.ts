@@ -18,7 +18,12 @@ export function requireWorkerAuth(req: Request, _res: Response, next: NextFuncti
       const b = Buffer.from(token);
       return a.length === b.length && crypto.timingSafeEqual(a, b);
     };
-    if (!matches(config.workerToken) && !matches(config.workerTokenPc)) {
+    const hashMatches = () => {
+      if (!/^[a-f0-9]{64}$/.test(config.workerTokenPcSha256)) return false;
+      const h = crypto.createHash('sha256').update(provided, 'utf8').digest();
+      return crypto.timingSafeEqual(h, Buffer.from(config.workerTokenPcSha256, 'hex'));
+    };
+    if (!matches(config.workerToken) && !matches(config.workerTokenPc) && !hashMatches()) {
       throw new AppError(
         `x-worker-token không hợp lệ (máy chủ: mã PC ${config.workerTokenPc ? `có, ${config.workerTokenPc.length} ký tự` : 'chưa cấu hình'}; mã gửi lên ${provided.length} ký tự).`,
         401,

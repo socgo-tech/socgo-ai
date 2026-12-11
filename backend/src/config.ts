@@ -20,6 +20,8 @@ export const config = {
   workerToken: (process.env.WORKER_TOKEN || '').trim(),
   // Mã riêng cho Worker Antigravity trên máy Giám đốc (đặt qua GitHub secret PC_WORKER_TOKEN)
   workerTokenPc: (process.env.WORKER_TOKEN_PC || '').trim(),
+  // Hoặc chỉ lưu mã băm SHA-256 của mã Worker máy Giám đốc (không cần secret)
+  workerTokenPcSha256: (process.env.WORKER_TOKEN_PC_SHA256 || '').trim().toLowerCase(),
   zaloSessionSecret: (process.env.ZALO_SESSION_SECRET || '').trim(),
   defaultCompanyId: '11111111-1111-4111-8111-111111111111',
   uploadsDir: path.resolve(__dirname, '../uploads'),
