@@ -931,6 +931,17 @@ export const api = {
     });
     return res.data;
   },
+  async socialFacebookConnect(access_token: string, daily_post_limit?: number) {
+    const res = await request<{ data: SocialAccount[] }>('/social/facebook/connect', {
+      method: 'POST',
+      body: JSON.stringify({ access_token, ...(daily_post_limit ? { daily_post_limit } : {}) }),
+    });
+    return res.data;
+  },
+  async socialRetryPost(id: string) {
+    const res = await request<{ data: SocialPost }>(`/social/posts/${encodeURIComponent(id)}/retry`, { method: 'POST' });
+    return res.data;
+  },
   async socialMarkPublished(id: string, published_url: string) {
     const res = await request<{ data: SocialPost }>(
       `/social/posts/${encodeURIComponent(id)}/mark-published`,

@@ -25,6 +25,7 @@ import { zaloRouter } from './zalo/zaloRouter.js';
 import { startZaloScheduler } from './zalo/zaloScheduler.js';
 import { emailRouter, emailTrackingRouter } from './email/emailRouter.js';
 import { startEmailScheduler } from './email/emailScheduler.js';
+import { startFacebookPublisher } from './social/facebookPublisher.js';
 import { startAutoApprover } from './utils/autoApprove.js';
 import { socialRouter } from './social/socialRouter.js';
 import { crmRouter } from './crm/crmRouter.js';
@@ -165,6 +166,7 @@ async function bootstrap() {
     });
     startZaloScheduler();
     startEmailScheduler();
+    startFacebookPublisher();
     startAutoApprover();
   });
 }

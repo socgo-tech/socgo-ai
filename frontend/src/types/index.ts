@@ -876,6 +876,7 @@ export interface SocialAccount {
   enabled: boolean;
   daily_post_limit: number;
   posted_today: number;
+  last_posted_date?: string | null;
   notes: string;
   has_credentials: boolean;
   created_at: string;

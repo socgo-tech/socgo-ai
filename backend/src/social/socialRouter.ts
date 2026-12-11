@@ -9,6 +9,7 @@ import { repo } from '../db/index.js';
 import { AppError } from '../utils/errors.js';
 import { broadcastRealtime } from '../utils/realtime.js';
 import { sanitizeSocialAccount, socialRepo } from './socialRepo.js';
+import { resolvePagesFromToken } from './facebookPublisher.js';
 import type { SocialPlatform } from './types.js';
 
 export const socialRouter = Router();
@@ -72,6 +73,88 @@ socialRouter.post('/upload', upload.single('file'), (req, res, next) => {
         size: req.file.size,
       },
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ---- Kết nối Facebook Page bằng mã truy cập (Graph API) ----
+const fbConnectSchema = z.object({
+  access_token: z.string().trim().min(20, 'Mã truy cập không hợp lệ.'),
+  daily_post_limit: z.number().int().min(1).max(50).optional(),
+});
+
+socialRouter.post('/facebook/connect', async (req, res, next) => {
+  try {
+    const body = fbConnectSchema.parse(req.body || {});
+    let pages;
+    try {
+      pages = await resolvePagesFromToken(body.access_token);
+    } catch (err) {
+      throw new AppError(
+        err instanceof Error ? err.message : 'Không kiểm tra được mã với Facebook.',
+        400,
+        'FB_TOKEN_INVALID'
+      );
+    }
+    if (pages.length === 0) {
+      throw new AppError('Mã này không quản lý Page nào. Hãy dùng mã của tài khoản là quản trị viên Page.', 400, 'FB_NO_PAGE');
+    }
+    const existing = await socialRepo.listAccounts('facebook');
+    const out = [];
+    for (const pg of pages) {
+      const found = existing.find((a) => a.account_type === 'page' && a.platform_account_id === pg.id);
+      const fields = {
+        name: pg.name,
+        handle: pg.id,
+        profile_url: pg.link,
+        platform_account_id: pg.id,
+        followers_count: pg.followers,
+        avatar: pg.avatar,
+        status: 'active' as const,
+        connection_mode: 'api_token' as const,
+        enabled: true,
+        access_token: pg.access_token,
+        ...(body.daily_post_limit ? { daily_post_limit: body.daily_post_limit } : {}),
+      };
+      const saved = found
+        ? await socialRepo.updateAccount(found.id, fields)
+        : await socialRepo.updateAccount(
+            (
+              await socialRepo.createAccount({
+                platform: 'facebook',
+                account_type: 'page',
+                name: pg.name,
+                platform_account_id: pg.id,
+                access_token: pg.access_token,
+                connection_mode: 'api_token',
+                daily_post_limit: body.daily_post_limit ?? 5,
+              })
+            ).id,
+            fields
+          );
+      out.push(sanitizeSocialAccount(saved));
+    }
+    broadcastRealtime('social_accounts', 'UPDATE');
+    res.json({ data: out });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Đăng lại bài lỗi (bài phải đã được duyệt)
+socialRouter.post('/posts/:id/retry', async (req, res, next) => {
+  try {
+    const post = (await socialRepo.listPosts()).find((p) => p.id === req.params.id);
+    if (!post) throw new AppError('Không tìm thấy bài đăng.', 404, 'NOT_FOUND');
+    if (post.status !== 'failed') throw new AppError('Chỉ đăng lại được bài đang ở trạng thái Lỗi.', 400, 'VALIDATION_ERROR');
+    if (post.approval_id) {
+      const app = await repo.getApproval(post.approval_id);
+      if (!app || app.status !== 'approved') throw new AppError('Bài chưa được duyệt.', 400, 'APPROVAL_REQUIRED');
+    }
+    const updated = await socialRepo.updatePost(post.id, { status: 'scheduled', scheduled_at: null, error_msg: '' });
+    broadcastRealtime('social_posts', 'UPDATE', updated.id);
+    res.json({ data: updated });
   } catch (err) {
     next(err);
   }

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { ExternalLink, Globe, Plus, Trash2, Users } from 'lucide-react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { AlertTriangle, ExternalLink, Globe, Plus, Trash2, Users } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useRealtime } from '@/context/RealtimeContext';
 import { useToast } from '@/context/ToastContext';
@@ -14,6 +14,7 @@ import type {
   SocialTarget,
 } from '@/types';
 import { SocialNav } from './SocialNav';
+import { FacebookPagesPanel } from './FacebookPagesPanel';
 
 const PLATFORM_CONFIG: Record<
   SocialPlatform,
@@ -32,11 +33,10 @@ const PLATFORM_CONFIG: Record<
   facebook: {
     name: 'Facebook',
     color: '#1877F2',
-    subtitle: 'Quản lý Fanpage, Profile cá nhân và danh sách Nhóm Facebook mục tiêu để đăng bài / Reels.',
-    accountLabel: 'Fanpage / Profile',
-    defaultType: 'page',
+    subtitle: 'Fanpage tự động đăng bài qua Facebook. Nhóm và Facebook cá nhân quản lý riêng, đăng tay.',
+    accountLabel: 'Facebook cá nhân / Nhóm',
+    defaultType: 'profile',
     typeOptions: [
-      { value: 'page', label: 'Fanpage Facebook' },
       { value: 'profile', label: 'Tài khoản cá nhân' },
       { value: 'group', label: 'Nhóm quản trị' },
     ],
@@ -72,9 +72,23 @@ export function SocialPlatformPage({ platform }: { platform: SocialPlatform }) {
   const { showToast } = useToast();
   const cfg = PLATFORM_CONFIG[platform];
 
-  const [accounts, setAccounts] = useState<SocialAccount[]>([]);
+  const [allAccounts, setAccounts] = useState<SocialAccount[]>([]);
   const [targets, setTargets] = useState<SocialTarget[]>([]);
-  const [posts, setPosts] = useState<SocialPost[]>([]);
+  const [allPosts, setPosts] = useState<SocialPost[]>([]);
+  const isFb = platform === 'facebook';
+  const [searchParams, setSearchParams] = useSearchParams();
+  const fbTab: 'page' | 'manual' | null = isFb ? (searchParams.get('tab') === 'manual' ? 'manual' : 'page') : null;
+  const setFbTab = (t: 'page' | 'manual') => {
+    const next = new URLSearchParams(searchParams);
+    if (t === 'page') next.delete('tab');
+    else next.set('tab', t);
+    setSearchParams(next, { replace: true });
+  };
+  const fbPages = allAccounts.filter((a) => a.account_type === 'page');
+  const fbPageIds = new Set(fbPages.map((a) => a.id));
+  // Tab "Nhóm & cá nhân": bỏ các Fanpage (đã có tab tự động riêng)
+  const accounts = isFb ? allAccounts.filter((a) => a.account_type !== 'page') : allAccounts;
+  const posts = isFb ? allPosts.filter((p) => !p.account_id || !fbPageIds.has(p.account_id)) : allPosts;
   const [loading, setLoading] = useState(true);
 
   // Add account modal
@@ -233,6 +247,14 @@ export function SocialPlatformPage({ platform }: { platform: SocialPlatform }) {
           </p>
         </div>
 
+        {fbTab === 'page' ? (
+          <div className="row wrap" style={{ gap: 8 }}>
+            <Link className="btn primary" to="/social/posts?new=1&platform=facebook">
+              <Plus className="icon" />
+              Đăng bài lên Page
+            </Link>
+          </div>
+        ) : (
         <div className="row wrap" style={{ gap: 8 }}>
           <button type="button" className="btn" onClick={() => setTgtOpen(true)}>
             <Users className="icon" />
@@ -247,9 +269,35 @@ export function SocialPlatformPage({ platform }: { platform: SocialPlatform }) {
             Đăng nội dung {cfg.name}
           </Link>
         </div>
+        )}
       </header>
 
       <SocialNav />
+
+      {isFb && (
+        <div className="fbp-tabs" role="tablist">
+          <button type="button" role="tab" className={`fbp-tab ${fbTab === 'page' ? 'on' : ''}`} onClick={() => setFbTab('page')}>
+            Fanpage <small>Tự động đăng</small>
+          </button>
+          <button type="button" role="tab" className={`fbp-tab ${fbTab === 'manual' ? 'on' : ''}`} onClick={() => setFbTab('manual')}>
+            Nhóm &amp; Facebook cá nhân <small>Đăng tay</small>
+          </button>
+        </div>
+      )}
+
+      {fbTab === 'page' ? (
+        <FacebookPagesPanel pages={fbPages} posts={allPosts} onChanged={loadData} />
+      ) : (
+      <>
+      {fbTab === 'manual' && (
+        <div className="fbp-note">
+          <AlertTriangle />
+          <span>
+            Facebook không cho phần mềm tự đăng vào <b>Nhóm</b> hay <b>trang cá nhân</b> (đã khóa từ 04/2024). Mục này để lưu danh sách
+            nhóm, soạn sẵn bài và nhân viên đăng tay; đăng xong bấm <b>Đã đăng</b> ở mục Bài đăng để ghi nhận.
+          </span>
+        </div>
+      )}
 
       {/* 4-Cell Platform Ledger */}
       <section className="zo-ledger">
@@ -455,6 +503,9 @@ export function SocialPlatformPage({ platform }: { platform: SocialPlatform }) {
           </div>
         )}
       </section>
+
+      </>
+      )}
 
       {/* Add Account Modal */}
       <Dialog open={accOpen} onOpenChange={setAccOpen}>
