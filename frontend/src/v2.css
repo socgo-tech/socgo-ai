@@ -8174,3 +8174,67 @@ table td {
   display: block;
   background: #0f172a;
 }
+
+/* Giờ bắt đầu + đồng hồ đếm theo trạng thái trên thẻ công việc */
+.tasks-card-timer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.tasks-card-timer-start,
+.tasks-card-timer-clock {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.tasks-card-timer-clock {
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.tasks-card-timer-clock.running {
+  color: #0056e0;
+  background: rgba(0, 86, 224, 0.07);
+  border-color: rgba(0, 86, 224, 0.2);
+}
+.tasks-card-timer.done .tasks-card-timer-start { color: #16a34a; }
+.tasks-card-timer.done .tasks-card-timer-clock {
+  color: #16a34a;
+  background: rgba(22, 163, 74, 0.07);
+  border-color: rgba(22, 163, 74, 0.2);
+}
+.tasks-timeline {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px 12px;
+}
+.tasks-timeline-head {
+  font-size: 12px;
+  font-weight: 700;
+  margin-bottom: 6px;
+}
+.tasks-timeline-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.tasks-timeline-table th {
+  text-align: left;
+  font-weight: 600;
+  color: var(--muted);
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--border);
+}
+.tasks-timeline-table td {
+  padding: 5px 6px;
+  border-bottom: 1px solid var(--border);
+  font-variant-numeric: tabular-nums;
+}
+.tasks-timeline-table tr:last-child td { border-bottom: 0; }
+.tasks-timeline-table tr.current td:last-child { color: #0056e0; font-weight: 700; }

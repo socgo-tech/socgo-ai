@@ -26,6 +26,7 @@ import { useToast } from '@/context/ToastContext';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { AiAvatar } from '@/components/AiAvatar';
 import { CrmSuggestions } from '@/components/CrmSuggestions';
+import { TaskCardTimer, TaskStatusTimeline } from '@/components/TaskStatusTimer';
 import {
   DateRangeFilter,
   INITIAL_DATE_RANGE,
@@ -629,6 +630,9 @@ export function TasksPage() {
                             </div>
                           )}
 
+                          {/* Giờ bắt đầu ở trạng thái hiện tại + đồng hồ đếm */}
+                          <TaskCardTimer task={t} />
+
                           {/* Footer: Assignee + Due date */}
                           <div className="tasks-card-foot">
                             <span className="row" style={{ gap: 7, minWidth: 0 }}>
@@ -789,6 +793,8 @@ export function TasksPage() {
                     </div>
                   )}
                 </div>
+
+                <TaskStatusTimeline task={selectedTask} />
 
                 {/* Metadata Card */}
                 <div className="tasks-meta-card">

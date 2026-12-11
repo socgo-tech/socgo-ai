@@ -105,6 +105,12 @@ export interface TaskLog {
   created_at: string;
 }
 
+export interface TaskStatusHistoryEntry {
+  status: string;
+  at: string;
+  approx?: boolean;
+}
+
 export interface Task {
   id: string;
   company_id: string;
@@ -131,6 +137,9 @@ export interface Task {
   ceo_review_note?: string;
   antigravity_doc_path?: string | null;
   task_category?: string | null;
+  status_changed_at?: string | null;
+  completed_at?: string | null;
+  status_history?: TaskStatusHistoryEntry[] | null;
   created_at: string;
   updated_at: string;
   assignee?: Agent | null;
