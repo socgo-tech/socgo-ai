@@ -561,6 +561,22 @@ function verifyBuild(repoDir: string): { ok: boolean; note: string } {
   return { ok: true, note: notes.length ? notes.join(', ') : 'Không có thay đổi cần build.' };
 }
 
+function saveWipBranch(repoDir: string, code: string, title: string): string | null {
+  const branch = `${repoBranch(code)}-dang-do`;
+  try {
+    git(['add', '-A'], repoDir);
+    if (!git(['status', '--porcelain'], repoDir)) return null;
+    git(
+      ['-c', 'user.name=SocGO AI Antigravity', '-c', 'user.email=worker@socgo.vn', 'commit', '-q', '-m', `${code} (đang dở): ${title}`],
+      repoDir
+    );
+    git(['push', '-q', '-f', 'origin', `HEAD:refs/heads/${branch}`], repoDir);
+    return `Phần code đang dở đã lưu ở nhánh ${branch}: https://github.com/${workerConfig.gitRepo}/compare/${workerConfig.gitBaseBranch}...${branch}`;
+  } catch (err) {
+    return `Không lưu được code đang dở: ${String(err).slice(0, 200)}`;
+  }
+}
+
 /** Máy Giám đốc: commit, build thử; đạt thì đẩy thẳng main (VPS tự deploy), lỗi thì đẩy nhánh ai/<mã>. */
 function commitAndPushMain(repoDir: string, code: string, title: string): string {
   const branch = repoBranch(code);
@@ -754,6 +770,12 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
         model: workerConfig.execModel,
         maxTurns: maxTurnsForTask,
       });
+    }
+
+    if (!execResult.ok && repoDir) {
+      // Không để mất phần code đang làm dở: lưu vào nhánh ai/<mã>-dang-do để lần sau làm tiếp
+      const wip = saveWipBranch(repoDir, task.code, task.title);
+      if (wip) execResult = { ...execResult, stderr: `${execResult.stderr}\n${wip}`.trim() };
     }
 
     if (!execResult.ok) {
