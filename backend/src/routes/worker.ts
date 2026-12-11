@@ -16,6 +16,7 @@ import {
   writeChatgptTaskFile,
 } from '../utils/orchestration.js';
 import { broadcastRealtime } from '../utils/realtime.js';
+import { resolveUploadRefs, uploadRefToPath } from '../utils/uploadRefs.js';
 
 export const workerRouter = Router();
 const activeCeoReviewGroups = new Map<string, number>();
@@ -1356,6 +1357,20 @@ workerRouter.post('/monitor/log', async (req, res, next) => {
     broadcastRealtime('ceo_monitor_logs', 'INSERT', logItem.id);
     broadcastRealtime('settings', 'UPDATE');
     res.status(201).json({ data: logItem });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// SG-023: Worker tải tệp đính kèm (ảnh Giám đốc gửi, tệp đầu vào). Chỉ phục vụ tệp nằm trong thư mục uploads.
+workerRouter.get('/files', async (req, res, next) => {
+  try {
+    const ref = typeof req.query.ref === 'string' ? req.query.ref : '';
+    const full = uploadRefToPath(ref);
+    if (!full) throw new AppError('Không tìm thấy tệp.', 404, 'NOT_FOUND');
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.sendFile(full);
   } catch (err) {
     next(err);
   }

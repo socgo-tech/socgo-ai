@@ -262,6 +262,7 @@ export class PostgresRepository implements Repository {
         ceo_review_note: data.ceo_review_note ?? '',
         antigravity_doc_path: data.antigravity_doc_path ?? null,
         task_category: data.task_category ?? null,
+        ...(data.input_files && data.input_files.length > 0 ? { input_files: data.input_files } : {}),
       })
       .select('*')
       .single();

@@ -11,6 +11,7 @@ import { triggerZaloSchedulerTick } from '../zalo/zaloScheduler.js';
 import { emailRepo } from '../email/emailRepo.js';
 import { triggerEmailSchedulerTick } from '../email/emailScheduler.js';
 import { socialRepo } from '../social/socialRepo.js';
+import { resolveUploadRefs } from '../utils/uploadRefs.js';
 import { classifyTaskRouting, writeAntigravityTaskFile, writeChatgptTaskFile } from '../utils/orchestration.js';
 
 function normalizeVi(text: string): string {
@@ -231,6 +232,20 @@ export async function decideApproval(
     const linkedMsg = await repo.findCeoMessageByApprovalId(existing.id);
     const planTasks = linkedMsg?.plan_data?.tasks;
     if (Array.isArray(planTasks) && planTasks.length > 0) {
+      // Tệp đính kèm nằm ở tin nhắn của Giám đốc ngay trước kế hoạch (cùng dự án).
+      let sourceAttachments: string[] = [...(linkedMsg?.attachments || [])];
+      let sourceAt: string | null = linkedMsg?.created_at || null;
+      if (linkedMsg) {
+        const msgs = await repo.listCeoMessages(linkedMsg.project_id || undefined).catch(() => []);
+        const planAt = new Date(linkedMsg.created_at).getTime();
+        const director = msgs
+          .filter((m) => m.sender === 'director' && new Date(m.created_at).getTime() <= planAt)
+          .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())[0];
+        if (director && Array.isArray(director.attachments) && director.attachments.length > 0) {
+          sourceAttachments = [...director.attachments, ...sourceAttachments];
+          sourceAt = director.created_at;
+        }
+      }
       const [projects, agents, departments] = await Promise.all([
         repo.listProjects(),
         repo.listAgents(),
@@ -315,6 +330,10 @@ export async function decideApproval(
               ? 'WAITING_CHATGPT'
               : 'QUEUED';
           const planCode = linkedMsg?.plan_data?.code || null;
+          // SG-023: ảnh/tệp Giám đốc đính kèm ở tin nhắn gốc đi theo mọi phiếu của kế hoạch.
+          const inputFiles = linkedMsg
+            ? resolveUploadRefs(linkedMsg.company_id, sourceAttachments, sourceAt).map((f) => f.ref)
+            : [];
 
           let created = await repo.createTask({
             project_id: targetProjectId,
@@ -332,6 +351,7 @@ export async function decideApproval(
             executor: routing.executor ?? spec.executor ?? null,
             plan_code: planCode,
             task_category: routing.category,
+            ...(inputFiles.length > 0 ? { input_files: inputFiles } : {}),
           });
 
           if (routing.shouldWaitAntigravity) {
