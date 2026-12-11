@@ -79,6 +79,15 @@ function HighlightVars({ text }: { text: string }) {
   );
 }
 
+function PersonAvatar({ name, src, small }: { name: string; src?: string | null; small?: boolean }) {
+  const [broken, setBroken] = useState(false);
+  const cls = `zcd-avatar${small ? ' sm' : ''}`;
+  if (src && !broken) {
+    return <img className={`${cls} img`} src={src} alt={name} loading="lazy" referrerPolicy="no-referrer" onError={() => setBroken(true)} />;
+  }
+  return <span className={cls}>{initials(name)}</span>;
+}
+
 function initials(name: string): string {
   const parts = (name || '?').trim().split(/\s+/);
   return ((parts[0]?.[0] || '') + (parts.length > 1 ? parts[parts.length - 1][0] : '')).toUpperCase() || '?';
@@ -455,7 +464,7 @@ export function ZaloCampaignDetailPage() {
               const err = ok ? null : explainError(lg.error_msg || '');
               return (
                 <li key={lg.id} className={ok ? 'ok' : 'err'}>
-                  <span className="zcd-avatar sm">{initials(who)}</span>
+                  <PersonAvatar name={who} src={lg.recipient_avatar} small />
                   <div className="zcd-log-main">
                     <div className="zcd-log-top">
                       <b className="truncate">{who}</b>

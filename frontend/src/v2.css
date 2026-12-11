@@ -9269,3 +9269,4 @@ table td {
 [data-theme='dark'] .zcd-legend i.rest { background: #334155; }
 [data-theme='dark'] .zcd-avatar.sm { background: #334155; color: #e2e8f0; }
 .zcd-alert p.zcd-hint { display: flex; gap: 6px; align-items: flex-start; }
+.zcd-avatar.img { object-fit: cover; padding: 0; background: var(--surface-subtle); border: 1px solid var(--border); }

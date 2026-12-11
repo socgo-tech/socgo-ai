@@ -1,4 +1,4 @@
-import { pgDb, type PgClient } from '../db/pgClient.js';
+import { getPool, pgDb, type PgClient } from '../db/pgClient.js';
 import { config } from '../config.js';
 import { AppError } from '../utils/errors.js';
 import type {
@@ -619,6 +619,86 @@ class ZaloRepository {
       .single();
     if (error) throw new AppError(error.message, 500, 'DB_ERROR');
     return data as ZaloCampaign;
+  }
+
+  /**
+   * Giữ chỗ lượt gửi thứ `expectedSent` một cách nguyên tử (tăng sent_count trước khi gửi).
+   * Trả về false nếu lượt này đã được xử lý (tránh gửi trùng khi chạy song song / khởi động lại).
+   */
+  async claimCampaignSlot(id: string, expectedSent: number): Promise<boolean> {
+    const res = await getPool().query(
+      `UPDATE public.zalo_campaigns
+         SET sent_count = sent_count + 1, updated_at = now()
+       WHERE id = $1 AND sent_count = $2 AND status = 'running'
+       RETURNING id`,
+      [id, expectedSent]
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  /** Cộng dồn kết quả 1 lượt gửi (không ghi đè sent_count đã giữ chỗ). */
+  async recordCampaignSendResult(
+    id: string,
+    opts: { ok: boolean | null; today: string; totalTargets: number }
+  ): Promise<ZaloCampaign | null> {
+    const okInc = opts.ok === true ? 1 : 0;
+    const errInc = opts.ok === false ? 1 : 0;
+    const res = await getPool().query(
+      `UPDATE public.zalo_campaigns
+         SET success_count = success_count + $2,
+             error_count = error_count + $3,
+             sent_today = CASE WHEN last_run_date = $4::date THEN sent_today + 1 ELSE 1 END,
+             last_run_date = $4::date,
+             last_run_at = now(),
+             status = CASE WHEN sent_count >= $5 AND status = 'running' THEN 'completed' ELSE status END,
+             updated_at = now()
+       WHERE id = $1
+       RETURNING *`,
+      [id, okInc, errInc, opts.today, opts.totalTargets]
+    );
+    return (res.rows[0] as ZaloCampaign | undefined) || null;
+  }
+
+  /** Đã từng gửi thành công cho người này trong chiến dịch chưa? */
+  async hasSuccessfulCampaignLog(campaignId: string, uid?: string | null, phone?: string | null): Promise<boolean> {
+    if (!uid && !phone) return false;
+    const res = await getPool().query(
+      `SELECT 1 FROM public.zalo_campaign_logs
+        WHERE campaign_id = $1
+          AND status IN ('success', 'already_friends')
+          AND (($2::text IS NOT NULL AND recipient_zalo_id = $2) OR ($3::text IS NOT NULL AND recipient_phone = $3))
+        LIMIT 1`,
+      [campaignId, uid || null, phone || null]
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  /** Tìm ảnh đại diện Zalo theo danh sách UID (bạn bè đã đồng bộ, rồi hội thoại). */
+  async findAvatarsByUids(uids: string[]): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    const clean = Array.from(new Set(uids.filter(Boolean)));
+    if (clean.length === 0) return out;
+    const cid = await this.ensureCompanyId();
+    const friends = await getPool().query<{ uid: string; avatar: string }>(
+      `SELECT zalo_user_id AS uid, avatar FROM public.zalo_friends
+        WHERE company_id = $1 AND zalo_user_id = ANY($2::text[]) AND avatar IS NOT NULL AND avatar <> ''`,
+      [cid, clean]
+    );
+    friends.rows.forEach((r) => {
+      if (!out.has(r.uid)) out.set(r.uid, r.avatar);
+    });
+    const missing = clean.filter((u) => !out.has(u));
+    if (missing.length > 0) {
+      const convs = await getPool().query<{ uid: string; avatar: string }>(
+        `SELECT peer_id AS uid, peer_avatar AS avatar FROM public.zalo_conversations
+          WHERE company_id = $1 AND peer_id = ANY($2::text[]) AND peer_avatar IS NOT NULL AND peer_avatar <> ''`,
+        [cid, missing]
+      );
+      convs.rows.forEach((r) => {
+        if (!out.has(r.uid)) out.set(r.uid, r.avatar);
+      });
+    }
+    return out;
   }
 
   async deleteCampaign(id: string): Promise<void> {

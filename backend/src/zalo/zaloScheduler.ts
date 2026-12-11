@@ -39,6 +39,14 @@ function accountHasQuota(acc: ZaloAccount, taskType: ZaloCampaign['task_type'], 
   return acc.sent_today < Math.min(acc.daily_stranger_limit, campDailyLimit);
 }
 
+/** Lấy msgId Zalo trả về sau khi gửi (zca-js: { message: { msgId }, attachment: [...] }). */
+export function extractSentMsgId(res: unknown): string | null {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const r = res as any;
+  const id = r?.message?.msgId ?? r?.attachment?.[0]?.msgId ?? r?.msgId;
+  return id !== undefined && id !== null && String(id) !== '' ? String(id) : null;
+}
+
 function randomDelayMs(minSec: number, maxSec: number): number {
   const lo = Math.max(10, minSec || 25);
   const hi = Math.max(lo, maxSec || lo + 25);
@@ -94,9 +102,41 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
     return;
   }
 
-  const chosenAcc = eligible[camp.sent_count % eligible.length];
-  const target = targets[camp.sent_count];
+  const slotIndex = camp.sent_count;
+  const chosenAcc = eligible[slotIndex % eligible.length];
+  const target = targets[slotIndex];
   if (!target) return;
+
+  // 6. Giữ chỗ lượt gửi NGUYÊN TỬ trước khi gửi: nếu lượt này đã được xử lý (tick song song,
+  //    backend khởi động lại giữa chừng...) thì bỏ qua -> không bao giờ gửi trùng 1 người 2 lần.
+  const claimed = await zaloRepo.claimCampaignSlot(camp.id, slotIndex);
+  if (!claimed) return;
+  nextAllowedRunAt.set(camp.id, Date.now() + randomDelayMs(camp.min_delay_sec, camp.max_delay_sec));
+
+  // 7. Người nhận trùng trong danh sách hoặc đã nhận thành công trước đó -> bỏ qua, không gửi lại.
+  const normUid = (v?: string) => String(v || '').replace(/^(group_|friend_|peer_)/, '').trim();
+  const normPhone = (v?: string) => String(v || '').replace(/[\s.-]/g, '').replace(/^(\+84|84)/, '0').trim();
+  const keyOf = (t: ZaloCampaignTarget) =>
+    t.is_self || t.uid === 'self' ? 'self' : normUid(t.uid || t.group_id) ? `u:${normUid(t.uid || t.group_id)}` : normPhone(t.phone) ? `p:${normPhone(t.phone)}` : '';
+  const tKey = keyOf(target);
+  const duplicateInList = tKey !== '' && targets.slice(0, slotIndex).some((t) => keyOf(t) === tKey);
+  const alreadySent =
+    duplicateInList ||
+    (await zaloRepo
+      .hasSuccessfulCampaignLog(camp.id, normUid(target.uid || target.group_id) || null, normPhone(target.phone) || null)
+      .catch(() => false));
+  if (alreadySent) {
+    await zaloRepo.recordCampaignSendResult(camp.id, {
+      ok: null,
+      today: getTodayVnDate(),
+      totalTargets: targets.length,
+    });
+    broadcastRealtime('zalo_campaigns', 'UPDATE', camp.id);
+    logInfo(`Chiến dịch Zalo ${camp.code}: bỏ qua người nhận trùng ở lượt ${slotIndex + 1}`, {
+      target: target.name || target.uid || target.phone,
+    });
+    return;
+  }
 
   // Choose content (use variant occasionally if provided)
   const rawTemplate =
@@ -144,11 +184,12 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
         resolvedName = target.name || found.displayName;
       }
       if (!threadId) throw new Error('Không tìm thấy UID người nhận Zalo.');
-      await zaloPersonalService.sendMessage(chosenAcc.id, threadId, {
+      const sent = await zaloPersonalService.sendMessage(chosenAcc.id, threadId, {
         content: finalMsg,
         isGroup: false,
         filePaths: Array.isArray(camp.attachments) ? camp.attachments : [],
       });
+      const sentMsgId = extractSentMsgId(sent?.res);
       sendOk = true;
       logStatus = 'success';
       resolvedUid = threadId;
@@ -165,8 +206,10 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
         campaign_id: camp.id,
         contact_basis: target.basis || camp.target_source || 'Chiến dịch Zalo đã duyệt',
       });
+      // Gắn msg_id của Zalo: khi Zalo báo lại tin vừa gửi (selfListen), bản ghi trùng sẽ bị bỏ qua
       await zaloRepo.addChatMessage({
         conversation_id: conv.id,
+        msg_id: sentMsgId,
         sender_id: chosenAcc.zalo_id || null,
         sender_type: 'user',
         sender_name: chosenAcc.name,
@@ -190,7 +233,9 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
     recipient_phone: target.phone || null,
     recipient_zalo_id: resolvedUid || null,
     recipient_name: resolvedName,
-    recipient_avatar: null,
+    recipient_avatar: resolvedUid
+      ? (await zaloRepo.findAvatarsByUids([resolvedUid]).catch(() => new Map<string, string>())).get(resolvedUid) || null
+      : null,
     status: logStatus,
     error_msg: errorMsg,
     has_replied: false,
@@ -202,24 +247,14 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
     await zaloRepo.incrementAccountDailyUsage(chosenAcc.id, camp.task_type);
   }
 
-  const today = getTodayVnDate();
-  const nextSent = (camp.sent_count || 0) + 1;
-  const nextSuccess = (camp.success_count || 0) + (sendOk ? 1 : 0);
-  const nextError = (camp.error_count || 0) + (sendOk ? 0 : 1);
-  const nextSentToday = (camp.last_run_date === today ? camp.sent_today : 0) + 1;
-  const isFinished = nextSent >= targets.length;
-
-  await zaloRepo.updateCampaign(camp.id, {
-    sent_count: nextSent,
-    success_count: nextSuccess,
-    error_count: nextError,
-    sent_today: nextSentToday,
-    last_run_at: new Date().toISOString(),
-    last_run_date: today,
-    status: isFinished ? 'completed' : 'running',
+  await zaloRepo.recordCampaignSendResult(camp.id, {
+    ok: sendOk,
+    today: getTodayVnDate(),
+    totalTargets: targets.length,
   });
+  const nextSent = slotIndex + 1;
 
-  // Schedule randomized anti-ban cooldowns
+  // Schedule randomized anti-ban cooldowns (đếm lại từ lúc gửi xong)
   nextAllowedRunAt.set(camp.id, Date.now() + randomDelayMs(camp.min_delay_sec, camp.max_delay_sec));
   accountCooldownUntil.set(chosenAcc.id, Date.now() + 15_000);
 

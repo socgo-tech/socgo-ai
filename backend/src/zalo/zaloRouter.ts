@@ -14,7 +14,7 @@ import { buildAiCskhDraftReply } from './personalize.js';
 import type { ZaloCampaignTarget } from './types.js';
 import { zaloPersonalService } from './zaloPersonalService.js';
 import { zaloRepo } from './zaloRepo.js';
-import { triggerZaloSchedulerTick } from './zaloScheduler.js';
+import { extractSentMsgId, triggerZaloSchedulerTick } from './zaloScheduler.js';
 
 export const zaloRouter = Router();
 
@@ -375,6 +375,19 @@ zaloRouter.get('/campaigns/:id', async (req, res, next) => {
       zaloRepo.listAccounts(),
       camp.approval_id ? repo.getApproval(camp.approval_id) : Promise.resolve(null),
     ]);
+
+    // Bổ sung ảnh đại diện người nhận cho các lượt cũ chưa lưu avatar
+    const missingUids = logs
+      .filter((l) => !l.recipient_avatar && l.recipient_zalo_id)
+      .map((l) => String(l.recipient_zalo_id));
+    if (missingUids.length > 0) {
+      const avatars = await zaloRepo.findAvatarsByUids(missingUids).catch(() => new Map<string, string>());
+      logs.forEach((l) => {
+        if (!l.recipient_avatar && l.recipient_zalo_id) {
+          l.recipient_avatar = avatars.get(String(l.recipient_zalo_id)) || null;
+        }
+      });
+    }
 
     const accMap = new Map(accounts.map((a) => [a.id, a]));
     const selectedIds =
@@ -865,12 +878,13 @@ zaloRouter.post('/inbox/:id/send-reply', async (req, res, next) => {
     }
 
     // Director directly approved sending from Inbox -> record approved red audit trail & send!
-    await zaloPersonalService.sendMessage(acc.id, conv.peer_id, {
+    const sentRes = await zaloPersonalService.sendMessage(acc.id, conv.peer_id, {
       content: text,
       isGroup: conv.conversation_type === 'GROUP',
       filePaths: safeAttachments.map((a) => a.localPath),
       mentions: computedMentions,
     });
+    const sentMsgId = extractSentMsgId(sentRes?.res);
 
     const approval = await repo.createApproval({
       title: `[Zalo CSKH] Duyệt gửi cho ${conv.peer_name} (qua ${acc.name})`,
@@ -907,6 +921,7 @@ zaloRouter.post('/inbox/:id/send-reply', async (req, res, next) => {
 
     const msg = await zaloRepo.addChatMessage({
       conversation_id: conv.id,
+      msg_id: sentMsgId,
       sender_id: acc.zalo_id || null,
       sender_type: 'ai_cskh',
       sender_name: `${acc.name} (AI CSKH · Đã duyệt)`,

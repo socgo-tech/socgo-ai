@@ -473,6 +473,7 @@ export interface ZaloCampaignLog {
   recipient_phone: string | null;
   recipient_zalo_id: string | null;
   recipient_name: string | null;
+  recipient_avatar?: string | null;
   status: 'success' | 'error' | 'blocked' | 'already_friends' | 'pending';
   error_msg: string;
   sent_at: string;
