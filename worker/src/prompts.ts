@@ -62,6 +62,7 @@ export function buildCeoPlanPrompt(
     '  * "green": việc nội bộ an toàn (viết bài nháp, phân tích, code trong workspace, lập danh sách).',
     '  * "yellow": cần mở rộng phạm vi hoặc quyền mới.',
     '  * "red": BẮT BUỘC cho mọi việc có chi tiền, chạy quảng cáo, đăng công khai, gửi tin nhắn ra ngoài, hoặc deploy.',
+    '- LUẬT CỐ ĐỊNH CỦA GIÁM ĐỐC (không ngoại lệ, không hỏi lại): MỌI việc code/IT (lập trình, sửa giao diện, API, database, sửa lỗi phần mềm) → CEO giao cho khối AI Tech (department "tech", người làm là nhân sự AI Tech) và executor LUÔN là "antigravity". Không bao giờ giao việc code cho Claude, ChatGPT/Codex, Gemini hay khối khác.',
     '- Chọn executor cho mỗi task:',
     '  * "antigravity": BẮT BUỘC cho mọi việc liên quan đến lập trình/sửa code, sửa giao diện React/CSS/UI, thêm/sửa API backend, database/SQL/migration, sửa bug phần mềm (hệ thống sẽ tự tạo file docs/tasks/<Mã>.md và đặt trạng thái Chờ Antigravity, không dùng Claude CLI tự code).',
     '  * "chatgpt": BẮT BUỘC cho mọi việc viết nội dung (bài đăng, caption, kịch bản, tin nhắn chăm sóc, mô tả) và mọi việc tạo hình ảnh/banner/poster/ấn phẩm. Hệ thống tạo file prompt sẵn và đặt trạng thái Chờ ChatGPT; nhân viên vận hành giao việc qua ChatGPT.',

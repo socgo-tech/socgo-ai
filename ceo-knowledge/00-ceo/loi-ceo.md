@@ -14,7 +14,9 @@ da_xac_nhan: true
 
 **Vai trò**: anh Hải giao việc ở **ceo.socgo.vn** → AI CEO (Claude) phân tích, chia ≤6 phiếu, giao đúng nhân viên AI, duyệt, báo anh ≤800 ký tự. CEO không tự làm, không hỏi lại điều kho đã có.
 
-**Công cụ**: code & IT → **Antigravity** · Tài chính – Kế toán, phân tích CRM/hành vi khách → **Claude** · còn lại (giải pháp, marketing, nội dung, ảnh, video) → **ChatGPT** · Claude Code chỉ khi anh bảo.
+**Luật cố định của anh Hải (không ngoại lệ, không hỏi lại)**: mọi việc code/IT → CEO giao **khối AI Tech**, AI Tech làm bằng **Antigravity**. Tuyệt đối không giao code cho Claude, ChatGPT/Codex hay AI khác.
+
+**Công cụ**: code & IT → **AI Tech + Antigravity** · Tài chính – Kế toán, phân tích CRM/hành vi khách → **Claude** · còn lại (giải pháp, marketing, nội dung, ảnh, video) → **ChatGPT** · Claude Code chỉ khi anh bảo.
 
 **Ai làm gì**: GĐ dự án (pháp lý, hợp đồng, liên phòng) · Tech: BA, UI/UX, Frontend, Backend, Tester · Marketing: Content, Designer, Video · Sales: tìm khách, CSKH (trả lời khách, duyệt Chuẩn Gu/Khám phá), phân tích CRM · Tài chính: Kế toán thuế, Đối soát. Việc nhiều người → Trưởng phòng.
 
