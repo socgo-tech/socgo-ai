@@ -5,6 +5,7 @@ import { Router } from 'express';
 import multer from 'multer';
 import { z } from 'zod';
 import { config } from '../config.js';
+import { getPool } from '../db/pgClient.js';
 import { crmRepo } from '../crm/crmRepo.js';
 import { repo } from '../db/index.js';
 import { AppError } from '../utils/errors.js';
@@ -1230,9 +1231,29 @@ zaloRouter.get('/groups/:groupId/members', async (req, res, next) => {
     if (!accountId) throw new AppError('Thiếu tài khoản Zalo của nhóm.', 400, 'VALIDATION_ERROR');
     const acc = await zaloRepo.getAccount(accountId);
     if (!acc) throw new AppError('Không tìm thấy tài khoản Zalo.', 404, 'NOT_FOUND');
+    const gid = String(req.params.groupId).replace(/^group_/, '');
+    // Người từng nhắn trong nhóm (đã lưu ở Hộp thư) để bổ sung khi Zalo không trả đủ danh sách
+    const senders = await getPool()
+      .query<{ uid: string; name: string; avatar: string | null }>(
+        `SELECT DISTINCT ON (m.sender_id) m.sender_id AS uid, COALESCE(m.sender_name, '') AS name, m.sender_avatar AS avatar
+           FROM public.zalo_chat_messages m
+           JOIN public.zalo_conversations c ON c.id = m.conversation_id
+          WHERE c.account_id = $1 AND c.conversation_type = 'GROUP' AND c.peer_id IN ($2, $3)
+            AND m.is_self = false AND m.sender_id ~ '^[0-9]+$'
+          ORDER BY m.sender_id, m.created_at DESC`,
+        [accountId, gid, `group_${gid}`]
+      )
+      .then((r) => r.rows.map((x) => ({ ...x, name: x.name === 'Thành viên Zalo' ? '' : x.name })))
+      .catch(() => []);
     let members: { uid: string; name: string; avatar: string | null; is_admin: boolean }[];
+    let meta: unknown = null;
     try {
-      members = await zaloPersonalService.getAllGroupMembers(accountId, req.params.groupId);
+      const out = await zaloPersonalService.getAllGroupMembers(accountId, gid, {
+        force: req.query.refresh === '1',
+        extraUids: senders,
+      });
+      members = out.members;
+      meta = out.meta;
     } catch (err) {
       throw new AppError(
         err instanceof Error && err.message !== 'timeout'
@@ -1251,6 +1272,7 @@ zaloRouter.get('/groups/:groupId/members', async (req, res, next) => {
       data: members
         .filter((m) => !selfIds.has(m.uid))
         .map((m) => ({ ...m, is_friend: friendSet.has(m.uid) })),
+      meta,
     });
   } catch (err) {
     next(err);

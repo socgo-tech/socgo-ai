@@ -14,6 +14,7 @@ import type {
   ZaloCampaignTarget,
   ZaloGroup,
   ZaloGroupMember,
+  ZaloGroupMembersMeta,
   ZaloCampaignMedia,
   ZaloLead,
   ZaloTaskType,
@@ -153,6 +154,7 @@ export function ZaloCreateCampaignPage() {
   // Kết bạn từ thành viên nhóm
   const [gmGroupKey, setGmGroupKey] = useState('');
   const [gmMembers, setGmMembers] = useState<ZaloGroupMember[]>([]);
+  const [gmMeta, setGmMeta] = useState<ZaloGroupMembersMeta | null>(null);
   const [gmLoading, setGmLoading] = useState(false);
   const [gmError, setGmError] = useState('');
   const [gmQuery, setGmQuery] = useState('');
@@ -326,6 +328,7 @@ export function ZaloCreateCampaignPage() {
     setGmGroupKey(key);
     setGmQuery('');
     setGmError('');
+    setGmMeta(null);
     if (!key) {
       setGmMembers([]);
       return;
@@ -333,8 +336,9 @@ export function ZaloCreateCampaignPage() {
     const [accountId, groupId] = key.split('|');
     setGmLoading(true);
     try {
-      const list = await api.zaloGroupMembers(accountId, groupId);
+      const { members: list, meta } = await api.zaloGroupMembers(accountId, groupId, force);
       setGmMembers(list);
+      setGmMeta(meta);
       if (force) showToast(`Đã tải lại ${list.length} thành viên.`);
     } catch (err) {
       setGmMembers([]);
@@ -1160,9 +1164,25 @@ export function ZaloCreateCampaignPage() {
                               </label>
                             )}
                           </div>
+                          {gmMeta && gmMeta.total_member > gmMembers.length && (
+                            <div className="zalo-note info">
+                              <Info className="icon" />
+                              <div className="small">
+                                Zalo chỉ cho tài khoản này xem <b>{gmMembers.length}</b> trên <b>{gmMeta.total_member}</b> thành viên.{' '}
+                                {gmMeta.lock_view_member
+                                  ? 'Nhóm đang bật chế độ "Chỉ trưởng/phó nhóm xem được danh sách thành viên", nên chỉ thấy quản trị viên và người đã nhắn trong nhóm.'
+                                  : !gmMeta.link_enabled
+                                    ? 'Với nhóm đông, Zalo chỉ trả một phần danh sách. Nếu trưởng nhóm bật "Link tham gia nhóm", hệ thống sẽ lấy được thêm (em không tự bật vì sẽ đổi cài đặt nhóm).'
+                                    : 'Zalo giới hạn danh sách trả về cho nhóm này.'}{' '}
+                                Danh sách đã gồm cả những người từng nhắn trong nhóm.
+                              </div>
+                            </div>
+                          )}
                           <div className="between wrap" style={{ gap: 8 }}>
                             <span className="tiny muted">
-                              Nhóm có {gmMembers.length} thành viên
+                              {gmMeta && gmMeta.total_member > gmMembers.length
+                                ? `Lấy được ${gmMembers.length}/${gmMeta.total_member} thành viên`
+                                : `Nhóm có ${gmMembers.length} thành viên`}
                               {taskType === 'friend' ? ` · ${gmMembers.filter((m) => m.is_friend).length} người đã là bạn bè` : ''}
                               {' '}· đang hiện {filteredMembers.length}
                             </span>

@@ -28,6 +28,7 @@ import type {
   ZaloCampaignDetail,
   ZaloCampaignMedia,
   ZaloGroupMember,
+  ZaloGroupMembersMeta,
   ZaloChatMessage,
   ZaloConversation,
   ZaloGroup,
@@ -671,11 +672,11 @@ export const api = {
     );
     return res;
   },
-  async zaloGroupMembers(accountId: string, groupId: string) {
-    const res = await request<{ data: ZaloGroupMember[] }>(
-      `/zalo/groups/${encodeURIComponent(groupId)}/members?accountId=${encodeURIComponent(accountId)}`
+  async zaloGroupMembers(accountId: string, groupId: string, refresh = false) {
+    const res = await request<{ data: ZaloGroupMember[]; meta: ZaloGroupMembersMeta | null }>(
+      `/zalo/groups/${encodeURIComponent(groupId)}/members?accountId=${encodeURIComponent(accountId)}${refresh ? '&refresh=1' : ''}`
     );
-    return res.data;
+    return { members: res.data, meta: res.meta };
   },
   async zaloListGroups(accountId?: string) {
     const qs = accountId ? `?accountId=${encodeURIComponent(accountId)}` : '';

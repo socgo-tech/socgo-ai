@@ -552,6 +552,15 @@ export interface ZaloChatMessage {
   created_at: string;
 }
 
+export interface ZaloGroupMembersMeta {
+  total_member: number;
+  from_info: number;
+  from_link: number;
+  from_chat: number;
+  lock_view_member: boolean;
+  link_enabled: boolean;
+}
+
 export interface ZaloGroupMember {
   uid: string;
   name: string;

@@ -300,6 +300,15 @@ function isRestrictionError(err: unknown): boolean {
   );
 }
 
+export interface GroupMembersMeta {
+  total_member: number;
+  from_info: number;
+  from_link: number;
+  from_chat: number;
+  lock_view_member: boolean;
+  link_enabled: boolean;
+}
+
 class ZaloPersonalService {
   private videoUploadCache = new Map<string, { videoUrl: string; thumbnailUrl: string }>();
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -309,7 +318,7 @@ class ZaloPersonalService {
   private userProfileCache = new Map<string, { displayName?: string; avatar?: string | null; fetchedAt: number }>();
   private allGroupMembersCache = new Map<
     string,
-    { members: { uid: string; name: string; avatar: string | null; is_admin: boolean }[]; fetchedAt: number }
+    { members: { uid: string; name: string; avatar: string | null; is_admin: boolean }[]; meta: GroupMembersMeta; fetchedAt: number }
   >();
   private groupMembersCache = new Map<
     string,
@@ -1091,13 +1100,16 @@ class ZaloPersonalService {
    */
   async getAllGroupMembers(
     accountId: string,
-    groupId: string
-  ): Promise<{ uid: string; name: string; avatar: string | null; is_admin: boolean }[]> {
+    groupId: string,
+    opts?: { force?: boolean; extraUids?: { uid: string; name: string; avatar: string | null }[] }
+  ): Promise<{ members: { uid: string; name: string; avatar: string | null; is_admin: boolean }[]; meta: GroupMembersMeta }> {
     const cleanGid = String(groupId || '').replace(/^group_/, '').trim();
-    if (!cleanGid) return [];
+    if (!cleanGid) return { members: [], meta: { total_member: 0, from_info: 0, from_link: 0, from_chat: 0, lock_view_member: false, link_enabled: false } };
     const cacheKey = `${accountId}:${cleanGid}`;
     const cached = this.allGroupMembersCache.get(cacheKey);
-    if (cached && Date.now() - cached.fetchedAt < 30 * 60 * 1000) return cached.members;
+    if (!opts?.force && cached && Date.now() - cached.fetchedAt < 30 * 60 * 1000) {
+      return { members: cached.members, meta: cached.meta };
+    }
 
     let api = this.getSession(accountId);
     if (!api) {
@@ -1141,6 +1153,50 @@ class ZaloPersonalService {
     ]) {
       add(item);
     }
+    const fromInfo = map.size;
+    const totalMember = Number(gInfo?.totalMember) || 0;
+    const lockViewMember = Number(gInfo?.setting?.lockViewMember) === 1;
+
+    // Nhóm đông / nhóm cộng đồng: getGroupInfo chỉ trả 1 phần thành viên.
+    // Thử lấy thêm qua link nhóm (nếu nhóm đang bật link), lật từng trang.
+    let fromLink = 0;
+    let linkEnabled = false;
+    if (
+      totalMember > map.size &&
+      typeof api.getGroupLinkDetail === 'function' &&
+      typeof api.getGroupLinkInfo === 'function'
+    ) {
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const detail: any = await withTimeout(api.getGroupLinkDetail(cleanGid), 10_000);
+        const link = detail?.enabled === 1 && detail?.link ? String(detail.link) : '';
+        linkEnabled = Boolean(link);
+        if (link) {
+          const before = map.size;
+          for (let page = 1; page <= 200; page++) {
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            const info: any = await withTimeout(api.getGroupLinkInfo({ link, memberPage: page }), 15_000);
+            const mems = Array.isArray(info?.currentMems) ? info.currentMems : [];
+            for (const cm of mems) {
+              add(cm?.id, String(cm?.dName || cm?.zaloName || '').trim(), cm?.avatar || null);
+            }
+            if (!info?.hasMoreMember || mems.length === 0) break;
+            await new Promise((r) => setTimeout(r, 350));
+          }
+          fromLink = map.size - before;
+        }
+      } catch (err) {
+        logWarn(`[ZaloPersonal] Không lấy thêm thành viên qua link nhóm ${cleanGid}: ${(err as Error).message}`);
+      }
+    }
+
+    // Bổ sung người từng nhắn trong nhóm (lưu ở Hộp thư)
+    let fromChat = 0;
+    for (const u of opts?.extraUids || []) {
+      const had = map.has(u.uid);
+      add(u.uid, u.name, u.avatar);
+      if (!had && map.has(u.uid)) fromChat++;
+    }
 
     // Phân giải tên + avatar theo lô 50 người (tối đa 5000 thành viên)
     const unresolved = Array.from(map.values())
@@ -1172,8 +1228,19 @@ class ZaloPersonalService {
     const members = Array.from(map.values())
       .map((m) => ({ ...m, name: m.name || `Thành viên ${m.uid.slice(-4)}` }))
       .sort((a, b) => Number(b.is_admin) - Number(a.is_admin) || a.name.localeCompare(b.name, 'vi'));
-    this.allGroupMembersCache.set(cacheKey, { members, fetchedAt: Date.now() });
-    return members;
+    const meta: GroupMembersMeta = {
+      total_member: totalMember,
+      from_info: fromInfo,
+      from_link: fromLink,
+      from_chat: fromChat,
+      lock_view_member: lockViewMember,
+      link_enabled: linkEnabled,
+    };
+    logInfo(
+      `[ZaloPersonal] Thành viên nhóm ${cleanGid}: tổng ${totalMember}, lấy được ${members.length} (info ${fromInfo}, link ${fromLink}, chat ${fromChat}, lockView ${lockViewMember})`
+    );
+    this.allGroupMembersCache.set(cacheKey, { members, meta, fetchedAt: Date.now() });
+    return { members, meta };
   }
 
   async getGroupMembers(
