@@ -169,7 +169,13 @@ export const workerApi = {
   claimCeoMessage() {
     return req<{
       data: {
-        message: { id: string; project_id: string | null; content: string; attachments: string[] };
+        message: {
+          id: string;
+          project_id: string | null;
+          content: string;
+          attachments: string[];
+          attachment_files?: { name: string; url: string; size: number }[];
+        };
         context: {
           company: { name: string };
           departments: { code: string; name: string }[];

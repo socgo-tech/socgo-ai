@@ -502,6 +502,20 @@ workerRouter.post('/claim', async (req, res, next) => {
         };
       });
 
+    // 1b) SG-023: ảnh/tệp Giám đốc đính kèm (tasks.input_files) — worker tải về inputs/ như tệp phụ thuộc.
+    const inputRefs = Array.isArray(task.input_files) ? task.input_files.filter(Boolean) : [];
+    if (inputRefs.length > 0) {
+      dependency_outputs.unshift({
+        id: `${task.id}-input`,
+        code: 'DINH-KEM',
+        title: 'Ảnh/tệp Giám đốc gửi kèm yêu cầu',
+        status: 'COMPLETED' as TaskStatus,
+        output_text:
+          'Đây là ảnh/tệp gốc anh Hải đính kèm khi giao việc. BẮT BUỘC mở từng tệp trong thư mục inputs/ (ảnh: đọc bằng công cụ xem ảnh) và bám sát nội dung.',
+        output_files: inputRefs.map((ref) => `/uploads/${ref}`),
+      });
+    }
+
     // 2) Collect compact project_tasks list for the same project (including short blocked reason)
     const blockedOrFailedTasks = projectTasksRaw.filter(
       (t) => t.status === 'BLOCKED' || t.status === 'FAILED'
@@ -856,9 +870,13 @@ workerRouter.post('/ceo/claim', async (_req, res, next) => {
     });
 
     broadcastRealtime('ceo_messages', 'UPDATE', message.id);
+    // SG-023: đường dẫn tệp đính kèm thật để Worker CEO tải về và xem.
+    const attachment_files = resolveUploadRefs(message.company_id, message.attachments, message.created_at).map(
+      (f) => ({ name: f.name, url: f.url, size: f.size })
+    );
     res.json({
       data: {
-        message,
+        message: { ...message, attachment_files },
         context: {
           company,
           departments,

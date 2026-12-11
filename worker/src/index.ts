@@ -347,7 +347,31 @@ async function handleAutoCeo(): Promise<void> {
     log('Auto-CEO nhận tin nhắn mới từ Giám đốc', { messageId: message.id, cli: ceoCli });
 
     const ceoDir = path.join(workerConfig.workspaceDir, '_ceo');
-    const prompt = buildCeoPlanPrompt(message, context);
+    // SG-023: tải ảnh/tệp Giám đốc đính kèm để CEO xem được nội dung thật.
+    const localAttachments: string[] = [];
+    if (message.attachment_files && message.attachment_files.length > 0) {
+      const attDir = path.join(ceoDir, 'inputs', message.id.slice(0, 8));
+      for (const f of message.attachment_files.slice(0, 10)) {
+        try {
+          const buf = await workerApi.downloadUploadFile(f.url);
+          fs.mkdirSync(attDir, { recursive: true });
+          const dest = path.join(attDir, path.basename(f.url).replace(/^\d{10,14}-/, ''));
+          fs.writeFileSync(dest, buf);
+          localAttachments.push(dest);
+        } catch (err) {
+          log('Không tải được tệp đính kèm của Giám đốc', {
+            file: f.name,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+    }
+    let prompt = buildCeoPlanPrompt(message, context);
+    if (localAttachments.length > 0) {
+      prompt +=
+        `\n\n## Ảnh/tệp Giám đốc đính kèm (đã tải về máy)\n${localAttachments.map((p) => `- ${p}`).join('\n')}\n` +
+        'BẮT BUỘC mở và đọc từng tệp (ảnh: dùng công cụ Read để xem) trước khi lập kế hoạch; ghi rõ yêu cầu rút ra từ ảnh vào mục tiêu/đầu vào của từng phiếu.';
+    }
     const res = await runCli(ceoCli, prompt, ceoDir, workerConfig.execTimeoutMs, {
       model: workerConfig.execModel,
       maxTurns: 4,
