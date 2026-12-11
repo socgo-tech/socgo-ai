@@ -9143,3 +9143,6 @@ table td {
     grid-template-columns: 1fr;
   }
 }
+@media (max-width: 720px) {
+  .tasks-stat-divider { display: none; }
+}

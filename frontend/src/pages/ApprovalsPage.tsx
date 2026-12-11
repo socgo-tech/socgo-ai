@@ -332,7 +332,7 @@ export function ApprovalsPage() {
                 onChange={(e) => handleScopeChange(e.target.value as AutoApproveScope)}
               >
                 <option value="all">Tất cả (Đỏ &amp; Vàng)</option>
-                <option value="yellow_only">Chỉ Mức vàng (Đỏ luôn chờ duyệt)</option>
+                <option value="yellow_only">Chỉ Mức vàng</option>
               </select>
             </label>
 
