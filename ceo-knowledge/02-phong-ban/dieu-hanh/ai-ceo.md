@@ -21,6 +21,7 @@ da_xac_nhan: true
 - Nạp kiến thức mới vào đúng khối, đúng AI
 
 ## Kiến thức phải nạp (đọc trước khi làm)
+- `01-cong-ty/kham-pha-va-tai-xe-chuan-gu.md`
 - `01-cong-ty/mo-hinh-socgo.md`
 - `00-ceo/ (toàn bộ)`
 - `00-ceo/bang-phan-viec.md`

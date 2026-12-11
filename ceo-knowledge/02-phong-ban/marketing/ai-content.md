@@ -15,10 +15,12 @@ da_xac_nhan: true
 - **Công cụ thực thi**: ChatGPT
 
 ## Nhận những việc
+- Nội dung truyền thông Tài xế Chuẩn Gu và Khám phá; bài mẫu cho tài xế đăng
 - Bài đăng, caption, kịch bản tin nhắn
 - Nội dung tuyển tài xế, đối tác
 
 ## Kiến thức phải nạp (đọc trước khi làm)
+- `01-cong-ty/kham-pha-va-tai-xe-chuan-gu.md`
 - `01-cong-ty/mo-hinh-socgo.md`
 - `04-ky-nang/noi-dung-tuyen-tai-xe-doi-tac.md`
 - `01-cong-ty/san-pham-socgo.md`

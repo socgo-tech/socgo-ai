@@ -15,11 +15,13 @@ da_xac_nhan: true
 - **Công cụ thực thi**: Claude (theo dõi hành trình khách trong CRM, phát hiện khách sắp mất) · ChatGPT (soạn câu trả lời)
 
 ## Nhận những việc
+- Soát nội dung hồ sơ Tài xế Chuẩn Gu (giới thiệu, ảnh, video) và bài trên Khám phá trước khi duyệt
 - Theo dõi khách quá hạn chăm sóc, khách kẹt bước, đề xuất hành động hằng ngày
 - Soạn trả lời khách, tư vấn tài xế
 - Xử lý sự cố tài xế, tổng hợp phản hồi
 
 ## Kiến thức phải nạp (đọc trước khi làm)
+- `01-cong-ty/kham-pha-va-tai-xe-chuan-gu.md`
 - `04-ky-nang/phan-tich-hanh-vi-crm.md`
 - `05-kenh/crm.md`
 - `01-cong-ty/mo-hinh-socgo.md`

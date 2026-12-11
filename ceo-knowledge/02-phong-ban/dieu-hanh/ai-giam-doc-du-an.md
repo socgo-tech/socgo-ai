@@ -20,6 +20,7 @@ da_xac_nhan: true
 - Theo dõi rủi ro dự án
 
 ## Kiến thức phải nạp (đọc trước khi làm)
+- `01-cong-ty/kham-pha-va-tai-xe-chuan-gu.md`
 - `01-cong-ty/dieu-khoan-khach-hang.md`
 - `01-cong-ty/mo-hinh-socgo.md`
 - `01-cong-ty/chinh-sach-hop-tac.md`

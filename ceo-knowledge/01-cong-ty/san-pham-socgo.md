@@ -26,8 +26,8 @@ Khẩu hiệu: **"Làm chủ hành trình – Vững vàng thu nhập"**, **"Đ�
 | Đăng ký tuyến thường xuyên | Tìm chuyến theo lộ trình quen (ví dụ Hà Nội – Hải Phòng – Quảng Ninh), tận dụng chiều xe chạy rỗng |
 | Tự tạo cuốc – Tự chạy | Tự tạo chuyến cho khách của mình, đặt lịch trước, quản lý lịch trình trên app |
 | Bắn cuốc | Không chạy được thì chia sẻ chuyến cho tài xế khác, không bỏ lỡ khách |
-| Khám phá để chia sẻ | Xem cơ hội quanh mình, kết nối cộng đồng tài xế |
-| Tài xế Chuẩn Gu | Chương trình uy tín: hồ sơ minh bạch, xe chỉn chu, tác phong chuyên nghiệp → nổi bật, thêm cơ hội nhận chuyến |
+| Khám phá | Bảng tin cộng đồng tài xế & khách: tìm kèo chiều về, chia sẻ cung đường, khách tìm xe tiện chuyến. Chi tiết `kham-pha-va-tai-xe-chuan-gu.md` |
+| Tài xế Chuẩn Gu | Hồ sơ thương hiệu cá nhân (được duyệt) để khách lọc theo skill, khu vực, tuổi, dòng xe và đặt "tài xế chỉ định". Chi tiết `kham-pha-va-tai-xe-chuan-gu.md` |
 | Tài xế phát triển tài xế | Giới thiệu tài xế mới, hưởng **0,5% doanh thu** của tài xế được giới thiệu |
 
 **4 bước tham gia**: Tải app (App Store / Google Play) → Đăng ký tài khoản (họ tên, SĐT, mật khẩu) → Xác thực hồ sơ (giấy tờ tài xế, xe) → Bắt đầu nhận chuyến.

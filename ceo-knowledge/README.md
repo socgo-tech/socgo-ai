@@ -54,6 +54,7 @@ Các thư mục khớp với 6 tầng tri thức (`layer`) của bảng `knowled
 - [01-cong-ty/mo-hinh-socgo.md](01-cong-ty/mo-hinh-socgo.md) (từ website socgo.vn)
 - [01-cong-ty/dieu-khoan-khach-hang.md](01-cong-ty/dieu-khoan-khach-hang.md)
 - [01-cong-ty/san-pham-socgo.md](01-cong-ty/san-pham-socgo.md)
+- [01-cong-ty/kham-pha-va-tai-xe-chuan-gu.md](01-cong-ty/kham-pha-va-tai-xe-chuan-gu.md)
 - [01-cong-ty/chinh-sach-hop-tac.md](01-cong-ty/chinh-sach-hop-tac.md)
 - [02-phong-ban/dieu-hanh/README.md](02-phong-ban/dieu-hanh/README.md)
 - [02-phong-ban/tech/README.md](02-phong-ban/tech/README.md)

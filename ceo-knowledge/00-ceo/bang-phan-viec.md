@@ -40,6 +40,7 @@ Hồ sơ và kiến thức của từng AI: `02-phong-ban/dieu-hanh/`, `tech/`, 
 | Kịch bản & video ngắn | AI Marketing | AI Video | ChatGPT |
 | **Phân tích CRM, hành vi khách, phễu, chấm điểm khách** | AI Sales | AI Sales, AI tìm khách, AI CSKH | **Claude** |
 | Tìm tài xế, Partner, Taxi/HTX tiềm năng; tìm nhóm FB/Zalo | AI Sales | AI tìm khách | ChatGPT |
+| Duyệt hồ sơ Tài xế Chuẩn Gu, soát bài Khám phá | AI Sales | AI CSKH | ChatGPT (soạn nhận xét); duyệt cuối = anh Hải |
 | Tư vấn, chăm sóc, trả lời khách, xử lý sự cố tài xế | AI Sales | AI CSKH | ChatGPT (soạn); gửi = anh duyệt |
 | Đàm phán, đề xuất B2B Taxi/HTX, Sale Kit | AI Sales | AI Sales | ChatGPT |
 | Chính sách tài chính, báo cáo tài chính, ngân sách | AI Tài chính | AI Tài chính | Claude |
