@@ -68,35 +68,3 @@ CROSS JOIN (
 WHERE NOT EXISTS (
   SELECT 1 FROM public.crm_pipeline_stages s WHERE s.company_id = c.id
 );
-
--- RLS & GRANT
-DO $$
-DECLARE
-  tbl TEXT;
-  tables TEXT[] := ARRAY['crm_customers', 'crm_activities'];
-BEGIN
-  FOREACH tbl IN ARRAY tables LOOP
-    EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY;', tbl);
-    EXECUTE format('DROP POLICY IF EXISTS "authenticated_all_%I" ON public.%I;', tbl, tbl);
-    EXECUTE format(
-      'CREATE POLICY "authenticated_all_%I" ON public.%I FOR ALL TO authenticated USING (true) WITH CHECK (true);',
-      tbl, tbl
-    );
-    EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON public.%I TO authenticated, service_role;', tbl);
-  END LOOP;
-END $$;
-
--- Realtime publication
-DO $$
-DECLARE
-  tbl TEXT;
-  rt_tables TEXT[] := ARRAY['crm_customers', 'crm_activities', 'crm_pipeline_stages'];
-BEGIN
-  FOREACH tbl IN ARRAY rt_tables LOOP
-    BEGIN
-      EXECUTE format('ALTER PUBLICATION supabase_realtime ADD TABLE public.%I;', tbl);
-    EXCEPTION WHEN duplicate_object THEN
-      NULL;
-    END;
-  END LOOP;
-END $$;

@@ -498,7 +498,7 @@ export function ProjectDetailPage() {
             </div>
 
             <div className="v2-modal-foot">
-              <span className="tiny muted">Thay đổi lưu trực tiếp xuống Supabase và cập nhật toàn hệ thống.</span>
+              <span className="tiny muted">Thay đổi lưu trực tiếp xuống PostgreSQL và cập nhật toàn hệ thống.</span>
               <div className="row" style={{ gap: 8 }}>
                 <button type="button" className="btn" onClick={() => setEditOpen(false)}>
                   Hủy

@@ -1,4 +1,4 @@
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { pgDb, type PgClient } from '../db/pgClient.js';
 import { config } from '../config.js';
 import { repo } from '../db/index.js';
 import { emailRepo } from '../email/emailRepo.js';
@@ -23,23 +23,14 @@ const DEFAULT_STAGES = [
 ];
 
 class CrmRepository {
-  private client: SupabaseClient | null = null;
   private companyId = config.defaultCompanyId;
 
-  private db(): SupabaseClient {
-    if (!config.useSupabase) {
-      throw new AppError('CRM Khách hàng yêu cầu chế độ Supabase.', 400, 'SUPABASE_REQUIRED');
-    }
-    if (!this.client) {
-      this.client = createClient(config.supabaseUrl, config.supabaseServiceRoleKey, {
-        auth: { persistSession: false, autoRefreshToken: false },
-      });
-    }
-    return this.client;
+  private db(): PgClient {
+    return pgDb;
   }
 
   private assertOk<T>(res: { data: T | null; error: { message: string } | null }, notFound?: string): T {
-    if (res.error) throw new AppError(`Lỗi Supabase CRM: ${res.error.message}`, 500, 'SUPABASE_ERROR');
+    if (res.error) throw new AppError(`Lỗi PostgreSQL CRM: ${res.error.message}`, 500, 'DB_ERROR');
     if (res.data === null) throw new AppError(notFound || 'Không tìm thấy dữ liệu khách hàng.', 404, 'NOT_FOUND');
     return res.data;
   }

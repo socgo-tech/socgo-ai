@@ -33,8 +33,6 @@ jobs:
         working-directory: frontend
         env:
           VITE_API_URL: ${{ vars.VITE_API_URL || '/api' }}
-          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL || vars.VITE_SUPABASE_URL || '' }}
-          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY || vars.VITE_SUPABASE_ANON_KEY || '' }}
         run: |
           npm ci
           npm run build
@@ -106,12 +104,11 @@ jobs:
             -e "$SSH_CMD" frontend/dist/ "$USER@$HOST:$WEB_ROOT/"
           $REMOTE "chown -R www:www '$WEB_ROOT' 2>/dev/null || true; chmod -R 755 '$WEB_ROOT' 2>/dev/null || true"
 
-          # 2. Đồng bộ Backend & docker-compose.yml lên /opt/socgo-ai (giữ nguyên .env, data, uploads)
+          # 2. Đồng bộ Backend & docker-compose.yml lên /opt/socgo-ai (giữ nguyên .env, uploads, pgdata, postgres.env)
           echo "==> Syncing Backend source -> $APP_ROOT..."
-          $REMOTE "mkdir -p '$APP_ROOT/backend/data' '$APP_ROOT/backend/uploads'"
+          $REMOTE "mkdir -p '$APP_ROOT/backend/uploads' '$APP_ROOT/pgdata'"
           rsync -az --delete \
             --exclude="/.env" \
-            --exclude="/data" \
             --exclude="/uploads" \
             --exclude="/node_modules" \
             --exclude="/dist" \

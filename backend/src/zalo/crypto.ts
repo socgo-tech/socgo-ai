@@ -3,7 +3,7 @@ import { config } from '../config.js';
 import type { PublicZaloAccount, ZaloAccount } from './types.js';
 
 function getKeyBuffer(): Buffer {
-  const raw = config.zaloSessionSecret || config.localJwtSecret || 'socgo-zalo-fallback-key';
+  const raw = config.zaloSessionSecret || config.jwtSecret || 'socgo-zalo-fallback-key';
   return crypto.createHash('sha256').update(raw).digest();
 }
 

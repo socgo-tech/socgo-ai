@@ -144,34 +144,3 @@ BEGIN
   RETURNING *;
 END;
 $$;
-
--- 7. Enable RLS + Policies + Grants for authenticated & service_role
-ALTER TABLE public.workers ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.task_runs ENABLE ROW LEVEL SECURITY;
-
-DROP POLICY IF EXISTS "authenticated_read_workers" ON public.workers;
-DROP POLICY IF EXISTS "authenticated_write_workers" ON public.workers;
-CREATE POLICY "authenticated_read_workers" ON public.workers FOR SELECT TO authenticated USING (true);
-CREATE POLICY "authenticated_write_workers" ON public.workers FOR ALL TO authenticated USING (true) WITH CHECK (true);
-
-DROP POLICY IF EXISTS "authenticated_read_task_runs" ON public.task_runs;
-DROP POLICY IF EXISTS "authenticated_write_task_runs" ON public.task_runs;
-CREATE POLICY "authenticated_read_task_runs" ON public.task_runs FOR SELECT TO authenticated USING (true);
-CREATE POLICY "authenticated_write_task_runs" ON public.task_runs FOR ALL TO authenticated USING (true) WITH CHECK (true);
-
-GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
-GRANT ALL ON ALL TABLES IN SCHEMA public TO authenticated, service_role;
-GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO authenticated, service_role;
-GRANT EXECUTE ON FUNCTION public.claim_next_task(UUID, UUID) TO authenticated, service_role;
-GRANT EXECUTE ON FUNCTION public.claim_next_ceo_message(UUID) TO authenticated, service_role;
-
--- 8. Enable Realtime on workers and task_runs
-DO $$
-BEGIN
-  IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
-    ALTER PUBLICATION supabase_realtime ADD TABLE public.workers;
-    ALTER PUBLICATION supabase_realtime ADD TABLE public.task_runs;
-  END IF;
-EXCEPTION
-  WHEN duplicate_object THEN NULL;
-END $$;

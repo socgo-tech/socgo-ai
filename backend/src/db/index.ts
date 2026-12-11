@@ -1,9 +1,12 @@
 import { config } from '../config.js';
 import { logInfo } from '../utils/logger.js';
-import { LocalRepository } from './localRepo.js';
-import { SupabaseRepository } from './supabaseRepo.js';
+import { PostgresRepository } from './postgresRepo.js';
 import type { Repository } from './repository.js';
 
-export const repo: Repository = config.useSupabase ? new SupabaseRepository() : new LocalRepository();
+export const repo: Repository = new PostgresRepository();
 
-logInfo(`Khởi tạo kho dữ liệu ở chế độ: ${repo.mode.toUpperCase()}`);
+logInfo(`Khởi tạo kho dữ liệu ở chế độ: ${repo.mode.toUpperCase()}`, {
+  hasDatabaseUrl: Boolean(config.databaseUrl),
+});
+
+export type { Repository, TaskFilter } from './repository.js';

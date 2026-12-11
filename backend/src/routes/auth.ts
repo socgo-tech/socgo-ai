@@ -1,8 +1,8 @@
 import { Router } from 'express';
-import { createClient } from '@supabase/supabase-js';
 import { z } from 'zod';
-import { config } from '../config.js';
-import { isDirectorEmailAllowed, requireAuth, signLocalJwt } from '../middleware/auth.js';
+import { pgDb } from '../db/pgClient.js';
+import { verifyPassword } from '../db/migrate.js';
+import { requireAuth, signJwt } from '../middleware/auth.js';
 import { AppError } from '../utils/errors.js';
 
 export const authRouter = Router();
@@ -14,73 +14,36 @@ const loginSchema = z.object({
 
 authRouter.get('/mode', (_req, res) => {
   res.json({
-    mode: config.useSupabase ? 'supabase' : 'local',
-    demoHint: config.useSupabase
-      ? null
-      : {
-          email: config.localDirectorEmail,
-          password: config.localDirectorPassword,
-        },
+    mode: 'postgres',
+    demoHint: null,
   });
 });
 
 authRouter.post('/login', async (req, res, next) => {
   try {
     const body = loginSchema.parse(req.body);
+    const email = body.email.trim().toLowerCase();
 
-    if (config.useSupabase && config.supabaseUrl && config.supabaseAnonKey) {
-      const client = createClient(config.supabaseUrl, config.supabaseAnonKey, {
-        auth: { persistSession: false, autoRefreshToken: false },
-      });
-      const { data, error } = await client.auth.signInWithPassword({
-        email: body.email,
-        password: body.password,
-      });
-      if (error || !data.session || !data.user) {
-        throw new AppError('Email hoặc mật khẩu Supabase không chính xác.', 401, 'INVALID_CREDENTIALS');
-      }
-      const email = (data.user.email || body.email).trim().toLowerCase();
-      if (!isDirectorEmailAllowed(email)) {
-        throw new AppError(
-          'Tài khoản này chưa được cấp quyền Giám đốc trong công ty.',
-          403,
-          'DIRECTOR_ACCESS_DENIED'
-        );
-      }
-      res.json({
-        access_token: data.session.access_token,
-        user: {
-          id: data.user.id,
-          email,
-          role: 'director',
-          name: (data.user.user_metadata?.name as string) || 'Giám đốc',
-        },
-      });
-      return;
-    }
+    const result = await pgDb.query<{
+      id: string;
+      email: string;
+      password_hash: string;
+      name: string;
+      role: 'director';
+    }>('SELECT id, email, password_hash, name, role FROM public.app_users WHERE LOWER(email) = $1 LIMIT 1', [email]);
 
-    if (config.useSupabase) {
-      throw new AppError('Cấu hình Supabase Auth chưa đầy đủ.', 503, 'AUTH_MISCONFIGURED');
-    }
-
-    // Local auth fallback when Supabase keys are not yet configured
-    const validEmail = body.email.toLowerCase() === config.localDirectorEmail.toLowerCase();
-    const validPassword = body.password === config.localDirectorPassword;
-    if (!validEmail || !validPassword) {
-      throw new AppError(
-        `Sai thông tin đăng nhập. Chế độ cục bộ dùng: ${config.localDirectorEmail} / ${config.localDirectorPassword}`,
-        401,
-        'INVALID_CREDENTIALS'
-      );
+    const row = result.rows[0];
+    if (!row || !verifyPassword(body.password, row.password_hash)) {
+      throw new AppError('Email hoặc mật khẩu không chính xác.', 401, 'INVALID_CREDENTIALS');
     }
 
     const user = {
-      id: '00000000-0000-4000-8000-000000000001',
-      email: config.localDirectorEmail,
+      id: row.id,
+      email: row.email,
       role: 'director' as const,
-      name: 'Giám đốc',
+      name: row.name || 'Giám đốc',
     };
-    const access_token = signLocalJwt(user);
+    const access_token = signJwt(user);
     res.json({ access_token, user });
   } catch (err) {
     next(err);

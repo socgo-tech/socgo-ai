@@ -1,4 +1,4 @@
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { pgDb, type PgClient } from '../db/pgClient.js';
 import { config } from '../config.js';
 import { AppError } from '../utils/errors.js';
 import type {
@@ -17,20 +17,11 @@ export function getTodayVnDate(): string {
 }
 
 class ZaloRepository {
-  private client: SupabaseClient | null = null;
   private companyId: string = config.defaultCompanyId;
   private companyResolved = false;
 
-  private getClient(): SupabaseClient {
-    if (!config.useSupabase) {
-      throw new AppError('Kênh Zalo yêu cầu chế độ Supabase đã kết nối.', 503, 'SUPABASE_REQUIRED');
-    }
-    if (!this.client) {
-      this.client = createClient(config.supabaseUrl, config.supabaseServiceRoleKey, {
-        auth: { persistSession: false, autoRefreshToken: false },
-      });
-    }
-    return this.client;
+  private getClient(): PgClient {
+    return pgDb;
   }
 
   async ensureCompanyId(): Promise<string> {

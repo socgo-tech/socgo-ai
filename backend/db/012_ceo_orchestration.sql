@@ -120,35 +120,3 @@ CREATE TABLE IF NOT EXISTS public.process_upgrades (
 
 CREATE INDEX IF NOT EXISTS idx_process_upgrades_company_status
   ON public.process_upgrades(company_id, status, created_at DESC);
-
--- 6. Grants & RLS for authenticated and service_role
-GRANT ALL ON TABLE public.ceo_monitor_logs TO authenticated, service_role;
-GRANT ALL ON TABLE public.process_upgrades TO authenticated, service_role;
-
-ALTER TABLE public.ceo_monitor_logs ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.process_upgrades ENABLE ROW LEVEL SECURITY;
-
-DROP POLICY IF EXISTS "authenticated_read_ceo_monitor_logs" ON public.ceo_monitor_logs;
-DROP POLICY IF EXISTS "authenticated_write_ceo_monitor_logs" ON public.ceo_monitor_logs;
-CREATE POLICY "authenticated_read_ceo_monitor_logs"
-  ON public.ceo_monitor_logs FOR SELECT TO authenticated USING (true);
-CREATE POLICY "authenticated_write_ceo_monitor_logs"
-  ON public.ceo_monitor_logs FOR ALL TO authenticated USING (true) WITH CHECK (true);
-
-DROP POLICY IF EXISTS "authenticated_read_process_upgrades" ON public.process_upgrades;
-DROP POLICY IF EXISTS "authenticated_write_process_upgrades" ON public.process_upgrades;
-CREATE POLICY "authenticated_read_process_upgrades"
-  ON public.process_upgrades FOR SELECT TO authenticated USING (true);
-CREATE POLICY "authenticated_write_process_upgrades"
-  ON public.process_upgrades FOR ALL TO authenticated USING (true) WITH CHECK (true);
-
--- 7. Realtime publication
-DO $$
-BEGIN
-  IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
-    ALTER PUBLICATION supabase_realtime ADD TABLE public.ceo_monitor_logs;
-    ALTER PUBLICATION supabase_realtime ADD TABLE public.process_upgrades;
-  END IF;
-EXCEPTION
-  WHEN duplicate_object THEN NULL;
-END $$;

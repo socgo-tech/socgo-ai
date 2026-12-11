@@ -1,4 +1,4 @@
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { pgDb, type PgClient } from '../db/pgClient.js';
 import { config } from '../config.js';
 import { AppError } from '../utils/errors.js';
 import { decryptSessionData, encryptSessionData } from '../zalo/crypto.js';
@@ -36,27 +36,14 @@ export function sanitizeEmailAccount(acc: EmailAccount): PublicEmailAccount {
 }
 
 class EmailRepository {
-  private client: SupabaseClient | null = null;
   private companyId = config.defaultCompanyId;
 
-  private db(): SupabaseClient {
-    if (!config.useSupabase) {
-      throw new AppError(
-        'Kênh Email yêu cầu kết nối Supabase thật (chế độ Supabase).',
-        400,
-        'SUPABASE_REQUIRED'
-      );
-    }
-    if (!this.client) {
-      this.client = createClient(config.supabaseUrl, config.supabaseServiceRoleKey, {
-        auth: { persistSession: false, autoRefreshToken: false },
-      });
-    }
-    return this.client;
+  private db(): PgClient {
+    return pgDb;
   }
 
   private assertOk<T>(res: { data: T | null; error: { message: string } | null }, notFound?: string): T {
-    if (res.error) throw new AppError(`Lỗi Supabase Email: ${res.error.message}`, 500, 'SUPABASE_ERROR');
+    if (res.error) throw new AppError(`Lỗi PostgreSQL Email: ${res.error.message}`, 500, 'DB_ERROR');
     if (res.data === null) throw new AppError(notFound || 'Không tìm thấy dữ liệu Email.', 404, 'NOT_FOUND');
     return res.data;
   }

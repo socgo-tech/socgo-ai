@@ -18,7 +18,7 @@ import { useToast } from '@/context/ToastContext';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 
 export function LoginPage() {
-  const { user, login, authMode, demoHint } = useAuth();
+  const { user, login } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const { showToast } = useToast();
   const navigate = useNavigate();
@@ -35,13 +35,6 @@ export function LoginPage() {
       navigate('/', { replace: true });
     }
   }, [user, navigate]);
-
-  useEffect(() => {
-    if (authMode === 'local' && demoHint) {
-      setEmail(demoHint.email);
-      setPassword(demoHint.password);
-    }
-  }, [authMode, demoHint]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -162,14 +155,6 @@ export function LoginPage() {
               </button>
             </div>
           </form>
-
-          {authMode === 'local' && demoHint && (
-            <div style={{ marginTop: 22, paddingTop: 16, borderTop: '1px solid var(--border)' }}>
-              <p className="tiny muted">
-                Chế độ cục bộ · Tài khoản mặc định: <b>{demoHint.email}</b> / <b>{demoHint.password}</b>
-              </p>
-            </div>
-          )}
         </div>
 
         <footer className="v2-login-footer">
@@ -246,7 +231,7 @@ export function LoginPage() {
       <Dialog open={forgotOpen} onOpenChange={setForgotOpen}>
         <DialogContent
           title="Hỗ trợ đăng nhập"
-          description="Liên hệ quản trị viên SocGO để được cấp hoặc khôi phục tài khoản Supabase Auth."
+          description="Liên hệ quản trị viên SocGO để được cấp hoặc khôi phục tài khoản đăng nhập hệ thống."
         >
           <div className="row" style={{ justifyContent: 'flex-end' }}>
             <button type="button" className="btn primary" onClick={() => setForgotOpen(false)}>

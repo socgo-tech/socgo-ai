@@ -638,7 +638,7 @@ workerRouter.post('/ceo/claim', async (_req, res, next) => {
       repo.listProjects(),
       repo.listKnowledge(),
       repo.listProcessUpgrades('approved'),
-      config.useSupabase ? crmRepo.getSummary().catch(() => null) : Promise.resolve(null),
+      crmRepo.getSummary().catch(() => null),
     ]);
 
     const rankedKnowledge = rankAndFilterKnowledge(knowledge, upgrades, {
@@ -728,7 +728,7 @@ workerRouter.post('/ceo/reply', async (req, res, next) => {
   }
 });
 
-// 11. Upload workspace files to Supabase Storage socgo-files
+// 11. Upload workspace files to server uploads storage
 workerRouter.post('/uploads', upload.array('files', 10), async (req, res, next) => {
   try {
     const files = req.files as Express.Multer.File[] | undefined;

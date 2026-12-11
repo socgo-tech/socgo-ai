@@ -16,7 +16,7 @@ reportsRouter.get('/summary', async (_req, res, next) => {
         repo.listApprovals(),
         repo.listKnowledge(),
         repo.listSkills(),
-        config.useSupabase ? zaloRepo.getZaloSummary().catch(() => null) : Promise.resolve(null),
+        zaloRepo.getZaloSummary().catch(() => null),
       ]);
 
     const agentDeptMap = new Map(agents.map((a) => [a.id, a.department_id]));

@@ -126,7 +126,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   // Auth
   async getAuthMode() {
-    return request<{ mode: 'supabase' | 'local'; demoHint: { email: string; password: string } | null }>('/auth/mode');
+    return request<{ mode: 'postgres'; demoHint: { email: string; password: string } | null }>('/auth/mode');
   },
   async login(email: string, password: string) {
     return request<{ access_token: string; user: AuthUser }>('/auth/login', {
@@ -399,7 +399,7 @@ export const api = {
   // Settings
   async getSettings() {
     const res = await request<{
-      data: { company: Company; departments: Department[]; settings: CompanySettings; mode: 'supabase' | 'local' };
+      data: { company: Company; departments: Department[]; settings: CompanySettings; mode: 'postgres' };
     }>('/settings');
     return res.data;
   },

@@ -17,4 +17,4 @@ ALTER TABLE public.departments
 ALTER TABLE public.skills
   DROP CONSTRAINT IF EXISTS skills_department_code_check;
 
-GRANT SELECT, INSERT, UPDATE, DELETE ON public.departments TO authenticated, service_role;
+

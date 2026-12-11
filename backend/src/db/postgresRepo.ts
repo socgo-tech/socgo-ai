@@ -1,5 +1,7 @@
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import fs from 'node:fs';
+import path from 'node:path';
 import { config } from '../config.js';
+import { pgDb, type PgClient } from './pgClient.js';
 import type {
   Agent,
   Approval,
@@ -33,20 +35,14 @@ function normalizeVi(text: string): string {
     .replace(/đ/g, 'd');
 }
 
-export class SupabaseRepository implements Repository {
-  readonly mode = 'supabase' as const;
-  private client: SupabaseClient;
+export class PostgresRepository implements Repository {
+  readonly mode = 'postgres' as const;
+  private client: PgClient = pgDb;
   private companyId: string = config.defaultCompanyId;
-
-  constructor() {
-    this.client = createClient(config.supabaseUrl, config.supabaseServiceRoleKey, {
-      auth: { persistSession: false, autoRefreshToken: false },
-    });
-  }
 
   private assertOk<T>(result: { data: T | null; error: { message: string } | null }, notFoundMsg?: string): T {
     if (result.error) {
-      throw new AppError(`Lỗi Supabase: ${result.error.message}`, 500, 'SUPABASE_ERROR');
+      throw new AppError(`Lỗi PostgreSQL: ${result.error.message}`, 500, 'DB_ERROR');
     }
     if (result.data === null) {
       throw new AppError(notFoundMsg || 'Không tìm thấy dữ liệu.', 404, 'NOT_FOUND');
@@ -663,19 +659,14 @@ export class SupabaseRepository implements Repository {
     return this.assertOk<ProcessUpgrade>(res, 'Không tìm thấy đề xuất nâng cấp quy trình.');
   }
 
-  async uploadFile(filename: string, buffer: Buffer, mimeType: string): Promise<{ name: string; url: string }> {
-    const safePath = `${this.companyId}/${Date.now()}-${filename.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
-    const { error } = await this.client.storage.from('socgo-files').upload(safePath, buffer, {
-      contentType: mimeType || 'application/octet-stream',
-      upsert: false,
-    });
-    if (error) {
-      throw new AppError(`Lỗi tải tệp lên Supabase Storage: ${error.message}`, 500, 'STORAGE_ERROR');
-    }
-    const { data: signed } = await this.client.storage.from('socgo-files').createSignedUrl(safePath, 60 * 60 * 24 * 7);
+  async uploadFile(filename: string, buffer: Buffer, _mimeType: string): Promise<{ name: string; url: string }> {
+    const safeName = `${Date.now()}-${filename.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+    const companyDir = path.join(config.uploadsDir, this.companyId);
+    fs.mkdirSync(companyDir, { recursive: true });
+    fs.writeFileSync(path.join(companyDir, safeName), buffer);
     return {
       name: filename,
-      url: signed?.signedUrl || safePath,
+      url: `/uploads/${this.companyId}/${safeName}`,
     };
   }
 }

@@ -71,4 +71,4 @@ BEGIN
 END;
 $$;
 
-GRANT EXECUTE ON FUNCTION public.claim_next_task(UUID, UUID) TO authenticated, service_role;
+

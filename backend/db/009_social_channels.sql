@@ -98,35 +98,3 @@ CREATE TABLE IF NOT EXISTS public.social_posts (
 
 CREATE INDEX IF NOT EXISTS idx_social_posts_company ON public.social_posts(company_id, platform, status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_social_posts_approval ON public.social_posts(approval_id);
-
--- RLS & GRANT
-DO $$
-DECLARE
-  tbl TEXT;
-  tables TEXT[] := ARRAY['social_accounts', 'social_targets', 'social_posts'];
-BEGIN
-  FOREACH tbl IN ARRAY tables LOOP
-    EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY;', tbl);
-    EXECUTE format('DROP POLICY IF EXISTS "authenticated_all_%I" ON public.%I;', tbl, tbl);
-    EXECUTE format(
-      'CREATE POLICY "authenticated_all_%I" ON public.%I FOR ALL TO authenticated USING (true) WITH CHECK (true);',
-      tbl, tbl
-    );
-    EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON public.%I TO authenticated, service_role;', tbl);
-  END LOOP;
-END $$;
-
--- Realtime publication
-DO $$
-DECLARE
-  tbl TEXT;
-  rt_tables TEXT[] := ARRAY['social_accounts', 'social_targets', 'social_posts'];
-BEGIN
-  FOREACH tbl IN ARRAY rt_tables LOOP
-    BEGIN
-      EXECUTE format('ALTER PUBLICATION supabase_realtime ADD TABLE public.%I;', tbl);
-    EXCEPTION WHEN duplicate_object THEN
-      NULL;
-    END;
-  END LOOP;
-END $$;

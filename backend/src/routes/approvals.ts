@@ -55,8 +55,8 @@ approvalsRouter.get('/', async (req, res, next) => {
       repo.listApprovals({ status, projectId, taskId }),
       repo.listProjects(),
       repo.listTasks(),
-      config.useSupabase ? zaloRepo.listCampaigns().catch(() => []) : Promise.resolve([]),
-      config.useSupabase ? zaloRepo.listConversations().catch(() => []) : Promise.resolve([]),
+      zaloRepo.listCampaigns().catch(() => []),
+      zaloRepo.listConversations().catch(() => []),
     ]);
 
     const projectMap = new Map(projects.map((p) => [p.id, p]));
@@ -373,7 +373,7 @@ approvalsRouter.post('/:id/decide', async (req, res, next) => {
     }
 
     // Phase 3: Link Director decision to Zalo Campaign / Email Campaign / AI CSKH Reply Approval
-    if (config.useSupabase) {
+    {
       const linkedSocialPosts = await socialRepo.findPostByApprovalId(existing.id).catch(() => []);
       if (linkedSocialPosts.length > 0) {
         const nextPostStatus =

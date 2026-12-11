@@ -215,22 +215,3 @@ DROP TRIGGER IF EXISTS trg_settings_updated_at ON public.company_settings;
 CREATE TRIGGER trg_settings_updated_at
   BEFORE UPDATE ON public.company_settings
   FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
-
--- Enable Supabase Realtime publication for live Kanban, Chat & Approvals
-DO $$
-BEGIN
-  IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
-    ALTER PUBLICATION supabase_realtime ADD TABLE public.tasks;
-    ALTER PUBLICATION supabase_realtime ADD TABLE public.approvals;
-    ALTER PUBLICATION supabase_realtime ADD TABLE public.ceo_messages;
-    ALTER PUBLICATION supabase_realtime ADD TABLE public.projects;
-    ALTER PUBLICATION supabase_realtime ADD TABLE public.agents;
-  END IF;
-EXCEPTION
-  WHEN duplicate_object THEN NULL;
-END $$;
-
--- Storage bucket for task outputs and chat attachments
-INSERT INTO storage.buckets (id, name, public)
-VALUES ('socgo-files', 'socgo-files', false)
-ON CONFLICT (id) DO NOTHING;

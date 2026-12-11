@@ -1,6 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { API_BASE, getStoredToken } from '@/lib/api';
-import { hasSupabaseConfig, supabase } from '@/lib/supabase';
 import { useAuth } from './AuthContext';
 
 export type RealtimeTopic =
@@ -56,54 +55,25 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    const cleanups: (() => void)[] = [];
-
-    // 1. Supabase Realtime subscription when configured
-    if (hasSupabaseConfig && supabase) {
-      const channel = supabase
-        .channel('socgo-realtime')
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'tasks' }, () => emit('tasks'))
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'approvals' }, () => emit('approvals'))
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'ceo_messages' }, () => emit('ceo_messages'))
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'projects' }, () => emit('projects'))
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'agents' }, () => emit('agents'))
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'workers' }, () => emit('workers'))
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'task_runs' }, () => emit('task_runs'))
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'zalo_accounts' }, () => emit('zalo_accounts'))
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'zalo_campaigns' }, () => emit('zalo_campaigns'))
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'zalo_campaign_logs' }, () => emit('zalo_campaigns'))
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'zalo_conversations' }, () => emit('zalo_inbox'))
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'zalo_chat_messages' }, () => emit('zalo_inbox'))
-        .subscribe((status) => {
-          if (status === 'SUBSCRIBED') setConnected(true);
-        });
-
-      cleanups.push(() => {
-        supabase?.removeChannel(channel);
-      });
-    }
-
-    // 2. Backend SSE realtime stream (always works cleanly in local mode and supplements Supabase)
     const token = getStoredToken();
-    if (token) {
-      const es = new EventSource(`${API_BASE}/events?token=${encodeURIComponent(token)}`);
-      es.addEventListener('connected', () => setConnected(true));
-      es.addEventListener('change', (ev) => {
-        try {
-          const parsed = JSON.parse((ev as MessageEvent).data) as { channel?: RealtimeTopic };
-          if (parsed.channel) emit(parsed.channel);
-        } catch {
-          // ignore malformed payload
-        }
-      });
-      es.onerror = () => {
-        // Browser auto-reconnects SSE cleanly
-      };
-      cleanups.push(() => es.close());
-    }
+    if (!token) return;
+
+    const es = new EventSource(`${API_BASE}/events?token=${encodeURIComponent(token)}`);
+    es.addEventListener('connected', () => setConnected(true));
+    es.addEventListener('change', (ev) => {
+      try {
+        const parsed = JSON.parse((ev as MessageEvent).data) as { channel?: RealtimeTopic };
+        if (parsed.channel) emit(parsed.channel);
+      } catch {
+        // Bỏ qua payload không hợp lệ
+      }
+    });
+    es.onerror = () => {
+      // Trình duyệt tự động kết nối lại SSE
+    };
 
     return () => {
-      cleanups.forEach((fn) => fn());
+      es.close();
     };
   }, [user?.id, emit]);
 

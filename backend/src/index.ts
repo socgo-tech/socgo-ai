@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { config, warnInsecureConfig } from './config.js';
 import { repo } from './db/index.js';
+import { runMigrations } from './db/migrate.js';
 import { requireAuth } from './middleware/auth.js';
 import { requireWorkerAuth } from './middleware/workerAuth.js';
 import { authRouter } from './routes/auth.js';
@@ -105,7 +106,7 @@ app.use('/api/auth', authRouter);
 // Public Email Tracking (open pixel / click redirect / unsubscribe)
 app.use('/api/email/t', emailTrackingRouter);
 
-// Realtime SSE stream (for instant updates when Supabase Realtime isn't configured, or alongside it)
+// Realtime SSE stream
 app.get('/api/events', requireAuth, (req, res) => {
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
@@ -152,14 +153,21 @@ app.use('/api', (_req, res) => {
 
 app.use(errorHandler);
 
-app.listen(config.port, () => {
+async function bootstrap() {
   warnInsecureConfig(logWarn);
-  logInfo(`SocGO AI Backend đang chạy tại http://localhost:${config.port}/api`, {
-    mode: repo.mode,
-    corsOrigin: config.corsOrigin,
-  });
-  if (config.useSupabase) {
+  await runMigrations();
+
+  app.listen(config.port, () => {
+    logInfo(`SocGO AI Backend đang chạy tại http://localhost:${config.port}/api`, {
+      mode: repo.mode,
+      corsOrigin: config.corsOrigin,
+    });
     startZaloScheduler();
     startEmailScheduler();
-  }
+  });
+}
+
+bootstrap().catch((err) => {
+  console.error('Không thể khởi động SocGO AI Backend:', err);
+  process.exit(1);
 });

@@ -34,7 +34,7 @@ export interface TaskFilter {
 }
 
 export interface Repository {
-  mode: 'supabase' | 'local';
+  mode: 'postgres';
 
   // Companies & Departments
   getCompany(): Promise<Company>;

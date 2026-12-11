@@ -20,9 +20,10 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 
 COPY --from=builder /app/dist ./dist
+COPY db ./db
 
-# Tạo sẵn thư mục lưu dữ liệu cục bộ & tệp tải lên
-RUN mkdir -p /app/data /app/uploads/zalo /app/uploads/social
+# Tạo sẵn thư mục lưu tệp tải lên
+RUN mkdir -p /app/uploads/zalo /app/uploads/social
 
 EXPOSE 4000
 

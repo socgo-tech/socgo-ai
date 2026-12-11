@@ -78,7 +78,7 @@ export function SettingsPage() {
   const [departments, setDepartments] = useState<Department[]>([]);
   const [settings, setSettings] = useState<CompanySettings | null>(null);
   const [workers, setWorkers] = useState<WorkerRecord[]>([]);
-  const [mode, setMode] = useState<'supabase' | 'local'>('local');
+  const [mode, setMode] = useState<'postgres'>('postgres');
   const [saving, setSaving] = useState(false);
 
   // Editable fields
@@ -370,9 +370,9 @@ export function SettingsPage() {
         <div>
           <div className="row wrap" style={{ gap: 10 }}>
             <h1>Cấu hình hệ thống</h1>
-            <span className={`zo-state-pill ${mode === 'supabase' ? 'live' : ''}`}>
+            <span className={`zo-state-pill ${mode === 'postgres' ? 'live' : ''}`}>
               <i />
-              {mode === 'supabase' ? 'Supabase DB' : 'Local DB'}
+              PostgreSQL DB
             </span>
           </div>
           <p className="muted small" style={{ marginTop: 4 }}>
