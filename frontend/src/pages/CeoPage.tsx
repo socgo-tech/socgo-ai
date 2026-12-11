@@ -13,6 +13,7 @@ import {
   Menu,
   Paperclip,
   RefreshCw,
+  Search,
   Send,
   ShieldCheck,
   X,
@@ -20,7 +21,7 @@ import {
 import { api } from '@/lib/api';
 import { useRealtime } from '@/context/RealtimeContext';
 import { useToast } from '@/context/ToastContext';
-import { APPROVAL_STATUS_META, formatDateVi, formatTimeVi } from '@/lib/utils';
+import { APPROVAL_STATUS_META, formatDateVi, formatTimeVi, normalizeVi } from '@/lib/utils';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { AiAvatar } from '@/components/AiAvatar';
 import { AttachmentPreviewStrip } from '@/components/AttachmentPreviewStrip';
@@ -42,6 +43,7 @@ export function CeoPage() {
 
   const [messages, setMessages] = useState<CeoMessage[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
+  const [projectQuery, setProjectQuery] = useState('');
   const [filterProjectId, setFilterProjectId] = useState<string>('');
   const [composeProjectId, setComposeProjectId] = useState<string>('');
   const [text, setText] = useState('');
@@ -87,7 +89,18 @@ export function CeoPage() {
     loadData();
   }, [loadData]);
 
-  useRealtime(['ceo_messages', 'approvals', 'ceo_monitor_logs'], loadData);
+  useRealtime(['ceo_messages', 'approvals', 'ceo_monitor_logs', 'projects', 'tasks'], loadData);
+
+  const filteredProjects = useMemo(() => {
+    const q = normalizeVi(projectQuery.trim());
+    if (!q) return projects;
+    return projects.filter(
+      (p) =>
+        normalizeVi(p.name).includes(q) ||
+        normalizeVi(p.code || '').includes(q) ||
+        normalizeVi(p.goal || '').includes(q)
+    );
+  }, [projects, projectQuery]);
 
   const handleRunMonitorNow = async () => {
     setCheckingMonitor(true);
@@ -239,8 +252,38 @@ export function CeoPage() {
 
           {projects.length > 0 && (
             <>
-              <div className="ceo-rail-sep">Theo dự án</div>
-              {projects.map((p) => {
+              <div className="ceo-rail-sep">
+                <span>Theo dự án</span>
+                {projectQuery.trim() && (
+                  <span className="ceo-rail-sep-count">
+                    {filteredProjects.length}/{projects.length}
+                  </span>
+                )}
+              </div>
+              <div className="ceo-rail-search">
+                <Search className="ceo-rail-search-ico" />
+                <input
+                  type="search"
+                  placeholder="Tìm dự án, mã PRJ-..."
+                  aria-label="Tìm theo dự án"
+                  value={projectQuery}
+                  onChange={(e) => setProjectQuery(e.target.value)}
+                />
+                {projectQuery && (
+                  <button
+                    type="button"
+                    className="ceo-rail-search-clear"
+                    aria-label="Xóa từ khóa tìm dự án"
+                    onClick={() => setProjectQuery('')}
+                  >
+                    <X style={{ width: 12, height: 12 }} />
+                  </button>
+                )}
+              </div>
+              {filteredProjects.length === 0 ? (
+                <div className="ceo-rail-empty tiny muted">Không tìm thấy dự án phù hợp.</div>
+              ) : (
+                filteredProjects.map((p) => {
                 const pct = p.progress ?? 0;
                 const isDone = p.status === 'done' || pct >= 100;
                 const isPaused = p.status === 'paused';
@@ -314,7 +357,8 @@ export function CeoPage() {
                     </Link>
                   </div>
                 );
-              })}
+              })
+              )}
             </>
           )}
         </div>
