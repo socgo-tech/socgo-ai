@@ -29,6 +29,7 @@ import {
 import { api, withMediaToken } from '@/lib/api';
 import { useRealtime } from '@/context/RealtimeContext';
 import { useToast } from '@/context/ToastContext';
+import { ZaloCustomerProfileCard } from '@/components/ZaloCustomerProfileCard';
 import {
   INITIAL_DATE_RANGE,
   isDateRangeActive,
@@ -2241,6 +2242,28 @@ export function ZaloInboxPage() {
 
                   <hr className="divider" />
 
+                  {activeConv.conversation_type !== 'GROUP' && (
+                    <>
+                      <ZaloCustomerProfileCard
+                        conv={activeConv}
+                        crmCustomer={crmCustomer}
+                        onSaved={async (res) => {
+                          setCrmCustomer(res.crm_customer);
+                          const prevCache = messageCacheRef.current.get(activeConv.id);
+                          if (prevCache) {
+                            lruSet(messageCacheRef.current, activeConv.id, {
+                              ...prevCache,
+                              conversation: res.data,
+                              crmCustomer: res.crm_customer,
+                            });
+                          }
+                          await loadConversations();
+                        }}
+                      />
+                      <hr className="divider" />
+                    </>
+                  )}
+
                   <div className="stack" style={{ gap: 4 }}>
                     <div className="small strong" style={{ marginBottom: 4 }}>
                       Chi tiết hội thoại
@@ -2248,10 +2271,6 @@ export function ZaloInboxPage() {
                     <div className="zalo-kv" style={{ padding: '7px 0', fontSize: 12.5 }}>
                       <span className="muted">Nick Zalo</span>
                       <strong>{activeConv.account_name}</strong>
-                    </div>
-                    <div className="zalo-kv" style={{ padding: '7px 0', fontSize: 12.5 }}>
-                      <span className="muted">SĐT</span>
-                      <strong>{activeConv.peer_phone || '—'}</strong>
                     </div>
                     <div className="zalo-kv" style={{ padding: '7px 0', fontSize: 12.5 }}>
                       <span className="muted">Căn cứ liên hệ</span>

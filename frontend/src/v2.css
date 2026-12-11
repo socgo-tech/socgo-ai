@@ -9448,3 +9448,12 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
 .zgm-upload { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 14px; border: 1.5px dashed #93b4f0; border-radius: 12px; background: #f5f9ff; }
 .zgm-upload-ico { width: 30px; height: 30px; color: #16a34a; flex: none; }
 [data-theme='dark'] .zgm-upload { background: rgba(0, 104, 255, 0.08); border-color: #335; }
+
+/* Thông tin khách hàng trong Hộp thư Zalo */
+.zcp-empty { color: var(--muted, #94a3b8) !important; font-weight: 500 !important; font-style: italic; }
+.zcp-notes { margin-top: 6px; padding: 8px 10px; border-radius: 8px; background: var(--surface-subtle); font-size: 12.5px; white-space: pre-wrap; word-break: break-word; }
+.zcp-crm { margin-top: 8px; font-size: 12px; }
+.zcp-form { display: grid; gap: 8px; }
+.zcp-field { display: grid; gap: 3px; font-size: 12px; font-weight: 600; color: var(--ink); }
+.zcp-field .field { min-height: 34px; font-size: 13px; font-weight: 400; }
+.zcp .zalo-kv strong { text-align: right; word-break: break-word; }

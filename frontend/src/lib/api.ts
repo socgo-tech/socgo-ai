@@ -661,6 +661,16 @@ export const api = {
     );
     return { ...res.data, crm_customer: res.crm_customer ?? null };
   },
+  async zaloSaveInboxProfile(
+    conversationId: string,
+    data: { full_name: string; phone: string; email: string; address: string; industry: string; company_name: string; notes?: string }
+  ) {
+    const res = await request<{ data: ZaloConversation; crm_customer: CrmCustomer }>(
+      `/zalo/inbox/${encodeURIComponent(conversationId)}/profile`,
+      { method: 'PUT', body: JSON.stringify(data) }
+    );
+    return res;
+  },
   async zaloGroupMembers(accountId: string, groupId: string) {
     const res = await request<{ data: ZaloGroupMember[] }>(
       `/zalo/groups/${encodeURIComponent(groupId)}/members?accountId=${encodeURIComponent(accountId)}`

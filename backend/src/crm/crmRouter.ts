@@ -149,6 +149,8 @@ const updateCustomerSchema = z
     estimated_value: z.number().min(0).max(1e13),
     tags: z.array(z.string().trim().min(1).max(60)).max(50),
     category: z.string().trim().max(120),
+    address: z.string().trim().max(300),
+    industry: z.string().trim().max(120),
     notes: z.string().max(10000),
     next_follow_up_at: z.string().nullable(),
   })

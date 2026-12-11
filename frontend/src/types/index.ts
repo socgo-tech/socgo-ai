@@ -978,6 +978,8 @@ export interface CrmCustomer {
   estimated_value: number;
   tags: string[];
   category?: string;
+  address?: string;
+  industry?: string;
   notes: string;
   status: CrmCustomerStatus;
   last_contacted_at: string | null;

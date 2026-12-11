@@ -1126,6 +1126,60 @@ zaloRouter.post('/inbox/:id/send-reply', async (req, res, next) => {
   }
 });
 
+const inboxProfileSchema = z.object({
+  full_name: z.string().trim().min(1, 'Tên khách hàng không được để trống.').max(200),
+  phone: z.string().trim().max(40).default(''),
+  email: z.string().trim().max(200).default(''),
+  address: z.string().trim().max(300).default(''),
+  industry: z.string().trim().max(120).default(''),
+  company_name: z.string().trim().max(200).default(''),
+  notes: z.string().max(5000).optional(),
+});
+
+// Sửa thông tin khách ngay trong Hộp thư -> lưu vào hội thoại + cập nhật/tạo hồ sơ CRM
+zaloRouter.put('/inbox/:id/profile', async (req, res, next) => {
+  try {
+    const conv = await zaloRepo.getConversation(req.params.id);
+    if (!conv) throw new AppError('Không tìm thấy hội thoại.', 404, 'NOT_FOUND');
+    if (conv.conversation_type === 'GROUP') {
+      throw new AppError('Hội thoại nhóm không lưu được thông tin khách hàng.', 400, 'VALIDATION_ERROR');
+    }
+    const body = inboxProfileSchema.parse(req.body || {});
+    const phone = body.phone.replace(/[\s.]/g, '').replace(/^(\+84|84)(?=\d{9}$)/, '0');
+    if (phone && !/^[0-9+()-]{8,15}$/.test(phone)) {
+      throw new AppError('Số điện thoại không hợp lệ.', 400, 'VALIDATION_ERROR');
+    }
+    if (body.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.email)) {
+      throw new AppError('Email không hợp lệ.', 400, 'VALIDATION_ERROR');
+    }
+    const updatedConv = await zaloRepo.updateConversation(conv.id, {
+      peer_name: body.full_name,
+      peer_phone: phone || null,
+    });
+    const base = await crmRepo.syncFromZaloConversation(updatedConv, { ensureExists: true });
+    if (!base) throw new AppError('Không tạo được hồ sơ CRM.', 500, 'CRM_ERROR');
+    const crmCustomer = await crmRepo.updateCustomer(
+      base.id,
+      {
+        full_name: body.full_name,
+        phone,
+        email: body.email.toLowerCase(),
+        address: body.address,
+        industry: body.industry,
+        company_name: body.company_name,
+        ...(body.notes !== undefined ? { notes: body.notes } : {}),
+        ...(base.zalo_uid ? {} : { zalo_uid: conv.peer_id }),
+      },
+      'Giám đốc (Hộp thư Zalo)'
+    );
+    broadcastRealtime('crm_customers', 'UPDATE', crmCustomer.id);
+    broadcastRealtime('zalo_inbox', 'UPDATE', conv.id);
+    res.json({ data: updatedConv, crm_customer: crmCustomer });
+  } catch (err) {
+    next(err);
+  }
+});
+
 zaloRouter.patch('/inbox/:id', async (req, res, next) => {
   try {
     const conv = await zaloRepo.getConversation(req.params.id);

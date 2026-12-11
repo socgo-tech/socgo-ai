@@ -560,6 +560,8 @@ export function CrmPage() {
     estimated_value: '0',
     next_follow_up_at: '',
     category: '',
+    address: '',
+    industry: '',
     tags: '',
     notes: '',
   });
@@ -618,6 +620,8 @@ export function CrmPage() {
           estimated_value: String(res.estimated_value || 0),
           next_follow_up_at: res.next_follow_up_at ? res.next_follow_up_at.slice(0, 10) : '',
           category: res.category || '',
+          address: res.address || '',
+          industry: res.industry || '',
           tags: getCustomerExtraTags(res.tags).join(', '),
           notes: res.notes || '',
         });
@@ -766,6 +770,8 @@ export function CrmPage() {
         estimated_value: Number(editForm.estimated_value) || 0,
         next_follow_up_at: editForm.next_follow_up_at ? `${editForm.next_follow_up_at}T09:00:00Z` : null,
         category: editForm.category.trim(),
+        address: editForm.address.trim(),
+        industry: editForm.industry.trim(),
         tags: finalTags,
         notes: editForm.notes.trim(),
       });
@@ -3015,6 +3021,27 @@ export function CrmPage() {
                         <option value="tiktok">TikTok</option>
                         <option value="youtube">YouTube</option>
                       </select>
+                    </label>
+                  </div>
+
+                  <div className="grid2">
+                    <label className="tiny strong">
+                      Địa chỉ
+                      <input
+                        className="field"
+                        placeholder="Số nhà, đường, quận/huyện, tỉnh/thành"
+                        value={editForm.address}
+                        onChange={(e) => setEditForm((p) => ({ ...p, address: e.target.value }))}
+                      />
+                    </label>
+                    <label className="tiny strong">
+                      Ngành nghề
+                      <input
+                        className="field"
+                        placeholder="Ví dụ: Tài xế công nghệ"
+                        value={editForm.industry}
+                        onChange={(e) => setEditForm((p) => ({ ...p, industry: e.target.value }))}
+                      />
                     </label>
                   </div>
 
