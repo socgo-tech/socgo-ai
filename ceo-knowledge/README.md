@@ -2,6 +2,11 @@
 
 Đây là "bộ não" của AI CEO SocGO (AI CEO chính là Claude): mọi kiến thức anh Hải đào tạo cho CEO được ghi thành file Markdown, phân loại theo thư mục dưới đây. AI CEO (Claude, Worker, prompt lập kế hoạch) đọc kho này trước khi lập kế hoạch và giao việc.
 
+## Đọc theo thứ tự (tiết kiệm token)
+1. `00-ceo/loi-ceo.md`: luôn nạp (~1 trang).
+2. `00-ceo/ban-do-nap-kien-thuc.md`: chọn thêm tối đa 2 file theo loại việc.
+3. Các file khác chỉ mở khi cần.
+
 ## Cấu trúc thư mục
 
 Các thư mục khớp với 6 tầng tri thức (`layer`) của bảng `knowledge` trong app SocGO AI, để sau này nhập thẳng vào Kho tri thức.
@@ -40,7 +45,9 @@ Các thư mục khớp với 6 tầng tri thức (`layer`) của bảng `knowled
 
 ## Mục lục
 
-- [00-ceo/bang-phan-viec.md](00-ceo/bang-phan-viec.md) ⭐ CEO đọc đầu tiên: ai làm việc gì
+- [00-ceo/loi-ceo.md](00-ceo/loi-ceo.md) ⭐ luôn nạp
+- [00-ceo/ban-do-nap-kien-thuc.md](00-ceo/ban-do-nap-kien-thuc.md) ⭐ chọn file theo loại việc
+- [00-ceo/bang-phan-viec.md](00-ceo/bang-phan-viec.md): ai làm việc gì (chi tiết)
 - [00-ceo/vai-tro-va-nguyen-tac.md](00-ceo/vai-tro-va-nguyen-tac.md)
 - [00-ceo/quy-trinh-dieu-phoi.md](00-ceo/quy-trinh-dieu-phoi.md)
 - [00-ceo/muc-quyen-tu-chu.md](00-ceo/muc-quyen-tu-chu.md)
@@ -81,6 +88,7 @@ Các thư mục khớp với 6 tầng tri thức (`layer`) của bảng `knowled
 - [05-kenh/mang-xa-hoi.md](05-kenh/mang-xa-hoi.md)
 - [05-kenh/crm.md](05-kenh/crm.md)
 - [06-bai-hoc/README.md](06-bai-hoc/README.md)
+- [07-dung-chung/mau-brief-ngan.md](07-dung-chung/mau-brief-ngan.md)
 - [07-dung-chung/mau-phieu-giao-viec.md](07-dung-chung/mau-phieu-giao-viec.md)
 - [07-dung-chung/mau-ke-hoach-json.md](07-dung-chung/mau-ke-hoach-json.md)
 - [07-dung-chung/mau-bao-cao-giam-doc.md](07-dung-chung/mau-bao-cao-giam-doc.md)

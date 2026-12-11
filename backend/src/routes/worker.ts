@@ -342,6 +342,7 @@ workerRouter.post('/claim', async (req, res, next) => {
       taskCategory: task.task_category,
       projectId: task.project_id,
       limit: 8,
+      queryText: `${task.title} ${task.goal ?? ''}`,
     });
 
     broadcastRealtime('tasks', 'UPDATE', task.id);
@@ -644,6 +645,7 @@ workerRouter.post('/ceo/claim', async (_req, res, next) => {
     const rankedKnowledge = rankAndFilterKnowledge(knowledge, upgrades, {
       projectId: message.project_id,
       limit: 10,
+      queryText: message.content,
     });
 
     broadcastRealtime('ceo_messages', 'UPDATE', message.id);

@@ -24,4 +24,4 @@ da_xac_nhan: true
 - `04-ky-nang/giao-viec-antigravity.md`
 
 ## Mở đầu brief khi CEO giao việc
-"Bạn là AI Frontend (Phát triển giao diện React/Web) của SocGO, nhận việc từ AI CEO. Kiến thức nền: <dán nội dung các file trên>. Việc cần làm: ... Đầu ra: ... Tiêu chí đạt: ... Không cần hỏi lại, làm luôn."
+"Bạn là AI Frontend (Phát triển giao diện React/Web) của SocGO, nhận việc từ AI CEO. Bối cảnh: <chỉ dán đoạn liên quan trong các file trên, ≤3 câu>. Việc cần làm: ... Đầu ra: ... Tiêu chí đạt: ... Không cần hỏi lại, làm luôn."

@@ -268,10 +268,17 @@ export function rankAndFilterKnowledge(
     taskCategory?: string | null;
     projectId?: string | null;
     limit?: number;
+    /** Nội dung yêu cầu/phiếu việc: tri thức có tiêu đề hoặc thẻ khớp từ khóa được ưu tiên (tiết kiệm token). */
+    queryText?: string | null;
   }
 ): { layer: string; title: string; content: string; department_code?: string | null }[] {
   const limit = opts?.limit ?? 8;
   const now = Date.now();
+  const queryWords = new Set(
+    normalizeViText(opts?.queryText || '')
+      .split(/[^a-z0-9]+/)
+      .filter((w) => w.length >= 3)
+  );
 
   // Deduplicate by normalized title, keeping highest version / verified / latest
   const dedupMap = new Map<string, KnowledgeItem>();
@@ -313,6 +320,12 @@ export function rankAndFilterKnowledge(
         ) {
           score += 9;
         }
+      }
+      if (queryWords.size > 0) {
+        const haystack = normalizeViText(`${item.title} ${item.tags.join(' ')}`).split(/[^a-z0-9]+/);
+        let hits = 0;
+        for (const w of haystack) if (w.length >= 3 && queryWords.has(w)) hits++;
+        score += Math.min(18, hits * 6);
       }
       score += Math.min(20, (item.usage_score || 0) * 2);
       const ageDays = Math.max(0, (now - new Date(item.updated_at).getTime()) / 86_400_000);
