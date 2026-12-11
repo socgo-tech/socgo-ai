@@ -67,18 +67,30 @@ export function CeoPage() {
   const [monitorIntervalMin, setMonitorIntervalMin] = useState(15);
   const [checkingMonitor, setCheckingMonitor] = useState(false);
 
+  // Tự duyệt nhanh ngay trên thanh soạn thảo AI CEO
+  const [autoApproveEnabled, setAutoApproveEnabled] = useState(true);
+  const [autoApproveDelay, setAutoApproveDelay] = useState(0);
+  const [savingAutoApprove, setSavingAutoApprove] = useState(false);
+
   const loadData = useCallback(async () => {
     try {
-      const [msgs, projs, monRes] = await Promise.all([
+      const [msgs, projs, monRes, settingsRes] = await Promise.all([
         api.listCeoMessages(filterProjectId || undefined),
         api.listProjects(),
         api.listCeoMonitorLogs(15).catch(() => ({ data: [], meta: { monitor_interval_minutes: 15, last_monitor_run_at: null, last_monitor_status: 'ok' } })),
+        api.getSettings().catch(() => null),
       ]);
       setMessages(msgs);
       setProjects(projs);
       setMonitorLogs(monRes.data || []);
       if (monRes.meta?.monitor_interval_minutes) {
         setMonitorIntervalMin(monRes.meta.monitor_interval_minutes);
+      }
+      if (settingsRes?.settings) {
+        setAutoApproveEnabled(settingsRes.settings.auto_approve_all !== false);
+        setAutoApproveDelay(
+          Math.max(0, Math.floor(Number(settingsRes.settings.auto_approve_delay_minutes ?? 0) || 0))
+        );
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Không thể tải hội thoại AI CEO.');
@@ -89,7 +101,55 @@ export function CeoPage() {
     loadData();
   }, [loadData]);
 
-  useRealtime(['ceo_messages', 'approvals', 'ceo_monitor_logs', 'projects', 'tasks'], loadData);
+  useRealtime(['ceo_messages', 'approvals', 'ceo_monitor_logs', 'projects', 'tasks', 'settings'], loadData);
+
+  const handleToggleAutoApprove = async () => {
+    if (savingAutoApprove) return;
+    const next = !autoApproveEnabled;
+    setAutoApproveEnabled(next);
+    setSavingAutoApprove(true);
+    try {
+      const res = await api.updateSettings({ auto_approve_all: next });
+      const enabled = res.settings.auto_approve_all !== false;
+      const delay = Math.max(0, Math.floor(Number(res.settings.auto_approve_delay_minutes ?? 0) || 0));
+      setAutoApproveEnabled(enabled);
+      setAutoApproveDelay(delay);
+      showToast(
+        enabled
+          ? delay > 0
+            ? `Đã bật Tự duyệt (tự động duyệt sau ${delay >= 60 && delay % 60 === 0 ? `${delay / 60} giờ` : `${delay} phút`} nếu chưa trả lời).`
+            : 'Đã bật Tự duyệt ngay (không cần vào mục Phê duyệt).'
+          : 'Đã tắt Tự duyệt: các yêu cầu sẽ chờ anh duyệt trong mục Phê duyệt.'
+      );
+    } catch (err) {
+      setAutoApproveEnabled(!next);
+      showToast(err instanceof Error ? err.message : 'Không thể cập nhật chế độ Tự duyệt.');
+    } finally {
+      setSavingAutoApprove(false);
+    }
+  };
+
+  const handleChangeAutoApproveDelay = async (minutes: number) => {
+    if (savingAutoApprove) return;
+    const prev = autoApproveDelay;
+    const clamped = Math.max(0, Math.min(10080, Math.floor(minutes) || 0));
+    setAutoApproveDelay(clamped);
+    setSavingAutoApprove(true);
+    try {
+      await api.updateSettings({ auto_approve_all: true, auto_approve_delay_minutes: clamped });
+      setAutoApproveEnabled(true);
+      showToast(
+        clamped > 0
+          ? `Đã cài Tự duyệt sau ${clamped >= 60 && clamped % 60 === 0 ? `${clamped / 60} giờ` : `${clamped} phút`} nếu anh chưa phản hồi.`
+          : 'Đã cài Tự duyệt ngay (0 phút).'
+      );
+    } catch (err) {
+      setAutoApproveDelay(prev);
+      showToast(err instanceof Error ? err.message : 'Không thể cập nhật thời gian Tự duyệt.');
+    } finally {
+      setSavingAutoApprove(false);
+    }
+  };
 
   const filteredProjects = useMemo(() => {
     const q = normalizeVi(projectQuery.trim());
@@ -696,10 +756,48 @@ export function CeoPage() {
                 </select>
               </div>
 
-              <div className="row" style={{ gap: 10 }}>
-                <span className="tiny muted desktop-only">
-                  Enter gửi · Shift+Enter xuống dòng · Ctrl+V dán ảnh
-                </span>
+              <div className="row" style={{ gap: 8 }}>
+                <div className="v2-composer-approve-group">
+                  <button
+                    type="button"
+                    className={`v2-composer-approve-btn ${autoApproveEnabled ? 'is-on' : ''}`}
+                    disabled={savingAutoApprove}
+                    aria-pressed={autoApproveEnabled}
+                    title={
+                      autoApproveEnabled
+                        ? 'Đang bật Tự động duyệt (bấm để tắt)'
+                        : 'Đang tắt Tự động duyệt (bấm để bật nhanh)'
+                    }
+                    onClick={() => void handleToggleAutoApprove()}
+                  >
+                    <ShieldCheck style={{ width: 14, height: 14 }} />
+                    <span>Tự duyệt</span>
+                    <span className="v2-composer-approve-state">
+                      {autoApproveEnabled ? 'Bật' : 'Tắt'}
+                    </span>
+                  </button>
+                  {autoApproveEnabled && (
+                    <select
+                      className="field v2-composer-delay"
+                      aria-label="Thời gian chờ tự động duyệt"
+                      value={String(autoApproveDelay)}
+                      disabled={savingAutoApprove}
+                      onChange={(e) => void handleChangeAutoApproveDelay(Number(e.target.value))}
+                    >
+                      <option value="0">Ngay</option>
+                      <option value="5">Sau 5p</option>
+                      <option value="15">Sau 15p</option>
+                      <option value="30">Sau 30p</option>
+                      <option value="60">Sau 1g</option>
+                      <option value="180">Sau 3g</option>
+                      <option value="360">Sau 6g</option>
+                      <option value="1440">Sau 24g</option>
+                      {![0, 5, 15, 30, 60, 180, 360, 1440].includes(autoApproveDelay) && (
+                        <option value={String(autoApproveDelay)}>Sau {autoApproveDelay}p</option>
+                      )}
+                    </select>
+                  )}
+                </div>
                 <button
                   className="btn primary sm"
                   style={{ minHeight: 36, padding: '6px 14px' }}
