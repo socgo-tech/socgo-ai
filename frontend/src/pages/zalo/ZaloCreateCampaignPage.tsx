@@ -26,14 +26,14 @@ type TargetSourceMode = 'contacts' | 'crm' | 'groups' | 'manual' | 'group_member
 const SOURCES_BY_TASK: Record<ZaloTaskType, TargetSourceMode[]> = {
   // Kết bạn: người CHƯA là bạn -> không lấy từ danh bạ bạn bè
   friend: ['crm', 'manual', 'group_members'],
-  message: ['contacts', 'crm', 'manual', 'groups'],
+  message: ['contacts', 'crm', 'manual'],
   group: ['groups'],
   post: ['groups'],
 };
 
 const SOURCE_HINT: Record<ZaloTaskType, string> = {
   friend: 'Kết bạn với người chưa có trong danh bạ: chọn từ Khách hàng CRM, tải tệp Excel/CSV, hoặc chọn thành viên trong nhóm Zalo.',
-  message: 'Chọn từ danh bạ Zalo của bạn, Khách hàng CRM, nhóm Zalo, hoặc tải tệp Excel/CSV.',
+  message: 'Chọn từ danh bạ Zalo của bạn, Khách hàng CRM, hoặc tải tệp Excel/CSV.',
   group: 'Chọn các nhóm Zalo mà tài khoản đã tham gia.',
   post: 'Chọn các nhóm Zalo cho phép đăng bài.',
 };
