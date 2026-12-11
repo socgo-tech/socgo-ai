@@ -85,43 +85,68 @@ function normalizeVi(input: string): string {
     .trim();
 }
 
+const ZALO_OUTBOUND_RE = /\b(chien dich|gui tin|nhan tin|ket ban|gui loi moi|gui hang loat|gui tin nhan)\b/i;
+const ZALO_DRAFTING_PREFIXES = [
+  'viet ',
+  'soan ',
+  'chot noi dung',
+  'chot danh sach',
+  'lap danh sach',
+  'len danh sach',
+  'chuan bi ',
+  'thiet ke ',
+  'lap kich ban',
+  'xay dung kich ban',
+  'tao mau ',
+  'mau tra loi',
+  'brief',
+  'tong hop',
+  'kiem thu',
+  'dung form',
+  'phan tich',
+  'de xuat',
+];
+
+function isZaloCampaignTask(task: {
+  executor?: string | null;
+  task_category?: string | null;
+  title: string;
+  goal: string;
+}): boolean {
+  const exec = (task.executor || '').toLowerCase().trim();
+  const cat = (task.task_category || '').toLowerCase().trim();
+  if (exec === 'zalo' || cat === 'zalo') return true;
+  const titleNorm = normalizeVi(task.title || '');
+  const fullNorm = normalizeVi(`${task.title || ''} ${task.goal || ''}`);
+  if (ZALO_DRAFTING_PREFIXES.some((p) => titleNorm.startsWith(p))) return false;
+  return titleNorm.includes('zalo') && (ZALO_OUTBOUND_RE.test(titleNorm) || ZALO_OUTBOUND_RE.test(fullNorm));
+}
+
 /**
  * Classifies tasks that Worker MUST NOT execute via CLI:
- * - 'browser': requires Facebook/Zalo or user account (tìm nhóm, đăng bài, nhắn tin, gọi điện, executor='browser')
+ * - 'browser': requires Facebook or external browser without API integration (tìm nhóm Facebook, đăng bài, gọi điện, executor='browser')
  *              -> BLOCKED with reason 'Giao AI CEO làm bằng trình duyệt'
  * - 'manual':  other red external actions (chi tiền, chạy quảng cáo, deploy)
  *              -> BLOCKED with reason 'Cần thực hiện thủ công (AI CEO cùng Giám đốc)'
- * - null:      safe to execute via CLI (including drafting/writing scripts, templates, posts, code, QA)
+ * - null:      safe to execute via CLI or integrated engines (including drafting/writing, code, QA, Zalo Campaign Engine)
  */
 function classifyNonWorkerTask(task: {
   executor?: string | null;
+  task_category?: string | null;
   autonomy: string;
   title: string;
   goal: string;
 }): 'browser' | 'manual' | null {
+  if (isZaloCampaignTask(task)) return null;
+
   const exec = (task.executor || '').toLowerCase().trim();
   if (exec === 'browser') return 'browser';
 
   const titleNorm = normalizeVi(task.title || '');
   const fullNorm = normalizeVi(`${task.title || ''} ${task.goal || ''}`);
 
-  // Pure drafting / writing / building / testing tasks should NOT be blocked even if their topic mentions Facebook/Zalo/gọi tư vấn
-  const draftingPrefixes = [
-    'viet ',
-    'soan ',
-    'thiet ke ',
-    'lap kich ban',
-    'xay dung kich ban',
-    'tao mau ',
-    'mau tra loi',
-    'brief',
-    'tong hop',
-    'kiem thu',
-    'dung form',
-    'phan tich',
-    'de xuat',
-  ];
-  const isDraftingTitle = draftingPrefixes.some((p) => titleNorm.startsWith(p));
+  // Pure drafting / writing / building / listing / prepping tasks should NOT be blocked even if topic mentions Facebook/Zalo
+  const isDraftingTitle = ZALO_DRAFTING_PREFIXES.some((p) => titleNorm.startsWith(p));
 
   const browserKeywords = [
     'tim nhom',
@@ -766,6 +791,153 @@ function commitAndPushRepo(repoDir: string, code: string, title: string): string
   }
 }
 
+function extractDelaySeconds(text: string): number {
+  const m = /(?:cach\s*nhau|gian\s*cach|nhip)\s*(\d+)\s*(giay|s|sec|phut|p|m)\b/i.exec(normalizeVi(text));
+  if (!m) return 120;
+  const val = Number(m[1]) || 120;
+  return m[2].startsWith('p') || m[2] === 'm' ? val * 60 : val;
+}
+
+function extractQuotedMessage(text: string): string {
+  const matches = Array.from((text || '').matchAll(/["“«]([^"\n”»]{2,500})["”»]/g))
+    .map((m) => m[1].trim())
+    .filter((s) => s.length >= 2 && !s.toLowerCase().includes('zalo'));
+  return matches[0] || '';
+}
+
+async function runZaloCampaignTask(claimedData: ClaimedTaskPayload, taskDir: string): Promise<void> {
+  const { task, run, dependency_outputs = [] } = claimedData;
+  await workerApi.updateRun(run.id, {
+    executor: 'zalo-campaign',
+    prompt: `Khởi tạo và kích hoạt chiến dịch Zalo tích hợp cho phiếu ${task.code}`,
+  });
+
+  const zaloRes = await workerApi.getZaloContext();
+  const zaloCtx = zaloRes.data;
+  const searchNorm = normalizeVi(`${task.title} ${task.goal} ${task.inputs}`);
+  const matchedAcc = zaloCtx.accounts.find((a) => {
+    const n = normalizeVi(a.name || '');
+    const p = (a.phone || '').replace(/\s+/g, '');
+    return (n && searchNorm.includes(n)) || (p && searchNorm.includes(p));
+  });
+
+  const titleNorm = normalizeVi(task.title || '');
+  const taskType: 'message' | 'friend' | 'group' | 'post' = titleNorm.includes('ket ban')
+    ? 'friend'
+    : titleNorm.includes('dang bai')
+    ? 'post'
+    : 'message';
+  const delaySec = Math.max(10, Math.min(3600, extractDelaySeconds(`${task.title} ${task.goal} ${task.inputs}`)));
+
+  let messageContent = extractQuotedMessage(`${task.goal}\n${task.title}`);
+  let explicitTargets: { uid?: string; phone?: string; name?: string; basis?: string }[] = [];
+
+  const extractorCli = pickReviewer();
+  if (extractorCli) {
+    const depText = dependency_outputs
+      .map((d) => `### [${d.code}] ${d.title}\n${(d.output_text || '').slice(0, 2500)}`)
+      .join('\n\n');
+    const extractPrompt = [
+      `Trích xuất cấu hình chiến dịch Zalo cho phiếu ${task.code}.`,
+      `Tiêu đề: ${task.title}`,
+      `Mục tiêu: ${task.goal}`,
+      `Đầu vào: ${task.inputs}`,
+      depText ? `Kết quả phiếu trước:\n${depText}` : '',
+      '',
+      'CHỈ trả về MỘT khối JSON hợp lệ:',
+      '```json',
+      '{',
+      '  "message_content": "Nội dung tin nhắn thuần túy gửi khách/bạn bè (không kèm markdown tiêu đề hay giải thích)",',
+      '  "targets": []',
+      '}',
+      '```',
+      'Lưu ý: Chỉ điền mảng targets [{uid, phone, name}] nếu phiếu trước ĐÃ LỌC một nhóm con cụ thể; nếu gửi cho toàn bộ bạn bè / bạn bè đã đồng bộ thì giữ "targets": [].',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const extractRes = await runCli(extractorCli, extractPrompt, taskDir, 60_000, {
+      model: extractorCli === 'claude' ? workerConfig.reviewModel : undefined,
+      maxTurns: 1,
+    });
+    const parsed = extractRes.ok
+      ? extractJson<{
+          message_content?: string;
+          targets?: { uid?: string; phone?: string; name?: string; basis?: string }[];
+        }>(extractRes.stdout)
+      : null;
+    if (parsed?.message_content?.trim()) {
+      messageContent = parsed.message_content.trim();
+    }
+    if (Array.isArray(parsed?.targets) && parsed.targets.length > 0 && parsed.targets.length < 50) {
+      explicitTargets = parsed.targets.filter((t) => Boolean(t.uid || t.phone || t.name));
+    }
+  }
+
+  if (!messageContent) {
+    const depFirstLine = (dependency_outputs[0]?.output_text || '')
+      .split('\n')
+      .map((l) => l.trim())
+      .find((l) => l.length > 4 && !l.startsWith('#'));
+    messageContent = depFirstLine || task.goal || task.title;
+  }
+
+  const contentDep = dependency_outputs.find((d) => typeof d.id === 'string' && !d.id.endsWith('-input'));
+  const launchRes = await workerApi.launchZaloCampaign({
+    source_task_id: task.id,
+    content_task_id: contentDep ? contentDep.id : null,
+    title: task.title,
+    task_type: taskType,
+    account_query: matchedAcc?.name || '',
+    target_mode: explicitTargets.length > 0 ? 'explicit' : 'friends',
+    targets: explicitTargets,
+    message_content: messageContent,
+    min_delay_sec: delaySec,
+    max_delay_sec: delaySec,
+    daily_limit: 50,
+    start_time: '07:00',
+    end_time: '21:00',
+  });
+
+  const { campaign, selected_accounts, needs_approval, approval_id } = launchRes.data;
+  const accSummary = selected_accounts.map((a) => `${a.name} (${a.status})`).join(', ');
+
+  if (needs_approval) {
+    const waitNote = `Đã khởi tạo chiến dịch ${campaign.code} (${campaign.target_count} đối tượng, tài khoản: ${accSummary}) và tạo phê duyệt mức đỏ ${approval_id || ''}. Chờ Giám đốc duyệt trong mục Phê duyệt.`;
+    await workerApi.finishRun(run.id, { status: 'succeeded', output: waitNote });
+    await workerApi.blockTask(task.id, {
+      reason: waitNote,
+      actor: workerConfig.workerName,
+      createApproval: false,
+      workerId,
+    });
+    log(`Phiếu Zalo ${task.code} -> tạo chiến dịch ${campaign.code} chờ duyệt Giám đốc`);
+    return;
+  }
+
+  const summary = [
+    `Đã tự động khởi tạo và kích hoạt chiến dịch Zalo **${campaign.code}** trong hệ thống (/zalo).`,
+    `- Tài khoản gửi: ${accSummary}`,
+    `- Số đối tượng nhận tin: ${campaign.target_count} bạn bè đã đồng bộ`,
+    `- Nhịp giãn cách: ${campaign.min_delay_sec}–${campaign.max_delay_sec} giây/lượt (khung giờ ${campaign.start_time}–${campaign.end_time} UTC+7)`,
+    `- Nội dung tin nhắn: "${messageContent}"`,
+    `- Trạng thái chiến dịch hiện tại: ${campaign.status}`,
+  ].join('\n');
+
+  await workerApi.finishRun(run.id, { status: 'succeeded', output: summary });
+  await workerApi.submitTaskOutput(task.id, {
+    text: summary,
+    actor: task.assignee?.name || 'Zalo Engine',
+    workerId,
+  });
+  await workerApi.reviewTask(task.id, {
+    pass: true,
+    note: `Đã kích hoạt chiến dịch Zalo ${campaign.code} (${campaign.target_count} đối tượng, giãn cách ${campaign.min_delay_sec}s) thành công.`,
+    actor: 'zalo-engine',
+  });
+  log(`Phiếu Zalo ${task.code} -> kích hoạt ${campaign.code} (${campaign.target_count} đối tượng) -> COMPLETED/CEO_REVIEW`);
+}
+
 async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
   const { task, run, logs, knowledge, dependency_outputs = [], project_tasks = [] } = claimedData;
   const startedAt = Date.now();
@@ -805,6 +977,12 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
         workerId,
       });
       log(`Phiếu ${task.code} -> BLOCKED (${reason})`);
+      return;
+    }
+
+    // Direct integrated Zalo Campaign execution (replaces old browser-blocking flow)
+    if (isZaloCampaignTask(task)) {
+      await runZaloCampaignTask(claimedData, taskDir);
       return;
     }
 
@@ -857,9 +1035,50 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
     const repoDir = isCodeTask ? prepareRepo(task.code, taskDir) : null;
     const execCwd = repoDir || taskDir;
     const enrichedDeps = await downloadDependencyFiles(dependency_outputs, taskDir, execCwd, task.code);
+
+    let zaloSummary = '';
+    if (normalizeVi(`${task.title} ${task.goal}`).includes('zalo')) {
+      try {
+        const zRes = await workerApi.getZaloContext();
+        const zCtx = zRes.data;
+        const inputsDir = path.join(execCwd, 'inputs');
+        fs.mkdirSync(inputsDir, { recursive: true });
+        fs.writeFileSync(path.join(inputsDir, 'zalo-context.json'), JSON.stringify(zCtx, null, 2), 'utf8');
+
+        const accLines = zCtx.accounts.map(
+          (a) =>
+            `- ${a.name} (${a.phone || a.id}): trạng thái=${a.status}, bật=${a.enabled ? 'có' : 'tắt'}, bạn bè=${a.friend_count}, đã gửi hôm nay=${a.sent_today}/${a.daily_limit}`
+        );
+        const friendPreview = zCtx.friends
+          .slice(0, 40)
+          .map((f) => `- ${f.display_name} (UID: ${f.uid}${f.phone ? `, SĐT: ${f.phone}` : ''}, TK: ${f.account_name})`)
+          .join('\n');
+        const campLines = zCtx.campaigns
+          .slice(0, 8)
+          .map(
+            (c) =>
+              `- ${c.code}: ${c.title} | trạng thái=${c.status} | đã gửi=${c.sent_count}/${c.target_count} (lỗi=${c.error_count})`
+          )
+          .join('\n');
+
+        zaloSummary = [
+          `Tài khoản Zalo đã đồng bộ (${zCtx.accounts.length}):`,
+          accLines.join('\n') || '(Chưa có tài khoản)',
+          `Tổng bạn bè đã đồng bộ: ${zCtx.total_friends} (file đầy đủ lưu tại inputs/zalo-context.json).`,
+          friendPreview ? `Danh sách mẫu (tối đa 40/${zCtx.total_friends}):\n${friendPreview}` : '',
+          campLines ? `Chiến dịch Zalo gần đây:\n${campLines}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n\n');
+      } catch (zErr) {
+        log('Không tải được Zalo context (bỏ qua)', { error: String(zErr) });
+      }
+    }
+
     let prompt = buildTaskExecutionPrompt(task, logs, knowledge, {
       dependencyOutputs: enrichedDeps,
       projectTasks: project_tasks,
+      zaloSummary,
     });
     if (repoDir) {
       const pushTarget = isAntigravityRole()

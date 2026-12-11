@@ -19,7 +19,7 @@ export function normalizeViText(text: string): string {
 }
 
 export interface TaskRoutingDecision {
-  category: 'code' | 'browser' | 'image' | 'content' | 'manual' | 'general';
+  category: 'code' | 'zalo' | 'browser' | 'image' | 'content' | 'manual' | 'general';
   executor: string | null;
   shouldWaitAntigravity: boolean;
   shouldWaitChatgpt: boolean;
@@ -57,6 +57,11 @@ const IMAGE_RE = /\b(banner|poster|hinh anh|anh minh hoa|an pham|thiet ke anh)\b
 const DRAFTING_PREFIXES = [
   'viet ',
   'soan ',
+  'chot noi dung',
+  'chot danh sach',
+  'lap danh sach',
+  'len danh sach',
+  'chuan bi ',
   'thiet ke an pham',
   'thiet ke banner',
   'thiet ke anh',
@@ -70,6 +75,25 @@ const DRAFTING_PREFIXES = [
   'de xuat',
 ];
 
+const ZALO_OUTBOUND_RE = /\b(chien dich|gui tin|nhan tin|ket ban|gui loi moi|gui hang loat|gui tin nhan)\b/i;
+
+export function isZaloCampaignTask(input: {
+  title?: string;
+  goal?: string;
+  expected_output?: string;
+  executor?: string | null;
+  task_category?: string | null;
+}): boolean {
+  const exec = (input.executor || '').toLowerCase().trim();
+  const cat = (input.task_category || '').toLowerCase().trim();
+  if (exec === 'zalo' || cat === 'zalo') return true;
+  const titleNorm = normalizeViText(input.title || '');
+  const fullNorm = normalizeViText(`${input.title || ''} ${input.goal || ''} ${input.expected_output || ''}`);
+  const isDrafting = DRAFTING_PREFIXES.some((p) => titleNorm.startsWith(p));
+  if (isDrafting) return false;
+  return titleNorm.includes('zalo') && (ZALO_OUTBOUND_RE.test(titleNorm) || ZALO_OUTBOUND_RE.test(fullNorm));
+}
+
 export function classifyTaskRouting(input: {
   title?: string;
   goal?: string;
@@ -80,6 +104,9 @@ export function classifyTaskRouting(input: {
   const exec = (input.executor || '').toLowerCase().trim();
   if (exec === 'antigravity') {
     return { category: 'code', executor: 'antigravity', shouldWaitAntigravity: true, shouldWaitChatgpt: false };
+  }
+  if (exec === 'zalo') {
+    return { category: 'zalo', executor: 'zalo', shouldWaitAntigravity: false, shouldWaitChatgpt: false };
   }
   if (exec === 'browser') {
     return { category: 'browser', executor: 'browser', shouldWaitAntigravity: false, shouldWaitChatgpt: false };
@@ -97,6 +124,10 @@ export function classifyTaskRouting(input: {
   const titleNorm = normalizeViText(input.title || '');
   const fullNorm = normalizeViText(`${input.title || ''} ${input.goal || ''} ${input.expected_output || ''}`);
   const isDrafting = DRAFTING_PREFIXES.some((p) => titleNorm.startsWith(p));
+
+  if (isZaloCampaignTask(input)) {
+    return { category: 'zalo', executor: 'zalo', shouldWaitAntigravity: false, shouldWaitChatgpt: false };
+  }
 
   if (
     !isDrafting &&

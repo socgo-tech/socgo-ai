@@ -11,6 +11,7 @@ import { AppError } from '../utils/errors.js';
 import {
   classifyTaskRouting,
   detectSystemAnomalies,
+  normalizeViText,
   rankAndFilterKnowledge,
   writeAntigravityTaskFile,
   writeChatgptTaskFile,
@@ -19,6 +20,9 @@ import { broadcastRealtime } from '../utils/realtime.js';
 import { resolveUploadRefs, uploadRefToPath } from '../utils/uploadRefs.js';
 import { getBlockedExecutors } from '../utils/aiGateway.js';
 import { claimBrowserJob, finishBrowserJob } from '../social/browserJobs.js';
+import { zaloRepo } from '../zalo/zaloRepo.js';
+import { triggerZaloSchedulerTick } from '../zalo/zaloScheduler.js';
+import type { ZaloCampaignTarget } from '../zalo/types.js';
 
 export const workerRouter = Router();
 
@@ -481,6 +485,15 @@ workerRouter.post('/claim', async (req, res, next) => {
         continue;
       }
 
+      if (
+        routing.category === 'zalo' &&
+        (candidate.executor !== 'zalo' || candidate.task_category !== 'zalo')
+      ) {
+        await repo.updateTask(candidate.id, { executor: 'zalo', task_category: 'zalo' });
+        candidate.executor = 'zalo';
+        candidate.task_category = 'zalo';
+      }
+
       claimedTask = candidate;
       break;
     }
@@ -892,15 +905,34 @@ workerRouter.post('/ceo/claim', async (_req, res, next) => {
       return;
     }
 
-    const [company, departments, agents, projects, knowledge, upgrades, crmSummary] = await Promise.all([
-      repo.getCompany(),
-      repo.listDepartments(),
-      repo.listAgents(),
-      repo.listProjects(),
-      repo.listKnowledge(),
-      repo.listProcessUpgrades('approved'),
-      crmRepo.getSummary().catch(() => null),
-    ]);
+    const [company, departments, agents, projects, knowledge, upgrades, crmSummary, zaloAccountsRaw, zaloFriendsRaw] =
+      await Promise.all([
+        repo.getCompany(),
+        repo.listDepartments(),
+        repo.listAgents(),
+        repo.listProjects(),
+        repo.listKnowledge(),
+        repo.listProcessUpgrades('approved'),
+        crmRepo.getSummary().catch(() => null),
+        zaloRepo.listAccounts().catch(() => []),
+        zaloRepo.listFriends().catch(() => []),
+      ]);
+
+    const friendCountByAcc = new Map<string, number>();
+    for (const f of zaloFriendsRaw) {
+      friendCountByAcc.set(f.account_id, (friendCountByAcc.get(f.account_id) || 0) + 1);
+    }
+    const zaloAccounts = zaloAccountsRaw.map((a) => ({
+      id: a.id,
+      name: a.name,
+      phone: a.phone || null,
+      zalo_uid: a.zalo_id || null,
+      status: a.status,
+      enabled: a.enabled,
+      daily_limit: a.daily_stranger_limit,
+      sent_today: a.sent_today,
+      friend_count: friendCountByAcc.get(a.id) ?? a.friends_count ?? 0,
+    }));
 
     const rankedKnowledge = rankAndFilterKnowledge(knowledge, upgrades, {
       projectId: message.project_id,
@@ -923,6 +955,7 @@ workerRouter.post('/ceo/claim', async (_req, res, next) => {
           projects,
           knowledge: rankedKnowledge,
           crmCategories: crmSummary?.by_category || [],
+          zaloAccounts,
         },
       },
     });
@@ -1414,6 +1447,287 @@ workerRouter.post('/monitor/log', async (req, res, next) => {
     broadcastRealtime('ceo_monitor_logs', 'INSERT', logItem.id);
     broadcastRealtime('settings', 'UPDATE');
     res.status(201).json({ data: logItem });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const launchZaloCampaignSchema = z.object({
+  source_task_id: z.string().uuid(),
+  content_task_id: z.string().uuid().optional().nullable(),
+  title: z.string().min(2).max(200),
+  task_type: z.enum(['message', 'friend', 'group', 'post']).default('message'),
+  account_query: z.string().optional().default(''),
+  target_mode: z.enum(['friends', 'crm', 'explicit']).default('friends'),
+  targets: z
+    .array(
+      z.object({
+        uid: z.string().optional(),
+        phone: z.string().optional(),
+        name: z.string().optional(),
+        basis: z.string().optional(),
+      })
+    )
+    .optional()
+    .default([]),
+  message_content: z.string().min(1).max(4000),
+  min_delay_sec: z.coerce.number().int().min(5).max(3600).default(120),
+  max_delay_sec: z.coerce.number().int().min(5).max(3600).default(120),
+  daily_limit: z.coerce.number().int().min(1).max(500).default(30),
+  start_time: z.string().optional().default('07:00'),
+  end_time: z.string().optional().default('21:00'),
+});
+
+workerRouter.get('/zalo/context', async (_req, res, next) => {
+  try {
+    const [accountsRaw, friendsRaw, globalPaused, campaignsRaw] = await Promise.all([
+      zaloRepo.listAccounts(),
+      zaloRepo.listFriends(),
+      zaloRepo.getGlobalPaused(),
+      zaloRepo.listCampaigns(),
+    ]);
+    const accNameById = new Map(accountsRaw.map((a) => [a.id, a.name]));
+    const friendCountByAcc = new Map<string, number>();
+    for (const f of friendsRaw) {
+      friendCountByAcc.set(f.account_id, (friendCountByAcc.get(f.account_id) || 0) + 1);
+    }
+
+    res.json({
+      data: {
+        accounts: accountsRaw.map((a) => ({
+          id: a.id,
+          name: a.name,
+          phone: a.phone || null,
+          zalo_uid: a.zalo_id || null,
+          status: a.status,
+          enabled: a.enabled,
+          daily_limit: a.daily_stranger_limit,
+          sent_today: a.sent_today,
+          friend_count: friendCountByAcc.get(a.id) ?? a.friends_count ?? 0,
+        })),
+        friends: friendsRaw.slice(0, 500).map((f) => ({
+          account_id: f.account_id,
+          account_name: accNameById.get(f.account_id) || '',
+          uid: f.zalo_user_id,
+          phone: f.phone_number || null,
+          display_name: f.display_name || f.zalo_name || f.phone_number || f.zalo_user_id,
+          zalo_name: f.zalo_name || f.display_name || '',
+        })),
+        total_friends: friendsRaw.length,
+        global_paused: globalPaused,
+        campaigns: campaignsRaw.slice(0, 20).map((c) => ({
+          id: c.id,
+          code: c.code,
+          title: c.title,
+          status: c.status,
+          task_type: c.task_type,
+          target_count: c.target_count,
+          sent_count: c.sent_count,
+          error_count: c.error_count,
+          source_task_id: c.source_task_id,
+          created_at: c.created_at,
+        })),
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+workerRouter.post('/zalo/launch-campaign', async (req, res, next) => {
+  try {
+    const body = launchZaloCampaignSchema.parse(req.body);
+    const sourceTask = await repo.getTask(body.source_task_id);
+    if (!sourceTask) throw new AppError('Không tìm thấy phiếu công việc nguồn.', 404, 'NOT_FOUND');
+
+    const [accounts, existingCampaigns, taskApprovals] = await Promise.all([
+      zaloRepo.listAccounts(),
+      zaloRepo.listCampaigns(),
+      repo.listApprovals({ taskId: sourceTask.id }),
+    ]);
+
+    const existing = existingCampaigns.find((c) => c.source_task_id === sourceTask.id);
+    if (existing) {
+      const selectedAccounts = accounts
+        .filter((a) => existing.account_ids.includes(a.id))
+        .map((a) => ({ id: a.id, name: a.name, status: a.status }));
+      if (existing.status === 'running') {
+        void triggerZaloSchedulerTick().catch(() => {});
+      }
+      res.json({
+        data: {
+          campaign: existing,
+          selected_accounts: selectedAccounts,
+          already_exists: true,
+          needs_approval: existing.status === 'pending_approval',
+          approval_id: existing.approval_id,
+        },
+      });
+      return;
+    }
+
+    const enabledAccounts = accounts.filter((a) => a.enabled && a.status === 'active');
+    const poolAccounts = enabledAccounts.length > 0 ? enabledAccounts : accounts.filter((a) => a.enabled);
+    if (poolAccounts.length === 0) {
+      throw new AppError(
+        'Chưa có tài khoản Zalo nào đang bật & đăng nhập trong mục Tài khoản Zalo (/zalo).',
+        400,
+        'NO_ZALO_ACCOUNT'
+      );
+    }
+
+    const queryNorm = normalizeViText(body.account_query || '');
+    const matchedAccounts = queryNorm
+      ? poolAccounts.filter((a) => {
+          const nameNorm = normalizeViText(a.name || '');
+          const phoneNorm = (a.phone || '').replace(/\s+/g, '');
+          return (
+            (nameNorm && (nameNorm.includes(queryNorm) || queryNorm.includes(nameNorm))) ||
+            (phoneNorm && queryNorm.includes(phoneNorm))
+          );
+        })
+      : [];
+    const selectedAccounts = matchedAccounts.length > 0 ? matchedAccounts : [poolAccounts[0]];
+    const selectedIds = selectedAccounts.map((a) => a.id);
+    const selfUids = new Set(selectedAccounts.map((a) => a.zalo_id).filter((v): v is string => Boolean(v)));
+    const selfPhones = new Set(
+      selectedAccounts.map((a) => (a.phone || '').replace(/\D/g, '')).filter(Boolean)
+    );
+
+    const dedupTargets: ZaloCampaignTarget[] = [];
+    const seenKeys = new Set<string>();
+    const addTarget = (t: ZaloCampaignTarget) => {
+      const uid = (t.uid || '').trim();
+      const phone = (t.phone || '').trim();
+      const cleanPhone = phone.replace(/\D/g, '');
+      if (uid && selfUids.has(uid)) return;
+      if (cleanPhone && selfPhones.has(cleanPhone)) return;
+      const key = uid || cleanPhone || (t.name || '').trim().toLowerCase();
+      if (!key || seenKeys.has(key)) return;
+      seenKeys.add(key);
+      dedupTargets.push({
+        ...(uid ? { uid } : {}),
+        ...(phone ? { phone } : {}),
+        name: (t.name || phone || uid || 'Khách hàng Zalo').trim(),
+        basis: (t.basis || 'AI CEO điều phối từ phiếu công việc').trim(),
+      });
+    };
+
+    for (const t of body.targets) {
+      addTarget(t);
+    }
+
+    if (dedupTargets.length === 0 && body.target_mode !== 'crm') {
+      const friendsAll = await zaloRepo.listFriends();
+      const selectedIdSet = new Set(selectedIds);
+      const matchingFriends = friendsAll.filter((f) => selectedIdSet.has(f.account_id));
+      const friendSource = matchingFriends.length > 0 ? matchingFriends : friendsAll;
+      for (const f of friendSource) {
+        addTarget({
+          uid: f.zalo_user_id,
+          phone: f.phone_number || undefined,
+          name: f.display_name || f.zalo_name || f.phone_number || f.zalo_user_id,
+          basis: `Bạn bè Zalo đã đồng bộ (${f.lead_label || 'Bạn bè'})`,
+        });
+      }
+      if (dedupTargets.length === 0) {
+        for (const accId of selectedIds) {
+          const convs = await zaloRepo.listConversations({ accountId: accId });
+          for (const c of convs) {
+            if (c.conversation_type !== 'DIRECT') continue;
+            addTarget({
+              uid: c.peer_id,
+              phone: c.peer_phone || undefined,
+              name: c.peer_name,
+              basis: 'Hội thoại Zalo đã đồng bộ',
+            });
+          }
+        }
+      }
+    }
+
+    if (dedupTargets.length === 0) {
+      throw new AppError(
+        'Không tìm thấy người nhận hợp lệ trong danh sách bạn bè Zalo đã đồng bộ.',
+        400,
+        'NO_ZALO_TARGETS'
+      );
+    }
+
+    const approvedTaskApproval = taskApprovals.find((a) => a.status === 'approved') || null;
+    const minDelay = Math.max(5, Math.min(body.min_delay_sec, body.max_delay_sec));
+    const maxDelay = Math.max(minDelay, body.max_delay_sec);
+    const code = await zaloRepo.nextCampaignCode();
+
+    let approvalId = approvedTaskApproval?.id || null;
+    let initialStatus: 'running' | 'pending_approval' = 'running';
+
+    if (!approvedTaskApproval) {
+      initialStatus = 'pending_approval';
+      const approval = await repo.createApproval({
+        project_id: sourceTask.project_id,
+        title: `[Kênh Zalo] ${code} – ${body.title}`,
+        content: [
+          `Chiến dịch Zalo (${code}) từ phiếu ${sourceTask.code}: ${body.title}`,
+          `Tài khoản gửi: ${selectedAccounts.map((a) => a.name).join(', ')}`,
+          `Số đối tượng: ${dedupTargets.length}`,
+          `Giãn cách: ${minDelay}–${maxDelay} giây · Khung giờ: ${body.start_time}–${body.end_time}`,
+          '',
+          'Nội dung xem trước:',
+          body.message_content,
+        ].join('\n'),
+        level: 'red',
+        plan_version: 1,
+      });
+      approvalId = approval.id;
+      broadcastRealtime('approvals', 'INSERT', approval.id);
+    }
+
+    const campaign = await zaloRepo.createCampaign({
+      code,
+      title: body.title,
+      task_type: body.task_type,
+      status: initialStatus,
+      approval_id: approvalId,
+      source_task_id: sourceTask.id,
+      content_task_id: body.content_task_id ?? null,
+      account_ids: selectedIds,
+      target_source: `Phiếu ${sourceTask.code} (${selectedAccounts.map((a) => a.name).join(', ')})`,
+      targets: dedupTargets,
+      target_count: dedupTargets.length,
+      message_content: body.message_content,
+      start_time: body.start_time,
+      end_time: body.end_time,
+      daily_limit: body.daily_limit,
+      min_delay_sec: minDelay,
+      max_delay_sec: maxDelay,
+      distribution_mode: 'rotate',
+      created_by: 'ai-ceo',
+    });
+
+    broadcastRealtime('zalo_campaigns', 'INSERT', campaign.id);
+    await repo.addTaskLog({
+      task_id: sourceTask.id,
+      actor: 'zalo-engine',
+      action: initialStatus === 'running' ? 'ZALO_CAMPAIGN_STARTED' : 'ZALO_CAMPAIGN_PENDING_APPROVAL',
+      note:
+        initialStatus === 'running'
+          ? `Đã khởi tạo và kích hoạt chiến dịch ${campaign.code} (${dedupTargets.length} đối tượng, giãn cách ${minDelay}-${maxDelay}s, tài khoản: ${selectedAccounts.map((a) => a.name).join(', ')}).`
+          : `Đã tạo chiến dịch ${campaign.code} chờ Giám đốc duyệt trong mục Phê duyệt.`,
+    });
+
+    if (initialStatus === 'running') {
+      void triggerZaloSchedulerTick().catch(() => {});
+    }
+
+    res.status(201).json({
+      data: {
+        campaign,
+        selected_accounts: selectedAccounts.map((a) => ({ id: a.id, name: a.name, status: a.status })),
+        needs_approval: initialStatus === 'pending_approval',
+        approval_id: approvalId,
+      },
+    });
   } catch (err) {
     next(err);
   }

@@ -52,6 +52,44 @@ async function req<T>(endpoint: string, init?: RequestInit): Promise<T> {
   return body as T;
 }
 
+export interface ZaloAccountSummary {
+  id: string;
+  name: string;
+  phone: string | null;
+  zalo_uid?: string | null;
+  status: string;
+  enabled: boolean;
+  daily_limit: number;
+  sent_today: number;
+  friend_count: number;
+}
+
+export interface ZaloContextPayload {
+  accounts: ZaloAccountSummary[];
+  friends: {
+    account_id: string;
+    account_name: string;
+    uid: string;
+    phone: string | null;
+    display_name: string;
+    zalo_name: string;
+  }[];
+  total_friends: number;
+  global_paused: boolean;
+  campaigns: {
+    id: string;
+    code: string;
+    title: string;
+    status: string;
+    task_type: string;
+    target_count: number;
+    sent_count: number;
+    error_count: number;
+    source_task_id: string | null;
+    created_at: string;
+  }[];
+}
+
 export const workerApi = {
   register(name: string, tools: string[]) {
     return req<{ data: { id: string; name: string }; settings: WorkerSettings }>('/worker/register', {
@@ -192,6 +230,7 @@ export const workerApi = {
             cool_count?: number;
             won_count?: number;
           }[];
+          zaloAccounts?: ZaloAccountSummary[];
         };
       } | null;
     }>('/worker/ceo/claim', {
@@ -349,6 +388,50 @@ export const workerApi = {
     }[];
   }) {
     return req('/worker/monitor/log', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getZaloContext() {
+    return req<{ data: ZaloContextPayload }>('/worker/zalo/context');
+  },
+
+  launchZaloCampaign(payload: {
+    source_task_id: string;
+    content_task_id?: string | null;
+    title: string;
+    task_type?: 'message' | 'friend' | 'group' | 'post';
+    account_query?: string;
+    target_mode?: 'friends' | 'crm' | 'explicit';
+    targets?: { uid?: string; phone?: string; name?: string; basis?: string }[];
+    message_content: string;
+    min_delay_sec?: number;
+    max_delay_sec?: number;
+    daily_limit?: number;
+    start_time?: string;
+    end_time?: string;
+  }) {
+    return req<{
+      data: {
+        campaign: {
+          id: string;
+          code: string;
+          title: string;
+          status: string;
+          target_count: number;
+          min_delay_sec: number;
+          max_delay_sec: number;
+          start_time: string;
+          end_time: string;
+          daily_limit: number;
+        };
+        selected_accounts: { id: string; name: string; status: string }[];
+        already_exists?: boolean;
+        needs_approval?: boolean;
+        approval_id?: string | null;
+      };
+    }>('/worker/zalo/launch-campaign', {
       method: 'POST',
       body: JSON.stringify(payload),
     });

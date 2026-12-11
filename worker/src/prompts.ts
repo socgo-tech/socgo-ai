@@ -1,4 +1,4 @@
-import type { DependencyOutput, ProjectTaskSummary } from './api.js';
+import type { DependencyOutput, ProjectTaskSummary, ZaloAccountSummary } from './api.js';
 
 function formatShortDate(raw: string | null | undefined): string {
   if (!raw) return '—';
@@ -29,6 +29,7 @@ export function buildCeoPlanPrompt(
       cool_count?: number;
       won_count?: number;
     }[];
+    zaloAccounts?: ZaloAccountSummary[];
   }
 ): string {
   const agentsList = context.agents
@@ -55,6 +56,16 @@ export function buildCeoPlanPrompt(
           .join('\n')
       : '';
 
+  const zaloAccountsList =
+    context.zaloAccounts && context.zaloAccounts.length > 0
+      ? context.zaloAccounts
+          .map(
+            (a) =>
+              `- "${a.name}" (${a.phone || a.id}): trạng thái=${a.status}, bật=${a.enabled ? 'có' : 'tắt'}, bạn bè đã đồng bộ=${a.friend_count}, hạn mức=${a.sent_today}/${a.daily_limit}/ngày`
+          )
+          .join('\n')
+      : '';
+
   return [
     `Bạn là AI CEO của công ty ${context.company.name}.`,
     `Giám đốc vừa giao yêu cầu mới: "${message.content}"`,
@@ -69,6 +80,7 @@ export function buildCeoPlanPrompt(
     '## Tri thức nội bộ liên quan:',
     knowledgeList,
     crmCategoriesList ? '\n## Danh mục dữ liệu khách hàng CRM hiện có:\n' + crmCategoriesList : '',
+    zaloAccountsList ? '\n## Tài khoản Zalo cá nhân đã tích hợp sẵn trong hệ thống SocGO:\n' + zaloAccountsList : '',
     '',
     '## Quy tắc bắt buộc:',
     '- Quy tắc vai trò: AI CEO CHỈ phân tích, lập kế hoạch, điều phối các phòng ban và nghiệm thu — KHÔNG tự trực tiếp làm việc thực thi.',
@@ -83,8 +95,9 @@ export function buildCeoPlanPrompt(
     '  * "chatgpt": BẮT BUỘC cho mọi việc viết nội dung (bài đăng, caption, kịch bản, tin nhắn chăm sóc, mô tả) và mọi việc tạo hình ảnh/banner/poster/ấn phẩm. Hệ thống tạo file prompt sẵn và đặt trạng thái Chờ ChatGPT; nhân viên vận hành giao việc qua ChatGPT.',
     '  * "claude" | "codex" | "gemini": CHỈ cho phân tích dữ liệu/nghiệp vụ, nghiên cứu, tài liệu kỹ thuật, kế hoạch (không phải content hay hình ảnh).',
     '  * "claude": BẮT BUỘC cho mọi việc của khối AI Tài chính – Kế toán (phân tích nghiệp vụ, báo cáo, phương án tài chính) và mọi việc phân tích CRM/hành vi khách hàng của khối AI Sales.',
-    '  * Quy trình: Giám đốc → CEO điều phối → chia cho các khối (AI Tech / AI Marketing / AI Sales / AI Tài chính – Kế toán) → mỗi khối giao nhân viên → nhân viên dùng đúng công cụ: content & hình ảnh = ChatGPT, code = Antigravity, thao tác Facebook/Zalo = browser. Luôn ghi "executor" rõ cho từng task.',
-    '  * "browser": BẮT BUỘC cho mọi việc cần truy cập Facebook, Zalo, TikTok, YouTube hoặc tài khoản người dùng thật (tìm nhóm Facebook/Zalo, đăng bài lên nhóm/fanpage, nhắn tin khách hàng/ứng viên, gọi điện/tư vấn trực tiếp, thao tác trên trình duyệt đã đăng nhập). Worker sẽ bàn giao ngay cho AI CEO làm bằng trình duyệt.',
+    '  * Quy trình: Giám đốc → CEO điều phối → chia cho các khối (AI Tech / AI Marketing / AI Sales / AI Tài chính – Kế toán) → mỗi khối giao nhân viên → nhân viên dùng đúng công cụ: content & hình ảnh = ChatGPT, code = Antigravity, chiến dịch Zalo = zalo, thao tác Facebook/TikTok/YouTube = browser. Luôn ghi "executor" rõ cho từng task.',
+    '  * "zalo": BẮT BUỘC cho mọi phiếu chạy chiến dịch Zalo đã tích hợp trong hệ thống (nhắn tin bạn bè/khách hàng qua tài khoản Zalo đã kết nối như Hải Socgo, kết bạn hàng loạt, gửi tin theo lịch trình/giãn cách giây). Hệ thống sẽ TỰ ĐỘNG khởi tạo & chạy Chiến dịch Zalo thật trong module /zalo sau khi Giám đốc (hoặc Tự duyệt) phê duyệt phiếu mức red — KHÔNG dùng "browser" cho việc gửi tin nhắn Zalo nếu tài khoản đã kết nối! Chỉ ghi chú ở task chuẩn bị trước đó (vd "Soạn nội dung và lập danh sách bạn bè nhận tin Zalo") với executor="claude" (KHÔNG đặt executor="browser" cho phiếu soạn nội dung/lập danh sách).',
+    '  * "browser": CHỈ dùng cho việc cần thao tác trình duyệt bên ngoài chưa có API tích hợp (Facebook tìm nhóm/đăng bài, TikTok, YouTube, gọi điện trực tiếp). Worker sẽ dừng để AI CEO hoặc Giám đốc thao tác tay.',
     '- Dùng depends_on_index (mảng chỉ số 0-based của các task đứng trước) nếu task sau phụ thuộc task trước.',
     '- Nếu Giám đốc nhắc tới một Danh mục CRM cụ thể, hãy lập kế hoạch & phiếu giao việc bám sát đúng nhóm khách hàng trong danh mục đó (lọc theo nhãn Hot/Warm/Cool, chuẩn bị nội dung chăm sóc/kịch bản/gửi tin mức quyền red chờ Giám đốc duyệt).',
     '- Giữ nguyên tiền tố [TEST] ở tiêu đề nếu yêu cầu của Giám đốc có [TEST].',
@@ -113,7 +126,7 @@ export function buildCeoPlanPrompt(
     '        "acceptance_criteria": "Tiêu chí 1; Tiêu chí 2",',
     '        "autonomy": "green",',
     '        "depends_on_index": [],',
-    '        "executor": "chatgpt | antigravity | claude | browser"',
+    '        "executor": "chatgpt | antigravity | claude | zalo | browser"',
     '      }',
     '    ]',
     '  }',
@@ -141,6 +154,7 @@ export function buildTaskExecutionPrompt(
   extraContext?: {
     dependencyOutputs?: DependencyOutput[];
     projectTasks?: ProjectTaskSummary[];
+    zaloSummary?: string;
   }
 ): string {
   const reworkNotes = logs
@@ -221,6 +235,7 @@ export function buildTaskExecutionPrompt(
       : '',
     depSection,
     projectTasksSection,
+    extraContext?.zaloSummary ? `## Dữ liệu Zalo đã đồng bộ trong hệ thống SocGO:\n${extraContext.zaloSummary}` : '',
     '## Tri thức tham khảo:',
     kText,
     '',
