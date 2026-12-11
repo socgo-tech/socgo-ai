@@ -6,6 +6,8 @@ import {
   Calendar,
   Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   FolderKanban,
   LayoutGrid,
@@ -59,6 +61,22 @@ type LaneKey = 'todo' | 'doing' | 'review' | 'rework' | 'done';
 type ViewMode = 'board' | 'list';
 type QuickFocus = 'all' | 'attention' | LaneKey;
 
+const TASKS_PER_PAGE = 10; // 10 hàng / trang
+
+function getPaginationRange(current: number, total: number): Array<number | 'ellipsis'> {
+  if (total <= 7) {
+    return Array.from({ length: total }, (_, i) => i + 1);
+  }
+  const pages: Array<number | 'ellipsis'> = [1];
+  const start = Math.max(2, current - 1);
+  const end = Math.min(total - 1, current + 1);
+  if (start > 2) pages.push('ellipsis');
+  for (let p = start; p <= end; p += 1) pages.push(p);
+  if (end < total - 1) pages.push('ellipsis');
+  pages.push(total);
+  return pages;
+}
+
 const LANES: { key: LaneKey; label: string; dotColor: string; accentClass: string }[] = [
   { key: 'todo', label: 'Chờ thực hiện', dotColor: '#64748b', accentClass: 'lane-slate' },
   { key: 'doing', label: 'Đang xử lý', dotColor: '#0056e0', accentClass: 'lane-blue' },
@@ -101,6 +119,7 @@ export function TasksPage() {
   const [assigneeId, setAssigneeId] = useState('');
   const [autonomyFilter, setAutonomyFilter] = useState('');
   const [dateRange, setDateRange] = useState<DateRangeValue>(INITIAL_DATE_RANGE);
+  const [currentPage, setCurrentPage] = useState(1);
 
   // Drawer state
   const [selectedTask, setSelectedTask] = useState<Task | null>(null);
@@ -327,6 +346,45 @@ export function TasksPage() {
     });
   }, [tasks, query, quickFocus, dateRange]);
 
+  const tasksByLane = useMemo(() => {
+    const map: Record<LaneKey, Task[]> = { todo: [], doing: [], review: [], rework: [], done: [] };
+    visibleTasks.forEach((t) => {
+      const lane = getTaskLane(t);
+      if (lane) map[lane].push(t);
+    });
+    return map;
+  }, [visibleTasks]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [viewMode, query, quickFocus, projectId, departmentId, assigneeId, autonomyFilter, dateRange.preset, dateRange.from, dateRange.to]);
+
+  const maxBoardLaneLength = useMemo(
+    () => Math.max(0, ...LANES.map((lane) => tasksByLane[lane.key].length)),
+    [tasksByLane]
+  );
+
+  const totalPages =
+    viewMode === 'board'
+      ? Math.max(1, Math.ceil(maxBoardLaneLength / TASKS_PER_PAGE))
+      : Math.max(1, Math.ceil(visibleTasks.length / TASKS_PER_PAGE));
+
+  const safePage = Math.min(currentPage, totalPages);
+  const startIndex = (safePage - 1) * TASKS_PER_PAGE;
+
+  const paginatedListTasks = useMemo(
+    () => visibleTasks.slice(startIndex, startIndex + TASKS_PER_PAGE),
+    [visibleTasks, startIndex]
+  );
+
+  const pageNumbers = useMemo(() => getPaginationRange(safePage, totalPages), [safePage, totalPages]);
+
+  const goToPage = (nextPage: number) => {
+    const clamped = Math.max(1, Math.min(totalPages, nextPage));
+    setCurrentPage(clamped);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   return (
     <div className="tasks-v2">
       {/* Executive Header */}
@@ -531,7 +589,8 @@ export function TasksPage() {
       {viewMode === 'board' ? (
         <div className="tasks-board" id="board">
           {LANES.map((lane) => {
-            const laneTasks = visibleTasks.filter((t) => getTaskLane(t) === lane.key);
+            const laneTasks = tasksByLane[lane.key];
+            const pagedLaneTasks = laneTasks.slice(startIndex, startIndex + TASKS_PER_PAGE);
             return (
               <section key={lane.key} className={`tasks-lane ${lane.accentClass}`} data-lane={lane.key}>
                 <header className="tasks-lane-head">
@@ -554,12 +613,12 @@ export function TasksPage() {
                 </header>
 
                 <div className="tasks-lane-body">
-                  {laneTasks.length === 0 ? (
+                  {pagedLaneTasks.length === 0 ? (
                     <div className="tasks-lane-empty">
-                      <span>Chưa có phiếu</span>
+                      <span>{laneTasks.length === 0 ? 'Chưa có phiếu' : `Hết phiếu ở trang ${safePage}`}</span>
                     </div>
                   ) : (
-                    laneTasks.map((t) => {
+                    pagedLaneTasks.map((t) => {
                       const autoMeta = AUTONOMY_META[t.autonomy];
                       const stMeta = TASK_STATUS_META[t.status];
                       const accentCls = getCardAccent(t);
@@ -679,7 +738,7 @@ export function TasksPage() {
                     </td>
                   </tr>
                 ) : (
-                  visibleTasks.map((t) => {
+                  paginatedListTasks.map((t) => {
                     const autoMeta = AUTONOMY_META[t.autonomy];
                     const stMeta = TASK_STATUS_META[t.status];
                     const dueText = t.due_date ? formatShortDateVi(t.due_date) : '—';
@@ -737,6 +796,65 @@ export function TasksPage() {
             </table>
           </div>
         </div>
+      )}
+
+      {visibleTasks.length > 0 && (
+        <nav className="pr-pagination" aria-label="Phân trang công việc">
+          <span className="tiny muted">
+            {viewMode === 'board' ? (
+              <>
+                Trang <b>{safePage}</b>/<b>{totalPages}</b> · Tối đa <b>{TASKS_PER_PAGE}</b> hàng/cột · Tổng{' '}
+                <b>{visibleTasks.length}</b> phiếu công việc
+              </>
+            ) : (
+              <>
+                Hiển thị <b>{startIndex + 1}</b>–<b>{Math.min(startIndex + TASKS_PER_PAGE, visibleTasks.length)}</b> /{' '}
+                <b>{visibleTasks.length}</b> phiếu công việc ({TASKS_PER_PAGE} hàng/trang)
+              </>
+            )}
+          </span>
+          <div className="pr-pagination-controls">
+            <button
+              type="button"
+              className="btn ghost sm"
+              disabled={safePage <= 1}
+              onClick={() => goToPage(safePage - 1)}
+              aria-label="Trang trước"
+            >
+              <ChevronLeft style={{ width: 14, height: 14 }} />
+              Trước
+            </button>
+            <div className="pr-pagination-pages">
+              {pageNumbers.map((item, idx) =>
+                item === 'ellipsis' ? (
+                  <span key={`e-${idx}`} className="pr-page-ellipsis" aria-hidden="true">
+                    …
+                  </span>
+                ) : (
+                  <button
+                    key={item}
+                    type="button"
+                    className={`pr-page-btn ${item === safePage ? 'active' : ''}`}
+                    aria-current={item === safePage ? 'page' : undefined}
+                    onClick={() => goToPage(item)}
+                  >
+                    {item}
+                  </button>
+                )
+              )}
+            </div>
+            <button
+              type="button"
+              className="btn ghost sm"
+              disabled={safePage >= totalPages}
+              onClick={() => goToPage(safePage + 1)}
+              aria-label="Trang sau"
+            >
+              Sau
+              <ChevronRight style={{ width: 14, height: 14 }} />
+            </button>
+          </div>
+        </nav>
       )}
 
       {/* Task Detail Drawer */}
