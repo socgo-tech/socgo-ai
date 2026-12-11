@@ -13,8 +13,12 @@ export function requireWorkerAuth(req: Request, _res: Response, next: NextFuncti
       throw new AppError('Thiếu header x-worker-token.', 401, 'WORKER_UNAUTHORIZED');
     }
     const a = Buffer.from(provided);
-    const b = Buffer.from(config.workerToken);
-    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    const matches = (token: string) => {
+      if (!token) return false;
+      const b = Buffer.from(token);
+      return a.length === b.length && crypto.timingSafeEqual(a, b);
+    };
+    if (!matches(config.workerToken) && !matches(config.workerTokenPc)) {
       throw new AppError('x-worker-token không hợp lệ.', 401, 'WORKER_UNAUTHORIZED');
     }
     next();

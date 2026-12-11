@@ -50,6 +50,7 @@ jobs:
           APP_ROOT: /opt/socgo-ai
           BACKEND_ENV: ${{ secrets.BACKEND_ENV }}
           WORKER_ENV: ${{ secrets.WORKER_ENV }}
+          PC_WORKER_TOKEN: ${{ secrets.PC_WORKER_TOKEN }}
         run: |
           set -euo pipefail
 
@@ -129,6 +130,12 @@ jobs:
           if [ -n "$BACKEND_ENV" ]; then
             echo "==> Updating $APP_ROOT/backend/.env from BACKEND_ENV secret..."
             printf "%s\n" "$BACKEND_ENV" | tr -d '\r' | $REMOTE "umask 077 && cat > '$APP_ROOT/backend/.env'"
+          fi
+
+          # 3a. Mã Worker Antigravity trên máy Giám đốc (secret PC_WORKER_TOKEN) -> backend/.env WORKER_TOKEN_PC
+          if [ -n "$PC_WORKER_TOKEN" ]; then
+            echo "==> Setting WORKER_TOKEN_PC in backend/.env..."
+            printf "%s" "$PC_WORKER_TOKEN" | tr -d '\r\n' | $REMOTE "f='$APP_ROOT/backend/.env'; touch \"\$f\"; grep -v '^WORKER_TOKEN_PC=' \"\$f\" > \"\$f.tmp\" || true; printf 'WORKER_TOKEN_PC=' >> \"\$f.tmp\"; cat >> \"\$f.tmp\"; echo >> \"\$f.tmp\"; umask 077; mv \"\$f.tmp\" \"\$f\""
           fi
 
           # 3b. Cập nhật worker/.env nếu có secret WORKER_ENV (vd: CLAUDE_CODE_OAUTH_TOKEN=...)

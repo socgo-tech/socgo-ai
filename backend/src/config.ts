@@ -18,6 +18,8 @@ export const config = {
     .toLowerCase(),
   directorPassword: (process.env.DIRECTOR_PASSWORD || process.env.LOCAL_DIRECTOR_PASSWORD || 'socgo2026').trim(),
   workerToken: (process.env.WORKER_TOKEN || '').trim(),
+  // Mã riêng cho Worker Antigravity trên máy Giám đốc (đặt qua GitHub secret PC_WORKER_TOKEN)
+  workerTokenPc: (process.env.WORKER_TOKEN_PC || '').trim(),
   zaloSessionSecret: (process.env.ZALO_SESSION_SECRET || '').trim(),
   defaultCompanyId: '11111111-1111-4111-8111-111111111111',
   uploadsDir: path.resolve(__dirname, '../uploads'),
