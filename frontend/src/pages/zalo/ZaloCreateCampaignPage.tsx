@@ -4,7 +4,7 @@ import { Info, Search, ShieldAlert, X } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useToast } from '@/context/ToastContext';
 import { ZaloNavTabs, ZALO_TASK_TYPE_LABELS } from '@/components/ZaloNavTabs';
-import { normalizeVi } from '@/lib/utils';
+import { getInitials, normalizeVi } from '@/lib/utils';
 import type {
   CrmCustomer,
   CrmPipelineStage,
@@ -15,6 +15,30 @@ import type {
   ZaloLead,
   ZaloTaskType,
 } from '@/types';
+
+function ZaloContactAvatar({ src, name }: { src?: string | null; name: string }) {
+  const [failed, setFailed] = useState(false);
+  if (src && !failed) {
+    return (
+      <span className="zalo-contact-avatar">
+        <img
+          src={src}
+          alt={name}
+          referrerPolicy="no-referrer"
+          loading="lazy"
+          onError={() => setFailed(true)}
+        />
+      </span>
+    );
+  }
+  return <span className="zalo-contact-avatar is-fallback">{getInitials(name || 'Z')}</span>;
+}
+
+function genderLabel(gender?: number): string {
+  if (gender === 0) return 'Nam';
+  if (gender === 1) return 'Nữ';
+  return '';
+}
 
 const STEPS = [
   'Loại tác vụ',
@@ -577,27 +601,50 @@ export function ZaloCreateCampaignPage() {
                           {filteredContacts.map((c) => {
                             const key = contactKey(c);
                             const checked = selectedContactKeys.includes(key);
+                            const displayName = c.name || `Zalo ${c.uid.slice(-4)}`;
+                            const subZaloName =
+                              c.zalo_name &&
+                              c.zalo_name.trim() &&
+                              c.zalo_name.trim().toLowerCase() !== displayName.trim().toLowerCase()
+                                ? c.zalo_name.trim()
+                                : '';
+                            const gText = genderLabel(c.gender);
+                            const hasPhone = Boolean(c.phone && c.phone !== '—');
                             return (
                               <label
                                 key={key}
-                                className={`zalo-choice ${checked ? 'selected' : ''}`}
+                                className={`zalo-choice zalo-contact-card ${checked ? 'selected' : ''}`}
                               >
                                 <input
                                   type="checkbox"
                                   checked={checked}
                                   onChange={() => toggleContact(key)}
                                 />
-                                <div style={{ minWidth: 0, flex: 1 }}>
-                                  <div className="row" style={{ gap: 6 }}>
-                                    <span className="strong small truncate">{c.name || `Zalo ${c.uid.slice(-4)}`}</span>
-                                    <span className="badge neutral" style={{ fontSize: 10 }}>
-                                      {c.source === 'friend' ? 'Bạn bè' : 'Hội thoại'}
+                                <ZaloContactAvatar src={c.avatar} name={displayName} />
+                                <div className="zalo-contact-info">
+                                  <div className="zalo-contact-head">
+                                    <span className="strong small truncate" title={displayName}>
+                                      {displayName}
                                     </span>
                                   </div>
+                                  {subZaloName && (
+                                    <div className="tiny muted truncate" title={`Tên Zalo: ${subZaloName}`}>
+                                      Zalo: {subZaloName}
+                                    </div>
+                                  )}
+                                  <div className="zalo-contact-meta">
+                                    <span className={`badge ${c.source === 'friend' ? 'green' : 'neutral'}`}>
+                                      {c.source === 'friend' ? 'Bạn bè' : 'Hội thoại'}
+                                    </span>
+                                    {gText && <span className="badge neutral">{gText}</span>}
+                                    {c.lead_label && <span className="badge blue">{c.lead_label}</span>}
+                                  </div>
+                                  <div className="tiny muted truncate" title={`${hasPhone ? c.phone : 'Chưa có SĐT'} · UID ${c.uid}`}>
+                                    {hasPhone ? `SĐT: ${c.phone}` : `UID: ${c.uid}`}
+                                  </div>
                                   <div className="tiny muted truncate">
-                                    {c.phone && c.phone !== '—' ? `${c.phone} · ` : ''}
-                                    {c.account_name}
-                                    {c.lead_label ? ` · ${c.lead_label}` : ''}
+                                    {hasPhone ? `UID: ${c.uid} · ` : ''}
+                                    TK: {c.account_name}
                                   </div>
                                 </div>
                               </label>
@@ -711,35 +758,36 @@ export function ZaloCreateCampaignPage() {
                           {filteredCrmCustomers.map((c) => {
                             const checked = selectedCrmIds.includes(c.id);
                             const stage = crmStageMap.get(c.stage_number);
+                            const displayName = c.full_name || c.code;
                             return (
                               <label
                                 key={c.id}
-                                className={`zalo-choice ${checked ? 'selected' : ''}`}
+                                className={`zalo-choice zalo-contact-card ${checked ? 'selected' : ''}`}
                               >
                                 <input
                                   type="checkbox"
                                   checked={checked}
                                   onChange={() => toggleCrmCustomer(c.id)}
                                 />
-                                <div style={{ minWidth: 0, flex: 1 }}>
-                                  <div className="row" style={{ gap: 6 }}>
-                                    <span className="strong small truncate">{c.full_name || c.code}</span>
-                                    {c.category && (
-                                      <span className="badge neutral" style={{ fontSize: 10 }}>
-                                        {c.category}
-                                      </span>
-                                    )}
-                                    {stage && (
-                                      <span className="badge blue" style={{ fontSize: 10 }}>
-                                        {stage.short_name || stage.name}
-                                      </span>
-                                    )}
+                                <ZaloContactAvatar src={c.avatar_url} name={displayName} />
+                                <div className="zalo-contact-info">
+                                  <div className="zalo-contact-head">
+                                    <span className="strong small truncate" title={displayName}>
+                                      {displayName}
+                                    </span>
+                                  </div>
+                                  <div className="zalo-contact-meta">
+                                    {c.category && <span className="badge neutral">{c.category}</span>}
+                                    {stage && <span className="badge blue">{stage.short_name || stage.name}</span>}
                                   </div>
                                   <div className="tiny muted truncate">
-                                    {c.phone || c.zalo_uid}
-                                    {c.company_name ? ` · ${c.company_name}` : ''}
-                                    {c.tags && c.tags.length > 0 ? ` · ${c.tags.join(', ')}` : ''}
+                                    {c.phone ? `SĐT: ${c.phone}` : `UID: ${c.zalo_uid}`}
                                   </div>
+                                  {(c.company_name || (c.tags && c.tags.length > 0)) && (
+                                    <div className="tiny muted truncate">
+                                      {[c.company_name, ...(c.tags || [])].filter(Boolean).join(' · ')}
+                                    </div>
+                                  )}
                                 </div>
                               </label>
                             );

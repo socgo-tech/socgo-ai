@@ -551,8 +551,10 @@ export interface ZaloLead {
   id: string;
   uid: string;
   name: string;
+  zalo_name?: string | null;
   avatar?: string | null;
   phone: string;
+  gender?: number;
   account_id: string;
   account_name: string;
   lead_label: string;

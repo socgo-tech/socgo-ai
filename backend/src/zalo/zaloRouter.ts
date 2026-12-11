@@ -1043,8 +1043,10 @@ zaloRouter.get('/leads', async (req, res, next) => {
         id: string;
         uid: string;
         name: string;
+        zalo_name: string | null;
         avatar: string | null;
         phone: string;
+        gender: number;
         account_id: string;
         account_name: string;
         lead_label: string;
@@ -1060,8 +1062,10 @@ zaloRouter.get('/leads', async (req, res, next) => {
         id: c.id,
         uid: c.peer_id,
         name: c.peer_name,
+        zalo_name: null,
         avatar: c.peer_avatar || null,
         phone: c.peer_phone || '—',
+        gender: 2,
         account_id: c.account_id,
         account_name: accMap.get(c.account_id) || 'Tài khoản Zalo',
         lead_label: c.lead_label || '',
@@ -1072,19 +1076,29 @@ zaloRouter.get('/leads', async (req, res, next) => {
 
     for (const f of friends) {
       const key = `${f.account_id}:${f.zalo_user_id}`;
-      if (!leadsMap.has(key)) {
+      const existing = leadsMap.get(key);
+      if (!existing) {
         leadsMap.set(key, {
           id: f.id,
           uid: f.zalo_user_id,
           name: f.display_name || f.zalo_name || 'Bạn bè Zalo',
+          zalo_name: f.zalo_name || null,
           avatar: f.avatar || null,
           phone: f.phone_number || '—',
+          gender: typeof f.gender === 'number' ? f.gender : 2,
           account_id: f.account_id,
           account_name: accMap.get(f.account_id) || 'Tài khoản Zalo',
           lead_label: f.lead_label || '',
           contact_basis: f.contact_basis || 'Bạn bè Zalo',
           source: 'friend',
         });
+      } else {
+        // Bổ sung thông tin đầy đủ từ danh bạ bạn bè Zalo (avatar, SĐT, tên Zalo, giới tính)
+        if (!existing.avatar && f.avatar) existing.avatar = f.avatar;
+        if ((!existing.phone || existing.phone === '—') && f.phone_number) existing.phone = f.phone_number;
+        if (!existing.zalo_name && f.zalo_name) existing.zalo_name = f.zalo_name;
+        if (existing.gender === 2 && typeof f.gender === 'number') existing.gender = f.gender;
+        if (!existing.lead_label && f.lead_label) existing.lead_label = f.lead_label;
       }
     }
 
