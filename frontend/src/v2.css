@@ -9062,3 +9062,24 @@ table td {
 .task-input-spin {
   animation: task-input-spin 0.9s linear infinite;
 }
+
+/* Zalo Create Campaign — Contacts Picker */
+.zalo-contact-filters {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.zalo-contact-picker {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  max-height: 340px;
+  overflow-y: auto;
+  padding: 2px;
+}
+@media (max-width: 720px) {
+  .zalo-contact-picker {
+    grid-template-columns: 1fr;
+  }
+}

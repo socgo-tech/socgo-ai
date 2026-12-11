@@ -1,10 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { Info, ShieldAlert } from 'lucide-react';
+import { Info, Search, ShieldAlert, X } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useToast } from '@/context/ToastContext';
 import { ZaloNavTabs, ZALO_TASK_TYPE_LABELS } from '@/components/ZaloNavTabs';
-import type { ZaloAccount, ZaloAiSource, ZaloCampaignTarget, ZaloGroup, ZaloTaskType } from '@/types';
+import { normalizeVi } from '@/lib/utils';
+import type { ZaloAccount, ZaloAiSource, ZaloCampaignTarget, ZaloGroup, ZaloLead, ZaloTaskType } from '@/types';
 
 const STEPS = [
   'Loại tác vụ',
@@ -26,6 +27,7 @@ export function ZaloCreateCampaignPage() {
   const [step, setStep] = useState(0);
   const [accounts, setAccounts] = useState<ZaloAccount[]>([]);
   const [groups, setGroups] = useState<ZaloGroup[]>([]);
+  const [contacts, setContacts] = useState<ZaloLead[]>([]);
   const [aiSources, setAiSources] = useState<ZaloAiSource[]>([]);
   const [submitting, setSubmitting] = useState(false);
 
@@ -34,9 +36,15 @@ export function ZaloCreateCampaignPage() {
   const [taskType, setTaskType] = useState<ZaloTaskType>(initialTask);
 
   // Step 2: Targets
-  const [targetSourceMode, setTargetSourceMode] = useState<'ai_task' | 'self' | 'groups' | 'manual'>('manual');
+  const [targetSourceMode, setTargetSourceMode] = useState<'contacts' | 'ai_task' | 'groups' | 'manual'>(
+    initialTask === 'post' || initialTask === 'group' ? 'groups' : 'contacts'
+  );
   const [selectedSourceTaskId, setSelectedSourceTaskId] = useState('');
   const [selectedGroupIds, setSelectedGroupIds] = useState<string[]>([]);
+  const [selectedContactKeys, setSelectedContactKeys] = useState<string[]>([]);
+  const [contactQuery, setContactQuery] = useState('');
+  const [contactAccountFilter, setContactAccountFilter] = useState('');
+  const [contactSourceFilter, setContactSourceFilter] = useState<'' | 'friend' | 'conversation'>('');
   const [targetsText, setTargetsText] = useState('');
   const [consentChecked, setConsentChecked] = useState(true);
 
@@ -64,15 +72,39 @@ export function ZaloCreateCampaignPage() {
     Promise.all([
       api.zaloListAccounts().catch(() => ({ data: [], global_paused: false })),
       api.zaloListGroups().catch(() => []),
+      api.zaloListLeads().catch(() => []),
       api.zaloAiSources().catch(() => []),
-    ]).then(([accRes, grpList, aiList]) => {
+    ]).then(([accRes, grpList, leadList, aiList]) => {
       setAccounts(accRes.data);
       setGroups(grpList);
+      const selfIds = new Set(accRes.data.map((a) => a.zalo_id).filter(Boolean));
+      const cleanContacts = leadList.filter((c) => c.uid && !selfIds.has(c.uid));
+      setContacts(cleanContacts);
       setAiSources(aiList);
       const onlineIds = accRes.data.filter((a) => a.status === 'active' && a.enabled).map((a) => a.id);
       setSelectedAccountIds(onlineIds);
     });
   }, []);
+
+  const contactKey = (c: ZaloLead) => `${c.account_id}:${c.uid}`;
+
+  const filteredContacts = useMemo(() => {
+    const q = normalizeVi(contactQuery.trim());
+    return contacts.filter((c) => {
+      if (contactAccountFilter && c.account_id !== contactAccountFilter) return false;
+      if (contactSourceFilter && c.source !== contactSourceFilter) return false;
+      if (
+        q &&
+        !normalizeVi(c.name || '').includes(q) &&
+        !normalizeVi(c.phone || '').includes(q) &&
+        !normalizeVi(c.uid || '').includes(q) &&
+        !normalizeVi(c.lead_label || '').includes(q)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [contacts, contactQuery, contactAccountFilter, contactSourceFilter]);
 
   // Import phones from completed AI task
   const handleSelectAiTargetTask = (taskId: string) => {
@@ -114,8 +146,22 @@ export function ZaloCreateCampaignPage() {
   };
 
   const buildTargetsList = (): ZaloCampaignTarget[] => {
-    if (targetSourceMode === 'self') {
-      return [{ uid: 'self', is_self: true, name: 'Chính tài khoản Zalo của tôi (Test)', basis: 'Kiểm thử nội bộ' }];
+    if (targetSourceMode === 'contacts') {
+      const selectedSet = new Set(selectedContactKeys);
+      const seenUid = new Set<string>();
+      const out: ZaloCampaignTarget[] = [];
+      for (const c of contacts) {
+        if (!selectedSet.has(contactKey(c))) continue;
+        if (seenUid.has(c.uid)) continue;
+        seenUid.add(c.uid);
+        out.push({
+          uid: c.uid,
+          phone: c.phone && c.phone !== '—' ? c.phone : undefined,
+          name: c.name || (c.phone && c.phone !== '—' ? c.phone : `Zalo ${c.uid.slice(-4)}`),
+          basis: c.contact_basis || (c.source === 'friend' ? 'Danh bạ bạn bè Zalo' : 'Liên hệ đã tương tác Zalo'),
+        });
+      }
+      return out;
     }
     if (targetSourceMode === 'groups' || taskType === 'post' || taskType === 'group') {
       if (selectedGroupIds.length > 0) {
@@ -134,9 +180,6 @@ export function ZaloCreateCampaignPage() {
       .map((l) => l.trim())
       .filter(Boolean);
     return lines.map((line) => {
-      if (line.toLowerCase() === 'self') {
-        return { uid: 'self', is_self: true, name: 'Chính tài khoản Zalo của tôi', basis: 'Kiểm thử nội bộ' };
-      }
       const m = /(?:\+84|84|0)(?:3|5|7|8|9)\d{8}/.exec(line.replace(/[\s.-]/g, ''));
       if (m) {
         const phone = m[0].replace(/^(\+84|84)/, '0');
@@ -162,8 +205,26 @@ export function ZaloCreateCampaignPage() {
     );
   };
 
+  const toggleContact = (key: string) => {
+    setSelectedContactKeys((prev) =>
+      prev.includes(key) ? prev.filter((x) => x !== key) : [...prev, key]
+    );
+  };
+
+  const handleSelectAllFilteredContacts = () => {
+    setSelectedContactKeys((prev) => {
+      const next = new Set(prev);
+      filteredContacts.forEach((c) => next.add(contactKey(c)));
+      return Array.from(next);
+    });
+  };
+
+  const handleClearSelectedContacts = () => {
+    setSelectedContactKeys([]);
+  };
+
   const targetSourceLabel = (() => {
-    if (targetSourceMode === 'self') return 'Chính tài khoản Zalo của Giám đốc (Kiểm thử an toàn)';
+    if (targetSourceMode === 'contacts') return `Danh bạ Zalo đã đồng bộ (${selectedContactKeys.length} liên hệ)`;
     if (targetSourceMode === 'ai_task') {
       const t = aiSources.find((x) => x.id === selectedSourceTaskId);
       return t ? `Kết quả phiếu AI ${t.code} – ${t.title}` : 'Kết quả công việc AI';
@@ -180,7 +241,7 @@ export function ZaloCreateCampaignPage() {
     if (step === 1) {
       const list = buildTargetsList();
       if (list.length === 0) {
-        showToast('Vui lòng chọn ít nhất 1 đối tượng (hoặc chọn Kiểm thử gửi cho chính mình).');
+        showToast('Vui lòng chọn ít nhất 1 đối tượng cho chiến dịch.');
         return;
       }
       if (!consentChecked) {
@@ -320,7 +381,9 @@ export function ZaloCreateCampaignPage() {
             <div className="stack">
               <div>
                 <h2>02 · Xác định đối tượng</h2>
-                <p className="muted small">Lấy trực tiếp từ kết quả công việc AI đã hoàn thành, danh sách nhóm Zalo, hoặc nhập SĐT/CSV.</p>
+                <p className="muted small">
+                  Chọn trực tiếp từ danh bạ Zalo của bạn, danh sách nhóm Zalo, kết quả công việc AI đã hoàn thành, hoặc nhập SĐT/CSV.
+                </p>
               </div>
 
               <label className="small strong">
@@ -330,12 +393,143 @@ export function ZaloCreateCampaignPage() {
                   value={targetSourceMode}
                   onChange={(e) => setTargetSourceMode(e.target.value as typeof targetSourceMode)}
                 >
+                  <option value="contacts">Chọn từ danh bạ Zalo của tôi ({contacts.length} liên hệ)</option>
                   <option value="ai_task">Lấy từ kết quả công việc AI (phiếu COMPLETED)</option>
                   <option value="groups">Chọn nhóm Zalo đã đồng bộ ({groups.length} nhóm)</option>
                   <option value="manual">Nhập danh sách SĐT / UID / CSV</option>
-                  <option value="self">Gửi thử cho chính tài khoản Zalo của tôi (Test an toàn)</option>
                 </select>
               </label>
+
+              {targetSourceMode === 'contacts' && (
+                <div className="stack" style={{ gap: 10 }}>
+                  <div className="between wrap" style={{ gap: 8 }}>
+                    <div className="small strong">
+                      Chọn liên hệ từ danh bạ Zalo ({selectedContactKeys.length}/{contacts.length} đã chọn)
+                    </div>
+                    {contacts.length > 0 && (
+                      <div className="row wrap" style={{ gap: 6 }}>
+                        <button
+                          type="button"
+                          className="btn ghost sm"
+                          disabled={filteredContacts.length === 0}
+                          onClick={handleSelectAllFilteredContacts}
+                        >
+                          Chọn tất cả đang lọc ({filteredContacts.length})
+                        </button>
+                        {selectedContactKeys.length > 0 && (
+                          <button
+                            type="button"
+                            className="btn ghost sm"
+                            onClick={handleClearSelectedContacts}
+                          >
+                            Bỏ chọn ({selectedContactKeys.length})
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {contacts.length === 0 ? (
+                    <div className="empty">
+                      Chưa có danh bạ Zalo nào được đồng bộ. Vào{' '}
+                      <Link to="/zalo/accounts" className="strong blue">
+                        Tài khoản Zalo
+                      </Link>{' '}
+                      bấm <b>Đồng bộ</b> để tải danh bạ.
+                    </div>
+                  ) : (
+                    <>
+                      <div className="zalo-contact-filters">
+                        <div className="tasks-search-box" style={{ flex: '1 1 220px' }}>
+                          <Search className="tasks-search-ico" />
+                          <input
+                            type="search"
+                            placeholder="Tìm tên, SĐT, UID hoặc nhãn..."
+                            aria-label="Tìm liên hệ trong danh bạ Zalo"
+                            value={contactQuery}
+                            onChange={(e) => setContactQuery(e.target.value)}
+                          />
+                          {contactQuery && (
+                            <button
+                              type="button"
+                              className="tasks-clear-x"
+                              aria-label="Xóa từ khóa tìm danh bạ"
+                              onClick={() => setContactQuery('')}
+                            >
+                              <X style={{ width: 13, height: 13 }} />
+                            </button>
+                          )}
+                        </div>
+
+                        {accounts.length > 1 && (
+                          <select
+                            className="tasks-select"
+                            aria-label="Lọc theo tài khoản Zalo"
+                            value={contactAccountFilter}
+                            onChange={(e) => setContactAccountFilter(e.target.value)}
+                          >
+                            <option value="">Tất cả tài khoản Zalo</option>
+                            {accounts.map((a) => (
+                              <option key={a.id} value={a.id}>
+                                {a.name}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+
+                        <select
+                          className="tasks-select"
+                          aria-label="Lọc nguồn liên hệ Zalo"
+                          value={contactSourceFilter}
+                          onChange={(e) =>
+                            setContactSourceFilter(e.target.value as '' | 'friend' | 'conversation')
+                          }
+                        >
+                          <option value="">Tất cả danh bạ</option>
+                          <option value="friend">Bạn bè Zalo</option>
+                          <option value="conversation">Đã từng nhắn tin</option>
+                        </select>
+                      </div>
+
+                      {filteredContacts.length === 0 ? (
+                        <div className="empty">Không tìm thấy liên hệ nào khớp từ khóa lọc.</div>
+                      ) : (
+                        <div className="zalo-contact-picker">
+                          {filteredContacts.map((c) => {
+                            const key = contactKey(c);
+                            const checked = selectedContactKeys.includes(key);
+                            return (
+                              <label
+                                key={key}
+                                className={`zalo-choice ${checked ? 'selected' : ''}`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => toggleContact(key)}
+                                />
+                                <div style={{ minWidth: 0, flex: 1 }}>
+                                  <div className="row" style={{ gap: 6 }}>
+                                    <span className="strong small truncate">{c.name || `Zalo ${c.uid.slice(-4)}`}</span>
+                                    <span className="badge neutral" style={{ fontSize: 10 }}>
+                                      {c.source === 'friend' ? 'Bạn bè' : 'Hội thoại'}
+                                    </span>
+                                  </div>
+                                  <div className="tiny muted truncate">
+                                    {c.phone && c.phone !== '—' ? `${c.phone} · ` : ''}
+                                    {c.account_name}
+                                    {c.lead_label ? ` · ${c.lead_label}` : ''}
+                                  </div>
+                                </div>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
 
               {targetSourceMode === 'ai_task' && (
                 <label className="small strong">
@@ -396,7 +590,7 @@ export function ZaloCreateCampaignPage() {
                     <textarea
                       className="field"
                       rows={4}
-                      placeholder="0912345678 - Anh Tuấn&#10;hoặc gõ 'self' để gửi thử cho chính tài khoản Zalo của anh"
+                      placeholder="0912345678 - Anh Tuấn&#10;0987654321 - Chị Lan"
                       value={targetsText}
                       onChange={(e) => setTargetsText(e.target.value)}
                     />
