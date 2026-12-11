@@ -242,30 +242,53 @@ export function CeoPage() {
               <div className="ceo-rail-sep">Theo dự án</div>
               {projects.map((p) => {
                 const pct = p.progress ?? 0;
+                const isDone = p.status === 'done' || pct >= 100;
+                const isPaused = p.status === 'paused';
+                const stateCls = isDone ? 'is-done' : isPaused ? 'is-paused' : '';
                 return (
                   <div
                     key={p.id}
-                    className={`ceo-thread-row ${filterProjectId === p.id ? 'active' : ''}`}
+                    className={`ceo-thread-row ${stateCls} ${filterProjectId === p.id ? 'active' : ''}`}
                   >
                     <button
                       type="button"
                       className="ceo-thread-main"
+                      title={
+                        isDone
+                          ? `${p.name} — Hoàn thành (100% · Xong)`
+                          : isPaused
+                          ? `${p.name} — Tạm dừng (${pct}%)`
+                          : `${p.name} — Đang chạy (${pct}%)`
+                      }
                       onClick={() => {
                         setFilterProjectId(p.id);
                         setComposeProjectId(p.id);
                         setMobileListOpen(false);
                       }}
                     >
-                      <span className="ceo-thread-ico project">
-                        <FolderKanban style={{ width: 15, height: 15 }} />
+                      <span className={`ceo-thread-ico project ${stateCls}`}>
+                        {isDone ? (
+                          <CheckCheck style={{ width: 15, height: 15 }} />
+                        ) : (
+                          <FolderKanban style={{ width: 15, height: 15 }} />
+                        )}
                       </span>
                       <div style={{ minWidth: 0, flex: 1 }}>
                         <div className="ceo-thread-name truncate">{p.name}</div>
                         <div className="ceo-thread-prog">
-                          <span className="ceo-prog-bar">
-                            <i style={{ width: `${pct}%` }} />
+                          <span className={`ceo-prog-bar ${stateCls}`}>
+                            <i style={{ width: `${isDone ? 100 : pct}%` }} />
                           </span>
-                          <span className="tiny muted">{pct}%</span>
+                          <span className={`tiny ceo-thread-pct ${stateCls}`}>
+                            {isDone ? '100%' : `${pct}%`}
+                          </span>
+                          {isDone ? (
+                            <span className="ceo-thread-badge is-done" title="Trạng thái: Hoàn thành">
+                              Xong
+                            </span>
+                          ) : isPaused ? (
+                            <span className="ceo-thread-badge is-paused">Tạm dừng</span>
+                          ) : null}
                         </div>
                       </div>
                     </button>
@@ -305,7 +328,19 @@ export function CeoPage() {
               <div className="ceo-head-title truncate">
                 AI CEO
                 {activeProject && (
-                  <span className="ceo-head-scope"> · {activeProject.name}</span>
+                  <>
+                    <span className="ceo-head-scope"> · {activeProject.name}</span>
+                    {(activeProject.status === 'done' || (activeProject.progress ?? 0) >= 100) && (
+                      <span className="ceo-thread-badge is-done" style={{ marginLeft: 8, verticalAlign: 'middle' }}>
+                        Hoàn thành · Xong
+                      </span>
+                    )}
+                    {activeProject.status === 'paused' && (
+                      <span className="ceo-thread-badge is-paused" style={{ marginLeft: 8, verticalAlign: 'middle' }}>
+                        Tạm dừng
+                      </span>
+                    )}
+                  </>
                 )}
               </div>
               <div className="tiny muted truncate">
