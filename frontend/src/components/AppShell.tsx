@@ -31,6 +31,8 @@ import { useRealtime } from '@/context/RealtimeContext';
 import { useTheme } from '@/context/ThemeContext';
 import { api } from '@/lib/api';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
+import { ApprovalPopupModal } from '@/components/ApprovalPopupModal';
+import { parseAutoApproveScope, type AutoApproveScope } from '@/lib/autoApprove';
 import { formatDateVi, normalizeVi } from '@/lib/utils';
 import type { Approval, Project, Task, WorkerMetrics, WorkerRecord } from '@/types';
 
@@ -103,6 +105,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   });
 
   const [pendingApprovals, setPendingApprovals] = useState<Approval[]>([]);
+  const [autoEnabled, setAutoEnabled] = useState(true);
+  const [autoDelayMinutes, setAutoDelayMinutes] = useState(0);
+  const [autoScope, setAutoScope] = useState<AutoApproveScope>('all');
+  const [reopenPopupSignal, setReopenPopupSignal] = useState(0);
   const [workers, setWorkers] = useState<WorkerRecord[]>([]);
   const [workerEnabled, setWorkerEnabled] = useState(true);
   const [workerMetrics, setWorkerMetrics] = useState<WorkerMetrics>({
@@ -113,18 +119,26 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const loadShellData = useCallback(async () => {
     try {
-      const [appRes, workerRes] = await Promise.all([
+      const [appRes, workerRes, settingsRes] = await Promise.all([
         api.listApprovals('pending').catch(() => []),
         api.listWorkers().catch(() => ({
           data: [],
           settings: { worker_enabled: true, max_rework: 2, auto_ceo: true, max_concurrency: 3 },
           metrics: { active_task_count: 0, avg_duration_sec: null, completed_runs_count: 0 },
         })),
+        api.getSettings().catch(() => null),
       ]);
       setPendingApprovals(appRes);
       setWorkers(workerRes.data);
       setWorkerEnabled(workerRes.settings.worker_enabled);
       if (workerRes.metrics) setWorkerMetrics(workerRes.metrics);
+      if (settingsRes?.settings) {
+        setAutoEnabled(settingsRes.settings.auto_approve_all !== false);
+        setAutoDelayMinutes(
+          Math.max(0, Math.floor(Number(settingsRes.settings.auto_approve_delay_minutes ?? 0) || 0))
+        );
+        setAutoScope(parseAutoApproveScope(settingsRes.settings.auto_approve_scope));
+      }
     } catch {
       // silent
     }
@@ -588,7 +602,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     ))
                   )}
                 </div>
-                <div className="row" style={{ justifyContent: 'flex-end', marginTop: 'auto' }}>
+                <div className="row wrap" style={{ justifyContent: 'flex-end', marginTop: 'auto', gap: 8 }}>
+                  {pendingApprovals.length > 0 && !(autoEnabled && autoScope === 'full') && (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => {
+                        setActiveDrawer('none');
+                        setReopenPopupSignal((n) => n + 1);
+                      }}
+                    >
+                      Xử lý nhanh (Popup)
+                    </button>
+                  )}
                   <Link className="btn primary" to="/approvals" onClick={() => setActiveDrawer('none')}>
                     Mở Phê duyệt
                   </Link>
@@ -722,6 +748,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         </DialogContent>
       </Dialog>
+
+      <ApprovalPopupModal
+        pendingApprovals={pendingApprovals}
+        autoEnabled={autoEnabled}
+        autoDelayMinutes={autoDelayMinutes}
+        autoScope={autoScope}
+        reopenSignal={reopenPopupSignal}
+        onUpdated={() => void loadShellData()}
+      />
     </div>
   );
 }

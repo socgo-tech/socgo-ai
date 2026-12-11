@@ -20,7 +20,12 @@ import {
   Zap,
 } from 'lucide-react';
 import { api } from '@/lib/api';
-import { getAutoApproveBadge, type AutoApproveScope } from '@/lib/autoApprove';
+import {
+  encodeComposerAutoValue,
+  getAutoApproveBadge,
+  parseAutoApproveScope,
+  type AutoApproveScope,
+} from '@/lib/autoApprove';
 import { AiAvatar } from '@/components/AiAvatar';
 import { AttachmentPreviewStrip } from '@/components/AttachmentPreviewStrip';
 import { useAttachments } from '@/hooks/useAttachments';
@@ -98,7 +103,7 @@ export function DashboardPage() {
         setAutoApproveDelay(
           Math.max(0, Math.floor(Number(settingsRes.settings.auto_approve_delay_minutes ?? 0) || 0))
         );
-        setAutoApproveScope(settingsRes.settings.auto_approve_scope === 'yellow_only' ? 'yellow_only' : 'all');
+        setAutoApproveScope(parseAutoApproveScope(settingsRes.settings.auto_approve_scope));
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Không thể tải dữ liệu tổng quan.');
@@ -184,9 +189,12 @@ export function DashboardPage() {
       const delay = Math.max(0, Math.floor(Number(res.settings.auto_approve_delay_minutes ?? 0) || 0));
       setAutoApproveEnabled(enabled);
       setAutoApproveDelay(delay);
+      setAutoApproveScope(parseAutoApproveScope(res.settings.auto_approve_scope));
       showToast(
         enabled
-          ? delay > 0
+          ? res.settings.auto_approve_scope === 'full'
+            ? 'Đã bật Tự duyệt toàn bộ: giao việc là chạy ngay, không hỏi duyệt lại.'
+            : delay > 0
             ? `Đã bật Tự duyệt (tự động duyệt sau ${delay >= 60 && delay % 60 === 0 ? `${delay / 60} giờ` : `${delay} phút`} nếu chưa trả lời).`
             : 'Đã bật Tự duyệt ngay (không cần vào mục Phê duyệt).'
           : 'Đã tắt Tự duyệt: các yêu cầu sẽ chờ anh duyệt trong mục Phê duyệt.'
@@ -199,14 +207,44 @@ export function DashboardPage() {
     }
   };
 
-  const handleChangeAutoApproveDelay = async (minutes: number) => {
+  const handleChangeComposerAutoMode = async (rawValue: string) => {
     if (savingAutoApprove) return;
-    const prev = autoApproveDelay;
-    const clamped = Math.max(0, Math.min(10080, Math.floor(minutes) || 0));
+    const prevDelay = autoApproveDelay;
+    const prevScope = autoApproveScope;
+
+    if (rawValue === 'full') {
+      setAutoApproveEnabled(true);
+      setAutoApproveScope('full');
+      setAutoApproveDelay(0);
+      setSavingAutoApprove(true);
+      try {
+        await api.updateSettings({
+          auto_approve_all: true,
+          auto_approve_scope: 'full',
+          auto_approve_delay_minutes: 0,
+        });
+        showToast('Đã bật Tự duyệt toàn bộ: công việc được giao sẽ chạy thẳng, không hỏi duyệt lại lần nào nữa.');
+      } catch (err) {
+        setAutoApproveScope(prevScope);
+        setAutoApproveDelay(prevDelay);
+        showToast(err instanceof Error ? err.message : 'Không thể bật Tự duyệt toàn bộ.');
+      } finally {
+        setSavingAutoApprove(false);
+      }
+      return;
+    }
+
+    const clamped = Math.max(0, Math.min(10080, Math.floor(Number(rawValue)) || 0));
+    const nextScope: AutoApproveScope = prevScope === 'yellow_only' ? 'yellow_only' : 'all';
     setAutoApproveDelay(clamped);
+    setAutoApproveScope(nextScope);
     setSavingAutoApprove(true);
     try {
-      await api.updateSettings({ auto_approve_all: true, auto_approve_delay_minutes: clamped });
+      await api.updateSettings({
+        auto_approve_all: true,
+        auto_approve_scope: nextScope,
+        auto_approve_delay_minutes: clamped,
+      });
       setAutoApproveEnabled(true);
       showToast(
         clamped > 0
@@ -214,7 +252,8 @@ export function DashboardPage() {
           : 'Đã cài Tự duyệt ngay (0 phút).'
       );
     } catch (err) {
-      setAutoApproveDelay(prev);
+      setAutoApproveDelay(prevDelay);
+      setAutoApproveScope(prevScope);
       showToast(err instanceof Error ? err.message : 'Không thể cập nhật thời gian Tự duyệt.');
     } finally {
       setSavingAutoApprove(false);
@@ -367,12 +406,16 @@ export function DashboardPage() {
                     <div className="v2-composer-approve-group">
                       <button
                         type="button"
-                        className={`v2-composer-approve-btn ${autoApproveEnabled ? 'is-on' : ''}`}
+                        className={`v2-composer-approve-btn ${autoApproveEnabled ? 'is-on' : ''} ${
+                          autoApproveEnabled && autoApproveScope === 'full' ? 'is-full' : ''
+                        }`}
                         disabled={savingAutoApprove}
                         aria-pressed={autoApproveEnabled}
                         title={
                           autoApproveEnabled
-                            ? 'Đang bật Tự động duyệt (bấm để tắt)'
+                            ? autoApproveScope === 'full'
+                              ? 'Đang bật Tự duyệt toàn bộ — không hỏi duyệt lại (bấm để tắt)'
+                              : 'Đang bật Tự động duyệt (bấm để tắt)'
                             : 'Đang tắt Tự động duyệt (bấm để bật nhanh)'
                         }
                         onClick={() => void handleToggleAutoApprove()}
@@ -380,17 +423,22 @@ export function DashboardPage() {
                         <ShieldCheck style={{ width: 14, height: 14 }} />
                         <span>Tự duyệt</span>
                         <span className="v2-composer-approve-state">
-                          {autoApproveEnabled ? 'Bật' : 'Tắt'}
+                          {autoApproveEnabled
+                            ? autoApproveScope === 'full'
+                              ? 'Toàn bộ'
+                              : 'Bật'
+                            : 'Tắt'}
                         </span>
                       </button>
                       {autoApproveEnabled && (
                         <select
                           className="field v2-composer-delay"
-                          aria-label="Thời gian chờ tự động duyệt"
-                          value={String(autoApproveDelay)}
+                          aria-label="Chế độ hoặc thời gian chờ tự động duyệt"
+                          value={encodeComposerAutoValue(autoApproveScope, autoApproveDelay)}
                           disabled={savingAutoApprove}
-                          onChange={(e) => void handleChangeAutoApproveDelay(Number(e.target.value))}
+                          onChange={(e) => void handleChangeComposerAutoMode(e.target.value)}
                         >
+                          <option value="full">Toàn bộ (Ko hỏi lại)</option>
                           <option value="0">Ngay</option>
                           <option value="5">Sau 5p</option>
                           <option value="15">Sau 15p</option>
@@ -399,9 +447,10 @@ export function DashboardPage() {
                           <option value="180">Sau 3g</option>
                           <option value="360">Sau 6g</option>
                           <option value="1440">Sau 24g</option>
-                          {![0, 5, 15, 30, 60, 180, 360, 1440].includes(autoApproveDelay) && (
-                            <option value={String(autoApproveDelay)}>Sau {autoApproveDelay}p</option>
-                          )}
+                          {autoApproveScope !== 'full' &&
+                            ![0, 5, 15, 30, 60, 180, 360, 1440].includes(autoApproveDelay) && (
+                              <option value={String(autoApproveDelay)}>Sau {autoApproveDelay}p</option>
+                            )}
                         </select>
                       )}
                     </div>

@@ -9,6 +9,7 @@ import { getPool } from '../db/pgClient.js';
 import { crmRepo } from '../crm/crmRepo.js';
 import { repo } from '../db/index.js';
 import { AppError } from '../utils/errors.js';
+import { autoApproveIfFullMode } from '../utils/autoApprove.js';
 import { broadcastRealtime } from '../utils/realtime.js';
 import { sanitizeAccount } from './crypto.js';
 import { buildAiCskhDraftReply } from './personalize.js';
@@ -356,7 +357,6 @@ zaloRouter.post('/campaigns', async (req, res, next) => {
         plan_version: 1,
       });
       approvalId = approval.id;
-      broadcastRealtime('approvals', 'INSERT', approval.id);
     }
 
     const campaign = await zaloRepo.createCampaign({
@@ -383,8 +383,18 @@ zaloRouter.post('/campaigns', async (req, res, next) => {
       created_by: body.created_by,
     });
 
-    broadcastRealtime('zalo_campaigns', 'INSERT', campaign.id);
-    res.status(201).json({ data: campaign });
+    let finalCampaign = campaign;
+    if (approvalId && !body.draft) {
+      const didAuto = await autoApproveIfFullMode(approvalId);
+      if (didAuto) {
+        finalCampaign = (await zaloRepo.getCampaign(campaign.id)) || campaign;
+      } else {
+        broadcastRealtime('approvals', 'INSERT', approvalId);
+      }
+    }
+
+    broadcastRealtime('zalo_campaigns', 'INSERT', finalCampaign.id);
+    res.status(201).json({ data: finalCampaign });
   } catch (err) {
     next(err);
   }
@@ -576,7 +586,6 @@ zaloRouter.patch('/campaigns/:id', async (req, res, next) => {
         level: 'red',
         plan_version: newVersion,
       });
-      broadcastRealtime('approvals', 'INSERT', approval.id);
       patch.approval_id = approval.id;
       patch.approved_version = newVersion;
     }
@@ -591,10 +600,20 @@ zaloRouter.patch('/campaigns/:id', async (req, res, next) => {
     else nextStatus = 'pending_approval';
     patch.status = nextStatus;
 
-    const updated = await zaloRepo.updateCampaign(camp.id, patch);
+    let updated = await zaloRepo.updateCampaign(camp.id, patch);
+    let finalNeedsApproval = needsReapproval;
+    if (needsReapproval && approval) {
+      const didAuto = await autoApproveIfFullMode(approval.id);
+      if (didAuto) {
+        finalNeedsApproval = false;
+        updated = (await zaloRepo.getCampaign(camp.id)) || updated;
+      } else {
+        broadcastRealtime('approvals', 'INSERT', approval.id);
+      }
+    }
     broadcastRealtime('zalo_campaigns', 'UPDATE', updated.id);
     if (updated.status === 'running') void triggerZaloSchedulerTick();
-    res.json({ data: { ...updated, media: describeMedia(updated.attachments || []) }, needs_approval: needsReapproval });
+    res.json({ data: { ...updated, media: describeMedia(updated.attachments || []) }, needs_approval: finalNeedsApproval });
   } catch (err) {
     next(err);
   }
@@ -1005,9 +1024,12 @@ zaloRouter.post('/inbox/:id/send-reply', async (req, res, next) => {
         ai_reply_status: 'pending_approval',
         ai_reply_approval_id: approval.id,
       });
-      broadcastRealtime('approvals', 'INSERT', approval.id);
+      const didAuto = await autoApproveIfFullMode(approval.id);
+      if (!didAuto) {
+        broadcastRealtime('approvals', 'INSERT', approval.id);
+      }
       broadcastRealtime('zalo_inbox', 'UPDATE', conv.id);
-      return res.json({ data: { conversation: updated, approval, sent: false } });
+      return res.json({ data: { conversation: updated, approval, sent: didAuto } });
     }
 
     // Compute exact non-overlapping Zalo mentions ({ pos, uid, len }) against final text

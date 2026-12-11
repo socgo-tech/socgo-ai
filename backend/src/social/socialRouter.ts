@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { config } from '../config.js';
 import { repo } from '../db/index.js';
 import { AppError } from '../utils/errors.js';
+import { autoApproveIfFullMode } from '../utils/autoApprove.js';
 import { broadcastRealtime } from '../utils/realtime.js';
 import { sanitizeSocialAccount, socialRepo } from './socialRepo.js';
 import { resolvePagesFromToken } from './facebookPublisher.js';
@@ -396,7 +397,6 @@ socialRouter.post('/posts', async (req, res, next) => {
         level: 'red',
       });
       approvalId = app.id;
-      broadcastRealtime('approvals', 'INSERT', app.id);
     }
 
     const createdPosts = [];
@@ -424,6 +424,12 @@ socialRouter.post('/posts', async (req, res, next) => {
       createdPosts.push(p);
     }
 
+    if (approvalId) {
+      const didAuto = await autoApproveIfFullMode(approvalId);
+      if (!didAuto) {
+        broadcastRealtime('approvals', 'INSERT', approvalId);
+      }
+    }
     broadcastRealtime('social_posts', 'INSERT');
     res.status(201).json({ data: createdPosts });
   } catch (err) {

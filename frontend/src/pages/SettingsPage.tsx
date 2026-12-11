@@ -96,6 +96,7 @@ export function SettingsPage() {
   const [workerEnabled, setWorkerEnabled] = useState(true);
   const [autoCeo, setAutoCeo] = useState(true);
   const [autoApproveAll, setAutoApproveAll] = useState(true);
+  const [autoApproveScope, setAutoApproveScope] = useState<'all' | 'yellow_only' | 'full'>('all');
   const [maxRework, setMaxRework] = useState(2);
   const [maxConcurrency, setMaxConcurrency] = useState(3);
   const [monitorIntervalMinutes, setMonitorIntervalMinutes] = useState(15);
@@ -162,6 +163,13 @@ export function SettingsPage() {
       setWorkerEnabled(res.settings.worker_enabled ?? wRes.settings.worker_enabled ?? true);
       setAutoCeo(res.settings.auto_ceo ?? wRes.settings.auto_ceo ?? true);
       setAutoApproveAll(res.settings.auto_approve_all ?? true);
+      setAutoApproveScope(
+        res.settings.auto_approve_scope === 'full'
+          ? 'full'
+          : res.settings.auto_approve_scope === 'yellow_only'
+          ? 'yellow_only'
+          : 'all'
+      );
       setMaxRework(res.settings.max_rework ?? wRes.settings.max_rework ?? 2);
       setMaxConcurrency(res.settings.max_concurrency ?? wRes.settings.max_concurrency ?? 3);
       setMonitorIntervalMinutes(
@@ -247,6 +255,29 @@ export function SettingsPage() {
     } catch (err) {
       setAutoApproveAll(!next);
       showToast(err instanceof Error ? err.message : 'Không thể cập nhật Tự động duyệt.');
+    }
+  };
+
+  const handleChangeAutoApproveScope = async (nextScope: 'all' | 'yellow_only' | 'full') => {
+    const prev = autoApproveScope;
+    setAutoApproveScope(nextScope);
+    try {
+      await api.updateSettings({
+        auto_approve_all: true,
+        auto_approve_scope: nextScope,
+        ...(nextScope === 'full' ? { auto_approve_delay_minutes: 0 } : {}),
+      });
+      setAutoApproveAll(true);
+      showToast(
+        nextScope === 'full'
+          ? 'Đã bật Tự duyệt toàn bộ: công việc được giao chạy thẳng, không hỏi duyệt lại lần nào nữa.'
+          : nextScope === 'yellow_only'
+          ? 'Chỉ tự duyệt Mức vàng; Mức đỏ luôn chờ Giám đốc duyệt.'
+          : 'Áp dụng tự duyệt cho tất cả yêu cầu theo thời gian chờ.'
+      );
+    } catch (err) {
+      setAutoApproveScope(prev);
+      showToast(err instanceof Error ? err.message : 'Không thể cập nhật phạm vi Tự động duyệt.');
     }
   };
 
@@ -750,18 +781,34 @@ export function SettingsPage() {
 
                   <div className="st-row">
                     <div>
-                      <strong>Tự động duyệt tất cả yêu cầu</strong>
+                      <strong>Tự động duyệt yêu cầu</strong>
                       <p className="tiny muted">
-                        Bật: mọi yêu cầu phê duyệt (kể cả mức đỏ) được duyệt tự động sau vài giây, Giám đốc không cần bấm.
+                        Bật để tự duyệt theo thời gian chờ hoặc chọn Tự duyệt toàn bộ (không hỏi duyệt lại lần nào nữa).
                       </p>
                     </div>
-                    <input
-                      className="switch"
-                      type="checkbox"
-                      aria-label="Bật tắt tự động duyệt tất cả"
-                      checked={autoApproveAll}
-                      onChange={(e) => handleToggleAutoApproveAll(e.target.checked)}
-                    />
+                    <div className="row wrap" style={{ gap: 10 }}>
+                      {autoApproveAll && (
+                        <select
+                          className="tasks-select"
+                          aria-label="Phạm vi tự động duyệt"
+                          value={autoApproveScope}
+                          onChange={(e) =>
+                            void handleChangeAutoApproveScope(e.target.value as 'all' | 'yellow_only' | 'full')
+                          }
+                        >
+                          <option value="full">Tự duyệt toàn bộ (Không hỏi lại)</option>
+                          <option value="all">Tất cả (Đỏ &amp; Vàng)</option>
+                          <option value="yellow_only">Chỉ Mức vàng</option>
+                        </select>
+                      )}
+                      <input
+                        className="switch"
+                        type="checkbox"
+                        aria-label="Bật tắt tự động duyệt tất cả"
+                        checked={autoApproveAll}
+                        onChange={(e) => handleToggleAutoApproveAll(e.target.checked)}
+                      />
+                    </div>
                   </div>
 
                   <div className="st-row">

@@ -4,6 +4,7 @@ import { repo } from '../db/index.js';
 import { TASK_STATUSES, type AutonomyLevel, type TaskStatus } from '../types.js';
 import { AppError } from '../utils/errors.js';
 import { classifyTaskRouting, writeAntigravityTaskFile, writeChatgptTaskFile } from '../utils/orchestration.js';
+import { isFullAutoApproveEnabled } from '../utils/autoApprove.js';
 import { broadcastRealtime } from '../utils/realtime.js';
 
 export const tasksRouter = Router();
@@ -63,7 +64,8 @@ const reviewSchema = z.object({
 
 async function enforceRedAutonomyRule(taskId: string, autonomy: AutonomyLevel, nextStatus: TaskStatus) {
   if (autonomy === 'red' && nextStatus === 'QUEUED') {
-    const approvals = await repo.listApprovals({ taskId });
+    const [approvals, settings] = await Promise.all([repo.listApprovals({ taskId }), repo.getSettings()]);
+    if (isFullAutoApproveEnabled(settings)) return;
     const hasApproved = approvals.some((a) => a.status === 'approved');
     if (!hasApproved) {
       throw new AppError(
@@ -190,18 +192,20 @@ tasksRouter.post('/', async (req, res, next) => {
       departmentCode: dept?.code,
     });
 
+    const settings = await repo.getSettings();
+    const fullAuto = isFullAutoApproveEnabled(settings);
     let initialStatus: TaskStatus =
-      body.autonomy === 'red' && body.status === 'QUEUED' ? 'PENDING_APPROVAL' : body.status;
+      body.autonomy === 'red' && body.status === 'QUEUED' && !fullAuto ? 'PENDING_APPROVAL' : body.status;
     if (
       routing.shouldWaitAntigravity &&
-      body.autonomy !== 'red' &&
+      (body.autonomy !== 'red' || fullAuto) &&
       (initialStatus === 'NEW' || initialStatus === 'QUEUED')
     ) {
       initialStatus = 'WAITING_ANTIGRAVITY';
     }
     if (
       routing.shouldWaitChatgpt &&
-      body.autonomy !== 'red' &&
+      (body.autonomy !== 'red' || fullAuto) &&
       (initialStatus === 'NEW' || initialStatus === 'QUEUED')
     ) {
       initialStatus = 'WAITING_CHATGPT';

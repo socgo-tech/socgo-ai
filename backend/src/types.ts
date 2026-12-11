@@ -245,7 +245,7 @@ export interface CompanySettings {
   last_monitor_status?: string;
   auto_approve_all?: boolean;
   auto_approve_delay_minutes?: number;
-  auto_approve_scope?: 'all' | 'yellow_only';
+  auto_approve_scope?: 'all' | 'yellow_only' | 'full';
   ai_gateway_limits?: Record<string, number> | null;
   updated_at: string;
 }

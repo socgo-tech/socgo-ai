@@ -1,6 +1,17 @@
 import type { ApprovalLevel, ApprovalStatus } from '@/types';
 
-export type AutoApproveScope = 'all' | 'yellow_only';
+export type AutoApproveScope = 'all' | 'yellow_only' | 'full';
+
+export function parseAutoApproveScope(scope?: string | null): AutoApproveScope {
+  if (scope === 'yellow_only') return 'yellow_only';
+  if (scope === 'full') return 'full';
+  return 'all';
+}
+
+export function encodeComposerAutoValue(scope: AutoApproveScope, delayMinutes: number): string {
+  if (scope === 'full') return 'full';
+  return String(delayMinutes);
+}
 
 export const AUTO_APPROVE_DELAY_OPTIONS: { value: number; shortLabel: string; label: string }[] = [
   { value: 0, shortLabel: 'Ngay', label: 'Duyệt ngay (0 phút)' },
@@ -62,6 +73,14 @@ export function getAutoApproveBadge(params: {
           title: 'Chế độ tự động duyệt đang tắt — cần anh bấm duyệt thủ công.',
         }
       : null;
+  }
+  if (params.scope === 'full') {
+    return {
+      text: 'Tự duyệt toàn bộ',
+      kind: 'instant',
+      remainingMs: 0,
+      title: 'Chế độ Tự duyệt toàn bộ đang bật — hệ thống tự phê duyệt ngay, không hỏi lại.',
+    };
   }
   if (params.scope === 'yellow_only' && params.level === 'red') {
     return {

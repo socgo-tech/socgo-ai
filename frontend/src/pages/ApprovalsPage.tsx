@@ -17,6 +17,7 @@ import {
   AUTO_APPROVE_PRESET_VALUES,
   formatAutoApproveDelayVi,
   getAutoApproveBadge,
+  parseAutoApproveScope,
   type AutoApproveScope,
 } from '@/lib/autoApprove';
 import { ZALO_TASK_TYPE_LABELS } from '@/components/ZaloNavTabs';
@@ -61,7 +62,7 @@ export function ApprovalsPage() {
       const s = settingsRes.settings;
       const enabled = s.auto_approve_all !== false;
       const delay = Math.max(0, Math.floor(Number(s.auto_approve_delay_minutes ?? 0) || 0));
-      const scope: AutoApproveScope = s.auto_approve_scope === 'yellow_only' ? 'yellow_only' : 'all';
+      const scope: AutoApproveScope = parseAutoApproveScope(s.auto_approve_scope);
       setAutoEnabled(enabled);
       setAutoDelayMinutes(delay);
       setAutoScope(scope);
@@ -106,7 +107,7 @@ export function ApprovalsPage() {
       const s = res.settings;
       const enabled = s.auto_approve_all !== false;
       const delay = Math.max(0, Math.floor(Number(s.auto_approve_delay_minutes ?? 0) || 0));
-      const scope: AutoApproveScope = s.auto_approve_scope === 'yellow_only' ? 'yellow_only' : 'all';
+      const scope: AutoApproveScope = parseAutoApproveScope(s.auto_approve_scope);
       setAutoEnabled(enabled);
       setAutoDelayMinutes(delay);
       setAutoScope(scope);
@@ -131,6 +132,15 @@ export function ApprovalsPage() {
 
   const handleScopeChange = (nextScope: AutoApproveScope) => {
     setAutoScope(nextScope);
+    if (nextScope === 'full') {
+      setAutoDelayMinutes(0);
+      setCustomDelayMode(false);
+      void saveAutoConfig(
+        { auto_approve_all: true, auto_approve_scope: 'full', auto_approve_delay_minutes: 0 },
+        'Đã bật Tự duyệt toàn bộ: công việc được giao sẽ chạy thẳng ngay, không hỏi duyệt lại lần nào nữa.'
+      );
+      return;
+    }
     const msg =
       nextScope === 'yellow_only'
         ? 'Chỉ tự động duyệt Mức vàng; Mức đỏ luôn chờ Giám đốc duyệt.'
@@ -200,6 +210,9 @@ export function ApprovalsPage() {
   const autoSummaryText = useMemo(() => {
     if (!autoEnabled) {
       return 'Đang tắt: Mọi yêu cầu đều chờ Giám đốc duyệt thủ công.';
+    }
+    if (autoScope === 'full') {
+      return 'Đang bật Tự duyệt toàn bộ: Mọi kế hoạch, phiếu mức đỏ & chiến dịch được duyệt thẳng ngay khi giao — không hiển thị thông báo chờ duyệt lại.';
     }
     const scopeText =
       autoScope === 'yellow_only'
@@ -303,7 +316,13 @@ export function ApprovalsPage() {
               <span className="strong small">Phê duyệt tự động khi Giám đốc không phản hồi</span>
             </label>
             <span className={`badge ${autoEnabled ? 'green' : 'neutral'}`}>
-              {autoEnabled ? (autoDelayMinutes > 0 ? `Sau ${formatDelayVi(autoDelayMinutes)}` : 'Duyệt ngay') : 'Đang tắt'}
+              {autoEnabled
+                ? autoScope === 'full'
+                  ? 'Tự duyệt toàn bộ'
+                  : autoDelayMinutes > 0
+                  ? `Sau ${formatDelayVi(autoDelayMinutes)}`
+                  : 'Duyệt ngay'
+                : 'Đang tắt'}
             </span>
           </div>
           <p className="tiny muted ap-auto-desc">{autoSummaryText}</p>
@@ -320,30 +339,33 @@ export function ApprovalsPage() {
                 disabled={savingAuto}
                 onChange={(e) => handleScopeChange(e.target.value as AutoApproveScope)}
               >
+                <option value="full">Tự duyệt toàn bộ (Không hỏi lại)</option>
                 <option value="all">Tất cả (Đỏ &amp; Vàng)</option>
                 <option value="yellow_only">Chỉ Mức vàng</option>
               </select>
             </label>
 
-            <label className="ap-auto-field">
-              <span className="tiny muted">Tự duyệt sau</span>
-              <select
-                className="tasks-select"
-                aria-label="Thời gian chờ trước khi tự động duyệt"
-                value={customDelayMode ? 'custom' : String(autoDelayMinutes)}
-                disabled={savingAuto}
-                onChange={(e) => handlePresetDelayChange(e.target.value)}
-              >
-                {DELAY_PRESETS.map((p) => (
-                  <option key={p.value} value={String(p.value)}>
-                    {p.label}
-                  </option>
-                ))}
-                <option value="custom">Tùy chỉnh (phút)...</option>
-              </select>
-            </label>
+            {autoScope !== 'full' && (
+              <label className="ap-auto-field">
+                <span className="tiny muted">Tự duyệt sau</span>
+                <select
+                  className="tasks-select"
+                  aria-label="Thời gian chờ trước khi tự động duyệt"
+                  value={customDelayMode ? 'custom' : String(autoDelayMinutes)}
+                  disabled={savingAuto}
+                  onChange={(e) => handlePresetDelayChange(e.target.value)}
+                >
+                  {DELAY_PRESETS.map((p) => (
+                    <option key={p.value} value={String(p.value)}>
+                      {p.label}
+                    </option>
+                  ))}
+                  <option value="custom">Tùy chỉnh (phút)...</option>
+                </select>
+              </label>
+            )}
 
-            {customDelayMode && (
+            {autoScope !== 'full' && customDelayMode && (
               <form className="ap-auto-custom" onSubmit={handleSaveCustomDelay}>
                 <input
                   type="number"

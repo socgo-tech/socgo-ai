@@ -32,7 +32,7 @@ const updateSettingsSchema = z.object({
   monitor_interval_minutes: z.number().int().min(1).max(1440).optional(),
   auto_approve_all: z.boolean().optional(),
   auto_approve_delay_minutes: z.number().int().min(0).max(10080).optional(),
-  auto_approve_scope: z.enum(['all', 'yellow_only']).optional(),
+  auto_approve_scope: z.enum(['all', 'yellow_only', 'full']).optional(),
   ai_gateway_limits: z.record(z.string(), z.number().int().min(0).max(100000)).optional(),
 });
 

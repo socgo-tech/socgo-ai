@@ -246,11 +246,14 @@ export async function decideApproval(
           sourceAt = director.created_at;
         }
       }
-      const [projects, agents, departments] = await Promise.all([
+      const [projects, agents, departments, settings] = await Promise.all([
         repo.listProjects(),
         repo.listAgents(),
         repo.listDepartments(),
+        repo.getSettings(),
       ]);
+      const fullAutoApprove =
+        settings.auto_approve_all !== false && settings.auto_approve_scope === 'full';
       let targetProjectId: string | undefined = existing.project_id || linkedMsg?.project_id || undefined;
       if (!targetProjectId) {
         // Kế hoạch không gắn dự án: tự tạo một dự án mới từ kế hoạch để phiếu việc có nơi ở.
@@ -322,7 +325,7 @@ export async function decideApproval(
             departmentCode: deptObj?.code,
           });
           const initialStatus =
-            autonomy === 'red'
+            autonomy === 'red' && !fullAutoApprove
               ? 'PENDING_APPROVAL'
               : routing.shouldWaitAntigravity
               ? 'WAITING_ANTIGRAVITY'
@@ -363,7 +366,7 @@ export async function decideApproval(
             });
             created = await repo.updateTask(created.id, { antigravity_doc_path: docPath });
           }
-          if (routing.shouldWaitChatgpt && autonomy !== 'red') {
+          if (routing.shouldWaitChatgpt && (autonomy !== 'red' || fullAutoApprove)) {
             const docPath = writeChatgptTaskFile(created, {
               projectName: projObj?.name,
               departmentName: deptObj?.name,
@@ -383,7 +386,7 @@ export async function decideApproval(
               : `Tự động tạo phiếu ${created.code} từ kế hoạch đã duyệt "${existing.title}" (${initialStatus}).`,
           });
 
-          // Red tasks automatically get their own dedicated red approval record
+          // Red tasks get a dedicated red approval record; if Tự duyệt toàn bộ is on, mark it approved immediately without popping up
           if (autonomy === 'red') {
             const redApp = await repo.createApproval({
               project_id: targetProjectId,
@@ -393,7 +396,15 @@ export async function decideApproval(
               plan_version: 1,
               level: 'red',
             });
-            broadcastRealtime('approvals', 'INSERT', redApp.id);
+            if (fullAutoApprove) {
+              await repo.updateApproval(redApp.id, {
+                status: 'approved',
+                director_note: 'Tự duyệt toàn bộ đang bật — duyệt thẳng khi tạo phiếu, không cần duyệt lại.',
+                decided_at: new Date().toISOString(),
+              });
+            } else {
+              broadcastRealtime('approvals', 'INSERT', redApp.id);
+            }
           }
         }
         broadcastRealtime('tasks', 'INSERT');

@@ -6,14 +6,46 @@ import { logInfo, logWarn } from './logger.js';
  * Chế độ Tự động phê duyệt khi Giám đốc không phản hồi:
  * - auto_approve_all = false: tắt hoàn toàn, mọi yêu cầu chờ Giám đốc duyệt thủ công.
  * - auto_approve_all = true:
- *   + auto_approve_delay_minutes = 0: duyệt ngay sau vài giây (MIN_AGE_MS).
- *   + auto_approve_delay_minutes > 0: duyệt tự động sau đúng số phút không phản hồi.
+ *   + auto_approve_scope = 'full': TỰ DUYỆT TOÀN BỘ — duyệt ngay lập tức mọi kế hoạch/phiếu đỏ/chiến dịch, không hiện popup duyệt lại.
  *   + auto_approve_scope = 'all' (Đỏ + Vàng) hoặc 'yellow_only' (chỉ tự duyệt Vàng, Đỏ luôn chờ Giám đốc).
+ *   + auto_approve_delay_minutes = 0: duyệt ngay sau vài giây (MIN_AGE_MS); > 0: duyệt tự động sau đúng số phút không phản hồi.
  */
 const MIN_AGE_MS = 3_000; // chờ nơi tạo phê duyệt cập nhật xong phiếu liên quan
 const INTERVAL_MS = 10_000;
 let running = false;
 let timer: NodeJS.Timeout | null = null;
+
+export function normalizeAutoApproveScope(scope?: string | null): 'all' | 'yellow_only' | 'full' {
+  if (scope === 'yellow_only') return 'yellow_only';
+  if (scope === 'full') return 'full';
+  return 'all';
+}
+
+export function isFullAutoApproveEnabled(settings: {
+  auto_approve_all?: boolean;
+  auto_approve_scope?: string | null;
+}): boolean {
+  return settings.auto_approve_all !== false && settings.auto_approve_scope === 'full';
+}
+
+export async function autoApproveIfFullMode(approvalId: string, reason?: string): Promise<boolean> {
+  try {
+    const settings = await repo.getSettings();
+    if (!isFullAutoApproveEnabled(settings)) return false;
+    await decideApproval(
+      approvalId,
+      'approved',
+      reason || 'Tự duyệt toàn bộ đang bật — hệ thống tự phê duyệt ngay, không hiển thị chờ duyệt lại.'
+    );
+    return true;
+  } catch (err) {
+    logWarn('autoApproveIfFullMode lỗi', {
+      approvalId,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return false;
+  }
+}
 
 function formatDelayLabel(minutes: number): string {
   if (minutes < 60) return `${minutes} phút`;
@@ -31,8 +63,9 @@ export async function runAutoApproveTick(): Promise<number> {
     if (settings.auto_approve_all === false) return 0;
 
     const delayMinutes = Math.max(0, Math.floor(Number(settings.auto_approve_delay_minutes ?? 0) || 0));
-    const scope = settings.auto_approve_scope === 'yellow_only' ? 'yellow_only' : 'all';
-    const requiredAgeMs = delayMinutes > 0 ? delayMinutes * 60_000 : MIN_AGE_MS;
+    const scope = normalizeAutoApproveScope(settings.auto_approve_scope);
+    const isFull = scope === 'full';
+    const requiredAgeMs = isFull ? 0 : delayMinutes > 0 ? delayMinutes * 60_000 : MIN_AGE_MS;
 
     const pending = await repo.listApprovals({ status: 'pending' });
     const now = Date.now();
@@ -44,10 +77,11 @@ export async function runAutoApproveTick(): Promise<number> {
       })
       .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
 
-    const autoNote =
-      delayMinutes > 0
-        ? `Tự động duyệt sau ${formatDelayLabel(delayMinutes)} Giám đốc không phản hồi.`
-        : 'Tự động duyệt ngay (chế độ Tự động duyệt đang bật).';
+    const autoNote = isFull
+      ? 'Tự duyệt toàn bộ đang bật — hệ thống tự phê duyệt ngay, không cần duyệt lại.'
+      : delayMinutes > 0
+      ? `Tự động duyệt sau ${formatDelayLabel(delayMinutes)} Giám đốc không phản hồi.`
+      : 'Tự động duyệt ngay (chế độ Tự động duyệt đang bật).';
 
     for (const a of due) {
       try {

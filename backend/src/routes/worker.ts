@@ -19,6 +19,7 @@ import {
 import { broadcastRealtime } from '../utils/realtime.js';
 import { resolveUploadRefs, uploadRefToPath } from '../utils/uploadRefs.js';
 import { getBlockedExecutors } from '../utils/aiGateway.js';
+import { autoApproveIfFullMode, isFullAutoApproveEnabled } from '../utils/autoApprove.js';
 import { claimBrowserJob, finishBrowserJob } from '../social/browserJobs.js';
 import { zaloRepo } from '../zalo/zaloRepo.js';
 import { triggerZaloSchedulerTick } from '../zalo/zaloScheduler.js';
@@ -1007,7 +1008,6 @@ workerRouter.post('/ceo/reply', async (req, res, next) => {
         plan_version: 1,
         level: 'red',
       });
-      broadcastRealtime('approvals', 'INSERT', approval.id);
     }
 
     const message = await repo.createCeoMessage({
@@ -1019,6 +1019,14 @@ workerRouter.post('/ceo/reply', async (req, res, next) => {
       plan_data: planData,
       approval_id: approval?.id ?? null,
     });
+    if (approval) {
+      const didAuto = await autoApproveIfFullMode(approval.id);
+      if (didAuto) {
+        approval = { ...approval, status: 'approved' };
+      } else {
+        broadcastRealtime('approvals', 'INSERT', approval.id);
+      }
+    }
     broadcastRealtime('ceo_messages', 'INSERT', message.id);
 
     res.status(201).json({ data: { ...message, approval } });
@@ -1268,7 +1276,6 @@ workerRouter.post('/ceo-review/submit', async (req, res, next) => {
         plan_version: 1,
         level: 'yellow',
       });
-      broadcastRealtime('approvals', 'INSERT', reportApproval.id);
 
       reportMessage = await repo.createCeoMessage({
         project_id: body.projectId ?? null,
@@ -1279,6 +1286,12 @@ workerRouter.post('/ceo-review/submit', async (req, res, next) => {
         plan_data: null,
         approval_id: reportApproval.id,
       });
+      const didAutoReport = await autoApproveIfFullMode(reportApproval.id);
+      if (didAutoReport) {
+        reportApproval = { ...reportApproval, status: 'approved' };
+      } else {
+        broadcastRealtime('approvals', 'INSERT', reportApproval.id);
+      }
       broadcastRealtime('ceo_messages', 'INSERT', reportMessage.id);
 
       if (body.retrospective && (settings.auto_learning ?? true)) {
@@ -1654,6 +1667,8 @@ workerRouter.post('/zalo/launch-campaign', async (req, res, next) => {
       );
     }
 
+    const settings = await repo.getSettings();
+    const fullAuto = isFullAutoApproveEnabled(settings);
     const approvedTaskApproval = taskApprovals.find((a) => a.status === 'approved') || null;
     const minDelay = Math.max(5, Math.min(body.min_delay_sec, body.max_delay_sec));
     const maxDelay = Math.max(minDelay, body.max_delay_sec);
@@ -1663,7 +1678,6 @@ workerRouter.post('/zalo/launch-campaign', async (req, res, next) => {
     let initialStatus: 'running' | 'pending_approval' = 'running';
 
     if (!approvedTaskApproval) {
-      initialStatus = 'pending_approval';
       const approval = await repo.createApproval({
         project_id: sourceTask.project_id,
         title: `[Kênh Zalo] ${code} – ${body.title}`,
@@ -1680,7 +1694,17 @@ workerRouter.post('/zalo/launch-campaign', async (req, res, next) => {
         plan_version: 1,
       });
       approvalId = approval.id;
-      broadcastRealtime('approvals', 'INSERT', approval.id);
+      if (fullAuto) {
+        await repo.updateApproval(approval.id, {
+          status: 'approved',
+          director_note: 'Tự duyệt toàn bộ đang bật — kích hoạt chiến dịch Zalo ngay.',
+          decided_at: new Date().toISOString(),
+        });
+        initialStatus = 'running';
+      } else {
+        initialStatus = 'pending_approval';
+        broadcastRealtime('approvals', 'INSERT', approval.id);
+      }
     }
 
     const campaign = await zaloRepo.createCampaign({

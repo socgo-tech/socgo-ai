@@ -3,6 +3,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { repo } from '../db/index.js';
 import { AppError } from '../utils/errors.js';
+import { autoApproveIfFullMode } from '../utils/autoApprove.js';
 import { broadcastRealtime } from '../utils/realtime.js';
 import { zaloRepo } from '../zalo/zaloRepo.js';
 import { generateEmailAutoReply } from './emailAiReply.js';
@@ -487,9 +488,17 @@ emailRouter.post('/campaigns', async (req, res, next) => {
       approval_id: approval.id,
     });
 
-    broadcastRealtime('approvals', 'INSERT', approval.id);
-    broadcastRealtime('email_campaigns', 'INSERT', campaign.id);
-    res.status(201).json({ data: campaign, approval });
+    let finalCampaign = campaign;
+    let finalApproval = approval;
+    const didAuto = await autoApproveIfFullMode(approval.id);
+    if (didAuto) {
+      finalApproval = { ...approval, status: 'approved' };
+      finalCampaign = (await emailRepo.getCampaign(campaign.id)) || campaign;
+    } else {
+      broadcastRealtime('approvals', 'INSERT', approval.id);
+    }
+    broadcastRealtime('email_campaigns', 'INSERT', finalCampaign.id);
+    res.status(201).json({ data: finalCampaign, approval: finalApproval });
   } catch (err) {
     next(err);
   }

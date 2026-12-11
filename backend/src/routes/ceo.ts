@@ -4,6 +4,7 @@ import { repo } from '../db/index.js';
 import type { PlanPayload } from '../types.js';
 import { detectSystemAnomalies } from '../utils/orchestration.js';
 import { broadcastRealtime } from '../utils/realtime.js';
+import { autoApproveIfFullMode } from '../utils/autoApprove.js';
 
 export const ceoRouter = Router();
 
@@ -149,7 +150,6 @@ ceoRouter.post('/reply', async (req, res, next) => {
         plan_version: 1,
         level: 'red',
       });
-      broadcastRealtime('approvals', 'INSERT', approval.id);
     }
 
     const message = await repo.createCeoMessage({
@@ -161,6 +161,14 @@ ceoRouter.post('/reply', async (req, res, next) => {
       plan_data: planData,
       approval_id: approval?.id ?? null,
     });
+    if (approval) {
+      const didAuto = await autoApproveIfFullMode(approval.id);
+      if (didAuto) {
+        approval = { ...approval, status: 'approved' };
+      } else {
+        broadcastRealtime('approvals', 'INSERT', approval.id);
+      }
+    }
     broadcastRealtime('ceo_messages', 'INSERT', message.id);
 
     res.status(201).json({
