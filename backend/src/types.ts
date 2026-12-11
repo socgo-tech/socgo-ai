@@ -244,6 +244,7 @@ export interface CompanySettings {
   last_monitor_run_at?: string | null;
   last_monitor_status?: string;
   auto_approve_all?: boolean;
+  ai_gateway_limits?: Record<string, number> | null;
   updated_at: string;
 }
 

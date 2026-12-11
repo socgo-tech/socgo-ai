@@ -337,6 +337,7 @@ export interface CompanySettings {
   last_monitor_run_at?: string | null;
   last_monitor_status?: string;
   auto_approve_all?: boolean;
+  ai_gateway_limits?: Record<string, number> | null;
   updated_at: string;
 }
 
@@ -992,4 +993,26 @@ export interface CrmSummary {
     won_count: number;
   }[];
   stages: CrmPipelineStage[];
+}
+
+// SG-018/019 · AI Gateway
+export interface AiGatewayUsage {
+  ai: 'claude' | 'codex' | 'gemini' | 'antigravity';
+  label: string;
+  runs_today: number;
+  runs_7d: number;
+  succeeded_7d: number;
+  failed_7d: number;
+  avg_duration_sec_7d: number | null;
+  limit_per_day: number | null;
+  blocked: boolean;
+  connected: boolean;
+  machines: { name: string; online: boolean }[];
+}
+
+export interface AiGatewayData {
+  usage: AiGatewayUsage[];
+  machines: { id: string; name: string; tools: string[]; online: boolean; last_seen_at: string }[];
+  limits: Record<string, number>;
+  generated_at: string;
 }

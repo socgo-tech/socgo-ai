@@ -17,6 +17,7 @@ import {
 } from '../utils/orchestration.js';
 import { broadcastRealtime } from '../utils/realtime.js';
 import { resolveUploadRefs, uploadRefToPath } from '../utils/uploadRefs.js';
+import { getBlockedExecutors } from '../utils/aiGateway.js';
 
 export const workerRouter = Router();
 const activeCeoReviewGroups = new Map<string, number>();
@@ -270,6 +271,7 @@ workerRouter.post('/register', async (req, res, next) => {
         max_rework: settings.max_rework ?? 2,
         max_concurrency: settings.max_concurrency ?? 3,
         monitor_interval_minutes: settings.monitor_interval_minutes ?? 15,
+        gateway_blocked: await getBlockedExecutors(settings.ai_gateway_limits).catch(() => []),
       },
     });
   } catch (err) {
@@ -306,6 +308,7 @@ workerRouter.post('/heartbeat', async (req, res, next) => {
         max_rework: settings.max_rework ?? 2,
         max_concurrency: settings.max_concurrency ?? 3,
         monitor_interval_minutes: settings.monitor_interval_minutes ?? 15,
+        gateway_blocked: await getBlockedExecutors(settings.ai_gateway_limits).catch(() => []),
       },
     });
   } catch (err) {

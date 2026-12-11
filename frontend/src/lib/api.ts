@@ -1,4 +1,5 @@
 import type {
+  AiGatewayData,
   Agent,
   Approval,
   ApprovalLevel,
@@ -401,6 +402,10 @@ export const api = {
     const res = await request<{
       data: { company: Company; departments: Department[]; settings: CompanySettings; mode: 'postgres' };
     }>('/settings');
+    return res.data;
+  },
+  async getAiGateway() {
+    const res = await request<{ data: AiGatewayData }>('/settings/gateway');
     return res.data;
   },
   async updateSettings(data: Record<string, unknown>) {

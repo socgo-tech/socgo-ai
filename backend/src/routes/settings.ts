@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { repo } from '../db/index.js';
 import { broadcastRealtime } from '../utils/realtime.js';
+import { computeUsage, normalizeLimits } from '../utils/aiGateway.js';
 
 export const settingsRouter = Router();
 
@@ -29,6 +30,7 @@ const updateSettingsSchema = z.object({
   max_concurrency: z.number().int().min(1).max(10).optional(),
   monitor_interval_minutes: z.number().int().min(1).max(1440).optional(),
   auto_approve_all: z.boolean().optional(),
+  ai_gateway_limits: z.record(z.string(), z.number().int().min(0).max(100000)).optional(),
 });
 
 const updateDeptSchema = z.object({
@@ -161,6 +163,48 @@ settingsRouter.patch('/departments/:id', async (req, res, next) => {
     const department = await repo.updateDepartment(req.params.id, body);
     broadcastRealtime('settings', 'UPDATE', department.id);
     res.json({ data: department });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// SG-019 · AI Gateway: tình trạng kết nối từng AI, lượt chạy, hạn mức
+settingsRouter.get('/gateway', async (_req, res, next) => {
+  try {
+    const since = new Date(Date.now() - 7 * 86400_000).toISOString();
+    const [workers, runs, settings] = await Promise.all([
+      repo.listWorkers(),
+      repo.listTaskRunsSince(since),
+      repo.getSettings(),
+    ]);
+    const now = Date.now();
+    const machines = workers.map((w) => {
+      const lastMs = new Date(w.last_seen_at).getTime();
+      const online = !Number.isNaN(lastMs) && now - lastMs <= 90_000 && w.status !== 'offline';
+      return { id: w.id, name: w.name, tools: w.tools || [], online, last_seen_at: w.last_seen_at };
+    });
+    const usage = computeUsage(runs, settings.ai_gateway_limits).map((u) => {
+      const key = u.ai === 'antigravity' ? 'antigravity' : u.ai;
+      const connected = machines.filter((m) =>
+        (m.tools || []).some((t: string) => {
+          const tl = String(t).toLowerCase();
+          return tl.includes(key) && !tl.includes('chưa đăng nhập');
+        })
+      );
+      return {
+        ...u,
+        machines: connected.map((m) => ({ name: m.name, online: m.online })),
+        connected: connected.some((m) => m.online),
+      };
+    });
+    res.json({
+      data: {
+        usage,
+        machines,
+        limits: normalizeLimits(settings.ai_gateway_limits),
+        generated_at: new Date().toISOString(),
+      },
+    });
   } catch (err) {
     next(err);
   }

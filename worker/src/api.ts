@@ -8,6 +8,8 @@ export interface WorkerSettings {
   max_rework: number;
   max_concurrency: number;
   monitor_interval_minutes?: number;
+  /** SG-019: AI đã hết hạn mức hôm nay (AI Gateway) — không dùng nữa cho tới 0h. */
+  gateway_blocked?: string[];
 }
 
 export interface DependencyOutput {

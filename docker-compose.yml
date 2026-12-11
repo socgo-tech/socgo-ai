@@ -63,6 +63,13 @@ services:
     volumes:
       - ./worker-home:/home/node
       - ./worker-workspace:/workspace
+    # SG-019 / R1 bảo mật: cô lập AI trong sandbox — không quyền Linux đặc biệt, không leo quyền, giới hạn tài nguyên
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 4g
+    pids_limit: 1024
     logging:
       driver: "json-file"
       options:

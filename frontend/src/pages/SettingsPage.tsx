@@ -6,6 +6,7 @@ import {
   Check,
   Copy,
   Cpu,
+  Network,
   Pause,
   Play,
   Plus,
@@ -14,6 +15,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { api } from '@/lib/api';
+import { AiGatewayPanel } from '@/components/settings/AiGatewayPanel';
 import { useRealtime } from '@/context/RealtimeContext';
 import { useToast } from '@/context/ToastContext';
 import { formatDateVi, formatTimeVi } from '@/lib/utils';
@@ -26,7 +28,7 @@ import type {
   WorkerRecord,
 } from '@/types';
 
-type SettingsSection = 'company' | 'governance' | 'worker' | 'schedules' | 'budget';
+type SettingsSection = 'company' | 'governance' | 'worker' | 'gateway' | 'schedules' | 'budget';
 
 const DEPT_COLORS: Record<string, string> = {
   tech: '#0056e0',
@@ -69,7 +71,7 @@ export function SettingsPage() {
 
   const initialSection = (): SettingsSection => {
     const t = searchParams.get('tab');
-    if (t === 'worker' || t === 'governance' || t === 'schedules' || t === 'budget') return t;
+    if (t === 'worker' || t === 'gateway' || t === 'governance' || t === 'schedules' || t === 'budget') return t;
     return 'company';
   };
 
@@ -111,7 +113,7 @@ export function SettingsPage() {
   // Sync URL query param -> section
   useEffect(() => {
     const t = searchParams.get('tab');
-    if (t === 'worker' || t === 'governance' || t === 'schedules' || t === 'budget') {
+    if (t === 'worker' || t === 'gateway' || t === 'governance' || t === 'schedules' || t === 'budget') {
       setSection(t);
     } else if (!t) {
       setSection('company');
@@ -364,6 +366,12 @@ export function SettingsPage() {
       icon: Cpu,
       badge: `${onlineWorkerCount} online`,
       badgeLive: onlineWorkerCount > 0,
+    },
+    {
+      key: 'gateway',
+      label: 'AI Gateway',
+      desc: 'Kết nối Claude, GPT, Gemini, Antigravity & hạn mức',
+      icon: Network,
     },
     {
       key: 'schedules',
@@ -886,6 +894,8 @@ export function SettingsPage() {
               </section>
             </>
           )}
+
+          {section === 'gateway' && <AiGatewayPanel />}
 
           {section === 'schedules' && (
             <section className="st-panel">

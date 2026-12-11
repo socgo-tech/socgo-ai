@@ -172,7 +172,13 @@ function classifyNonWorkerTask(task: {
 }
 
 function pickExecutor(explicit: string | null | undefined, deptCode?: string): CliName | 'image' | null {
-  const ready = readyClis();
+  // SG-019 AI Gateway: bỏ các AI đã hết hạn mức hôm nay (antigravity không bao giờ bị chặn)
+  const blocked = new Set((currentSettings.gateway_blocked || []).map((b) => String(b).toLowerCase()));
+  const ready = readyClis().filter((c) => c === 'antigravity' || !blocked.has(c));
+  if (blocked.size > 0) {
+    const want = (explicit || '').toLowerCase() === 'chatgpt' ? 'codex' : (explicit || '').toLowerCase();
+    if (blocked.has(want)) log(`AI Gateway: "${want}" đã hết hạn mức hôm nay -> chọn AI khác`);
+  }
   let normalized = (explicit || '').toLowerCase().trim();
   if (normalized === 'image') return 'image';
   // Antigravity (IDE) và ChatGPT không chạy được không giao diện -> dùng Codex CLI (tài khoản ChatGPT), dự phòng Claude

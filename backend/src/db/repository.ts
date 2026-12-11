@@ -103,6 +103,7 @@ export interface Repository {
   claimNextTask(workerId: string, status?: string): Promise<Task | null>;
   listTaskRuns(taskId: string): Promise<TaskRun[]>;
   listAllTaskRuns(): Promise<TaskRun[]>;
+  listTaskRunsSince(sinceIso: string): Promise<TaskRun[]>;
   getTaskRun(id: string): Promise<TaskRun | null>;
   createTaskRun(data: Omit<TaskRun, 'id' | 'company_id' | 'started_at' | 'finished_at'>): Promise<TaskRun>;
   updateTaskRun(id: string, data: Partial<TaskRun>): Promise<TaskRun>;

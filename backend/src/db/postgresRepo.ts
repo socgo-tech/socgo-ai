@@ -464,6 +464,17 @@ export class PostgresRepository implements Repository {
     return this.assertOk<TaskRun[]>(res);
   }
 
+  async listTaskRunsSince(sinceIso: string): Promise<TaskRun[]> {
+    const res = await this.client
+      .from('task_runs')
+      .select('id,company_id,task_id,worker_id,executor,attempt,status,started_at,finished_at')
+      .eq('company_id', this.companyId)
+      .gte('started_at', sinceIso)
+      .order('started_at', { ascending: false })
+      .limit(5000);
+    return this.assertOk<TaskRun[]>(res);
+  }
+
   async listAllTaskRuns(): Promise<TaskRun[]> {
     const res = await this.client
       .from('task_runs')
