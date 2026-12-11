@@ -530,9 +530,6 @@ export function DashboardPage() {
 
             {approvals.length === 0 ? (
               <div className="empty" style={{ padding: '20px 0' }}>
-                <span style={{ color: 'var(--success)' }}>
-                  <Check className="icon" style={{ width: 22, height: 22 }} />
-                </span>
                 <h3>Đã xử lý hết</h3>
                 <p className="tiny muted">Không còn việc chờ anh quyết định.</p>
               </div>

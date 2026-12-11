@@ -4,11 +4,20 @@ import { Download, FileSpreadsheet, Info, Loader2, RefreshCw, Search, ShieldAler
 import { api } from '@/lib/api';
 import { useToast } from '@/context/ToastContext';
 import { ZaloNavTabs, ZALO_TASK_TYPE_LABELS } from '@/components/ZaloNavTabs';
+import {
+  DateRangeFilter,
+  INITIAL_DATE_RANGE,
+  isDateRangeActive,
+  matchesDateRange,
+  type DateRangeValue,
+} from '@/components/DateRangeFilter';
 import { getInitials, normalizeVi } from '@/lib/utils';
 import { ZaloMediaPicker } from '@/components/ZaloMediaPicker';
 import type {
   CrmCustomer,
+  CrmCustomerType,
   CrmPipelineStage,
+  CrmSourceChannel,
   ZaloAccount,
   ZaloAiSource,
   ZaloCampaignTarget,
@@ -96,6 +105,37 @@ function downloadTargetTemplate() {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+const CRM_CHANNEL_LABELS: Record<CrmSourceChannel, string> = {
+  zalo: 'Zalo',
+  email: 'Email',
+  facebook: 'Facebook',
+  tiktok: 'TikTok',
+  youtube: 'YouTube',
+  manual: 'Nhập thủ công',
+};
+
+const CRM_TYPE_LABELS: Record<CrmCustomerType, string> = {
+  driver: 'Tài xế',
+  passenger: 'Hành khách',
+  partner: 'Đối tác',
+  enterprise: 'Doanh nghiệp',
+  lead: 'Tiềm năng',
+};
+
+function getCrmLeadLabel(tags: string[] | undefined): 'Hot' | 'Warm' | 'Cool' | '' {
+  for (const t of tags || []) {
+    const low = t.trim().toLowerCase();
+    if (low === 'hot') return 'Hot';
+    if (low === 'warm') return 'Warm';
+    if (low === 'cool') return 'Cool';
+  }
+  return '';
+}
+
+function getCrmExtraTags(tags: string[] | undefined): string[] {
+  return (tags || []).filter((t) => !['hot', 'warm', 'cool'].includes(t.trim().toLowerCase()));
+}
+
 function ZaloContactAvatar({ src, name }: { src?: string | null; name: string }) {
   const [failed, setFailed] = useState(false);
   if (src && !failed) {
@@ -174,8 +214,12 @@ export function ZaloCreateCampaignPage() {
   const [contactSourceFilter, setContactSourceFilter] = useState<'' | 'friend' | 'conversation'>('');
   const [selectedCrmIds, setSelectedCrmIds] = useState<string[]>([]);
   const [crmQuery, setCrmQuery] = useState('');
-  const [crmCategoryFilter, setCrmCategoryFilter] = useState('');
+  const [crmSourceFilter, setCrmSourceFilter] = useState('');
+  const [crmTypeFilter, setCrmTypeFilter] = useState('');
   const [crmStageFilter, setCrmStageFilter] = useState('');
+  const [crmLabelFilter, setCrmLabelFilter] = useState('');
+  const [crmCategoryFilter, setCrmCategoryFilter] = useState('');
+  const [crmDateRange, setCrmDateRange] = useState<DateRangeValue>(INITIAL_DATE_RANGE);
   const [targetsText, setTargetsText] = useState('');
   const [consentChecked, setConsentChecked] = useState(true);
 
@@ -257,12 +301,14 @@ export function ZaloCreateCampaignPage() {
   );
 
   const crmCategories = useMemo(() => {
-    const set = new Set<string>();
+    const counts = new Map<string, number>();
     crmReachableCustomers.forEach((c) => {
       const cat = (c.category || '').trim();
-      if (cat) set.add(cat);
+      if (cat) counts.set(cat, (counts.get(cat) || 0) + 1);
     });
-    return Array.from(set).sort((a, b) => a.localeCompare(b, 'vi'));
+    return Array.from(counts.entries())
+      .map(([category, count]) => ({ category, count }))
+      .sort((a, b) => a.category.localeCompare(b.category, 'vi'));
   }, [crmReachableCustomers]);
 
   const crmStageMap = useMemo(
@@ -270,11 +316,39 @@ export function ZaloCreateCampaignPage() {
     [crmStages]
   );
 
+  const hasCrmFilters = Boolean(
+    crmQuery.trim() ||
+      crmSourceFilter ||
+      crmTypeFilter ||
+      crmStageFilter ||
+      crmLabelFilter ||
+      crmCategoryFilter ||
+      isDateRangeActive(crmDateRange)
+  );
+
+  const resetCrmFilters = () => {
+    setCrmQuery('');
+    setCrmSourceFilter('');
+    setCrmTypeFilter('');
+    setCrmStageFilter('');
+    setCrmLabelFilter('');
+    setCrmCategoryFilter('');
+    setCrmDateRange(INITIAL_DATE_RANGE);
+  };
+
   const filteredCrmCustomers = useMemo(() => {
     const q = normalizeVi(crmQuery.trim());
     return crmReachableCustomers.filter((c) => {
-      if (crmCategoryFilter && (c.category || '').trim() !== crmCategoryFilter) return false;
+      if (crmSourceFilter && c.source_channel !== crmSourceFilter) return false;
+      if (crmTypeFilter && c.customer_type !== crmTypeFilter) return false;
       if (crmStageFilter && String(c.stage_number) !== crmStageFilter) return false;
+      const lead = getCrmLeadLabel(c.tags);
+      if (crmLabelFilter === '__none__' && lead) return false;
+      if (crmLabelFilter && crmLabelFilter !== '__none__' && lead !== crmLabelFilter) return false;
+      const cat = (c.category || '').trim();
+      if (crmCategoryFilter === '__none__' && cat) return false;
+      if (crmCategoryFilter && crmCategoryFilter !== '__none__' && cat !== crmCategoryFilter) return false;
+      if (isDateRangeActive(crmDateRange) && !matchesDateRange(c.created_at, crmDateRange)) return false;
       if (
         q &&
         !normalizeVi(c.full_name || '').includes(q) &&
@@ -289,7 +363,16 @@ export function ZaloCreateCampaignPage() {
       }
       return true;
     });
-  }, [crmReachableCustomers, crmQuery, crmCategoryFilter, crmStageFilter]);
+  }, [
+    crmReachableCustomers,
+    crmQuery,
+    crmSourceFilter,
+    crmTypeFilter,
+    crmStageFilter,
+    crmLabelFilter,
+    crmCategoryFilter,
+    crmDateRange,
+  ]);
 
   const filteredContacts = useMemo(() => {
     const q = normalizeVi(contactQuery.trim());
@@ -978,37 +1061,97 @@ export function ZaloCreateCampaignPage() {
                           )}
                         </div>
 
-                        {crmCategories.length > 0 && (
+                        <div className="tasks-filter-selects">
                           <select
                             className="tasks-select"
-                            aria-label="Lọc theo danh mục CRM"
+                            aria-label="Lọc theo kênh nguồn"
+                            value={crmSourceFilter}
+                            onChange={(e) => setCrmSourceFilter(e.target.value)}
+                          >
+                            <option value="">Tất cả nguồn kênh</option>
+                            <option value="zalo">Zalo</option>
+                            <option value="email">Email</option>
+                            <option value="facebook">Facebook</option>
+                            <option value="tiktok">TikTok</option>
+                            <option value="youtube">YouTube</option>
+                            <option value="manual">Nhập thủ công</option>
+                          </select>
+
+                          <select
+                            className="tasks-select"
+                            aria-label="Lọc theo loại khách hàng"
+                            value={crmTypeFilter}
+                            onChange={(e) => setCrmTypeFilter(e.target.value)}
+                          >
+                            <option value="">Tất cả phân loại</option>
+                            <option value="driver">Tài xế</option>
+                            <option value="passenger">Hành khách</option>
+                            <option value="partner">Đối tác</option>
+                            <option value="enterprise">Doanh nghiệp</option>
+                            <option value="lead">Tiềm năng</option>
+                          </select>
+
+                          <select
+                            className="tasks-select"
+                            aria-label="Lọc theo chặng hành trình"
+                            value={crmStageFilter}
+                            onChange={(e) => setCrmStageFilter(e.target.value)}
+                          >
+                            <option value="">Tất cả 6 chặng</option>
+                            {crmStages.length > 0 ? (
+                              crmStages.map((st) => (
+                                <option key={st.stage_number} value={String(st.stage_number)}>
+                                  Chặng {st.stage_number}: {st.name}
+                                </option>
+                              ))
+                            ) : (
+                              <>
+                                <option value="1">Chặng 1: Tiếp cận mới</option>
+                                <option value="2">Chặng 2: Đã liên hệ / Gửi thông tin</option>
+                                <option value="3">Chặng 3: Đang quan tâm / Tư vấn</option>
+                                <option value="4">Chặng 4: Thẩm định / Hoàn tất hồ sơ</option>
+                                <option value="5">Chặng 5: Chốt thành công</option>
+                                <option value="6">Chặng 6: Chăm sóc lại / Tạm hoãn</option>
+                              </>
+                            )}
+                          </select>
+
+                          <select
+                            className="tasks-select"
+                            aria-label="Lọc theo nhãn Lead"
+                            value={crmLabelFilter}
+                            onChange={(e) => setCrmLabelFilter(e.target.value)}
+                          >
+                            <option value="">Tất cả nhãn Lead</option>
+                            <option value="Hot">Hot (Nóng)</option>
+                            <option value="Warm">Warm (Ấm)</option>
+                            <option value="Cool">Cool (Mát)</option>
+                            <option value="__none__">Chưa gắn nhãn</option>
+                          </select>
+
+                          <select
+                            className="tasks-select"
+                            aria-label="Lọc theo danh mục dữ liệu"
                             value={crmCategoryFilter}
                             onChange={(e) => setCrmCategoryFilter(e.target.value)}
                           >
                             <option value="">Tất cả danh mục</option>
                             {crmCategories.map((cat) => (
-                              <option key={cat} value={cat}>
-                                {cat}
+                              <option key={cat.category} value={cat.category}>
+                                {cat.category} ({cat.count})
                               </option>
                             ))}
+                            <option value="__none__">Chưa phân danh mục</option>
                           </select>
-                        )}
 
-                        {crmStages.length > 0 && (
-                          <select
-                            className="tasks-select"
-                            aria-label="Lọc theo giai đoạn CRM"
-                            value={crmStageFilter}
-                            onChange={(e) => setCrmStageFilter(e.target.value)}
-                          >
-                            <option value="">Tất cả giai đoạn</option>
-                            {crmStages.map((st) => (
-                              <option key={st.stage_number} value={String(st.stage_number)}>
-                                {st.short_name || st.name}
-                              </option>
-                            ))}
-                          </select>
-                        )}
+                          <DateRangeFilter value={crmDateRange} onChange={setCrmDateRange} label="Lọc ngày tạo" />
+
+                          {hasCrmFilters && (
+                            <button type="button" className="btn ghost sm" onClick={resetCrmFilters}>
+                              Đặt lại
+                            </button>
+                          )}
+                        </div>
                       </div>
 
                       {filteredCrmCustomers.length === 0 ? (
@@ -1018,7 +1161,11 @@ export function ZaloCreateCampaignPage() {
                           {filteredCrmCustomers.map((c) => {
                             const checked = selectedCrmIds.includes(c.id);
                             const stage = crmStageMap.get(c.stage_number);
+                            const lead = getCrmLeadLabel(c.tags);
+                            const extraTags = getCrmExtraTags(c.tags);
                             const displayName = c.full_name || c.code;
+                            const channelLabel = CRM_CHANNEL_LABELS[c.source_channel] || c.source_channel;
+                            const typeLabel = CRM_TYPE_LABELS[c.customer_type] || c.customer_type;
                             return (
                               <label
                                 key={c.id}
@@ -1037,15 +1184,30 @@ export function ZaloCreateCampaignPage() {
                                     </span>
                                   </div>
                                   <div className="zalo-contact-meta">
+                                    {lead && (
+                                      <span
+                                        className={`badge ${
+                                          lead === 'Hot' ? 'red' : lead === 'Warm' ? 'amber' : 'blue'
+                                        }`}
+                                      >
+                                        {lead}
+                                      </span>
+                                    )}
+                                    <span className="badge neutral">{channelLabel}</span>
+                                    <span className="badge neutral">{typeLabel}</span>
+                                    {stage && (
+                                      <span className="badge blue">
+                                        C{stage.stage_number}: {stage.short_name || stage.name}
+                                      </span>
+                                    )}
                                     {c.category && <span className="badge neutral">{c.category}</span>}
-                                    {stage && <span className="badge blue">{stage.short_name || stage.name}</span>}
                                   </div>
                                   <div className="tiny muted truncate">
                                     {c.phone ? `SĐT: ${c.phone}` : `UID: ${c.zalo_uid}`}
                                   </div>
-                                  {(c.company_name || (c.tags && c.tags.length > 0)) && (
+                                  {(c.company_name || extraTags.length > 0) && (
                                     <div className="tiny muted truncate">
-                                      {[c.company_name, ...(c.tags || [])].filter(Boolean).join(' · ')}
+                                      {[c.company_name, ...extraTags].filter(Boolean).join(' · ')}
                                     </div>
                                   )}
                                 </div>
