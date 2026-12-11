@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-export type CliName = 'claude' | 'codex' | 'gemini';
+export type CliName = 'claude' | 'codex' | 'gemini' | 'antigravity';
 
 export interface DetectedTool {
   name: CliName;
@@ -147,6 +147,15 @@ export function detectInstalledTools(): DetectedTool[] {
     authenticated: geminiAuthed,
   });
 
+  // 4. Antigravity CLI (agy) — chỉ dùng trên máy Giám đốc; đăng nhập Google lưu trong keyring nên coi cài đặt = sẵn sàng
+  const agyVer = tryExec('agy', ['--version']);
+  results.push({
+    name: 'antigravity',
+    installed: agyVer.ok,
+    version: agyVer.ok ? agyVer.stdout.split(/\r?\n/)[0] : '',
+    authenticated: agyVer.ok,
+  });
+
   return results;
 }
 
@@ -196,6 +205,20 @@ export function runCli(
       // Trong Docker (VPS) sandbox của Codex không dùng được -> container đã là lớp cách ly
       const sandboxArg = process.env.CODEX_BYPASS_SANDBOX === '1' ? '--dangerously-bypass-approvals-and-sandbox' : '--full-auto';
       args = ['exec', '--skip-git-repo-check', sandboxArg, '--color', 'never', '-'];
+    } else if (cli === 'antigravity') {
+      // agy chỉ nhận prompt qua -p; prompt dài ghi ra tệp để tránh giới hạn dòng lệnh Windows
+      const promptDir = path.join(cwd, '.socgo');
+      fs.mkdirSync(promptDir, { recursive: true });
+      const promptFile = path.join(promptDir, 'task.md');
+      fs.writeFileSync(promptFile, prompt, 'utf8');
+      command = 'agy';
+      args = [
+        '-p',
+        '"Doc va thuc hien day du yeu cau trong tep .socgo/task.md (tieng Viet). Khong hoi lai. Khong tu git commit/push."',
+        '--dangerously-skip-permissions',
+        '--output-format',
+        'text',
+      ];
     } else {
       command = 'gemini';
       args = [

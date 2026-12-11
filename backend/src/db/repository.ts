@@ -100,7 +100,7 @@ export interface Repository {
   getWorker(id: string): Promise<WorkerRecord | null>;
   upsertWorker(data: { name: string; tools: string[]; status?: WorkerRecord['status'] }): Promise<WorkerRecord>;
   updateWorker(id: string, data: Partial<WorkerRecord>): Promise<WorkerRecord>;
-  claimNextTask(workerId: string): Promise<Task | null>;
+  claimNextTask(workerId: string, status?: string): Promise<Task | null>;
   listTaskRuns(taskId: string): Promise<TaskRun[]>;
   listAllTaskRuns(): Promise<TaskRun[]>;
   getTaskRun(id: string): Promise<TaskRun | null>;

@@ -43,6 +43,8 @@ const claimSchema = z.object({
   autoExternal: z.boolean().optional().default(false),
   // Worker có quyền lấy/đẩy mã nguồn (GITHUB_TOKEN) -> mới nhận phiếu code
   canCode: z.boolean().optional().default(false),
+  // Worker Antigravity trên máy Giám đốc: chỉ nhận phiếu "Chờ Antigravity"
+  codeOnly: z.boolean().optional().default(false),
 });
 
 const finishRunSchema = z.object({
@@ -229,7 +231,17 @@ workerRouter.post('/claim', async (req, res, next) => {
       repo.listProcessUpgrades('approved'),
     ]);
 
-    if (body.autoExternal) {
+    let claimedTask: Task | null = null;
+    if (body.codeOnly) {
+      claimedTask = await repo.claimNextTask(worker.id, 'WAITING_ANTIGRAVITY');
+      if (claimedTask && (claimedTask.executor !== 'antigravity' || claimedTask.task_category !== 'code')) {
+        await repo.updateTask(claimedTask.id, { executor: 'antigravity', task_category: 'code' });
+        claimedTask.executor = 'antigravity';
+        claimedTask.task_category = 'code';
+      }
+    }
+
+    if (body.autoExternal && !body.codeOnly) {
       const waiting = [
         ...(body.canCode ? await repo.listTasks({ status: 'WAITING_ANTIGRAVITY' }) : []),
         ...(await repo.listTasks({ status: 'WAITING_CHATGPT' })),
@@ -246,8 +258,7 @@ workerRouter.post('/claim', async (req, res, next) => {
       }
     }
 
-    let claimedTask: Task | null = null;
-    for (let guard = 0; guard < 5; guard += 1) {
+    for (let guard = 0; guard < 5 && !body.codeOnly; guard += 1) {
       const candidate = await repo.claimNextTask(worker.id);
       if (!candidate) break;
 

@@ -23,6 +23,12 @@ export const workerConfig = {
   // Phiếu code: clone repo, sửa trên nhánh ai/<mã phiếu> rồi push (cần GITHUB_TOKEN có quyền ghi repo)
   gitRepo: (process.env.GIT_REPO || 'socgo-tech/socgo-ai').trim(),
   githubToken: (process.env.GITHUB_TOKEN || '').trim(),
+  // VPS có tự code không (mặc định KHÔNG: phiếu code để Antigravity trên máy Giám đốc làm)
+  autoExternalCode: ['1', 'true', 'yes'].includes(String(process.env.AUTO_EXTERNAL_CODE || '').toLowerCase()),
+  // "antigravity": Worker trên máy Giám đốc chỉ nhận phiếu code, giao Antigravity CLI (agy) làm rồi đẩy lên GitHub
+  role: (process.env.WORKER_ROLE || 'all').trim().toLowerCase(),
+  // Phiếu code build đạt thì đẩy thẳng main (VPS tự deploy); lỗi build thì đẩy nhánh ai/<mã>
+  pushToMain: !['0', 'false', 'no'].includes(String(process.env.PUSH_TO_MAIN || '1').toLowerCase()),
   gitBaseBranch: (process.env.GIT_BASE_BRANCH || 'main').trim(),
 };
 

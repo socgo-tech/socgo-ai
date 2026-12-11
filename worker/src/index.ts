@@ -55,6 +55,10 @@ function refreshToolsIfStale(force = false) {
   }
 }
 
+function isAntigravityRole(): boolean {
+  return workerConfig.role === 'antigravity';
+}
+
 function readyClis(): CliName[] {
   return detectedTools.filter((t) => t.installed && t.authenticated).map((t) => t.name);
 }
@@ -396,6 +400,7 @@ async function handleCeoBatchReview(): Promise<void> {
 }
 
 async function handlePeriodicMonitor(): Promise<void> {
+  if (isAntigravityRole()) return;
   if (monitorBusy || shuttingDown) return;
   monitorBusy = true;
   try {
@@ -481,11 +486,18 @@ function repoBranch(code: string): string {
 }
 
 /** Chuẩn bị mã nguồn cho phiếu code: clone/làm mới repo và chuyển sang nhánh ai/<mã phiếu>. */
+function repoUrl(): string {
+  return workerConfig.githubToken
+    ? `https://x-access-token:${workerConfig.githubToken}@github.com/${workerConfig.gitRepo}.git`
+    : `https://github.com/${workerConfig.gitRepo}.git`; // máy Giám đốc: dùng đăng nhập Git sẵn có của Windows
+}
+
 function prepareRepo(code: string, taskDir: string): string | null {
-  if (!workerConfig.githubToken) return null;
-  const repoDir = path.join(taskDir, 'repo');
-  const url = `https://x-access-token:${workerConfig.githubToken}@github.com/${workerConfig.gitRepo}.git`;
-  const branch = repoBranch(code);
+  if (!workerConfig.githubToken && !isAntigravityRole()) return null;
+  // Máy Giám đốc: dùng chung 1 bản repo sạch, làm thẳng trên main
+  const repoDir = isAntigravityRole() ? path.join(workerConfig.workspaceDir, '_repo') : path.join(taskDir, 'repo');
+  const url = repoUrl();
+  const branch = isAntigravityRole() ? workerConfig.gitBaseBranch : repoBranch(code);
   try {
     if (!fs.existsSync(path.join(repoDir, '.git'))) {
       fs.rmSync(repoDir, { recursive: true, force: true });
@@ -504,6 +516,13 @@ function prepareRepo(code: string, taskDir: string): string | null {
     git(['reset', '--hard'], repoDir);
     git(['clean', '-fd'], repoDir);
     git(['checkout', '-B', branch, hasRemoteBranch ? `origin/${branch}` : `origin/${workerConfig.gitBaseBranch}`], repoDir);
+    try {
+      const excludeFile = path.join(repoDir, '.git', 'info', 'exclude');
+      const cur = fs.existsSync(excludeFile) ? fs.readFileSync(excludeFile, 'utf8') : '';
+      if (!cur.includes('.socgo/')) fs.appendFileSync(excludeFile, '\n.socgo/\n');
+    } catch {
+      // bỏ qua
+    }
     return repoDir;
   } catch (err) {
     log('Không chuẩn bị được repo cho phiếu code, chạy trong thư mục phiếu', {
@@ -514,8 +533,82 @@ function prepareRepo(code: string, taskDir: string): string | null {
   }
 }
 
+function sh(cmd: string, args: string[], cwd: string, timeout = 900_000): { ok: boolean; out: string } {
+  try {
+    const out = execFileSync(cmd, args, { cwd, encoding: 'utf8', shell: true, timeout, stdio: ['ignore', 'pipe', 'pipe'] });
+    return { ok: true, out };
+  } catch (err) {
+    const e = err as { stdout?: string; stderr?: string; message?: string };
+    return { ok: false, out: `${e.stdout || ''}\n${e.stderr || e.message || ''}`.trim() };
+  }
+}
+
+/** Build các phần có thay đổi (backend/frontend/worker); trả về lỗi đầu tiên nếu có. */
+function verifyBuild(repoDir: string): { ok: boolean; note: string } {
+  const changed = git(['diff', '--name-only', `origin/${workerConfig.gitBaseBranch}`, 'HEAD'], repoDir).split(/\r?\n/);
+  const parts = ['backend', 'frontend', 'worker'].filter((p) => changed.some((f) => f.startsWith(`${p}/`)));
+  const notes: string[] = [];
+  for (const part of parts) {
+    const dir = path.join(repoDir, part);
+    const install = sh('npm', ['ci', '--no-audit', '--no-fund'], dir);
+    if (!install.ok) return { ok: false, note: `npm ci ${part} lỗi:\n${install.out.slice(-1500)}` };
+    const build = sh('npm', ['run', 'build'], dir);
+    if (!build.ok) return { ok: false, note: `npm run build ${part} lỗi:\n${build.out.slice(-1500)}` };
+    notes.push(`${part}: build đạt`);
+  }
+  return { ok: true, note: notes.length ? notes.join(', ') : 'Không có thay đổi cần build.' };
+}
+
+/** Máy Giám đốc: commit, build thử; đạt thì đẩy thẳng main (VPS tự deploy), lỗi thì đẩy nhánh ai/<mã>. */
+function commitAndPushMain(repoDir: string, code: string, title: string): string {
+  const branch = repoBranch(code);
+  try {
+    git(['add', '-A'], repoDir);
+    if (!git(['status', '--porcelain'], repoDir)) return 'Antigravity không thay đổi tệp mã nguồn nào.';
+    git(
+      ['-c', 'user.name=SocGO AI Antigravity', '-c', 'user.email=worker@socgo.vn', 'commit', '-q', '-m', `${code}: ${title}`],
+      repoDir
+    );
+    const stat = git(['diff', '--stat', `origin/${workerConfig.gitBaseBranch}`, 'HEAD'], repoDir);
+    const build = verifyBuild(repoDir);
+    if (build.ok && workerConfig.pushToMain) {
+      try {
+        git(['pull', '--rebase', '-q', 'origin', workerConfig.gitBaseBranch], repoDir);
+        git(['push', '-q', 'origin', `HEAD:refs/heads/${workerConfig.gitBaseBranch}`], repoDir);
+        const sha = git(['rev-parse', '--short', 'HEAD'], repoDir);
+        return (
+          `Antigravity đã code xong, build đạt (${build.note}) và đẩy lên main (commit ${sha}). ` +
+          `VPS ceo.socgo.vn tự deploy trong vài phút: https://github.com/${workerConfig.gitRepo}/commit/${sha}\n${stat}`
+        );
+      } catch (pushErr) {
+        try {
+          git(['rebase', '--abort'], repoDir);
+        } catch {
+          // không có rebase dở
+        }
+        git(['push', '-q', '-f', 'origin', `HEAD:refs/heads/${branch}`], repoDir);
+        return `Không đẩy được lên main (${String(pushErr).slice(0, 200)}). Đã đẩy nhánh ${branch}: https://github.com/${workerConfig.gitRepo}/compare/${workerConfig.gitBaseBranch}...${branch}\n${stat}`;
+      }
+    }
+    git(['push', '-q', '-f', 'origin', `HEAD:refs/heads/${branch}`], repoDir);
+    return (
+      `Build CHƯA đạt nên KHÔNG đẩy main. Code để ở nhánh ${branch}: https://github.com/${workerConfig.gitRepo}/compare/${workerConfig.gitBaseBranch}...${branch}\n` +
+      `${build.note}\n${stat}`
+    );
+  } catch (err) {
+    return `Lỗi khi commit/đẩy code: ${String(err).replace(workerConfig.githubToken || '\u0000', '***').slice(0, 300)}`;
+  } finally {
+    try {
+      git(['reset', '--hard', `origin/${workerConfig.gitBaseBranch}`], repoDir);
+    } catch {
+      // bỏ qua
+    }
+  }
+}
+
 /** Commit thay đổi của AI và push lên nhánh ai/<mã phiếu>; trả về ghi chú cho báo cáo. */
 function commitAndPushRepo(repoDir: string, code: string, title: string): string {
+  if (isAntigravityRole()) return commitAndPushMain(repoDir, code, title);
   const branch = repoBranch(code);
   try {
     git(['add', '-A'], repoDir);
@@ -611,7 +704,11 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
       }
     }
 
-    let executor = pickExecutor(task.executor, task.department?.code);
+    let executor = isAntigravityRole()
+      ? readyClis().includes('antigravity')
+        ? ('antigravity' as const)
+        : null
+      : pickExecutor(task.executor, task.department?.code);
     if (!executor || executor === 'image') {
       const reason =
         'Chưa có CLI AI nào đã đăng nhập trên máy Worker (Claude Code / Codex / Gemini). Anh vui lòng hoàn tất đăng nhập CLI để Worker thực thi.';
@@ -791,13 +888,20 @@ async function pollTick() {
     }
 
     // Launch Auto-CEO and CEO Batch Review concurrently if idle
-    void handleAutoCeo();
-    void handleCeoBatchReview();
+    if (!isAntigravityRole()) {
+      void handleAutoCeo();
+      void handleCeoBatchReview();
+    }
 
     // Claim up to max_concurrency eligible tasks atomically and run each in its own child process
     const maxConcurrency = Math.min(10, Math.max(1, Number(currentSettings.max_concurrency) || 3));
     while (activeTasks.size < maxConcurrency && !shuttingDown) {
-      const claimed = await workerApi.claimTask(workerId, workerConfig.autoExternal, Boolean(workerConfig.githubToken));
+      const claimed = await workerApi.claimTask(
+        workerId,
+        workerConfig.autoExternal,
+        workerConfig.autoExternalCode && Boolean(workerConfig.githubToken),
+        isAntigravityRole()
+      );
       if (!claimed.data) break;
       const { task } = claimed.data;
       if (activeTasks.has(task.id)) break;

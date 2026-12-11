@@ -438,11 +438,17 @@ export class PostgresRepository implements Repository {
     return this.assertOk<WorkerRecord>(res, 'Không tìm thấy Worker.');
   }
 
-  async claimNextTask(workerId: string): Promise<Task | null> {
-    const res = await this.client.rpc('claim_next_task', {
-      p_company_id: this.companyId,
-      p_worker_id: workerId,
-    });
+  async claimNextTask(workerId: string, status?: string): Promise<Task | null> {
+    const res = status
+      ? await this.client.rpc('claim_next_task_by_status', {
+          p_company_id: this.companyId,
+          p_worker_id: workerId,
+          p_status: status,
+        })
+      : await this.client.rpc('claim_next_task', {
+          p_company_id: this.companyId,
+          p_worker_id: workerId,
+        });
     if (res.error) throw new AppError(`Lỗi Supabase RPC: ${res.error.message}`, 500, 'SUPABASE_ERROR');
     const rows = (res.data as Task[] | null) || [];
     return rows[0] || null;

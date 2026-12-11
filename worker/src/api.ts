@@ -52,7 +52,7 @@ export const workerApi = {
     });
   },
 
-  claimTask(workerId: string, autoExternal = false, canCode = false) {
+  claimTask(workerId: string, autoExternal = false, canCode = false, codeOnly = false) {
     return req<{
       data: {
         task: {
@@ -79,7 +79,7 @@ export const workerApi = {
       } | null;
     }>('/worker/claim', {
       method: 'POST',
-      body: JSON.stringify({ workerId, autoExternal, canCode }),
+      body: JSON.stringify({ workerId, autoExternal, canCode, codeOnly }),
     });
   },
 
