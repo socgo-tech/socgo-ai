@@ -233,54 +233,51 @@ export function ZaloCampaignDetailPage() {
 
       <ZaloNavTabs />
 
-      {/* Tiến độ tổng thể */}
+      {/* Tiến độ tổng thể (gọn) */}
       <section className="card zcd-hero">
-        <div className="zcd-hero-top">
-          <div>
-            <div className="zcd-label">Tiến độ chiến dịch</div>
-            <div className="zcd-hero-num">
+        <div className="zcd-hero-row">
+          <div className="zcd-hero-pct">
+            <span className="zcd-hero-num">
               {pct}
               <small>%</small>
-            </div>
-            <div className="zcd-muted">
-              Đã xử lý <b>{processed}</b> / {total} người · còn lại <b>{remaining}</b>
-            </div>
+            </span>
+            <span className="zcd-muted">
+              <b>{processed}</b>/{total} người
+            </span>
           </div>
-          <div className="zcd-hero-meta">
-            <div>
-              <CalendarClock style={{ width: 14, height: 14 }} />
-              Giờ chạy <b>{camp.start_time}–{camp.end_time}</b>
+          <div className="zcd-hero-bar">
+            <div className="zcd-stack" role="img" aria-label={`Thành công ${success}, lỗi ${errors}, còn lại ${remaining}`}>
+              <i className="ok" style={{ width: seg(success) }} />
+              <i className="err" style={{ width: seg(errors) }} />
             </div>
-            <div>
-              <Hourglass style={{ width: 14, height: 14 }} />
-              Giãn cách <b>{camp.min_delay_sec}–{camp.max_delay_sec} giây</b>
-            </div>
-            <div>
-              <Gauge style={{ width: 14, height: 14 }} />
-              Tối đa <b>{camp.daily_limit} lượt/tài khoản/ngày</b>
-            </div>
-            <div>
-              <Clock style={{ width: 14, height: 14 }} />
-              Dự kiến xong <b>{etaText}</b>
+            <div className="zcd-legend">
+              <span>
+                <i className="ok" /> Thành công <b>{success}</b>
+              </span>
+              <span>
+                <i className="err" /> Lỗi <b>{errors}</b>
+              </span>
+              <span>
+                <i className="rest" /> Chưa gửi <b>{remaining}</b>
+              </span>
             </div>
           </div>
         </div>
-        <div className="zcd-stack" role="img" aria-label={`Thành công ${success}, lỗi ${errors}, còn lại ${remaining}`}>
-          <i className="ok" style={{ width: seg(success) }} />
-          <i className="err" style={{ width: seg(errors) }} />
-        </div>
-        <div className="zcd-legend">
-          <span>
-            <i className="ok" /> Thành công {success}
+        <div className="zcd-chips">
+          <span title="Khung giờ gửi">
+            <CalendarClock /> {camp.start_time}–{camp.end_time}
           </span>
-          <span>
-            <i className="err" /> Lỗi {errors}
+          <span title="Giãn cách giữa 2 lượt gửi">
+            <Hourglass /> {camp.min_delay_sec}–{camp.max_delay_sec}s
           </span>
-          <span>
-            <i className="rest" /> Chưa gửi {remaining}
+          <span title="Trần gửi mỗi tài khoản mỗi ngày">
+            <Gauge /> {camp.daily_limit}/ngày
           </span>
-          <span className="zcd-source">
-            <Users style={{ width: 13, height: 13 }} /> {camp.target_source || 'Danh sách đã chọn'}
+          <span title="Thời gian dự kiến gửi hết">
+            <Clock /> Xong {etaText}
+          </span>
+          <span title="Nguồn đối tượng" className="zcd-chip-src">
+            <Users /> {camp.target_source || 'Danh sách đã chọn'}
           </span>
         </div>
       </section>
