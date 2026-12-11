@@ -29,6 +29,7 @@ import { startFacebookPublisher } from './social/facebookPublisher.js';
 import { startAutoApprover } from './utils/autoApprove.js';
 import { socialOAuthRouter, socialRouter } from './social/socialRouter.js';
 import { startVideoPublishers } from './social/videoPublishers.js';
+import { startBrowserJobQueue } from './social/browserJobs.js';
 import { crmRouter } from './crm/crmRouter.js';
 import { errorHandler } from './utils/errors.js';
 import { logInfo, logWarn, requestLogger } from './utils/logger.js';
@@ -171,6 +172,7 @@ async function bootstrap() {
     startEmailScheduler();
     startFacebookPublisher();
     startVideoPublishers();
+    startBrowserJobQueue();
     startAutoApprover();
   });
 }

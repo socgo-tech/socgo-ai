@@ -10,6 +10,7 @@ import { AppError } from '../utils/errors.js';
 import { broadcastRealtime } from '../utils/realtime.js';
 import { sanitizeSocialAccount, socialRepo } from './socialRepo.js';
 import { resolvePagesFromToken } from './facebookPublisher.js';
+import { browserStatus, retryBrowserJob } from './browserJobs.js';
 import { findSavedClient, finishOAuth, redirectUriFor, startOAuth, type VideoPlatform } from './videoPublishers.js';
 import type { SocialPlatform } from './types.js';
 
@@ -124,6 +125,40 @@ socialRouter.post('/:platform/oauth/start', async (req, res, next) => {
     }
     const out = startOAuth({ platform, client_id, client_secret, origin: body.origin, daily_post_limit: body.daily_post_limit });
     res.json({ data: out });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Đăng qua trình duyệt trên máy Giám đốc: trạng thái máy + kết quả từng nhóm
+socialRouter.get('/browser/status', async (_req, res, next) => {
+  try {
+    res.json({ data: await browserStatus() });
+  } catch (err) {
+    next(err);
+  }
+});
+
+socialRouter.post('/browser/jobs/:id/retry', async (req, res, next) => {
+  try {
+    await retryBrowserJob(req.params.id);
+    res.json({ data: { ok: true } });
+  } catch (err) {
+    next(err instanceof Error && !(err instanceof AppError) ? new AppError(err.message, 400, 'RETRY_FAILED') : err);
+  }
+});
+
+// Anh đã đăng nhập lại Facebook trên máy -> cho các tài khoản đăng qua trình duyệt chạy tiếp
+socialRouter.post('/browser/relogin-done', async (_req, res, next) => {
+  try {
+    const accounts = await socialRepo.listAccounts('facebook');
+    for (const a of accounts) {
+      if (a.status === 'needs_auth' && !(a.account_type === 'page' && a.connection_mode === 'api_token')) {
+        await socialRepo.updateAccount(a.id, { status: 'active' });
+      }
+    }
+    broadcastRealtime('social_accounts', 'UPDATE');
+    res.json({ data: { ok: true } });
   } catch (err) {
     next(err);
   }

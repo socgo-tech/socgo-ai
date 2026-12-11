@@ -229,6 +229,16 @@ class SocialRepository {
     return res.data as SocialPost[];
   }
 
+  async getPost(id: string): Promise<SocialPost> {
+    const res = await this.db().from('social_posts').select('*').eq('id', id).eq('company_id', this.companyId).single();
+    return this.assertOk<SocialPost>(res, 'Không tìm thấy bài đăng.');
+  }
+
+  async getAccount(id: string): Promise<SocialAccount> {
+    const res = await this.db().from('social_accounts').select('*').eq('id', id).eq('company_id', this.companyId).single();
+    return this.assertOk<SocialAccount>(res, 'Không tìm thấy tài khoản.');
+  }
+
   async updatePost(id: string, patch: Partial<SocialPost>): Promise<SocialPost> {
     const res = await this.db()
       .from('social_posts')

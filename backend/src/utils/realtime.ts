@@ -21,6 +21,7 @@ export type RealtimeChannel =
   | 'social_accounts'
   | 'social_targets'
   | 'social_posts'
+  | 'social_browser_jobs'
   | 'crm_customers'
   | 'ceo_monitor_logs'
   | 'process_upgrades';

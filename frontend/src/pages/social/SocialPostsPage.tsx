@@ -35,6 +35,7 @@ import type {
   SocialPlatform,
   SocialPost,
   SocialPostStatus,
+  SocialTarget,
 } from '@/types';
 import { SocialNav } from './SocialNav';
 
@@ -77,6 +78,8 @@ export function SocialPostsPage() {
     return p && ['facebook', 'tiktok', 'youtube'].includes(p) ? [p] : ['facebook'];
   });
   const [accountMap, setAccountMap] = useState<Record<string, string>>({});
+  const [fbTargets, setFbTargets] = useState<SocialTarget[]>([]);
+  const [targetIds, setTargetIds] = useState<string[]>([]);
   const [contentType, setContentType] = useState<SocialContentType>('post');
   const [title, setTitle] = useState('');
   const [caption, setCaption] = useState('');
@@ -94,6 +97,10 @@ export function SocialPostsPage() {
         api.socialListAccounts(),
         api.socialAiAssets().catch(() => []),
       ]);
+      api
+        .socialListTargets('facebook')
+        .then(setFbTargets)
+        .catch(() => undefined);
       setPosts(pst);
       setAccounts(accs);
       setAiAssets(assets);
@@ -109,6 +116,15 @@ export function SocialPostsPage() {
   }, [loadData]);
 
   useRealtime(['social_posts', 'approvals'], loadData);
+
+  // Tài khoản Facebook không phải Fanpage đã nối API -> đăng qua trình duyệt trên máy anh, chọn nhóm cần đăng
+  const fbAcc = accounts.find((a) => a.id === accountMap.facebook);
+  const fbBrowserMode = Boolean(
+    selectedPlatforms.includes('facebook') &&
+      fbAcc &&
+      !(fbAcc.account_type === 'page' && fbAcc.connection_mode === 'api_token' && fbAcc.has_credentials)
+  );
+  const postableGroups = fbTargets.filter((t) => t.post_permission !== 'readonly');
 
   const togglePlatform = (pl: SocialPlatform) => {
     setSelectedPlatforms((prev) =>
@@ -171,6 +187,7 @@ export function SocialPostsPage() {
       await api.socialCreatePosts({
         platforms: selectedPlatforms,
         account_map: accountMap,
+        target_ids: fbBrowserMode ? targetIds : [],
         content_type: contentType,
         title: title.trim(),
         caption,
@@ -188,6 +205,7 @@ export function SocialPostsPage() {
       setTitle('');
       setCaption('');
       setMediaUrls([]);
+      setTargetIds([]);
       setScheduledAt('');
       setSourceTaskId('');
       await loadData();
@@ -480,6 +498,47 @@ export function SocialPostsPage() {
                   })}
                 </div>
               </div>
+
+              {fbBrowserMode && (
+                <div className="tm-field">
+                  <span className="tm-label">
+                    Đăng vào nhóm Facebook ({targetIds.length}/{postableGroups.length}) · Claude đăng qua trình duyệt trên máy anh
+                  </span>
+                  {postableGroups.length === 0 ? (
+                    <div className="tiny muted">
+                      Chưa có nhóm nào. Vào Kênh Facebook &gt; Nhóm &amp; Facebook cá nhân để thêm nhóm (kèm link). Không chọn nhóm thì bài
+                      đăng lên trang cá nhân của tài khoản.
+                    </div>
+                  ) : (
+                    <div className="spp-groups">
+                      <label className="spp-group all">
+                        <input
+                          type="checkbox"
+                          checked={targetIds.length === postableGroups.length}
+                          onChange={(e) => setTargetIds(e.target.checked ? postableGroups.map((t) => t.id) : [])}
+                        />
+                        <span>Chọn tất cả</span>
+                      </label>
+                      {postableGroups.map((t) => (
+                        <label key={t.id} className="spp-group">
+                          <input
+                            type="checkbox"
+                            checked={targetIds.includes(t.id)}
+                            onChange={(e) =>
+                              setTargetIds((prev) => (e.target.checked ? [...prev, t.id] : prev.filter((x) => x !== t.id)))
+                            }
+                          />
+                          <span>
+                            {t.name}
+                            {!t.target_url && <em> · thiếu link</em>}
+                          </span>
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                  <div className="tiny muted">Không chọn nhóm nào thì bài đăng lên trang cá nhân của tài khoản.</div>
+                </div>
+              )}
 
               {/* Optional pull from AI Task output */}
               {aiAssets.length > 0 && (

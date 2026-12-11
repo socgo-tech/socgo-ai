@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { AlertTriangle, ExternalLink, Globe, Plus, Trash2, Users } from 'lucide-react';
+import { ExternalLink, Globe, Plus, Trash2, Users } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useRealtime } from '@/context/RealtimeContext';
 import { useToast } from '@/context/ToastContext';
@@ -16,6 +16,7 @@ import type {
 import { SocialNav } from './SocialNav';
 import { FacebookPagesPanel } from './FacebookPagesPanel';
 import { VideoChannelsPanel } from './VideoChannelsPanel';
+import { BrowserPosterPanel } from './BrowserPosterPanel';
 
 const PLATFORM_CONFIG: Record<
   SocialPlatform,
@@ -34,7 +35,7 @@ const PLATFORM_CONFIG: Record<
   facebook: {
     name: 'Facebook',
     color: '#1877F2',
-    subtitle: 'Fanpage tự động đăng bài qua Facebook. Nhóm và Facebook cá nhân quản lý riêng, đăng tay.',
+    subtitle: 'Fanpage tự động đăng bài qua Facebook. Nhóm và Facebook cá nhân do Claude đăng qua trình duyệt trên máy anh.',
     accountLabel: 'Facebook cá nhân / Nhóm',
     defaultType: 'profile',
     typeOptions: [
@@ -298,7 +299,7 @@ export function SocialPlatformPage({ platform }: { platform: SocialPlatform }) {
           {TAB_LABELS[platform][0]} <small>Tự động đăng</small>
         </button>
         <button type="button" role="tab" className={`fbp-tab ${fbTab === 'manual' ? 'on' : ''}`} onClick={() => setFbTab('manual')}>
-          {TAB_LABELS[platform][1]} <small>Đăng tay</small>
+          {TAB_LABELS[platform][1]} <small>{isFb ? 'Đăng qua trình duyệt' : 'Đăng tay'}</small>
         </button>
       </div>
 
@@ -315,15 +316,7 @@ export function SocialPlatformPage({ platform }: { platform: SocialPlatform }) {
         )
       ) : (
       <>
-      {isFb && fbTab === 'manual' && (
-        <div className="fbp-note">
-          <AlertTriangle />
-          <span>
-            Facebook không cho phần mềm tự đăng vào <b>Nhóm</b> hay <b>trang cá nhân</b> (đã khóa từ 04/2024). Mục này để lưu danh sách
-            nhóm, soạn sẵn bài và nhân viên đăng tay; đăng xong bấm <b>Đã đăng</b> ở mục Bài đăng để ghi nhận.
-          </span>
-        </div>
-      )}
+      {isFb && fbTab === 'manual' && <BrowserPosterPanel accounts={accounts} />}
 
       {/* 4-Cell Platform Ledger */}
       <section className="zo-ledger">

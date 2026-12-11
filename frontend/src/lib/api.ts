@@ -46,6 +46,7 @@ import type {
   SocialAiAsset,
   SocialPlatform,
   SocialPost,
+  SocialBrowserStatus,
   SocialSummary,
   SocialTarget,
   CrmActivity,
@@ -953,6 +954,16 @@ export const api = {
       body: JSON.stringify(body),
     });
     return res.data;
+  },
+  async socialBrowserStatus() {
+    const res = await request<{ data: SocialBrowserStatus }>('/social/browser/status');
+    return res.data;
+  },
+  async socialBrowserRetry(id: string) {
+    await request(`/social/browser/jobs/${encodeURIComponent(id)}/retry`, { method: 'POST' });
+  },
+  async socialBrowserReloginDone() {
+    await request('/social/browser/relogin-done', { method: 'POST' });
   },
   async socialRetryPost(id: string) {
     const res = await request<{ data: SocialPost }>(`/social/posts/${encodeURIComponent(id)}/retry`, { method: 'POST' });

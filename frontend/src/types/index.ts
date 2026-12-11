@@ -1064,3 +1064,34 @@ export interface AiGatewayData {
   limits: Record<string, number>;
   generated_at: string;
 }
+
+export interface SocialBrowserJob {
+  id: string;
+  post_id: string;
+  account_id: string | null;
+  target_id: string | null;
+  target_name: string;
+  target_url: string;
+  status: 'queued' | 'running' | 'done' | 'failed' | 'pending_review';
+  result_url: string;
+  screenshot_url: string;
+  error_msg: string;
+  attempts: number;
+  started_at: string | null;
+  finished_at: string | null;
+  created_at: string;
+  post_code: string;
+  post_title: string;
+  account_name: string;
+}
+
+export interface SocialBrowserStatus {
+  online: boolean;
+  worker_name: string;
+  last_seen: string | null;
+  next_allowed_at: string | null;
+  working_hours: string;
+  in_working_hours: boolean;
+  last_need_login: string;
+  jobs: SocialBrowserJob[];
+}

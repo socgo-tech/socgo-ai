@@ -18,8 +18,40 @@ import {
 import { broadcastRealtime } from '../utils/realtime.js';
 import { resolveUploadRefs, uploadRefToPath } from '../utils/uploadRefs.js';
 import { getBlockedExecutors } from '../utils/aiGateway.js';
+import { claimBrowserJob, finishBrowserJob } from '../social/browserJobs.js';
 
 export const workerRouter = Router();
+
+// ---- Đăng Facebook nhóm / cá nhân qua trình duyệt trên máy Giám đốc ----
+workerRouter.post('/social/browser/claim', async (req, res, next) => {
+  try {
+    const name = String(req.body?.workerName || 'May-Anh-Hai').slice(0, 80);
+    res.json({ data: await claimBrowserJob(name) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const browserResultSchema = z.object({
+  ok: z.boolean(),
+  url: z.string().max(500).optional(),
+  error: z.string().max(2000).optional(),
+  need_login: z.boolean().optional(),
+  pending_review: z.boolean().optional(),
+  screenshot_url: z.string().max(500).optional(),
+});
+
+workerRouter.post('/social/browser/jobs/:id/result', async (req, res, next) => {
+  try {
+    const body = browserResultSchema.parse(req.body || {});
+    if (body.url && !/^https:\/\/(www\.|m\.|web\.)?facebook\.com\//i.test(body.url)) body.url = '';
+    if (body.screenshot_url && !body.screenshot_url.startsWith('/uploads/')) body.screenshot_url = '';
+    await finishBrowserJob(req.params.id, body);
+    res.json({ data: { ok: true } });
+  } catch (err) {
+    next(err);
+  }
+});
 const activeCeoReviewGroups = new Map<string, number>();
 
 const DEPENDENCY_OUTPUT_MAX_CHARS = 3000;

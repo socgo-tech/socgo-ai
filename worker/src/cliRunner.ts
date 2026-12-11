@@ -170,6 +170,9 @@ export interface CliRunResult {
 export interface CliRunOptions {
   model?: string;
   maxTurns?: number;
+  /** Mặc định bypassPermissions; đăng Facebook dùng 'default' + allowedTools để Claude chỉ được dùng trình duyệt */
+  permissionMode?: string;
+  extraArgs?: string[];
 }
 
 export function runCli(
@@ -193,13 +196,14 @@ export function runCli(
         '--output-format',
         'text',
         '--permission-mode',
-        'bypassPermissions',
+        options?.permissionMode || 'bypassPermissions',
         '--max-turns',
         String(maxTurns),
       ];
       if (options?.model) {
         args.push('--model', options.model);
       }
+      if (options?.extraArgs?.length) args.push(...options.extraArgs);
     } else if (cli === 'codex') {
       command = 'codex';
       // Trong Docker (VPS) sandbox của Codex không dùng được -> container đã là lớp cách ly
