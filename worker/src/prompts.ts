@@ -1,3 +1,18 @@
+import type { DependencyOutput, ProjectTaskSummary } from './api.js';
+
+function formatShortDate(raw: string | null | undefined): string {
+  if (!raw) return '—';
+  const trimmed = raw.trim();
+  const isoMatch = /^(\d{4}-\d{2}-\d{2})/.exec(trimmed);
+  return isoMatch ? isoMatch[1] : trimmed.slice(0, 16);
+}
+
+function truncatePromptText(text: string, maxLen: number): { text: string; truncated: boolean } {
+  const trimmed = (text || '').trim();
+  if (trimmed.length <= maxLen) return { text: trimmed, truncated: false };
+  return { text: `${trimmed.slice(0, Math.max(0, maxLen - 3))}...`, truncated: true };
+}
+
 export function buildCeoPlanPrompt(
   message: { content: string; attachments: string[] },
   context: {
@@ -122,7 +137,11 @@ export function buildTaskExecutionPrompt(
     project?: { name: string; goal: string } | null;
   },
   logs: { actor: string; action: string; note: string }[],
-  knowledge: { layer: string; title: string; content: string }[]
+  knowledge: { layer: string; title: string; content: string }[],
+  extraContext?: {
+    dependencyOutputs?: DependencyOutput[];
+    projectTasks?: ProjectTaskSummary[];
+  }
 ): string {
   const reworkNotes = logs
     .filter((l) => l.action.includes('REWORK'))
@@ -133,6 +152,59 @@ export function buildTaskExecutionPrompt(
     knowledge.length > 0
       ? knowledge.slice(0, 8).map((k) => `- [${k.layer}] ${k.title}: ${k.content}`).join('\n')
       : '(Không có)';
+
+  const depOutputs = extraContext?.dependencyOutputs || [];
+  let depSection = '';
+  if (depOutputs.length > 0) {
+    const perDepMaxChars =
+      depOutputs.length <= 5 ? 3000 : Math.max(800, Math.floor(15000 / depOutputs.length));
+    const depBlocks = depOutputs.map((dep) => {
+      const { text: bodyText, truncated } = truncatePromptText(dep.output_text || '', perDepMaxChars);
+      const fileLine =
+        dep.local_files && dep.local_files.length > 0
+          ? `Tệp cục bộ (inputs/): ${dep.local_files.join(', ')}`
+          : dep.output_files && dep.output_files.length > 0
+          ? `Tệp kết quả: ${dep.output_files.join(', ')}`
+          : '';
+      const truncHint =
+        truncated && dep.local_files && dep.local_files.length > 0
+          ? '\n(Nội dung đã rút gọn — xem bản đầy đủ trong thư mục inputs/)'
+          : '';
+      return [
+        `### [${dep.code}] ${dep.title} (${dep.status})`,
+        fileLine,
+        bodyText ? `${bodyText}${truncHint}` : '(Chưa có nội dung text)',
+      ]
+        .filter(Boolean)
+        .join('\n');
+    });
+    depSection = `## Kết quả phiếu phụ thuộc (depends_on):\n${depBlocks.join('\n\n')}`;
+  }
+
+  const projectTasks = extraContext?.projectTasks || [];
+  let projectTasksSection = '';
+  if (projectTasks.length > 0) {
+    const maxListed = 60;
+    let listed = projectTasks;
+    let omitted = 0;
+    if (projectTasks.length > maxListed) {
+      const priority = projectTasks.filter((t) => t.code === task.code || t.status !== 'COMPLETED');
+      const completed = projectTasks.filter((t) => t.code !== task.code && t.status === 'COMPLETED');
+      listed = [...priority, ...completed].slice(0, maxListed);
+      omitted = projectTasks.length - listed.length;
+    }
+    const lines = listed.map((t) => {
+      const selfMark = t.code === task.code ? ' (hiện tại)' : '';
+      const assignee = t.assignee_name || 'Chưa giao';
+      const due = formatShortDate(t.due_date);
+      const blockedPart = t.blocked_reason ? ` | Chặn: ${t.blocked_reason}` : '';
+      return `- ${t.code}${selfMark} | ${t.status} | ${t.title} | ${assignee} | Hạn: ${due} | Làm lại: ${t.rework_count}${blockedPart}`;
+    });
+    if (omitted > 0) {
+      lines.push(`- ... và ${omitted} phiếu khác trong dự án.`);
+    }
+    projectTasksSection = `## Danh sách phiếu cùng dự án (${projectTasks.length} phiếu):\n${lines.join('\n')}`;
+  }
 
   return [
     `Bạn là ${task.assignee?.name || 'Nhân sự AI'} (${task.assignee?.role || 'Chuyên viên'}) của công ty SocGO.`,
@@ -147,6 +219,8 @@ export function buildTaskExecutionPrompt(
     reworkNotes
       ? `## YÊU CẦU SỬA LẠI TỪ VÒNG KIỂM TRA TRƯỚC (lần làm lại #${task.rework_count}):\n${reworkNotes}\nHãy khắc phục triệt để các điểm trên!`
       : '',
+    depSection,
+    projectTasksSection,
     '## Tri thức tham khảo:',
     kText,
     '',

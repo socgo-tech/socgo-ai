@@ -10,6 +10,27 @@ export interface WorkerSettings {
   monitor_interval_minutes?: number;
 }
 
+export interface DependencyOutput {
+  id?: string;
+  code: string;
+  title: string;
+  status: string;
+  output_text: string;
+  output_files: string[];
+  local_files?: string[];
+}
+
+export interface ProjectTaskSummary {
+  id?: string;
+  code: string;
+  title: string;
+  status: string;
+  assignee_name: string | null;
+  due_date: string | null;
+  rework_count: number;
+  blocked_reason: string | null;
+}
+
 async function req<T>(endpoint: string, init?: RequestInit): Promise<T> {
   const headers: Record<string, string> = {
     'x-worker-token': workerConfig.workerToken,
@@ -76,6 +97,8 @@ export const workerApi = {
         run: { id: string; attempt: number; executor: string };
         logs: { actor: string; action: string; note: string; created_at: string }[];
         knowledge: { layer: string; title: string; content: string }[];
+        dependency_outputs?: DependencyOutput[];
+        project_tasks?: ProjectTaskSummary[];
       } | null;
     }>('/worker/claim', {
       method: 'POST',
@@ -189,6 +212,34 @@ export const workerApi = {
       body: fd,
     });
     return res.data;
+  },
+
+  async downloadUploadFile(fileUrl: string): Promise<Buffer> {
+    const clean = (fileUrl || '').trim().replace(/\\/g, '/');
+    if (!clean.startsWith('/uploads/') || clean.includes('..')) {
+      throw new Error(`URL tệp không hợp lệ: ${fileUrl}`);
+    }
+    const targetUrl = `${workerConfig.apiUrl}/worker${clean}`;
+    const res = await fetch(targetUrl, {
+      method: 'GET',
+      headers: {
+        'x-worker-token': workerConfig.workerToken,
+      },
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!res.ok) {
+      throw new Error(`Tải tệp ${clean} lỗi HTTP ${res.status}`);
+    }
+    const maxBytes = 20 * 1024 * 1024;
+    const contentLength = Number(res.headers.get('content-length') || 0);
+    if (contentLength > maxBytes) {
+      throw new Error(`Tệp ${clean} vượt giới hạn 20MB (${contentLength} bytes)`);
+    }
+    const arrBuf = await res.arrayBuffer();
+    if (arrBuf.byteLength > maxBytes) {
+      throw new Error(`Tệp ${clean} vượt giới hạn 20MB (${arrBuf.byteLength} bytes)`);
+    }
+    return Buffer.from(arrBuf);
   },
 
   claimCeoBatchReview() {

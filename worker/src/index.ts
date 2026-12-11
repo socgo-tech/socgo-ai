@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { workerApi, type WorkerSettings } from './api.js';
+import { workerApi, type DependencyOutput, type WorkerSettings } from './api.js';
 import {
   detectInstalledTools,
   installCodexAuthFromEnv,
@@ -210,6 +210,88 @@ function listWorkspaceFiles(dir: string): string[] {
     }
   }
   return files;
+}
+
+function buildInputFilename(depCode: string, fileUrl: string, usedNames: Set<string>): string {
+  const cleanUrl = (fileUrl || '').split('?')[0].replace(/\\/g, '/');
+  const rawBase = path.basename(cleanUrl) || 'file';
+  const withoutTs = rawBase.replace(/^\d{10,14}-/, '') || rawBase;
+  const safeBase = withoutTs.replace(/[^a-zA-Z0-9._-]/g, '_') || 'file';
+  const prefix = `${depCode.replace(/[^a-zA-Z0-9_-]/g, '_')}-`;
+  const baseWithPrefix = safeBase.toLowerCase().startsWith(prefix.toLowerCase())
+    ? safeBase
+    : `${prefix}${safeBase}`;
+
+  if (!usedNames.has(baseWithPrefix.toLowerCase())) {
+    usedNames.add(baseWithPrefix.toLowerCase());
+    return baseWithPrefix;
+  }
+
+  const ext = path.extname(baseWithPrefix);
+  const stem = ext ? baseWithPrefix.slice(0, -ext.length) : baseWithPrefix;
+  for (let i = 2; i < 100; i += 1) {
+    const candidate = `${stem}-${i}${ext}`;
+    if (!usedNames.has(candidate.toLowerCase())) {
+      usedNames.add(candidate.toLowerCase());
+      return candidate;
+    }
+  }
+  const fallback = `${stem}-${Date.now()}${ext}`;
+  usedNames.add(fallback.toLowerCase());
+  return fallback;
+}
+
+async function downloadDependencyFiles(
+  dependencyOutputs: DependencyOutput[],
+  taskDir: string,
+  execCwd: string,
+  taskCode: string
+): Promise<DependencyOutput[]> {
+  if (!dependencyOutputs.length) return [];
+
+  const inputsDir = path.join(taskDir, 'inputs');
+  const usedNames = new Set<string>();
+  const maxTotalFiles = 20;
+  let totalDownloaded = 0;
+  let inputsDirCreated = false;
+  const sameCwd = path.resolve(execCwd) === path.resolve(taskDir);
+
+  const enriched: DependencyOutput[] = [];
+  for (const dep of dependencyOutputs) {
+    const localFiles: string[] = [];
+    const urls = Array.from(new Set((dep.output_files || []).filter(Boolean)));
+
+    for (const fileUrl of urls) {
+      if (totalDownloaded >= maxTotalFiles) break;
+      try {
+        const buf = await workerApi.downloadUploadFile(fileUrl);
+        if (!inputsDirCreated) {
+          fs.mkdirSync(inputsDir, { recursive: true });
+          inputsDirCreated = true;
+        }
+        const localName = buildInputFilename(dep.code, fileUrl, usedNames);
+        const destPath = path.join(inputsDir, localName);
+        fs.writeFileSync(destPath, buf);
+        localFiles.push(sameCwd ? `inputs/${localName}` : destPath);
+        totalDownloaded += 1;
+      } catch (err) {
+        log(`Không tải được tệp phụ thuộc ${fileUrl} của phiếu ${dep.code}`, {
+          task: taskCode,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    enriched.push({
+      ...dep,
+      ...(localFiles.length > 0 ? { local_files: localFiles } : {}),
+    });
+  }
+
+  if (totalDownloaded > 0) {
+    log(`Đã tải ${totalDownloaded} tệp kết quả phụ thuộc vào ${inputsDir}`, { task: taskCode });
+  }
+  return enriched;
 }
 
 async function sendHeartbeat(extraStatus?: string) {
@@ -649,7 +731,7 @@ function commitAndPushRepo(repoDir: string, code: string, title: string): string
 }
 
 async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
-  const { task, run, logs, knowledge } = claimedData;
+  const { task, run, logs, knowledge, dependency_outputs = [], project_tasks = [] } = claimedData;
   const startedAt = Date.now();
   const taskDir = path.join(workerConfig.workspaceDir, task.code);
   fs.mkdirSync(taskDir, { recursive: true });
@@ -737,14 +819,18 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
 
     const isCodeTask = task.task_category === 'code' || (task.executor || '').toLowerCase() === 'antigravity';
     const repoDir = isCodeTask ? prepareRepo(task.code, taskDir) : null;
-    let prompt = buildTaskExecutionPrompt(task, logs, knowledge);
+    const execCwd = repoDir || taskDir;
+    const enrichedDeps = await downloadDependencyFiles(dependency_outputs, taskDir, execCwd, task.code);
+    let prompt = buildTaskExecutionPrompt(task, logs, knowledge, {
+      dependencyOutputs: enrichedDeps,
+      projectTasks: project_tasks,
+    });
     if (repoDir) {
       prompt +=
         `\n\n## Môi trường code\nThư mục hiện tại là mã nguồn repo ${workerConfig.gitRepo} (backend/ Express+TS, frontend/ React+Vite, worker/). ` +
         'Sửa trực tiếp các tệp cần thiết, giữ phong cách code sẵn có, KHÔNG tự git commit/push (Worker sẽ commit lên nhánh riêng). ' +
         'Cuối cùng tóm tắt ngắn các tệp đã sửa và cách kiểm tra.';
     }
-    const execCwd = repoDir || taskDir;
     const execLabel = executor === 'claude' ? `claude (${workerConfig.execModel})` : executor;
     await workerApi.updateRun(run.id, { executor: execLabel, prompt });
 

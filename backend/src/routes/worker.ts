@@ -1,10 +1,12 @@
-import { Router } from 'express';
+import express, { Router } from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
 import multer from 'multer';
 import { z } from 'zod';
 import { config } from '../config.js';
 import { crmRepo } from '../crm/crmRepo.js';
 import { repo } from '../db/index.js';
-import type { Approval, KnowledgeItem, PlanPayload, Task, TaskStatus } from '../types.js';
+import type { Approval, KnowledgeItem, PlanPayload, Task, TaskLog, TaskStatus } from '../types.js';
 import { AppError } from '../utils/errors.js';
 import {
   classifyTaskRouting,
@@ -17,6 +19,100 @@ import { broadcastRealtime } from '../utils/realtime.js';
 
 export const workerRouter = Router();
 const activeCeoReviewGroups = new Map<string, number>();
+
+const DEPENDENCY_OUTPUT_MAX_CHARS = 3000;
+const BLOCKED_REASON_MAX_CHARS = 200;
+
+function truncateText(text: string, maxLen: number): string {
+  const trimmed = (text || '').trim();
+  if (trimmed.length <= maxLen) return trimmed;
+  return `${trimmed.slice(0, Math.max(0, maxLen - 3))}...`;
+}
+
+function compactSingleLine(text: string, maxLen: number): string {
+  const normalized = (text || '').replace(/\s+/g, ' ').trim();
+  if (!normalized) return '';
+  return truncateText(normalized, maxLen);
+}
+
+function compareTaskCode(a: string, b: string): number {
+  return a.localeCompare(b, 'vi', { numeric: true, sensitivity: 'base' });
+}
+
+function listCompanyUploadFiles(companyId: string, cache: Map<string, string[]>): string[] {
+  const cached = cache.get(companyId);
+  if (cached) return cached;
+  const companyDir = path.join(config.uploadsDir, companyId);
+  let files: string[] = [];
+  try {
+    if (fs.existsSync(companyDir)) {
+      files = fs.readdirSync(companyDir);
+    }
+  } catch {
+    files = [];
+  }
+  cache.set(companyId, files);
+  return files;
+}
+
+function resolveUploadFileUrl(
+  rawEntry: string,
+  companyId: string,
+  uploadCache: Map<string, string[]>
+): string | null {
+  const trimmed = (rawEntry || '').trim();
+  if (!trimmed) return null;
+
+  const normalizedSlashes = trimmed.replace(/\\/g, '/');
+  if (normalizedSlashes.includes('..')) return null;
+
+  if (normalizedSlashes.startsWith('/uploads/')) {
+    return normalizedSlashes;
+  }
+  if (normalizedSlashes.startsWith('uploads/')) {
+    return `/${normalizedSlashes}`;
+  }
+
+  const baseName = path.basename(normalizedSlashes);
+  if (!baseName || baseName === '.' || baseName === '..') return null;
+
+  const sanitized = baseName.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const existingFiles = listCompanyUploadFiles(companyId, uploadCache);
+
+  const exactMatch = existingFiles.find((f) => f === baseName || f === sanitized);
+  if (exactMatch) {
+    return `/uploads/${companyId}/${exactMatch}`;
+  }
+
+  const suffix = `-${sanitized}`;
+  const timestampedMatches = existingFiles
+    .filter((f) => f.endsWith(suffix))
+    .sort((a, b) => b.localeCompare(a, 'en', { numeric: true }));
+  if (timestampedMatches.length > 0) {
+    return `/uploads/${companyId}/${timestampedMatches[0]}`;
+  }
+
+  return `/uploads/${companyId}/${sanitized}`;
+}
+
+function extractShortBlockedReason(task: Task, logs: TaskLog[]): string | null {
+  if (task.status !== 'BLOCKED' && task.status !== 'FAILED') return null;
+
+  for (let i = logs.length - 1; i >= 0; i -= 1) {
+    const entry = logs[i];
+    if ((entry.action.includes('BLOCK') || entry.action.includes('FAIL')) && entry.note?.trim()) {
+      return compactSingleLine(entry.note, BLOCKED_REASON_MAX_CHARS);
+    }
+  }
+  for (let i = logs.length - 1; i >= 0; i -= 1) {
+    const entry = logs[i];
+    if ((entry.action.includes('STATUS_CHANGE') || entry.action.includes('REWORK')) && entry.note?.trim()) {
+      return compactSingleLine(entry.note, BLOCKED_REASON_MAX_CHARS);
+    }
+  }
+  const fallback = task.ceo_review_note?.trim() || task.output_text?.trim() || '';
+  return fallback ? compactSingleLine(fallback, BLOCKED_REASON_MAX_CHARS) : null;
+}
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -359,13 +455,73 @@ workerRouter.post('/claim', async (req, res, next) => {
     }
 
     const task = claimedTask;
-    const [logs, prevRuns] = await Promise.all([repo.listTaskLogs(task.id), repo.listTaskRuns(task.id)]);
+    const [logs, prevRuns, projectTasksRaw] = await Promise.all([
+      repo.listTaskLogs(task.id),
+      repo.listTaskRuns(task.id),
+      task.project_id ? repo.listTasks({ projectId: task.project_id }) : Promise.resolve([] as Task[]),
+    ]);
 
     const assignee = agents.find((a) => a.id === task.assignee_agent_id) || null;
     const department = assignee?.department_id
       ? departments.find((d) => d.id === assignee.department_id) || null
       : null;
     const project = projects.find((p) => p.id === task.project_id) || null;
+
+    const agentNameById = new Map(agents.map((a) => [a.id, a.name]));
+    const projectTaskById = new Map(projectTasksRaw.map((t) => [t.id, t]));
+    const projectTaskByCode = new Map(projectTasksRaw.map((t) => [t.code, t]));
+    const uploadFilesCache = new Map<string, string[]>();
+
+    // 1) Collect dependency_outputs for every task listed in task.depends_on
+    const depRefs = Array.from(new Set((task.depends_on || []).filter(Boolean)));
+    const depTasksResolved = await Promise.all(
+      depRefs.map(async (depRef) => {
+        const local = projectTaskById.get(depRef) || projectTaskByCode.get(depRef);
+        if (local) return local;
+        return repo.getTask(depRef);
+      })
+    );
+    const dependency_outputs = depTasksResolved
+      .filter((dep): dep is Task => Boolean(dep))
+      .map((dep) => {
+        const outputFiles = Array.from(
+          new Set(
+            (dep.output_files || [])
+              .map((f) => resolveUploadFileUrl(f, dep.company_id || task.company_id, uploadFilesCache))
+              .filter((url): url is string => Boolean(url))
+          )
+        );
+        return {
+          id: dep.id,
+          code: dep.code,
+          title: dep.title,
+          status: dep.status,
+          output_text: truncateText(dep.output_text || '', DEPENDENCY_OUTPUT_MAX_CHARS),
+          output_files: outputFiles,
+        };
+      });
+
+    // 2) Collect compact project_tasks list for the same project (including short blocked reason)
+    const blockedOrFailedTasks = projectTasksRaw.filter(
+      (t) => t.status === 'BLOCKED' || t.status === 'FAILED'
+    );
+    const blockedLogsEntries = await Promise.all(
+      blockedOrFailedTasks.map(async (t) => [t.id, await repo.listTaskLogs(t.id)] as const)
+    );
+    const blockedLogsByTaskId = new Map<string, TaskLog[]>(blockedLogsEntries);
+
+    const project_tasks = [...projectTasksRaw]
+      .sort((a, b) => compareTaskCode(a.code, b.code))
+      .map((t) => ({
+        id: t.id,
+        code: t.code,
+        title: t.title,
+        status: t.status,
+        assignee_name: t.assignee_agent_id ? agentNameById.get(t.assignee_agent_id) ?? null : null,
+        due_date: t.due_date ?? null,
+        rework_count: t.rework_count ?? 0,
+        blocked_reason: extractShortBlockedReason(t, blockedLogsByTaskId.get(t.id) || []),
+      }));
 
     const run = await repo.createTaskRun({
       task_id: task.id,
@@ -403,6 +559,8 @@ workerRouter.post('/claim', async (req, res, next) => {
         run,
         logs,
         knowledge: rankedKnowledge,
+        dependency_outputs,
+        project_tasks,
       },
     });
   } catch (err) {
@@ -793,6 +951,9 @@ workerRouter.post('/uploads', upload.array('files', 10), async (req, res, next) 
     next(err);
   }
 });
+
+// 11b. Download uploaded files for Worker (authenticated via x-worker-token)
+workerRouter.use('/uploads', express.static(config.uploadsDir, { dotfiles: 'deny', index: false }));
 
 // 12. CEO Batch Review Claim (when all worker-executable tasks in a plan batch reach CEO_REVIEW/done)
 workerRouter.post('/ceo-review/claim', async (_req, res, next) => {
