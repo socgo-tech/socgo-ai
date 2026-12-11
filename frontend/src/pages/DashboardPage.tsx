@@ -279,7 +279,6 @@ export function DashboardPage() {
                         </option>
                       ))}
                     </select>
-                    <span className="tiny muted v2-composer-hint">Ctrl+V dán ảnh</span>
                   </div>
 
                   <button className="btn primary v2-composer-submit" type="submit" disabled={sending}>

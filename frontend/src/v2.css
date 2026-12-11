@@ -690,8 +690,7 @@ table td {
   flex-wrap: nowrap;
 }
 .v2-composer-attach,
-.v2-composer-submit,
-.v2-composer-hint {
+.v2-composer-submit {
   flex: 0 0 auto;
   white-space: nowrap;
 }
@@ -708,9 +707,6 @@ table td {
   white-space: nowrap;
 }
 @media (max-width: 720px) {
-  .v2-composer-hint {
-    display: none;
-  }
   .v2-composer-project {
     flex: 1 1 0;
     max-width: none;
