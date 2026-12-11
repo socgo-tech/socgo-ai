@@ -135,7 +135,7 @@ export async function resolvePagesFromToken(token: string): Promise<FacebookPage
 }
 
 /** Đổi đường dẫn media trong app -> tệp trên đĩa (hoặc giữ nguyên URL công khai). */
-function resolveMedia(ref: string): { file?: string; url?: string } {
+export function resolveMedia(ref: string): { file?: string; url?: string } {
   const r = String(ref || '').trim();
   if (/^https?:\/\//i.test(r)) return { url: r };
   const clean = r.split('?')[0];
@@ -160,7 +160,7 @@ function fileBlob(file: string): Blob {
   return new Blob([fs.readFileSync(file)]);
 }
 
-function buildMessage(post: SocialPost): string {
+export function buildMessage(post: SocialPost): string {
   const tags = (post.hashtags || [])
     .map((h) => h.trim())
     .filter(Boolean)

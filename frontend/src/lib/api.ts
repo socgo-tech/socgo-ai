@@ -938,6 +938,22 @@ export const api = {
     });
     return res.data;
   },
+  async socialOAuthInfo(platform: 'youtube' | 'tiktok', origin: string) {
+    const res = await request<{ data: { redirect_uri: string; has_saved_client: boolean } }>(
+      `/social/${platform}/oauth/info?origin=${encodeURIComponent(origin)}`
+    );
+    return res.data;
+  },
+  async socialOAuthStart(
+    platform: 'youtube' | 'tiktok',
+    body: { origin: string; client_id?: string; client_secret?: string; daily_post_limit?: number }
+  ) {
+    const res = await request<{ data: { url: string; redirect_uri: string } }>(`/social/${platform}/oauth/start`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+    return res.data;
+  },
   async socialRetryPost(id: string) {
     const res = await request<{ data: SocialPost }>(`/social/posts/${encodeURIComponent(id)}/retry`, { method: 'POST' });
     return res.data;

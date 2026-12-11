@@ -15,6 +15,7 @@ import type {
 } from '@/types';
 import { SocialNav } from './SocialNav';
 import { FacebookPagesPanel } from './FacebookPagesPanel';
+import { VideoChannelsPanel } from './VideoChannelsPanel';
 
 const PLATFORM_CONFIG: Record<
   SocialPlatform,
@@ -47,7 +48,7 @@ const PLATFORM_CONFIG: Record<
   tiktok: {
     name: 'TikTok',
     color: '#0f172a',
-    subtitle: 'Quản lý Kênh TikTok đăng video ngắn tự động, bộ Hashtag xu hướng và theo dõi lượt xem.',
+    subtitle: 'Kết nối tài khoản TikTok để tự đăng video đã duyệt, theo dõi lượt xem. Bộ Hashtag và tài khoản đăng tay ở tab riêng.',
     accountLabel: 'Kênh TikTok',
     defaultType: 'channel',
     typeOptions: [{ value: 'channel', label: 'Kênh TikTok' }],
@@ -58,7 +59,7 @@ const PLATFORM_CONFIG: Record<
   youtube: {
     name: 'YouTube',
     color: '#FF0000',
-    subtitle: 'Quản lý Kênh YouTube (Video & Shorts), Danh sách phát (Playlist) và lịch xuất bản chuẩn SEO.',
+    subtitle: 'Kết nối kênh YouTube để tự tải video và Shorts đã duyệt, theo dõi lượt xem. Playlist và kênh đăng tay ở tab riêng.',
     accountLabel: 'Kênh YouTube',
     defaultType: 'channel',
     typeOptions: [{ value: 'channel', label: 'Kênh YouTube' }],
@@ -66,6 +67,12 @@ const PLATFORM_CONFIG: Record<
     targetType: 'playlist',
     tokenHint: 'YouTube Data API v3 OAuth Refresh Token — để trống nếu lưu quản lý/trình duyệt',
   },
+};
+
+const TAB_LABELS: Record<SocialPlatform, [string, string]> = {
+  facebook: ['Fanpage', 'Nhóm & Facebook cá nhân'],
+  youtube: ['Kênh YouTube', 'Playlist & kênh đăng tay'],
+  tiktok: ['Tài khoản TikTok', 'Hashtag & tài khoản đăng tay'],
 };
 
 export function SocialPlatformPage({ platform }: { platform: SocialPlatform }) {
@@ -77,13 +84,25 @@ export function SocialPlatformPage({ platform }: { platform: SocialPlatform }) {
   const [allPosts, setPosts] = useState<SocialPost[]>([]);
   const isFb = platform === 'facebook';
   const [searchParams, setSearchParams] = useSearchParams();
-  const fbTab: 'page' | 'manual' | null = isFb ? (searchParams.get('tab') === 'manual' ? 'manual' : 'page') : null;
+  // Mọi kênh đều có 2 tab: tự động đăng (API chính thức) và đăng tay
+  const fbTab: 'page' | 'manual' = searchParams.get('tab') === 'manual' ? 'manual' : 'page';
   const setFbTab = (t: 'page' | 'manual') => {
     const next = new URLSearchParams(searchParams);
     if (t === 'page') next.delete('tab');
     else next.set('tab', t);
     setSearchParams(next, { replace: true });
   };
+  // Quay về sau khi đăng nhập Google/TikTok
+  useEffect(() => {
+    const ok = searchParams.get('connected');
+    const bad = searchParams.get('connect_error');
+    if (!ok && !bad) return;
+    showToast(ok ? `Đã kết nối: ${ok}. Từ giờ bài đã duyệt sẽ tự đăng.` : `Kết nối thất bại: ${bad}`);
+    const next = new URLSearchParams(searchParams);
+    next.delete('connected');
+    next.delete('connect_error');
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams, showToast]);
   const fbPages = allAccounts.filter((a) => a.account_type === 'page');
   const fbPageIds = new Set(fbPages.map((a) => a.id));
   // Tab "Nhóm & cá nhân": bỏ các Fanpage (đã có tab tự động riêng)
@@ -249,9 +268,9 @@ export function SocialPlatformPage({ platform }: { platform: SocialPlatform }) {
 
         {fbTab === 'page' ? (
           <div className="row wrap" style={{ gap: 8 }}>
-            <Link className="btn primary" to="/social/posts?new=1&platform=facebook">
+            <Link className="btn primary" to={`/social/posts?new=1&platform=${platform}`}>
               <Plus className="icon" />
-              Đăng bài lên Page
+              {isFb ? 'Đăng bài lên Page' : `Đăng video ${cfg.name}`}
             </Link>
           </div>
         ) : (
@@ -274,22 +293,29 @@ export function SocialPlatformPage({ platform }: { platform: SocialPlatform }) {
 
       <SocialNav />
 
-      {isFb && (
-        <div className="fbp-tabs" role="tablist">
-          <button type="button" role="tab" className={`fbp-tab ${fbTab === 'page' ? 'on' : ''}`} onClick={() => setFbTab('page')}>
-            Fanpage <small>Tự động đăng</small>
-          </button>
-          <button type="button" role="tab" className={`fbp-tab ${fbTab === 'manual' ? 'on' : ''}`} onClick={() => setFbTab('manual')}>
-            Nhóm &amp; Facebook cá nhân <small>Đăng tay</small>
-          </button>
-        </div>
-      )}
+      <div className="fbp-tabs" role="tablist">
+        <button type="button" role="tab" className={`fbp-tab ${fbTab === 'page' ? 'on' : ''}`} onClick={() => setFbTab('page')}>
+          {TAB_LABELS[platform][0]} <small>Tự động đăng</small>
+        </button>
+        <button type="button" role="tab" className={`fbp-tab ${fbTab === 'manual' ? 'on' : ''}`} onClick={() => setFbTab('manual')}>
+          {TAB_LABELS[platform][1]} <small>Đăng tay</small>
+        </button>
+      </div>
 
       {fbTab === 'page' ? (
-        <FacebookPagesPanel pages={fbPages} posts={allPosts} onChanged={loadData} />
+        isFb ? (
+          <FacebookPagesPanel pages={fbPages} posts={allPosts} onChanged={loadData} />
+        ) : (
+          <VideoChannelsPanel
+            platform={platform as 'youtube' | 'tiktok'}
+            channels={allAccounts}
+            posts={allPosts}
+            onChanged={loadData}
+          />
+        )
       ) : (
       <>
-      {fbTab === 'manual' && (
+      {isFb && fbTab === 'manual' && (
         <div className="fbp-note">
           <AlertTriangle />
           <span>

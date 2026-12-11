@@ -80,6 +80,7 @@ export interface SocialPost {
   comments_count: number;
   shares_count: number;
   error_msg: string;
+  external_id?: string;
   created_by: string;
   created_at: string;
   updated_at: string;

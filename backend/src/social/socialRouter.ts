@@ -10,6 +10,7 @@ import { AppError } from '../utils/errors.js';
 import { broadcastRealtime } from '../utils/realtime.js';
 import { sanitizeSocialAccount, socialRepo } from './socialRepo.js';
 import { resolvePagesFromToken } from './facebookPublisher.js';
+import { findSavedClient, finishOAuth, redirectUriFor, startOAuth, type VideoPlatform } from './videoPublishers.js';
 import type { SocialPlatform } from './types.js';
 
 export const socialRouter = Router();
@@ -82,6 +83,50 @@ socialRouter.post('/upload', upload.single('file'), (req, res, next) => {
 const fbConnectSchema = z.object({
   access_token: z.string().trim().min(20, 'Mã truy cập không hợp lệ.'),
   daily_post_limit: z.number().int().min(1).max(50).optional(),
+});
+
+const oauthPlatform = (v: string): VideoPlatform => {
+  if (v !== 'youtube' && v !== 'tiktok') throw new AppError('Nền tảng không hỗ trợ.', 400, 'BAD_PLATFORM');
+  return v;
+};
+const originSchema = z.string().regex(/^https?:\/\/[^/\s]+$/, 'Địa chỉ trang không hợp lệ');
+
+// Thông tin để người dùng khai báo trong ứng dụng Google/TikTok
+socialRouter.get('/:platform/oauth/info', async (req, res, next) => {
+  try {
+    const platform = oauthPlatform(req.params.platform);
+    const origin = originSchema.parse(String(req.query.origin || ''));
+    const saved = await findSavedClient(platform);
+    res.json({ data: { redirect_uri: redirectUriFor(origin, platform), has_saved_client: Boolean(saved) } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const oauthStartSchema = z.object({
+  origin: originSchema,
+  client_id: z.string().trim().max(300).optional().default(''),
+  client_secret: z.string().trim().max(300).optional().default(''),
+  daily_post_limit: z.number().int().min(1).max(50).optional(),
+});
+
+// Bắt đầu đăng nhập Google/TikTok để kết nối kênh
+socialRouter.post('/:platform/oauth/start', async (req, res, next) => {
+  try {
+    const platform = oauthPlatform(req.params.platform);
+    const body = oauthStartSchema.parse(req.body || {});
+    let { client_id, client_secret } = body;
+    if (!client_id || !client_secret) {
+      const saved = await findSavedClient(platform);
+      if (!saved) throw new AppError('Hãy nhập Client ID và Client Secret của ứng dụng.', 400, 'MISSING_CLIENT');
+      client_id = client_id || saved.client_id;
+      client_secret = client_secret || saved.client_secret;
+    }
+    const out = startOAuth({ platform, client_id, client_secret, origin: body.origin, daily_post_limit: body.daily_post_limit });
+    res.json({ data: out });
+  } catch (err) {
+    next(err);
+  }
 });
 
 socialRouter.post('/facebook/connect', async (req, res, next) => {
@@ -384,4 +429,16 @@ socialRouter.delete('/posts/:id', async (req, res, next) => {
   } catch (err) {
     next(err);
   }
+});
+
+/** Router công khai: Google/TikTok chuyển hướng về đây sau khi đăng nhập (không có mã đăng nhập app). */
+export const socialOAuthRouter = Router();
+socialOAuthRouter.get('/:platform/callback', async (req, res) => {
+  const platform = req.params.platform;
+  if (platform !== 'youtube' && platform !== 'tiktok') {
+    res.status(404).send('Not found');
+    return;
+  }
+  const target = await finishOAuth(platform, req.query as Record<string, unknown>);
+  res.redirect(302, target);
 });

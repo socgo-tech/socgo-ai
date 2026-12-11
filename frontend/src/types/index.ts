@@ -920,6 +920,7 @@ export interface SocialPost {
   comments_count: number;
   shares_count: number;
   error_msg: string;
+  external_id?: string;
   created_at: string;
   account_name?: string;
 }

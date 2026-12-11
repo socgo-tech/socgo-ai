@@ -27,7 +27,8 @@ import { emailRouter, emailTrackingRouter } from './email/emailRouter.js';
 import { startEmailScheduler } from './email/emailScheduler.js';
 import { startFacebookPublisher } from './social/facebookPublisher.js';
 import { startAutoApprover } from './utils/autoApprove.js';
-import { socialRouter } from './social/socialRouter.js';
+import { socialOAuthRouter, socialRouter } from './social/socialRouter.js';
+import { startVideoPublishers } from './social/videoPublishers.js';
 import { crmRouter } from './crm/crmRouter.js';
 import { errorHandler } from './utils/errors.js';
 import { logInfo, logWarn, requestLogger } from './utils/logger.js';
@@ -107,6 +108,8 @@ app.use('/api/auth', authRouter);
 
 // Public Email Tracking (open pixel / click redirect / unsubscribe)
 app.use('/api/email/t', emailTrackingRouter);
+// Google/TikTok gọi về sau khi đăng nhập kết nối kênh (công khai, xác thực bằng state)
+app.use('/api/social-oauth', socialOAuthRouter);
 
 // Realtime SSE stream
 app.get('/api/events', requireAuth, (req, res) => {
@@ -167,6 +170,7 @@ async function bootstrap() {
     startZaloScheduler();
     startEmailScheduler();
     startFacebookPublisher();
+    startVideoPublishers();
     startAutoApprover();
   });
 }
