@@ -248,14 +248,14 @@ export function DashboardPage() {
                   }}
                 />
                 <div className="v2-composer-footer">
-                  <div className="row wrap" style={{ gap: 8 }}>
+                  <div className="v2-composer-tools">
                     <label
-                      className="btn ghost sm"
+                      className="btn ghost sm v2-composer-attach"
                       style={{ cursor: 'pointer' }}
                       title="Đính kèm tệp hoặc dán ảnh (Ctrl+V)"
                     >
                       <Paperclip className="icon" style={{ width: 15, height: 15 }} />
-                      Đính kèm
+                      <span>Đính kèm</span>
                       <input
                         type="file"
                         multiple
@@ -267,8 +267,7 @@ export function DashboardPage() {
                       />
                     </label>
                     <select
-                      className="field"
-                      style={{ width: 'auto', minHeight: 32, padding: '4px 10px', fontSize: 12 }}
+                      className="field v2-composer-project"
                       aria-label="Chọn dự án"
                       value={selectedProjectId}
                       onChange={(e) => setSelectedProjectId(e.target.value)}
@@ -280,10 +279,10 @@ export function DashboardPage() {
                         </option>
                       ))}
                     </select>
-                    <span className="tiny muted desktop-only">Ctrl+V dán ảnh</span>
+                    <span className="tiny muted v2-composer-hint">Ctrl+V dán ảnh</span>
                   </div>
 
-                  <button className="btn primary" type="submit" disabled={sending}>
+                  <button className="btn primary v2-composer-submit" type="submit" disabled={sending}>
                     {sending ? 'Đang gửi...' : 'Giao việc'}
                     <ArrowRight className="icon" style={{ width: 16, height: 16 }} />
                   </button>

@@ -679,7 +679,58 @@ table td {
   justify-content: space-between;
   gap: 8px;
   padding: 10px 12px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+}
+.v2-composer-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+.v2-composer-attach,
+.v2-composer-submit,
+.v2-composer-hint {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.v2-composer-project {
+  flex: 0 1 220px;
+  width: auto;
+  min-width: 0;
+  max-width: 240px;
+  min-height: 32px;
+  padding: 4px 10px;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 720px) {
+  .v2-composer-hint {
+    display: none;
+  }
+  .v2-composer-project {
+    flex: 1 1 0;
+    max-width: none;
+  }
+}
+@media (max-width: 480px) {
+  .v2-composer-footer {
+    gap: 6px;
+    padding: 8px 10px;
+  }
+  .v2-composer-tools {
+    gap: 6px;
+  }
+  .v2-composer-attach {
+    padding: 5px 8px;
+  }
+  .v2-composer-submit {
+    padding: 7px 10px;
+    font-size: 13px;
+  }
 }
 .v2-suggestions {
   display: flex;
