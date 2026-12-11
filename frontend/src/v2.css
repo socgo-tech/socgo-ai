@@ -3581,38 +3581,105 @@ table td {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 6px 12px 10px;
+  gap: 8px;
+  padding: 8px 12px 10px;
+  border-top: 1px solid var(--border);
+  flex-wrap: nowrap;
+}
+.ceo-composer-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+.ceo-composer-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
 }
 .ceo-tool-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
-  padding: 6px 10px;
+  height: 34px;
+  padding: 0 10px;
   border-radius: 8px;
-  font-size: 12.5px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  font-size: 12px;
   font-weight: 500;
-  color: var(--muted);
+  color: var(--ink);
+  white-space: nowrap;
+  flex: 0 0 auto;
   cursor: pointer;
-  transition: background 0.14s, color 0.14s;
+  transition: background 0.14s, border-color 0.14s, color 0.14s;
 }
 .ceo-tool-btn:hover {
   background: var(--surface-hover);
-  color: var(--ink);
+  border-color: var(--border-strong);
 }
 .ceo-scope-select {
+  height: 34px;
+  flex: 0 1 210px;
+  width: auto;
+  min-width: 0;
+  max-width: 220px;
   border: 1px solid var(--border);
   background: var(--surface-subtle);
   color: var(--text);
   border-radius: 8px;
-  padding: 5px 10px;
+  padding: 0 10px;
   font-size: 12px;
   font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   outline: none;
   cursor: pointer;
 }
 .ceo-scope-select:focus {
   border-color: var(--primary);
+  background: var(--surface);
+}
+.ceo-composer-right .v2-composer-approve-btn,
+.ceo-composer-right .v2-composer-delay {
+  height: 34px;
+  min-height: 34px;
+}
+.ceo-send-btn {
+  height: 34px;
+  min-height: 34px;
+  padding: 0 14px;
+  border-radius: 8px;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+@media (max-width: 680px) {
+  .ceo-composer-foot {
+    gap: 6px;
+    padding: 8px 10px;
+  }
+  .ceo-tool-btn {
+    padding: 0 9px;
+  }
+  .ceo-tool-label {
+    display: none;
+  }
+  .ceo-scope-select {
+    flex: 1 1 0;
+    max-width: none;
+  }
+  .ceo-composer-right {
+    gap: 6px;
+  }
+  .ceo-send-btn {
+    padding: 0 11px;
+  }
 }
 .ceo-mobile-scrim {
   display: none;

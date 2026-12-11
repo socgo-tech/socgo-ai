@@ -726,10 +726,10 @@ export function CeoPage() {
             />
 
             <div className="ceo-composer-foot">
-              <div className="row wrap" style={{ gap: 6 }}>
+              <div className="ceo-composer-left">
                 <label className="ceo-tool-btn" title="Đính kèm tài liệu hoặc dán ảnh (Ctrl+V)">
-                  <Paperclip style={{ width: 15, height: 15 }} />
-                  <span>Đính kèm</span>
+                  <Paperclip style={{ width: 14, height: 14, flex: 'none' }} />
+                  <span className="ceo-tool-label">Đính kèm</span>
                   <input
                     type="file"
                     multiple
@@ -756,7 +756,7 @@ export function CeoPage() {
                 </select>
               </div>
 
-              <div className="row" style={{ gap: 8 }}>
+              <div className="ceo-composer-right">
                 <div className="v2-composer-approve-group">
                   <button
                     type="button"
@@ -799,8 +799,7 @@ export function CeoPage() {
                   )}
                 </div>
                 <button
-                  className="btn primary sm"
-                  style={{ minHeight: 36, padding: '6px 14px' }}
+                  className="btn primary sm ceo-send-btn"
                   type="submit"
                   disabled={sending || (!text.trim() && attachments.items.length === 0)}
                 >
