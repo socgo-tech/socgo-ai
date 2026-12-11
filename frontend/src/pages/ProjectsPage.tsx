@@ -8,7 +8,9 @@ import {
   Clock,
   LayoutGrid,
   List,
+  Pause,
   Pencil,
+  Play,
   Plus,
   Search,
   Trash2,
@@ -84,6 +86,7 @@ export function ProjectsPage() {
 
   const [deletingProject, setDeletingProject] = useState<Project | null>(null);
   const [deletingBusy, setDeletingBusy] = useState(false);
+  const [togglingPauseId, setTogglingPauseId] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     try {
@@ -175,6 +178,29 @@ export function ProjectsPage() {
     }
   };
 
+  const handleTogglePause = async (project: Project) => {
+    if (togglingPauseId) return;
+    const isPaused = project.status === 'paused';
+    const isFullyCompleted =
+      (project.task_count ?? 0) > 0 && (project.completed_count ?? 0) >= (project.task_count ?? 0);
+    const nextStatus: ProjectStatus = isPaused ? (isFullyCompleted ? 'done' : 'active') : 'paused';
+
+    setTogglingPauseId(project.id);
+    try {
+      await api.updateProject(project.id, { status: nextStatus });
+      await loadData();
+      showToast(
+        nextStatus === 'paused'
+          ? `Đã tạm dừng dự án ${project.code} (chuyển sang tab Tạm dừng).`
+          : `Đã tiếp tục dự án ${project.code}.`
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không thể đổi trạng thái dự án.');
+    } finally {
+      setTogglingPauseId(null);
+    }
+  };
+
   const stats = useMemo(() => {
     const active = projects.filter((p) => p.status === 'active').length;
     const paused = projects.filter((p) => p.status === 'paused').length;
@@ -205,7 +231,12 @@ export function ProjectsPage() {
   const filtered = useMemo(() => {
     const qNorm = normalizeVi(query);
     const list = projects.filter((p) => {
-      if (statusFilter && p.status !== statusFilter) return false;
+      if (statusFilter) {
+        if (p.status !== statusFilter) return false;
+      } else if (p.status === 'paused') {
+        // Dự án tạm dừng nằm riêng ở tab "Tạm dừng"
+        return false;
+      }
       if (pmFilter && p.pm_agent_id !== pmFilter) return false;
       if (
         qNorm &&
@@ -360,7 +391,7 @@ export function ProjectsPage() {
         <div className="tasks-view-switch" role="tablist" aria-label="Lọc theo trạng thái dự án">
           {(
             [
-              { key: '', label: `Tất cả (${stats.total})` },
+              { key: '', label: `Tất cả (${stats.active + stats.done})` },
               { key: 'active', label: `Đang chạy (${stats.active})` },
               { key: 'paused', label: `Tạm dừng (${stats.paused})` },
               { key: 'done', label: `Xong (${stats.done})` },
@@ -573,10 +604,32 @@ export function ProjectsPage() {
                     </div>
                   </div>
 
-                  <Link className="zo-text-link" to={`/projects/${p.id}`}>
-                    Chi tiết
-                    <ArrowUpRight style={{ width: 14, height: 14 }} />
-                  </Link>
+                  <div className="pr-card-foot-actions">
+                    <button
+                      type="button"
+                      className={`pr-pause-btn ${p.status === 'paused' ? 'is-resume' : ''}`}
+                      disabled={togglingPauseId === p.id}
+                      title={p.status === 'paused' ? 'Tiếp tục dự án' : 'Chuyển dự án sang tab Tạm dừng'}
+                      onClick={() => void handleTogglePause(p)}
+                    >
+                      {p.status === 'paused' ? (
+                        <>
+                          <Play style={{ width: 12, height: 12 }} />
+                          {togglingPauseId === p.id ? 'Đang mở...' : 'Tiếp tục'}
+                        </>
+                      ) : (
+                        <>
+                          <Pause style={{ width: 12, height: 12 }} />
+                          {togglingPauseId === p.id ? 'Đang dừng...' : 'Tạm dừng'}
+                        </>
+                      )}
+                    </button>
+
+                    <Link className="zo-text-link" to={`/projects/${p.id}`}>
+                      Chi tiết
+                      <ArrowUpRight style={{ width: 14, height: 14 }} />
+                    </Link>
+                  </div>
                 </div>
               </article>
             );
@@ -594,7 +647,7 @@ export function ProjectsPage() {
                   <th style={{ width: 140 }}>Tiến độ</th>
                   <th style={{ width: 120 }}>Trạng thái</th>
                   <th style={{ width: 165 }}>Ngày tạo / Hạn</th>
-                  <th style={{ width: 155, textAlign: 'right' }}>Thao tác</th>
+                  <th style={{ width: 225, textAlign: 'right' }}>Thao tác</th>
                 </tr>
               </thead>
               <tbody>
@@ -643,6 +696,25 @@ export function ProjectsPage() {
                       </td>
                       <td style={{ textAlign: 'right' }}>
                         <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
+                          <button
+                            type="button"
+                            className={`pr-pause-btn ${p.status === 'paused' ? 'is-resume' : ''}`}
+                            disabled={togglingPauseId === p.id}
+                            title={p.status === 'paused' ? 'Tiếp tục dự án' : 'Chuyển dự án sang tab Tạm dừng'}
+                            onClick={() => void handleTogglePause(p)}
+                          >
+                            {p.status === 'paused' ? (
+                              <>
+                                <Play style={{ width: 12, height: 12 }} />
+                                Tiếp tục
+                              </>
+                            ) : (
+                              <>
+                                <Pause style={{ width: 12, height: 12 }} />
+                                Tạm dừng
+                              </>
+                            )}
+                          </button>
                           <button
                             type="button"
                             className="org3d-room-act"

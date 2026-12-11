@@ -4794,9 +4794,47 @@ table td {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   padding-top: 12px;
   border-top: 1px solid var(--border);
+}
+.pr-card-foot-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.pr-pause-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--warning, #d97706) 35%, var(--border));
+  background: color-mix(in srgb, var(--warning, #d97706) 8%, var(--surface));
+  color: var(--warning, #b45309);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.pr-pause-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--warning, #d97706) 15%, var(--surface));
+  border-color: color-mix(in srgb, var(--warning, #d97706) 55%, var(--border));
+}
+.pr-pause-btn.is-resume {
+  border-color: color-mix(in srgb, var(--success, #16a34a) 35%, var(--border));
+  background: color-mix(in srgb, var(--success, #16a34a) 8%, var(--surface));
+  color: var(--success, #15803d);
+}
+.pr-pause-btn.is-resume:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--success, #16a34a) 15%, var(--surface));
+  border-color: color-mix(in srgb, var(--success, #16a34a) 55%, var(--border));
+}
+.pr-pause-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 
