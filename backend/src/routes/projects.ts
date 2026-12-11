@@ -21,6 +21,12 @@ const createProjectSchema = z.object({
 
 const updateProjectSchema = createProjectSchema.partial();
 
+function computeProjectProgress(total: number, completed: number): number {
+  if (total <= 0) return 0;
+  if (completed >= total) return 100;
+  return Math.min(99, Math.round((completed / total) * 100));
+}
+
 projectsRouter.get('/', async (_req, res, next) => {
   try {
     const [projects, tasks, agents, approvals] = await Promise.all([
@@ -31,22 +37,33 @@ projectsRouter.get('/', async (_req, res, next) => {
     ]);
     const agentMap = new Map(agents.map((a) => [a.id, a]));
 
-    const enriched = projects.map((p) => {
-      const pTasks = tasks.filter((t) => t.project_id === p.id);
-      const completed = pTasks.filter((t) => t.status === 'COMPLETED').length;
-      const progress = pTasks.length > 0 ? Math.round((completed / pTasks.length) * 100) : 0;
-      const pendingApprovals = approvals.filter((a) => a.project_id === p.id && a.status === 'pending').length;
-      const assigneeIds = new Set(pTasks.map((t) => t.assignee_agent_id).filter(Boolean));
-      return {
-        ...p,
-        pm_agent: p.pm_agent_id ? agentMap.get(p.pm_agent_id) || null : null,
-        task_count: pTasks.length,
-        completed_count: completed,
-        progress,
-        pending_approvals: pendingApprovals,
-        agent_count: assigneeIds.size,
-      };
-    });
+    const enriched = await Promise.all(
+      projects.map(async (p) => {
+        const pTasks = tasks.filter((t) => t.project_id === p.id);
+        const completed = pTasks.filter((t) => t.status === 'COMPLETED').length;
+        const progress = computeProjectProgress(pTasks.length, completed);
+        let status = p.status;
+        if (pTasks.length > 0 && p.status !== 'paused') {
+          const desiredStatus = completed === pTasks.length ? 'done' : 'active';
+          if (status !== desiredStatus) {
+            status = desiredStatus;
+            await repo.updateProject(p.id, { status: desiredStatus }).catch(() => {});
+          }
+        }
+        const pendingApprovals = approvals.filter((a) => a.project_id === p.id && a.status === 'pending').length;
+        const assigneeIds = new Set(pTasks.map((t) => t.assignee_agent_id).filter(Boolean));
+        return {
+          ...p,
+          status,
+          pm_agent: p.pm_agent_id ? agentMap.get(p.pm_agent_id) || null : null,
+          task_count: pTasks.length,
+          completed_count: completed,
+          progress,
+          pending_approvals: pendingApprovals,
+          agent_count: assigneeIds.size,
+        };
+      })
+    );
 
     res.json({ data: enriched });
   } catch (err) {
@@ -69,7 +86,15 @@ projectsRouter.get('/:id', async (req, res, next) => {
 
     const agentMap = new Map(agents.map((a) => [a.id, a]));
     const completed = tasks.filter((t) => t.status === 'COMPLETED').length;
-    const progress = tasks.length > 0 ? Math.round((completed / tasks.length) * 100) : 0;
+    const progress = computeProjectProgress(tasks.length, completed);
+    let status = project.status;
+    if (tasks.length > 0 && project.status !== 'paused') {
+      const desiredStatus = completed === tasks.length ? 'done' : 'active';
+      if (status !== desiredStatus) {
+        status = desiredStatus;
+        await repo.updateProject(project.id, { status: desiredStatus }).catch(() => {});
+      }
+    }
     const involvedIds = new Set<string>();
     if (project.pm_agent_id) involvedIds.add(project.pm_agent_id);
     tasks.forEach((t) => {
@@ -96,6 +121,7 @@ projectsRouter.get('/:id', async (req, res, next) => {
     res.json({
       data: {
         ...project,
+        status,
         pm_agent: project.pm_agent_id ? agentMap.get(project.pm_agent_id) || null : null,
         task_count: tasks.length,
         completed_count: completed,

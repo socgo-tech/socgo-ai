@@ -25,6 +25,7 @@ import type {
   WorkerRecord,
 } from '../types.js';
 import { AppError } from '../utils/errors.js';
+import { broadcastRealtime } from '../utils/realtime.js';
 import type { Repository, TaskFilter } from './repository.js';
 
 function normalizeVi(text: string): string {
@@ -225,6 +226,22 @@ export class PostgresRepository implements Repository {
     return res.data as Task | null;
   }
 
+  private async syncProjectCompletionStatus(projectId: string | null | undefined): Promise<void> {
+    if (!projectId) return;
+    const project = await this.getProject(projectId);
+    if (!project || project.status === 'paused') return;
+
+    const tasks = await this.listTasks({ projectId });
+    if (tasks.length === 0) return;
+
+    const allCompleted = tasks.every((t) => t.status === 'COMPLETED');
+    const desiredStatus: Project['status'] = allCompleted ? 'done' : 'active';
+    if (project.status !== desiredStatus) {
+      await this.updateProject(project.id, { status: desiredStatus });
+      broadcastRealtime('projects', 'UPDATE', project.id);
+    }
+  }
+
   async createTask(data: Partial<Task> & { project_id: string; title: string }): Promise<Task> {
     let code = data.code;
     if (!code) {
@@ -266,7 +283,9 @@ export class PostgresRepository implements Repository {
       })
       .select('*')
       .single();
-    return this.assertOk<Task>(res);
+    const created = this.assertOk<Task>(res);
+    await this.syncProjectCompletionStatus(created.project_id).catch(() => {});
+    return created;
   }
 
   async updateTask(id: string, data: Partial<Task>): Promise<Task> {
@@ -285,6 +304,12 @@ export class PostgresRepository implements Repository {
         })
         .eq('task_id', current.id)
         .eq('status', 'pending');
+    }
+    if (patch.status !== undefined || patch.project_id !== undefined) {
+      const projectIds = new Set<string>([updated.project_id, current.project_id].filter(Boolean));
+      for (const pid of projectIds) {
+        await this.syncProjectCompletionStatus(pid).catch(() => {});
+      }
     }
     return updated;
   }

@@ -3,6 +3,8 @@ import { Link } from 'react-router-dom';
 import {
   ArrowUpRight,
   Calendar,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   LayoutGrid,
   List,
@@ -32,6 +34,22 @@ type ProjectStatusTab = '' | 'active' | 'paused' | 'done';
 type ProjectSort = 'newest' | 'progress_desc' | 'due_asc' | 'name_asc';
 type ViewMode = 'grid' | 'list';
 
+const PROJECTS_PER_PAGE = 15; // 5 hàng × 3 dự án
+
+function getPaginationRange(current: number, total: number): Array<number | 'ellipsis'> {
+  if (total <= 7) {
+    return Array.from({ length: total }, (_, i) => i + 1);
+  }
+  const pages: Array<number | 'ellipsis'> = [1];
+  const start = Math.max(2, current - 1);
+  const end = Math.min(total - 1, current + 1);
+  if (start > 2) pages.push('ellipsis');
+  for (let p = start; p <= end; p += 1) pages.push(p);
+  if (end < total - 1) pages.push('ellipsis');
+  pages.push(total);
+  return pages;
+}
+
 export function ProjectsPage() {
   const { showToast } = useToast();
   const [projects, setProjects] = useState<Project[]>([]);
@@ -45,6 +63,7 @@ export function ProjectsPage() {
   const [pmFilter, setPmFilter] = useState('');
   const [sortBy, setSortBy] = useState<ProjectSort>('newest');
   const [dateRange, setDateRange] = useState<DateRangeValue>(INITIAL_DATE_RANGE);
+  const [currentPage, setCurrentPage] = useState(1);
 
   // Create modal state
   const [createOpen, setCreateOpen] = useState(false);
@@ -219,12 +238,31 @@ export function ProjectsPage() {
     });
   }, [projects, query, statusFilter, pmFilter, dateRange, sortBy]);
 
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [query, statusFilter, pmFilter, sortBy, dateRange.preset, dateRange.from, dateRange.to]);
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PROJECTS_PER_PAGE));
+  const safePage = Math.min(currentPage, totalPages);
+  const startIndex = (safePage - 1) * PROJECTS_PER_PAGE;
+  const paginatedProjects = useMemo(
+    () => filtered.slice(startIndex, startIndex + PROJECTS_PER_PAGE),
+    [filtered, startIndex]
+  );
+  const pageNumbers = useMemo(() => getPaginationRange(safePage, totalPages), [safePage, totalPages]);
+
+  const goToPage = (nextPage: number) => {
+    const clamped = Math.max(1, Math.min(totalPages, nextPage));
+    setCurrentPage(clamped);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const statusMeta = (st: Project['status']) =>
     st === 'active'
       ? { text: 'Đang chạy', cls: 'green' }
       : st === 'paused'
       ? { text: 'Tạm dừng', cls: 'yellow' }
-      : { text: 'Hoàn thành', cls: 'blue' };
+      : { text: 'Xong', cls: 'blue' };
 
   return (
     <div className="zo-page">
@@ -325,7 +363,7 @@ export function ProjectsPage() {
               { key: '', label: `Tất cả (${stats.total})` },
               { key: 'active', label: `Đang chạy (${stats.active})` },
               { key: 'paused', label: `Tạm dừng (${stats.paused})` },
-              { key: 'done', label: `Hoàn thành (${stats.done})` },
+              { key: 'done', label: `Xong (${stats.done})` },
             ] as const
           ).map((item) => (
             <button
@@ -448,7 +486,7 @@ export function ProjectsPage() {
         </div>
       ) : viewMode === 'grid' ? (
         <div className="pr-grid">
-          {filtered.map((p) => {
+          {paginatedProjects.map((p) => {
             const st = statusMeta(p.status);
             const pct = p.progress ?? 0;
             const pmName = p.pm_agent?.name || 'AI Tech';
@@ -560,7 +598,7 @@ export function ProjectsPage() {
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((p) => {
+                {paginatedProjects.map((p) => {
                   const st = statusMeta(p.status);
                   const pct = p.progress ?? 0;
                   const pmName = p.pm_agent?.name || 'AI Tech';
@@ -636,6 +674,56 @@ export function ProjectsPage() {
             </table>
           </div>
         </section>
+      )}
+
+      {!loading && filtered.length > 0 && (
+        <nav className="pr-pagination" aria-label="Phân trang dự án">
+          <span className="tiny muted">
+            Hiển thị <b>{startIndex + 1}</b>–<b>{Math.min(startIndex + PROJECTS_PER_PAGE, filtered.length)}</b> /{' '}
+            <b>{filtered.length}</b> dự án (5 hàng × 3 dự án/trang)
+          </span>
+          <div className="pr-pagination-controls">
+            <button
+              type="button"
+              className="btn ghost sm"
+              disabled={safePage <= 1}
+              onClick={() => goToPage(safePage - 1)}
+              aria-label="Trang trước"
+            >
+              <ChevronLeft style={{ width: 14, height: 14 }} />
+              Trước
+            </button>
+            <div className="pr-pagination-pages">
+              {pageNumbers.map((item, idx) =>
+                item === 'ellipsis' ? (
+                  <span key={`e-${idx}`} className="pr-page-ellipsis" aria-hidden="true">
+                    …
+                  </span>
+                ) : (
+                  <button
+                    key={item}
+                    type="button"
+                    className={`pr-page-btn ${item === safePage ? 'active' : ''}`}
+                    aria-current={item === safePage ? 'page' : undefined}
+                    onClick={() => goToPage(item)}
+                  >
+                    {item}
+                  </button>
+                )
+              )}
+            </div>
+            <button
+              type="button"
+              className="btn ghost sm"
+              disabled={safePage >= totalPages}
+              onClick={() => goToPage(safePage + 1)}
+              aria-label="Trang sau"
+            >
+              Sau
+              <ChevronRight style={{ width: 14, height: 14 }} />
+            </button>
+          </div>
+        </nav>
       )}
 
       {/* Polished Create Project Modal */}
@@ -746,9 +834,9 @@ export function ProjectsPage() {
                     value={editStatus}
                     onChange={(e) => setEditStatus(e.target.value as ProjectStatus)}
                   >
-                    <option value="active">Đang hoạt động</option>
+                    <option value="active">Đang chạy</option>
                     <option value="paused">Tạm dừng</option>
-                    <option value="done">Hoàn thành</option>
+                    <option value="done">Xong</option>
                   </select>
                 </label>
               </div>
