@@ -23,6 +23,9 @@ import { useToast } from '@/context/ToastContext';
 import { APPROVAL_STATUS_META, formatDateVi, formatTimeVi } from '@/lib/utils';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { AiAvatar } from '@/components/AiAvatar';
+import { AttachmentPreviewStrip } from '@/components/AttachmentPreviewStrip';
+import { useAttachments } from '@/hooks/useAttachments';
+import { MAX_ATTACHMENT_SIZE_BYTES } from '@/lib/attachments';
 import type { CeoMessage, CeoMonitorLog, Project } from '@/types';
 
 const STARTER_PROMPTS = [
@@ -42,9 +45,14 @@ export function CeoPage() {
   const [filterProjectId, setFilterProjectId] = useState<string>('');
   const [composeProjectId, setComposeProjectId] = useState<string>('');
   const [text, setText] = useState('');
-  const [files, setFiles] = useState<File[]>([]);
   const [sending, setSending] = useState(false);
   const [mobileListOpen, setMobileListOpen] = useState(false);
+  const attachments = useAttachments({
+    maxCount: 10,
+    maxSizeBytes: MAX_ATTACHMENT_SIZE_BYTES,
+    mode: 'general',
+    onError: showToast,
+  });
 
   // Modal điều chỉnh kế hoạch (yêu cầu ghi chú)
   const [reviseApprovalId, setReviseApprovalId] = useState<string | null>(null);
@@ -123,26 +131,27 @@ export function CeoPage() {
       if (sendingRef.current) return;
       const raw = overrideText ?? textareaRef.current?.value ?? text;
       const content = raw.trim();
-      if (!content) {
-        showToast('Anh vui lòng nhập nội dung gửi AI CEO.');
+      const pendingFiles = attachments.files;
+      if (!content && pendingFiles.length === 0) {
+        showToast('Anh vui lòng nhập nội dung hoặc đính kèm tệp gửi AI CEO.');
         return;
       }
       sendingRef.current = true;
       setSending(true);
       try {
         let attachmentNames: string[] = [];
-        if (files.length > 0) {
-          const uploaded = await api.uploadFiles(files);
+        if (pendingFiles.length > 0) {
+          const uploaded = await api.uploadFiles(pendingFiles);
           attachmentNames = uploaded.map((u) => u.name);
         }
         await api.sendCeoMessage({
-          content,
+          content: content || `[Đính kèm ${pendingFiles.length} tệp]`,
           projectId: composeProjectId || filterProjectId || null,
           attachments: attachmentNames,
         });
         setText('');
         if (textareaRef.current) textareaRef.current.value = '';
-        setFiles([]);
+        attachments.clearAttachments();
         await loadData();
         showToast('Đã gửi chỉ đạo tới AI CEO.');
       } catch (err) {
@@ -152,7 +161,7 @@ export function CeoPage() {
         setSending(false);
       }
     },
-    [text, files, composeProjectId, filterProjectId, loadData, showToast]
+    [text, attachments, composeProjectId, filterProjectId, loadData, showToast]
   );
 
   const handleSend = (e: React.FormEvent) => {
@@ -532,27 +541,18 @@ export function CeoPage() {
 
         {/* Pinned Floating Executive Composer */}
         <div className="ceo-composer-wrap">
-          <form className="ceo-composer-box" onSubmit={handleSend} noValidate>
-            {files.length > 0 && (
-              <div className="ceo-file-strip">
-                {files.map((f, idx) => (
-                  <span key={`${f.name}-${idx}`} className="ceo-att-chip">
-                    <Paperclip style={{ width: 11, height: 11 }} />
-                    <span className="truncate" style={{ maxWidth: 160 }}>
-                      {f.name}
-                    </span>
-                    <button
-                      type="button"
-                      className="ceo-file-rm"
-                      aria-label={`Gỡ ${f.name}`}
-                      onClick={() => setFiles((prev) => prev.filter((_, i) => i !== idx))}
-                    >
-                      <X style={{ width: 11, height: 11 }} />
-                    </button>
-                  </span>
-                ))}
-              </div>
-            )}
+          <form
+            className="ceo-composer-box"
+            onSubmit={handleSend}
+            onPaste={attachments.handlePaste}
+            noValidate
+          >
+            <AttachmentPreviewStrip
+              items={attachments.items}
+              error={attachments.error}
+              onRemove={attachments.removeAttachment}
+              onClearError={attachments.clearError}
+            />
 
             <textarea
               ref={textareaRef}
@@ -560,8 +560,8 @@ export function CeoPage() {
               aria-label="Nội dung giao việc cho AI CEO"
               placeholder={
                 activeProject
-                  ? `Chỉ đạo cho dự án ${activeProject.name}…`
-                  : 'Nhập mục tiêu, chỉ đạo hoặc câu hỏi cho AI CEO…'
+                  ? `Chỉ đạo cho dự án ${activeProject.name}… (Ctrl+V để dán ảnh)`
+                  : 'Nhập mục tiêu, chỉ đạo hoặc câu hỏi cho AI CEO… (Ctrl+V để dán ảnh)'
               }
               value={text}
               disabled={sending}
@@ -576,7 +576,7 @@ export function CeoPage() {
 
             <div className="ceo-composer-foot">
               <div className="row wrap" style={{ gap: 6 }}>
-                <label className="ceo-tool-btn" title="Đính kèm tài liệu">
+                <label className="ceo-tool-btn" title="Đính kèm tài liệu hoặc dán ảnh (Ctrl+V)">
                   <Paperclip style={{ width: 15, height: 15 }} />
                   <span>Đính kèm</span>
                   <input
@@ -584,8 +584,7 @@ export function CeoPage() {
                     multiple
                     hidden
                     onChange={(e) => {
-                      const picked = Array.from(e.target.files || []);
-                      if (picked.length > 0) setFiles((prev) => [...prev, ...picked]);
+                      attachments.addFiles(e.target.files, 'picker');
                       e.target.value = '';
                     }}
                   />
@@ -607,12 +606,14 @@ export function CeoPage() {
               </div>
 
               <div className="row" style={{ gap: 10 }}>
-                <span className="tiny muted desktop-only">Enter gửi · Shift+Enter xuống dòng</span>
+                <span className="tiny muted desktop-only">
+                  Enter gửi · Shift+Enter xuống dòng · Ctrl+V dán ảnh
+                </span>
                 <button
                   className="btn primary sm"
                   style={{ minHeight: 36, padding: '6px 14px' }}
                   type="submit"
-                  disabled={sending || !text.trim()}
+                  disabled={sending || (!text.trim() && attachments.items.length === 0)}
                 >
                   <Send style={{ width: 14, height: 14 }} />
                   {sending ? 'Đang gửi...' : 'Gửi'}

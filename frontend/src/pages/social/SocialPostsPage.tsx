@@ -10,7 +10,13 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { api } from '@/lib/api';
+import { api, withMediaToken } from '@/lib/api';
+import {
+  MAX_ATTACHMENT_SIZE_BYTES,
+  extractClipboardFiles,
+  validateAttachmentFiles,
+  type AttachmentInputSource,
+} from '@/lib/attachments';
 import { useRealtime } from '@/context/RealtimeContext';
 import { useToast } from '@/context/ToastContext';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
@@ -121,11 +127,25 @@ export function SocialPostsPage() {
     showToast(`Đã nạp nội dung từ phiếu ${found.code}.`);
   };
 
-  const handleUploadMedia = async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
+  const handleUploadMedia = async (
+    files: FileList | File[] | null,
+    source: AttachmentInputSource = 'picker'
+  ) => {
+    if (!files) return;
+    const { valid, errors } = validateAttachmentFiles(files, {
+      existingCount: mediaUrls.length,
+      maxCount: 10,
+      maxSizeBytes: MAX_ATTACHMENT_SIZE_BYTES,
+      mode: 'social',
+      source,
+    });
+    if (errors.length > 0) {
+      showToast(errors[0]);
+    }
+    if (valid.length === 0) return;
     try {
       const uploaded: string[] = [];
-      for (const f of Array.from(files)) {
+      for (const f of valid) {
         const res = await api.socialUploadMedia(f);
         uploaded.push(res.url);
       }
@@ -134,6 +154,13 @@ export function SocialPostsPage() {
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Tải media thất bại.');
     }
+  };
+
+  const handleMediaPaste = (e: React.ClipboardEvent) => {
+    const pastedFiles = extractClipboardFiles(e.clipboardData);
+    if (pastedFiles.length === 0) return;
+    e.preventDefault();
+    void handleUploadMedia(pastedFiles, 'paste');
   };
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -518,9 +545,10 @@ export function SocialPostsPage() {
                 <textarea
                   className="field"
                   rows={4}
-                  placeholder="Nhập nội dung bài đăng Facebook, mô tả TikTok / YouTube..."
+                  placeholder="Nhập nội dung bài đăng Facebook, mô tả TikTok / YouTube... (Ctrl+V để dán ảnh đính kèm)"
                   value={caption}
                   onChange={(e) => setCaption(e.target.value)}
+                  onPaste={handleMediaPaste}
                 />
               </label>
 
@@ -540,14 +568,42 @@ export function SocialPostsPage() {
                     Tải ảnh / video
                     <input
                       type="file"
-                      accept="image/*,video/*"
+                      accept="image/png,image/jpeg,image/gif,image/webp,video/mp4,video/webm,video/quicktime"
                       multiple
                       hidden
-                      onChange={(e) => handleUploadMedia(e.target.files)}
+                      onChange={(e) => {
+                        void handleUploadMedia(e.target.files, 'picker');
+                        e.target.value = '';
+                      }}
                     />
                   </label>
                 </div>
               </div>
+
+              {mediaUrls.length > 0 && (
+                <div className="sg-att-strip" role="list" aria-label="Ảnh và video đã đính kèm">
+                  {mediaUrls.map((url, idx) => (
+                    <div key={`${url}-${idx}`} className="sg-att-card is-image" role="listitem">
+                      <img
+                        src={withMediaToken(url)}
+                        alt={`Media đính kèm ${idx + 1}`}
+                        className="sg-att-thumb"
+                      />
+                      <div className="sg-att-meta">
+                        <div className="sg-att-name">{url.split('/').pop() || `media-${idx + 1}`}</div>
+                      </div>
+                      <button
+                        type="button"
+                        className="sg-att-rm"
+                        aria-label={`Xóa media ${idx + 1}`}
+                        onClick={() => setMediaUrls((prev) => prev.filter((_, i) => i !== idx))}
+                      >
+                        <X style={{ width: 12, height: 12 }} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="v2-modal-foot">

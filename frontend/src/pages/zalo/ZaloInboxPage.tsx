@@ -37,6 +37,13 @@ import {
   type DateRangeValue,
 } from '@/components/DateRangeFilter';
 import { formatDateVi, formatTimeVi, normalizeVi } from '@/lib/utils';
+import {
+  MAX_ATTACHMENT_SIZE_BYTES,
+  extractClipboardFiles,
+  validateAttachmentFiles,
+  type AttachmentInputSource,
+  type AttachmentValidationMode,
+} from '@/lib/attachments';
 import type {
   CrmCustomer,
   ZaloAccount,
@@ -1085,13 +1092,26 @@ export function ZaloInboxPage() {
   }, [chatInput, ensureMembersLoaded]);
 
   const handleAttachFiles = useCallback(
-    async (fileList: FileList | File[] | null) => {
+    async (
+      fileList: FileList | File[] | null,
+      source: AttachmentInputSource = 'picker',
+      mode: AttachmentValidationMode = 'general'
+    ) => {
       if (!fileList) return;
-      const files = Array.from(fileList).slice(0, 5);
-      if (files.length === 0) return;
+      const { valid, errors } = validateAttachmentFiles(fileList, {
+        existingCount: pendingFiles.length,
+        maxCount: 5,
+        maxSizeBytes: MAX_ATTACHMENT_SIZE_BYTES,
+        mode,
+        source,
+      });
+      if (errors.length > 0) {
+        showToast(errors[0]);
+      }
+      if (valid.length === 0) return;
       setUploadingFiles(true);
       try {
-        const uploaded = await api.zaloUploadInboxFiles(files);
+        const uploaded = await api.zaloUploadInboxFiles(valid);
         setPendingFiles((prev) => [...prev, ...uploaded].slice(0, 5));
         showToast(`Đã đính kèm ${uploaded.length} tệp sẵn sàng gửi.`);
       } catch (err) {
@@ -1100,7 +1120,7 @@ export function ZaloInboxPage() {
         setUploadingFiles(false);
       }
     },
-    [showToast]
+    [pendingFiles.length, showToast]
   );
 
   const sendZaloMessage = useCallback(
@@ -1722,11 +1742,11 @@ export function ZaloInboxPage() {
                     <input
                       ref={imageInputRef}
                       type="file"
-                      accept="image/*"
+                      accept="image/png,image/jpeg,image/gif,image/webp"
                       multiple
                       hidden
                       onChange={(e) => {
-                        void handleAttachFiles(e.target.files);
+                        void handleAttachFiles(e.target.files, 'picker', 'image');
                         e.target.value = '';
                       }}
                     />
@@ -1736,7 +1756,7 @@ export function ZaloInboxPage() {
                       multiple
                       hidden
                       onChange={(e) => {
-                        void handleAttachFiles(e.target.files);
+                        void handleAttachFiles(e.target.files, 'picker', 'general');
                         e.target.value = '';
                       }}
                     />
@@ -1865,10 +1885,10 @@ export function ZaloInboxPage() {
                       detectMentionAtCursor(target.value, target.selectionStart ?? target.value.length);
                     }}
                     onPaste={(e) => {
-                      const items = e.clipboardData?.files;
-                      if (items && items.length > 0) {
+                      const pastedFiles = extractClipboardFiles(e.clipboardData);
+                      if (pastedFiles.length > 0) {
                         e.preventDefault();
-                        void handleAttachFiles(items);
+                        void handleAttachFiles(pastedFiles, 'paste', 'image');
                       }
                     }}
                     onKeyDown={(e) => {

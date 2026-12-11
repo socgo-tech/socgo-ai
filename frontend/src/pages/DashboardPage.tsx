@@ -19,6 +19,9 @@ import {
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { AiAvatar } from '@/components/AiAvatar';
+import { AttachmentPreviewStrip } from '@/components/AttachmentPreviewStrip';
+import { useAttachments } from '@/hooks/useAttachments';
+import { MAX_ATTACHMENT_SIZE_BYTES } from '@/lib/attachments';
 import { useRealtime } from '@/context/RealtimeContext';
 import { useToast } from '@/context/ToastContext';
 import { APPROVAL_STATUS_META } from '@/lib/utils';
@@ -56,8 +59,13 @@ export function DashboardPage() {
 
   const [quickText, setQuickText] = useState('');
   const [selectedProjectId, setSelectedProjectId] = useState('');
-  const [files, setFiles] = useState<File[]>([]);
   const [sending, setSending] = useState(false);
+  const attachments = useAttachments({
+    maxCount: 10,
+    maxSizeBytes: MAX_ATTACHMENT_SIZE_BYTES,
+    mode: 'general',
+    onError: showToast,
+  });
 
   // V2 Decision Drawer state
   const [selectedDecision, setSelectedDecision] = useState<Approval | null>(null);
@@ -96,27 +104,28 @@ export function DashboardPage() {
     if (sendingRef.current) return;
     const raw = quickTextareaRef.current?.value ?? quickText;
     const content = raw.trim();
-    if (!content) {
+    const pendingFiles = attachments.files;
+    if (!content && pendingFiles.length === 0) {
       quickTextareaRef.current?.focus();
-      showToast('Nhập yêu cầu trước khi giao việc cho AI CEO.');
+      showToast('Nhập yêu cầu hoặc đính kèm tệp trước khi giao việc cho AI CEO.');
       return;
     }
     sendingRef.current = true;
     setSending(true);
     try {
       let attachmentNames: string[] = [];
-      if (files.length > 0) {
-        const uploaded = await api.uploadFiles(files);
+      if (pendingFiles.length > 0) {
+        const uploaded = await api.uploadFiles(pendingFiles);
         attachmentNames = uploaded.map((u) => u.name);
       }
       await api.sendCeoMessage({
-        content,
+        content: content || `[Đính kèm ${pendingFiles.length} tệp]`,
         projectId: selectedProjectId || null,
         attachments: attachmentNames,
       });
       setQuickText('');
       if (quickTextareaRef.current) quickTextareaRef.current.value = '';
-      setFiles([]);
+      attachments.clearAttachments();
       showToast('Đã gửi yêu cầu giao việc tới AI CEO.');
       navigate('/ceo');
     } catch (err) {
@@ -125,7 +134,7 @@ export function DashboardPage() {
       sendingRef.current = false;
       setSending(false);
     }
-  }, [quickText, files, selectedProjectId, navigate, showToast]);
+  }, [quickText, attachments, selectedProjectId, navigate, showToast]);
 
   const handleDecision = async (status: Exclude<ApprovalStatus, 'pending'>) => {
     if (!selectedDecision) return;
@@ -217,11 +226,18 @@ export function DashboardPage() {
               }}
               noValidate
             >
-              <div className="v2-composer">
+              <div className="v2-composer" onPaste={attachments.handlePaste}>
+                <AttachmentPreviewStrip
+                  items={attachments.items}
+                  error={attachments.error}
+                  onRemove={attachments.removeAttachment}
+                  onClearError={attachments.clearError}
+                  compact
+                />
                 <textarea
                   ref={quickTextareaRef}
                   aria-label="Yêu cầu giao cho AI CEO"
-                  placeholder="Ví dụ: Lập kế hoạch tuyển 20 tài xế đối tác tại miền Bắc trong tháng 1/2027… (Enter để gửi)"
+                  placeholder="Ví dụ: Lập kế hoạch tuyển 20 tài xế đối tác tại miền Bắc trong tháng 1/2027… (Enter để gửi, Ctrl+V dán ảnh)"
                   value={quickText}
                   onChange={(e) => setQuickText(e.target.value)}
                   onKeyDown={(e) => {
@@ -233,14 +249,21 @@ export function DashboardPage() {
                 />
                 <div className="v2-composer-footer">
                   <div className="row wrap" style={{ gap: 8 }}>
-                    <label className="btn ghost sm" style={{ cursor: 'pointer' }} title="Đính kèm tệp">
+                    <label
+                      className="btn ghost sm"
+                      style={{ cursor: 'pointer' }}
+                      title="Đính kèm tệp hoặc dán ảnh (Ctrl+V)"
+                    >
                       <Paperclip className="icon" style={{ width: 15, height: 15 }} />
                       Đính kèm
                       <input
                         type="file"
                         multiple
                         hidden
-                        onChange={(e) => setFiles(Array.from(e.target.files || []))}
+                        onChange={(e) => {
+                          attachments.addFiles(e.target.files, 'picker');
+                          e.target.value = '';
+                        }}
                       />
                     </label>
                     <select
@@ -257,9 +280,7 @@ export function DashboardPage() {
                         </option>
                       ))}
                     </select>
-                    {files.length > 0 && (
-                      <span className="tiny muted">{files.map((f) => f.name).join(', ')}</span>
-                    )}
+                    <span className="tiny muted desktop-only">Ctrl+V dán ảnh</span>
                   </div>
 
                   <button className="btn primary" type="submit" disabled={sending}>
