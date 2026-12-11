@@ -41,6 +41,8 @@ const claimSchema = z.object({
   // Worker chạy 24/7 trên VPS tự thực thi luôn phiếu Antigravity/ChatGPT (qua Codex CLI, dự phòng Claude)
   // thay vì để chờ Giám đốc làm tay trên máy tính.
   autoExternal: z.boolean().optional().default(false),
+  // Worker có quyền lấy/đẩy mã nguồn (GITHUB_TOKEN) -> mới nhận phiếu code
+  canCode: z.boolean().optional().default(false),
 });
 
 const finishRunSchema = z.object({
@@ -229,7 +231,7 @@ workerRouter.post('/claim', async (req, res, next) => {
 
     if (body.autoExternal) {
       const waiting = [
-        ...(await repo.listTasks({ status: 'WAITING_ANTIGRAVITY' })),
+        ...(body.canCode ? await repo.listTasks({ status: 'WAITING_ANTIGRAVITY' }) : []),
         ...(await repo.listTasks({ status: 'WAITING_CHATGPT' })),
       ].filter((t) => t.task_category !== 'image');
       for (const t of waiting) {
@@ -263,7 +265,11 @@ workerRouter.post('/claim', async (req, res, next) => {
         departmentCode: candDept?.code,
       });
 
-      if (body.autoExternal && routing.category !== 'image' && (routing.shouldWaitAntigravity || routing.shouldWaitChatgpt)) {
+      if (
+        body.autoExternal &&
+        routing.category !== 'image' &&
+        ((routing.shouldWaitAntigravity && body.canCode) || routing.shouldWaitChatgpt)
+      ) {
         const autoExecutor = routing.shouldWaitAntigravity ? 'antigravity' : 'chatgpt';
         if (candidate.executor !== autoExecutor || candidate.task_category !== routing.category) {
           await repo.updateTask(candidate.id, { executor: autoExecutor, task_category: routing.category });

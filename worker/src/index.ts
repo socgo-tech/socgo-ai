@@ -797,7 +797,7 @@ async function pollTick() {
     // Claim up to max_concurrency eligible tasks atomically and run each in its own child process
     const maxConcurrency = Math.min(10, Math.max(1, Number(currentSettings.max_concurrency) || 3));
     while (activeTasks.size < maxConcurrency && !shuttingDown) {
-      const claimed = await workerApi.claimTask(workerId, workerConfig.autoExternal);
+      const claimed = await workerApi.claimTask(workerId, workerConfig.autoExternal, Boolean(workerConfig.githubToken));
       if (!claimed.data) break;
       const { task } = claimed.data;
       if (activeTasks.has(task.id)) break;
