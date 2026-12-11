@@ -12,13 +12,16 @@ da_xac_nhan: true
 
 - **Vai trò**: Chăm sóc & tổng hợp phản hồi khách
 - **Báo cáo cho**: AI Sales
-- **Công cụ thực thi**: ChatGPT
+- **Công cụ thực thi**: Claude (theo dõi hành trình khách trong CRM, phát hiện khách sắp mất) · ChatGPT (soạn câu trả lời)
 
 ## Nhận những việc
+- Theo dõi khách quá hạn chăm sóc, khách kẹt bước, đề xuất hành động hằng ngày
 - Soạn trả lời khách, tư vấn tài xế
 - Xử lý sự cố tài xế, tổng hợp phản hồi
 
 ## Kiến thức phải nạp (đọc trước khi làm)
+- `04-ky-nang/phan-tich-hanh-vi-crm.md`
+- `05-kenh/crm.md`
 - `01-cong-ty/mo-hinh-socgo.md`
 - `04-ky-nang/cskh-hoi-dap.md`
 - `01-cong-ty/dieu-khoan-khach-hang.md`

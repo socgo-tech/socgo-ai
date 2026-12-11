@@ -69,6 +69,7 @@ Các thư mục khớp với 6 tầng tri thức (`layer`) của bảng `knowled
 - [04-ky-nang/sale-kit-doi-tac-van-tai.md](04-ky-nang/sale-kit-doi-tac-van-tai.md)
 - [04-ky-nang/giao-viec-chatgpt.md](04-ky-nang/giao-viec-chatgpt.md)
 - [04-ky-nang/giao-viec-antigravity.md](04-ky-nang/giao-viec-antigravity.md)
+- [04-ky-nang/phan-tich-hanh-vi-crm.md](04-ky-nang/phan-tich-hanh-vi-crm.md)
 - [04-ky-nang/cskh-hoi-dap.md](04-ky-nang/cskh-hoi-dap.md)
 - [04-ky-nang/tu-van-tai-xe.md](04-ky-nang/tu-van-tai-xe.md)
 - [04-ky-nang/tu-van-partner.md](04-ky-nang/tu-van-partner.md)

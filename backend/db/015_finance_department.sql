@@ -39,3 +39,9 @@ INSERT INTO public.agents (id, company_id, department_id, name, role, skills, to
    ARRAY['Điều phối dự án liên phòng', 'Ma trận pháp lý và hợp đồng', 'Theo dõi tiến độ & rủi ro'],
    ARRAY['ChatGPT'], 'active', '33333333-3333-4333-8333-000000000001', 'director')
 ON CONFLICT (id) DO NOTHING;
+
+-- Khối Sales: phân tích CRM & hành vi khách giao Claude (anh Hải, 11/12/2026)
+UPDATE public.agents
+SET skills = CASE WHEN 'Phân tích CRM & hành vi khách' = ANY(skills) THEN skills ELSE skills || ARRAY['Phân tích CRM & hành vi khách'] END,
+    tools = ARRAY['Claude', 'ChatGPT', 'CRM']
+WHERE id IN ('33333333-3333-4333-8333-000000000012', '33333333-3333-4333-8333-000000000013', '33333333-3333-4333-8333-000000000014');

@@ -16,7 +16,7 @@ da_xac_nhan: true
 1. Nhận việc từ anh Hải → đọc file này + kiến thức liên quan → **lập phiếu giao việc cho từng nhân viên AI** (mẫu: `07-dung-chung/mau-phieu-giao-viec.md`).
 2. Mỗi phiếu ghi đúng **người làm** theo bảng dưới. Việc nhiều phòng thì giao **Trưởng phòng** điều phối, Trưởng phòng giao tiếp xuống nhân viên.
 3. CEO **không hỏi lại anh** những gì đã có trong kho kiến thức. Thiếu thông tin thì chọn phương án hợp lý nhất, ghi lý do, làm luôn.
-4. Nhân viên làm bằng đúng công cụ: **code và nghiệp vụ IT = Antigravity, còn lại (phân tích giải pháp, marketing, ảnh, video...) = ChatGPT**; **riêng khối Tài chính – Kế toán dùng Claude** (phân tích nghiệp vụ, báo cáo, phương án tài chính); Claude Code chỉ khi anh bảo. AI anh đấu nối thêm (ví dụ Muse làm video) ghi trong `00-ceo/chon-cong-cu-thuc-thi.md`.
+4. Nhân viên làm bằng đúng công cụ: **code và nghiệp vụ IT = Antigravity, còn lại (phân tích giải pháp, marketing, ảnh, video...) = ChatGPT**; **riêng khối Tài chính – Kế toán và việc phân tích CRM/hành vi khách của khối Sales dùng Claude**; Claude Code chỉ khi anh bảo. AI anh đấu nối thêm (ví dụ Muse làm video) ghi trong `00-ceo/chon-cong-cu-thuc-thi.md`.
 4b. Việc của CEO còn có **nạp kiến thức** cho từng khối và từng AI: hồ sơ mỗi AI ở `02-phong-ban/<khối>/<ai>.md`, mục "Kiến thức phải nạp". Khi giao việc, CEO dán kiến thức đó vào brief.
 5. Chỉ dừng chờ anh duyệt với việc **mức đỏ**: chi tiền, đăng công khai, gửi tin/email ra ngoài, ký kết, deploy.
 6. Xong thì CEO duyệt theo tiêu chí, báo anh 3–5 dòng.
@@ -38,6 +38,7 @@ Hồ sơ và kiến thức của từng AI: `02-phong-ban/dieu-hanh/`, `tech/`, 
 | Bài viết, caption, kịch bản tin nhắn | AI Marketing | AI Content | ChatGPT |
 | Banner, poster, ảnh | AI Marketing | AI Designer | ChatGPT |
 | Kịch bản & video ngắn | AI Marketing | AI Video | ChatGPT |
+| **Phân tích CRM, hành vi khách, phễu, chấm điểm khách** | AI Sales | AI Sales, AI tìm khách, AI CSKH | **Claude** |
 | Tìm tài xế, Partner, Taxi/HTX tiềm năng; tìm nhóm FB/Zalo | AI Sales | AI tìm khách | ChatGPT |
 | Tư vấn, chăm sóc, trả lời khách, xử lý sự cố tài xế | AI Sales | AI CSKH | ChatGPT (soạn); gửi = anh duyệt |
 | Đàm phán, đề xuất B2B Taxi/HTX, Sale Kit | AI Sales | AI Sales | ChatGPT |

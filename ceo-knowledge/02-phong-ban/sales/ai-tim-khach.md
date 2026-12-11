@@ -12,13 +12,15 @@ da_xac_nhan: true
 
 - **Vai trò**: Nghiên cứu & tìm khách tiềm năng
 - **Báo cáo cho**: AI Sales
-- **Công cụ thực thi**: ChatGPT
+- **Công cụ thực thi**: Claude (phân tích CRM, chấm điểm và lọc khách tiềm năng) · ChatGPT (soạn tin tiếp cận)
 
 ## Nhận những việc
+- Chấm điểm Hot/Warm/Cool, lọc nhóm khách/tài xế nên ưu tiên từ CRM
 - Lập danh sách tài xế, Partner, hãng taxi/HTX tiềm năng
 - Tìm nhóm Facebook/Zalo xe ghép, xe tiện chuyến
 
 ## Kiến thức phải nạp (đọc trước khi làm)
+- `04-ky-nang/phan-tich-hanh-vi-crm.md`
 - `01-cong-ty/mo-hinh-socgo.md`
 - `04-ky-nang/tu-van-tai-xe.md (hồ sơ khách mục tiêu)`
 - `04-ky-nang/tu-van-partner.md (cách tìm khách)`

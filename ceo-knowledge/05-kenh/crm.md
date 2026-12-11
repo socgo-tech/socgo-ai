@@ -15,4 +15,5 @@ da_xac_nhan: false
 - Nhãn mức độ: Hot / Warm / Cool / Đã chốt. Có danh mục (category) để nhóm khách.
 - Khi anh Hải nhắc một danh mục CRM, kế hoạch phải bám đúng nhóm khách đó; mọi tin gửi đi là mức đỏ.
 
-> CẦN ANH HẢI BỔ SUNG: các bước trong hành trình khách hàng (pipeline) và tiêu chí chuyển bước.
+- Phễu 6 bước: Tiếp cận mới → Đã liên hệ → Tư vấn → Hoàn tất hồ sơ → Chốt thành công → Chăm sóc lại/Tạm hoãn.
+- Phân tích CRM và hành vi khách giao **Claude**: `04-ky-nang/phan-tich-hanh-vi-crm.md`.
