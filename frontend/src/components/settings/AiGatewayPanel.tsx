@@ -79,7 +79,7 @@ export function AiGatewayPanel() {
 
   return (
     <>
-      <section className="st-panel">
+      <section className="st-panel gw-panel">
         <header className="st-panel-head">
           <div>
             <h2>AI Gateway · Kết nối &amp; hạn mức</h2>
@@ -108,40 +108,61 @@ export function AiGatewayPanel() {
               {data.usage.map((u) => {
                 const rate = u.runs_7d > 0 ? Math.round((u.succeeded_7d / u.runs_7d) * 100) : null;
                 return (
-                  <tr key={u.ai}>
-                    <td>
-                      <strong>{u.label}</strong>
-                      {u.blocked && <span className="badge red gw-badge">Hết hạn mức</span>}
+                  <tr key={u.ai} className="gw-row">
+                    <td className="gw-cell gw-cell-ai" data-label="AI">
+                      <div className="gw-ai-head">
+                        <strong>{u.label}</strong>
+                        {u.blocked && <span className="badge red gw-badge">Hết hạn mức</span>}
+                      </div>
                     </td>
-                    <td>
+                    <td className="gw-cell gw-cell-conn" data-label="Kết nối">
                       {u.machines.length === 0 ? (
                         <span className="muted">Chưa máy nào</span>
                       ) : (
-                        u.machines.map((m) => (
-                          <div key={m.name} className="tiny">
-                            <span className={`gw-dot ${m.online ? 'on' : 'off'}`} aria-hidden />
-                            {m.name} · {m.online ? 'Online' : 'Offline'}
-                          </div>
-                        ))
+                        <div className="gw-machines">
+                          {u.machines.map((m) => (
+                            <div key={m.name} className="tiny gw-machine-item">
+                              <span className={`gw-dot ${m.online ? 'on' : 'off'}`} aria-hidden />
+                              <span>
+                                {m.name} · {m.online ? 'Online' : 'Offline'}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
                       )}
                     </td>
-                    <td>
-                      {u.runs_today}
-                      {u.limit_per_day ? <span className="muted"> / {u.limit_per_day}</span> : null}
+                    <td className="gw-cell gw-cell-metric" data-label="Hôm nay">
+                      <span className="gw-val">
+                        {u.runs_today}
+                        {u.limit_per_day ? <span className="muted"> / {u.limit_per_day}</span> : null}
+                      </span>
                     </td>
-                    <td>{u.runs_7d}</td>
-                    <td>{rate === null ? '—' : `${rate}%`}</td>
-                    <td className={u.failed_7d > 0 ? 'gw-err' : undefined}>{u.failed_7d}</td>
-                    <td>{formatSec(u.avg_duration_sec_7d)}</td>
-                    <td className={u.last_run_at ? 'gw-time' : 'muted'}>{formatLastRunVn(u.last_run_at)}</td>
-                    <td>
+                    <td className="gw-cell gw-cell-metric" data-label="7 ngày">
+                      <span className="gw-val">{u.runs_7d}</span>
+                    </td>
+                    <td className="gw-cell gw-cell-metric" data-label="Thành công">
+                      <span className="gw-val">{rate === null ? '—' : `${rate}%`}</span>
+                    </td>
+                    <td className={`gw-cell gw-cell-metric${u.failed_7d > 0 ? ' gw-err' : ''}`} data-label="Lỗi 7 ngày">
+                      <span className="gw-val">{u.failed_7d}</span>
+                    </td>
+                    <td className="gw-cell gw-cell-metric" data-label="TB / lượt">
+                      <span className="gw-val">{formatSec(u.avg_duration_sec_7d)}</span>
+                    </td>
+                    <td
+                      className={`gw-cell gw-cell-metric ${u.last_run_at ? 'gw-time' : 'muted'}`}
+                      data-label="Chạy gần nhất"
+                    >
+                      <span className="gw-val">{formatLastRunVn(u.last_run_at)}</span>
+                    </td>
+                    <td className="gw-cell gw-cell-limit" data-label="Hạn mức / ngày">
                       {u.ai === 'antigravity' ? (
                         <span className="tiny muted">Không giới hạn</span>
                       ) : (
                         <input
                           type="number"
                           min={0}
-                          className="field st-num-input"
+                          className="field st-num-input gw-limit-input"
                           aria-label={`Hạn mức lượt/ngày của ${u.label}`}
                           placeholder="Không giới hạn"
                           value={limits[u.ai] ?? ''}
@@ -162,7 +183,7 @@ export function AiGatewayPanel() {
         </div>
       </section>
 
-      <section className="st-panel">
+      <section className="st-panel gw-panel">
         <header className="st-panel-head">
           <div>
             <h2>Máy Worker đang kết nối</h2>
@@ -170,10 +191,10 @@ export function AiGatewayPanel() {
           </div>
         </header>
         {data.machines.length === 0 ? (
-          <p className="tiny muted">Chưa có máy nào.</p>
+          <p className="tiny muted gw-empty">Chưa có máy nào.</p>
         ) : (
           data.machines.map((m) => (
-            <div className="st-row" key={m.id}>
+            <div className="st-row gw-machine-row" key={m.id}>
               <div>
                 <strong>
                   <span className={`gw-dot ${m.online ? 'on' : 'off'}`} aria-hidden />
