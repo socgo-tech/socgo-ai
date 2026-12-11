@@ -1035,7 +1035,10 @@ async function pollTick() {
     }
 
     // Claim up to max_concurrency eligible tasks atomically and run each in its own child process
-    const maxConcurrency = Math.min(10, Math.max(1, Number(currentSettings.max_concurrency) || 3));
+    // Máy Antigravity dùng CHUNG 1 bản repo (_repo): chỉ chạy 1 phiếu code một lúc, tránh trộn code 2 phiếu vào nhau.
+    const maxConcurrency = isAntigravityRole()
+      ? 1
+      : Math.min(10, Math.max(1, Number(currentSettings.max_concurrency) || 3));
     while (activeTasks.size < maxConcurrency && !shuttingDown) {
       const claimed = await workerApi.claimTask(
         workerId,
