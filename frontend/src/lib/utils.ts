@@ -56,6 +56,19 @@ export function getInitials(name: string): string {
   return (parts[0][0] + parts[1][0]).toUpperCase();
 }
 
+export type TaskLane = 'todo' | 'doing' | 'review' | 'rework' | 'done';
+
+/**
+ * Cột kanban của một phiếu. Phiếu đã bị trả về làm lại (rework_count > 0) nằm ở cột
+ * "Làm lại" cho tới khi được nộp kiểm tra lại hoặc hoàn thành.
+ */
+export function getTaskLane(task: { status: string; rework_count?: number | null }): TaskLane {
+  const base = (TASK_STATUS_META as Record<string, { lane: TaskLane }>)[task.status]?.lane ?? 'todo';
+  if (base === 'review' || base === 'done') return base;
+  if ((task.rework_count ?? 0) > 0) return 'rework';
+  return base;
+}
+
 export const TASK_STATUS_META: Record<
   TaskStatus,
   { label: string; badge: string; lane: 'todo' | 'doing' | 'review' | 'rework' | 'done' }

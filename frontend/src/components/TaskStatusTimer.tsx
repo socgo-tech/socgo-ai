@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { CheckCircle2, Clock, Timer } from 'lucide-react';
-import { TASK_STATUS_META } from '@/lib/utils';
+import { getTaskLane, TASK_STATUS_META } from '@/lib/utils';
 import type { Task, TaskStatus } from '@/types';
 
 // Một đồng hồ chung cho cả trang: mọi thẻ cùng nhảy giây, không tạo hàng chục setInterval.
@@ -28,10 +28,6 @@ function useNow(): number {
   return now;
 }
 
-function laneOf(status: string): string {
-  return TASK_STATUS_META[status as TaskStatus]?.lane ?? status;
-}
-
 function toMs(iso?: string | null): number | null {
   if (!iso) return null;
   const v = new Date(iso).getTime();
@@ -41,10 +37,16 @@ function toMs(iso?: string | null): number | null {
 /** Thời điểm phiếu bước vào cột (nhãn tiến độ) hiện tại. */
 export function getLaneStart(task: Task): number | null {
   const history = Array.isArray(task.status_history) ? task.status_history : [];
-  const lane = laneOf(task.status);
+  const lane = getTaskLane(task);
+  // Gán cột cho từng mốc lịch sử: từ lần REWORK đầu tiên trở đi, các trạng thái đang làm tính là cột "Làm lại"
+  let reworked = false;
+  const lanes = history.map((h) => {
+    if (h.status === 'REWORK') reworked = true;
+    return getTaskLane({ status: h.status, rework_count: reworked ? 1 : 0 });
+  });
   let start: number | null = null;
   for (let i = history.length - 1; i >= 0; i--) {
-    if (laneOf(history[i].status) !== lane) break;
+    if (lanes[i] !== lane) break;
     start = toMs(history[i].at) ?? start;
   }
   return start ?? toMs(task.status_changed_at) ?? toMs(task.updated_at) ?? toMs(task.created_at);

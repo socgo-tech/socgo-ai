@@ -40,6 +40,7 @@ import {
   formatShortDateVi,
   formatTimeVi,
   getInitials,
+  getTaskLane,
   normalizeVi,
   TASK_STATUS_META,
 } from '@/lib/utils';
@@ -281,7 +282,7 @@ export function TasksPage() {
     const total = tasks.length;
     const byLane: Record<LaneKey, number> = { todo: 0, doing: 0, review: 0, rework: 0, done: 0 };
     tasks.forEach((t) => {
-      const lane = TASK_STATUS_META[t.status]?.lane;
+      const lane = getTaskLane(t);
       if (lane) byLane[lane] += 1;
     });
     const completed = byLane.done;
@@ -311,7 +312,7 @@ export function TasksPage() {
           (t.autonomy === 'red' && t.status !== 'COMPLETED')
         );
       }
-      if (quickFocus !== 'all' && TASK_STATUS_META[t.status].lane !== quickFocus) {
+      if (quickFocus !== 'all' && getTaskLane(t) !== quickFocus) {
         return false;
       }
       if (
@@ -529,7 +530,7 @@ export function TasksPage() {
       {viewMode === 'board' ? (
         <div className="tasks-board" id="board">
           {LANES.map((lane) => {
-            const laneTasks = visibleTasks.filter((t) => TASK_STATUS_META[t.status].lane === lane.key);
+            const laneTasks = visibleTasks.filter((t) => getTaskLane(t) === lane.key);
             return (
               <section key={lane.key} className={`tasks-lane ${lane.accentClass}`} data-lane={lane.key}>
                 <header className="tasks-lane-head">
@@ -564,10 +565,11 @@ export function TasksPage() {
                       const isBlocked = t.status === 'BLOCKED';
                       const isPendingApp = t.status === 'PENDING_APPROVAL';
                       const showSubStatus =
-                        t.status !== 'IN_PROGRESS' &&
+                        (getTaskLane(t) === 'rework' && t.status !== 'REWORK') ||
+                        (t.status !== 'IN_PROGRESS' &&
                         t.status !== 'REVIEWING' &&
                         t.status !== 'REWORK' &&
-                        t.status !== 'COMPLETED';
+                        t.status !== 'COMPLETED');
                       const dueText = t.due_date ? formatShortDateVi(t.due_date) : '';
 
                       return (
