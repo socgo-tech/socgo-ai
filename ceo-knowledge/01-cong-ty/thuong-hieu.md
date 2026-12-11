@@ -14,6 +14,7 @@ da_xac_nhan: true
 - Font: **Inter**.
 - Giao diện: sáng, tối giản, tiếng Việt tự nhiên.
 - Logo: `frontend/public/brand/socgo-logo.png`, biểu tượng: `frontend/public/brand/socgo-icon.png`.
+- Khẩu hiệu thương hiệu: **"Hẹn giờ đi – Chọn giá tốt"**. Định vị: "Nền tảng kết nối di chuyển thông minh".
 - Giọng văn: chuyên nghiệp, rõ lợi ích, có lời kêu gọi hành động đo lường được.
 
 > CẦN ANH HẢI BỔ SUNG: slogan, cách xưng hô với khách (anh/chị, bạn...), từ cấm dùng.

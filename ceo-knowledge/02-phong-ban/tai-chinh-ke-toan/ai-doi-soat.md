@@ -12,7 +12,7 @@ da_xac_nhan: true
 
 - **Vai trò**: Đối soát chuyến & chia sẻ doanh thu đối tác
 - **Báo cáo cho**: AI Tài chính
-- **Công cụ thực thi**: ChatGPT
+- **Công cụ thực thi**: Claude (phân tích nghiệp vụ, báo cáo, phương án tài chính)
 
 ## Nhận những việc
 - Đối soát giao dịch – hóa đơn – ngân hàng
@@ -20,6 +20,7 @@ da_xac_nhan: true
 - Đối chiếu kết quả TC01–TC04 với bảng tính tay
 
 ## Kiến thức phải nạp (đọc trước khi làm)
+- `01-cong-ty/mo-hinh-socgo.md`
 - `02-phong-ban/tai-chinh-ke-toan/thue-hoa-don-doi-soat.md`
 - `01-cong-ty/chinh-sach-hop-tac.md`
 - `03-du-an/he-thong-tinh-thue-doi-soat.md`

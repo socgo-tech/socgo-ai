@@ -20,13 +20,13 @@ SELECT v.id::uuid, '11111111-1111-4111-8111-111111111111', d.id, v.name, v.role,
 FROM (VALUES
   ('33333333-3333-4333-8333-000000000015', 'AI Tài chính', 'Trưởng phòng Tài chính – Kế toán',
    ARRAY['Chính sách thuế vận tải & nền tảng', 'Kiểm soát doanh thu và chi phí', 'Báo cáo tài chính cho Giám đốc'],
-   ARRAY['ChatGPT'], '33333333-3333-4333-8333-000000000001'),
+   ARRAY['Claude'], '33333333-3333-4333-8333-000000000001'),
   ('33333333-3333-4333-8333-000000000016', 'AI Kế toán thuế', 'Thuế & hóa đơn',
    ARRAY['Tính VAT/TNCN theo luồng chuyến', 'Ma trận hóa đơn', 'Rà soát căn cứ pháp lý'],
-   ARRAY['ChatGPT'], '33333333-3333-4333-8333-000000000015'),
+   ARRAY['Claude'], '33333333-3333-4333-8333-000000000015'),
   ('33333333-3333-4333-8333-000000000017', 'AI Đối soát', 'Đối soát chuyến & chia sẻ doanh thu đối tác',
    ARRAY['Đối soát giao dịch – hóa đơn – ngân hàng', 'Tính chia sẻ doanh thu Partner/Taxi/HTX', 'Theo dõi affiliate 0,5%'],
-   ARRAY['ChatGPT'], '33333333-3333-4333-8333-000000000015')
+   ARRAY['Claude'], '33333333-3333-4333-8333-000000000015')
 ) AS v(id, name, role, skills, tools, manager)
 JOIN public.departments d
   ON d.company_id = '11111111-1111-4111-8111-111111111111' AND d.code = 'finance'

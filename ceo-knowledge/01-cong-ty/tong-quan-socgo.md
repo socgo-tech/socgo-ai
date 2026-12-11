@@ -11,6 +11,7 @@ da_xac_nhan: false
 # Tổng quan SocGO
 
 - **Tên**: SocGO. Giám đốc: anh Hải.
+- **Pháp nhân & mô hình đầy đủ**: xem `mo-hinh-socgo.md` (từ website socgo.vn).
 - **Lĩnh vực**: nền tảng công nghệ kết nối chuyến xe (app SocGo Driver, hệ thống SOCGO Partner), website socgo.vn. Xem `san-pham-socgo.md`, `chinh-sach-hop-tac.md`, `00-ceo/tom-tat-kinh-doanh.md`.
 - **Mô hình vận hành**: doanh nghiệp vận hành bằng nhân sự AI, AI CEO điều phối, Giám đốc duyệt.
 - **Sản phẩm/dự án chính đang có trong hệ thống**:
@@ -23,6 +24,6 @@ da_xac_nhan: false
 
 > CẦN ANH HẢI BỔ SUNG:
 > - Bảng giá cước, phí tài xế phải trả.
-> - Khách hàng mục tiêu, khu vực hoạt động, đối thủ.
+> - Đối thủ cạnh tranh.
 > - Mục tiêu doanh thu và các con số quan trọng.
 > - Câu chuyện thương hiệu, giá trị cốt lõi.

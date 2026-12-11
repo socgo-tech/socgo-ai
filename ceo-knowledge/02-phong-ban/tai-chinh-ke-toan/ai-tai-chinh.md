@@ -12,7 +12,7 @@ da_xac_nhan: true
 
 - **Vai trò**: Trưởng phòng Tài chính – Kế toán
 - **Báo cáo cho**: AI CEO
-- **Công cụ thực thi**: ChatGPT
+- **Công cụ thực thi**: Claude (phân tích nghiệp vụ, báo cáo, phương án tài chính)
 
 ## Nhận những việc
 - Chính sách tài chính, ngân sách, báo cáo tài chính
@@ -20,6 +20,7 @@ da_xac_nhan: true
 - Chia việc cho AI Kế toán thuế, AI Đối soát
 
 ## Kiến thức phải nạp (đọc trước khi làm)
+- `01-cong-ty/mo-hinh-socgo.md`
 - `02-phong-ban/tai-chinh-ke-toan/README.md`
 - `02-phong-ban/tai-chinh-ke-toan/thue-hoa-don-doi-soat.md`
 - `00-ceo/tom-tat-kinh-doanh.md`

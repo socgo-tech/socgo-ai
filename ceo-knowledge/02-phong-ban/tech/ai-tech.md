@@ -20,6 +20,7 @@ da_xac_nhan: true
 - Bộ máy tính thuế & đối soát (hạn 13/12)
 
 ## Kiến thức phải nạp (đọc trước khi làm)
+- `01-cong-ty/mo-hinh-socgo.md`
 - `02-phong-ban/tech/README.md`
 - `03-du-an/socgo-ai-official.md`
 - `03-du-an/he-thong-tinh-thue-doi-soat.md`

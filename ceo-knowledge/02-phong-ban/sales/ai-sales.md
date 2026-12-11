@@ -20,6 +20,7 @@ da_xac_nhan: true
 - Quản lý pipeline CRM
 
 ## Kiến thức phải nạp (đọc trước khi làm)
+- `01-cong-ty/mo-hinh-socgo.md`
 - `02-phong-ban/sales/README.md`
 - `04-ky-nang/tu-van-taxi-htx.md`
 - `04-ky-nang/tu-van-partner.md`

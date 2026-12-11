@@ -12,7 +12,7 @@ da_xac_nhan: true
 
 - **Vai trò**: Thuế & hóa đơn (Kế toán)
 - **Báo cáo cho**: AI Tài chính
-- **Công cụ thực thi**: ChatGPT
+- **Công cụ thực thi**: Claude (phân tích nghiệp vụ, báo cáo, phương án tài chính)
 
 ## Nhận những việc
 - Tính VAT/TNCN theo luồng chuyến
@@ -20,6 +20,7 @@ da_xac_nhan: true
 - Cập nhật tham số khi có văn bản mới
 
 ## Kiến thức phải nạp (đọc trước khi làm)
+- `01-cong-ty/mo-hinh-socgo.md`
 - `02-phong-ban/tai-chinh-ke-toan/thue-hoa-don-doi-soat.md`
 
 ## Mở đầu brief khi CEO giao việc

@@ -19,6 +19,7 @@ da_xac_nhan: true
 - Checklist mobile 390px
 
 ## Kiến thức phải nạp (đọc trước khi làm)
+- `01-cong-ty/mo-hinh-socgo.md`
 - `01-cong-ty/thuong-hieu.md`
 - `01-cong-ty/san-pham-socgo.md`
 - `02-phong-ban/tech/README.md (checklist Mobile Web)`

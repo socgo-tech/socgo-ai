@@ -13,11 +13,15 @@ da_xac_nhan: false
 SocGO là **nền tảng công nghệ kết nối chuyến xe** (đặt xe, xe ghép, xe tiện chuyến, tuyến liên tỉnh). Website: **socgo.vn**.
 SOCGO cung cấp phần mềm kết nối; đơn vị vận tải (tài xế cá nhân kinh doanh, HTX, doanh nghiệp vận tải) là bên thực hiện chuyến.
 
+## 0. App SOCGO – Đặt xe (dành cho khách hàng)
+Android, iOS, web, Zalo Mini App. Đặt xe ghép, bao xe, xe sân bay, xe liên tỉnh. 3 bước: tạo chuyến (điểm đến & giờ) → đề xuất giá → tài xế phù hợp nhận. Xem `mo-hinh-socgo.md`.
+
 ## 1. App SocGo Driver (dành cho tài xế)
 Khẩu hiệu: **"Làm chủ hành trình – Vững vàng thu nhập"**, **"Đường bạn đi – Tiền bạn kiếm"**.
 
 | Tính năng | Ý nghĩa với tài xế |
 |---|---|
+| AI Match | Tối ưu chiều về: gợi ý chuyến phù hợp cho chiều xe chạy rỗng |
 | Nhận chuyến linh hoạt | Chủ động chọn chuyến phù hợp lịch trình |
 | Đăng ký tuyến thường xuyên | Tìm chuyến theo lộ trình quen (ví dụ Hà Nội – Hải Phòng – Quảng Ninh), tận dụng chiều xe chạy rỗng |
 | Tự tạo cuốc – Tự chạy | Tự tạo chuyến cho khách của mình, đặt lịch trước, quản lý lịch trình trên app |

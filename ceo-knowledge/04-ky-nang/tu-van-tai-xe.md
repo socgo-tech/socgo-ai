@@ -23,8 +23,13 @@ Tài liệu gửi kèm: Driver Sales Kit 11 trang. Chi tiết sản phẩm: `01-
 7. **Tài xế phát triển tài xế**: giới thiệu bạn bè, hưởng 0,5% doanh thu của họ.
 8. **Kêu gọi**: 4 bước – tải app, đăng ký, xác thực hồ sơ, nhận chuyến. *"Đường bạn đi – Tiền bạn kiếm."*
 
+## Đăng ký và điều kiện (theo website)
+- Đăng ký tại socgo.vn/dang-ky-tai-xe: họ tên, SĐT, khu vực, loại xe (4–5 chỗ, 7 chỗ, 16 chỗ), tuyến thường chạy. Chăm sóc Đối tác gọi lại kích hoạt.
+- Điều kiện: ô tô hợp lệ, GPLX đúng quy định, đủ điều kiện pháp lý.
+- Điểm bán mạnh: **AI Match tối ưu chiều về**.
+
 ## Hồ sơ khách mục tiêu
-Tài xế xe cá nhân/dịch vụ chạy tuyến cố định hoặc liên tỉnh (VD Hà Nội – Hải Phòng – Quảng Ninh), hay chạy rỗng chiều về, đang tìm khách qua nhóm Facebook/Zalo.
+Tài xế xe cá nhân/dịch vụ chạy tuyến cố định hoặc liên tỉnh (trọng điểm: Hà Nội ↔ Hải Phòng, Quảng Ninh, Ninh Bình, Sân bay Nội Bài; cả TP.HCM, Đà Nẵng), hay chạy rỗng chiều về, đang tìm khách qua nhóm Facebook/Zalo.
 
 ## Không được nói
 - Không hứa mức thu nhập cụ thể. Số 0,5% kèm câu "theo chính sách và hợp đồng".

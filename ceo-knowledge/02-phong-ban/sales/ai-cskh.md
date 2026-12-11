@@ -19,6 +19,9 @@ da_xac_nhan: true
 - Xử lý sự cố tài xế, tổng hợp phản hồi
 
 ## Kiến thức phải nạp (đọc trước khi làm)
+- `01-cong-ty/mo-hinh-socgo.md`
+- `04-ky-nang/cskh-hoi-dap.md`
+- `01-cong-ty/dieu-khoan-khach-hang.md`
 - `04-ky-nang/tu-van-tai-xe.md`
 - `01-cong-ty/san-pham-socgo.md`
 - `01-cong-ty/chinh-sach-hop-tac.md`

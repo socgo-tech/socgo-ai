@@ -14,9 +14,9 @@ Phòng thứ 4 của SocGO, báo cáo AI CEO. Mã phòng trong app: `finance` (m
 
 | Nhân sự | Vai trò | Kỹ năng | Công cụ |
 |---|---|---|---|
-| AI Tài chính | Trưởng phòng Tài chính – Kế toán | Chính sách thuế vận tải & nền tảng, kiểm soát doanh thu – chi phí, báo cáo tài chính cho Giám đốc | ChatGPT |
-| AI Kế toán thuế | Thuế & hóa đơn | Tính VAT/TNCN theo luồng chuyến, ma trận hóa đơn, rà soát căn cứ pháp lý | ChatGPT |
-| AI Đối soát | Đối soát chuyến & chia sẻ doanh thu đối tác | Đối soát giao dịch – hóa đơn – ngân hàng, tính chia sẻ Partner/Taxi/HTX, theo dõi affiliate 0,5% | ChatGPT |
+| AI Tài chính | Trưởng phòng Tài chính – Kế toán | Chính sách thuế vận tải & nền tảng, kiểm soát doanh thu – chi phí, báo cáo tài chính cho Giám đốc | Claude |
+| AI Kế toán thuế | Thuế & hóa đơn | Tính VAT/TNCN theo luồng chuyến, ma trận hóa đơn, rà soát căn cứ pháp lý | Claude |
+| AI Đối soát | Đối soát chuyến & chia sẻ doanh thu đối tác | Đối soát giao dịch – hóa đơn – ngân hàng, tính chia sẻ Partner/Taxi/HTX, theo dõi affiliate 0,5% | Claude |
 
 Hồ sơ từng AI: `ai-tai-chinh.md`, `ai-ke-toan-thue.md`, `ai-doi-soat.md`.
 
@@ -36,6 +36,6 @@ Hồ sơ từng AI: `ai-tai-chinh.md`, `ai-ke-toan-thue.md`, `ai-doi-soat.md`.
 - Khối dùng trực tiếp SG-FIN-01 để tính thuế, lập hóa đơn, đối soát. Chỉ việc **chi trả tiền ra ngoài** là mức đỏ, chờ anh Hải duyệt.
 - Không tính thuế trực tiếp trên G hay P; TNDN tính trên thu nhập tính thuế trong kỳ.
 - Không ghi số tài khoản ngân hàng, MST cá nhân, dữ liệu lương vào kho tri thức.
-- Công cụ: **ChatGPT** (phân tích, bảng tính). Việc sửa code tính thuế giao phòng Tech (Antigravity).
+- Công cụ: **Claude**: CEO giao Claude phân tích nghiệp vụ, lập báo cáo, đưa phương án tài chính. Việc sửa code tính thuế giao phòng Tech (Antigravity).
 
 > CẦN ANH HẢI BỔ SUNG: kỳ đối soát với đối tác, phần mềm kế toán/hóa đơn điện tử đang dùng.

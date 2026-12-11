@@ -19,6 +19,8 @@ da_xac_nhan: true
 - Tiêu chí nghiệm thu
 
 ## Kiến thức phải nạp (đọc trước khi làm)
+- `01-cong-ty/dieu-khoan-khach-hang.md`
+- `01-cong-ty/mo-hinh-socgo.md`
 - `01-cong-ty/san-pham-socgo.md`
 - `01-cong-ty/chinh-sach-hop-tac.md`
 - `02-phong-ban/tai-chinh-ke-toan/thue-hoa-don-doi-soat.md`

@@ -19,6 +19,7 @@ da_xac_nhan: true
 - Tìm nhóm Facebook/Zalo xe ghép, xe tiện chuyến
 
 ## Kiến thức phải nạp (đọc trước khi làm)
+- `01-cong-ty/mo-hinh-socgo.md`
 - `04-ky-nang/tu-van-tai-xe.md (hồ sơ khách mục tiêu)`
 - `04-ky-nang/tu-van-partner.md (cách tìm khách)`
 - `05-kenh/zalo.md`

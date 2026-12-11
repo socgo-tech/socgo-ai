@@ -15,9 +15,10 @@ da_xac_nhan: true
 | Công cụ | Làm gì | Cách giao |
 |---|---|---|
 | **Antigravity** (AI Anti) | **Mặc định cho code và nghiệp vụ IT**: web/app, API, database, sửa lỗi, kiểm thử, triển khai kỹ thuật | `04-ky-nang/giao-viec-antigravity.md` |
-| **ChatGPT** | **Mặc định cho mọi việc còn lại**: phân tích giải pháp, marketing, nội dung, thiết kế ảnh, dựng video, kịch bản tư vấn, bảng tính thuế/đối soát, kế hoạch | `04-ky-nang/giao-viec-chatgpt.md` |
+| **Claude** | **Khối Tài chính – Kế toán**: phân tích nghiệp vụ tài chính, báo cáo, phương án tài chính, tính thuế, đối soát | CEO lập brief, Claude làm và trả kết quả |
+| **ChatGPT** | **Mặc định cho mọi việc còn lại**: phân tích giải pháp, marketing, nội dung, thiết kế ảnh, dựng video, kịch bản tư vấn, kế hoạch | `04-ky-nang/giao-viec-chatgpt.md` |
 
-Quy tắc chọn: **code hoặc nghiệp vụ IT → Antigravity. Còn lại → ChatGPT.**
+Quy tắc chọn: **code hoặc nghiệp vụ IT → Antigravity. Khối Tài chính – Kế toán → Claude. Còn lại → ChatGPT.**
 
 **Claude Code**: chỉ dùng khi anh Hải yêu cầu rõ. Không tự chọn.
 
