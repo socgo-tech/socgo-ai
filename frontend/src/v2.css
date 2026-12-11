@@ -3992,6 +3992,9 @@ table td {
   padding: 16px 20px;
   display: flex;
   flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
   gap: 6px;
   border-right: 1px solid var(--border);
 }
@@ -4022,8 +4025,10 @@ table td {
   font-variant-numeric: tabular-nums;
 }
 .zo-quota-row {
+  width: 100%;
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 8px;
 }
 .zo-quota-track {
