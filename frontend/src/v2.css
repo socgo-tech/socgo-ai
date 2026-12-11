@@ -8379,6 +8379,7 @@ table td {
     flex-direction: row;
     align-items: center;
     justify-content: space-between;
+    flex-wrap: wrap;
     gap: 10px;
     padding-top: 8px;
     border-top: 1px solid var(--border, #e2e8f0);

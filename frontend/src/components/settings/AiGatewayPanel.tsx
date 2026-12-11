@@ -72,7 +72,7 @@ export function AiGatewayPanel() {
   if (!data) {
     return (
       <section className="st-panel">
-        <p className="tiny muted">Đang tải AI Gateway…</p>
+        <p className="tiny muted gw-empty">Đang tải AI Gateway…</p>
       </section>
     );
   }
