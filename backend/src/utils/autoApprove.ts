@@ -3,14 +3,24 @@ import { decideApproval } from '../routes/approvals.js';
 import { logInfo, logWarn } from './logger.js';
 
 /**
- * Chế độ "Tự động duyệt tất cả" (company_settings.auto_approve_all).
- * Bật: mọi yêu cầu phê duyệt đang chờ (kể cả mức đỏ) được duyệt tự động sau vài giây,
- * đi qua đúng luồng như khi Giám đốc bấm Duyệt (mở khóa phiếu, tạo phiếu từ kế hoạch, chạy chiến dịch...).
+ * Chế độ Tự động phê duyệt khi Giám đốc không phản hồi:
+ * - auto_approve_all = false: tắt hoàn toàn, mọi yêu cầu chờ Giám đốc duyệt thủ công.
+ * - auto_approve_all = true:
+ *   + auto_approve_delay_minutes = 0: duyệt ngay sau vài giây (MIN_AGE_MS).
+ *   + auto_approve_delay_minutes > 0: duyệt tự động sau đúng số phút không phản hồi.
+ *   + auto_approve_scope = 'all' (Đỏ + Vàng) hoặc 'yellow_only' (chỉ tự duyệt Vàng, Đỏ luôn chờ Giám đốc).
  */
 const MIN_AGE_MS = 3_000; // chờ nơi tạo phê duyệt cập nhật xong phiếu liên quan
 const INTERVAL_MS = 10_000;
 let running = false;
 let timer: NodeJS.Timeout | null = null;
+
+function formatDelayLabel(minutes: number): string {
+  if (minutes < 60) return `${minutes} phút`;
+  const hours = Math.floor(minutes / 60);
+  const rem = minutes % 60;
+  return rem > 0 ? `${hours} giờ ${rem} phút` : `${hours} giờ`;
+}
 
 export async function runAutoApproveTick(): Promise<number> {
   if (running) return 0;
@@ -18,18 +28,38 @@ export async function runAutoApproveTick(): Promise<number> {
   let count = 0;
   try {
     const settings = await repo.getSettings();
-    if ((settings as { auto_approve_all?: boolean }).auto_approve_all === false) return 0;
+    if (settings.auto_approve_all === false) return 0;
+
+    const delayMinutes = Math.max(0, Math.floor(Number(settings.auto_approve_delay_minutes ?? 0) || 0));
+    const scope = settings.auto_approve_scope === 'yellow_only' ? 'yellow_only' : 'all';
+    const requiredAgeMs = delayMinutes > 0 ? delayMinutes * 60_000 : MIN_AGE_MS;
+
     const pending = await repo.listApprovals({ status: 'pending' });
     const now = Date.now();
     // Cũ trước, mới sau: kế hoạch được duyệt trước khi duyệt phiếu con.
     const due = pending
-      .filter((a) => now - new Date(a.created_at).getTime() >= MIN_AGE_MS)
+      .filter((a) => {
+        if (scope === 'yellow_only' && a.level === 'red') return false;
+        return now - new Date(a.created_at).getTime() >= requiredAgeMs;
+      })
       .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
+
+    const autoNote =
+      delayMinutes > 0
+        ? `Tự động duyệt sau ${formatDelayLabel(delayMinutes)} Giám đốc không phản hồi.`
+        : 'Tự động duyệt ngay (chế độ Tự động duyệt đang bật).';
+
     for (const a of due) {
       try {
-        await decideApproval(a.id, 'approved', 'Tự động duyệt (chế độ Tự động duyệt tất cả đang bật).');
+        await decideApproval(a.id, 'approved', autoNote);
         count += 1;
-        logInfo('Auto-approve: đã duyệt', { approvalId: a.id, title: a.title, level: a.level });
+        logInfo('Auto-approve: đã duyệt', {
+          approvalId: a.id,
+          title: a.title,
+          level: a.level,
+          delayMinutes,
+          scope,
+        });
       } catch (err) {
         logWarn('Auto-approve: lỗi khi duyệt', {
           approvalId: a.id,

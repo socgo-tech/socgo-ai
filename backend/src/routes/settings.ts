@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { repo } from '../db/index.js';
 import { broadcastRealtime } from '../utils/realtime.js';
 import { computeUsage, normalizeLimits } from '../utils/aiGateway.js';
+import { runAutoApproveTick } from '../utils/autoApprove.js';
 
 export const settingsRouter = Router();
 
@@ -30,6 +31,8 @@ const updateSettingsSchema = z.object({
   max_concurrency: z.number().int().min(1).max(10).optional(),
   monitor_interval_minutes: z.number().int().min(1).max(1440).optional(),
   auto_approve_all: z.boolean().optional(),
+  auto_approve_delay_minutes: z.number().int().min(0).max(10080).optional(),
+  auto_approve_scope: z.enum(['all', 'yellow_only']).optional(),
   ai_gateway_limits: z.record(z.string(), z.number().int().min(0).max(100000)).optional(),
 });
 
@@ -70,6 +73,15 @@ settingsRouter.patch('/', async (req, res, next) => {
     const { company_name: _cn, ...settingsPatch } = body;
     const settings = await repo.updateSettings(settingsPatch);
     broadcastRealtime('settings', 'UPDATE', settings.id);
+    if (
+      body.auto_approve_all !== undefined ||
+      body.auto_approve_delay_minutes !== undefined ||
+      body.auto_approve_scope !== undefined
+    ) {
+      if (settings.auto_approve_all !== false) {
+        void runAutoApproveTick();
+      }
+    }
     res.json({ data: { company, settings } });
   } catch (err) {
     next(err);

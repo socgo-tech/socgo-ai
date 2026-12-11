@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowUpRight, Check, RotateCcw, Search, X } from 'lucide-react';
+import { ArrowUpRight, Check, Clock, Lock, RotateCcw, Search, ShieldCheck, X, Zap } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useRealtime } from '@/context/RealtimeContext';
 import { useToast } from '@/context/ToastContext';
@@ -14,6 +14,41 @@ import {
 import { APPROVAL_STATUS_META, formatDateVi, formatTimeVi, normalizeVi } from '@/lib/utils';
 import { ZALO_TASK_TYPE_LABELS } from '@/components/ZaloNavTabs';
 import type { Approval, ApprovalStatus } from '@/types';
+
+type AutoApproveScope = 'all' | 'yellow_only';
+
+const DELAY_PRESETS: { value: number; label: string }[] = [
+  { value: 0, label: 'Duyệt ngay (0 phút)' },
+  { value: 5, label: 'Sau 5 phút' },
+  { value: 15, label: 'Sau 15 phút' },
+  { value: 30, label: 'Sau 30 phút' },
+  { value: 60, label: 'Sau 1 giờ' },
+  { value: 180, label: 'Sau 3 giờ' },
+  { value: 360, label: 'Sau 6 giờ' },
+  { value: 720, label: 'Sau 12 giờ' },
+  { value: 1440, label: 'Sau 24 giờ' },
+];
+
+const PRESET_VALUES = new Set(DELAY_PRESETS.map((p) => p.value));
+
+function formatDelayVi(minutes: number): string {
+  if (minutes <= 0) return 'ngay lập tức';
+  if (minutes < 60) return `${minutes} phút`;
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return m > 0 ? `${h} giờ ${m} phút` : `${h} giờ`;
+}
+
+function formatCountdownVi(remainingMs: number): string {
+  if (remainingMs <= 0) return 'Đang tự duyệt...';
+  const totalSec = Math.ceil(remainingMs / 1000);
+  const hours = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  if (hours > 0) return `Tự duyệt sau ${hours}g ${mins}p`;
+  if (mins > 0) return `Tự duyệt sau ${mins}p ${secs < 10 ? `0${secs}` : secs}s`;
+  return `Tự duyệt sau ${secs}s`;
+}
 
 export function ApprovalsPage() {
   const { showToast } = useToast();
@@ -29,15 +64,38 @@ export function ApprovalsPage() {
   const [note, setNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
+  // Auto-approve timeout & scope settings
+  const [autoEnabled, setAutoEnabled] = useState(true);
+  const [autoDelayMinutes, setAutoDelayMinutes] = useState(0);
+  const [autoScope, setAutoScope] = useState<AutoApproveScope>('all');
+  const [customDelayMode, setCustomDelayMode] = useState(false);
+  const [customDelayInput, setCustomDelayInput] = useState('30');
+  const [savingAuto, setSavingAuto] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
   const loadData = useCallback(async () => {
     try {
-      const list = await api.listApprovals();
+      const [list, settingsRes] = await Promise.all([api.listApprovals(), api.getSettings()]);
       setApprovals(list);
       setSelectedId((prev) => {
         if (prev && list.some((a) => a.id === prev)) return prev;
         const firstPending = list.find((a) => a.status === 'pending');
         return firstPending?.id || list[0]?.id || '';
       });
+      const s = settingsRes.settings;
+      const enabled = s.auto_approve_all !== false;
+      const delay = Math.max(0, Math.floor(Number(s.auto_approve_delay_minutes ?? 0) || 0));
+      const scope: AutoApproveScope = s.auto_approve_scope === 'yellow_only' ? 'yellow_only' : 'all';
+      setAutoEnabled(enabled);
+      setAutoDelayMinutes(delay);
+      setAutoScope(scope);
+      if (!PRESET_VALUES.has(delay)) {
+        setCustomDelayMode(true);
+        setCustomDelayInput(String(delay));
+      } else {
+        setCustomDelayMode(false);
+        setCustomDelayInput(String(delay || 30));
+      }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Không thể tải danh sách phê duyệt.');
     }
@@ -47,9 +105,123 @@ export function ApprovalsPage() {
     loadData();
   }, [loadData]);
 
-  useRealtime(['approvals'], loadData);
+  useRealtime(['approvals', 'settings'], loadData);
 
   const pendingList = useMemo(() => approvals.filter((a) => a.status === 'pending'), [approvals]);
+
+  useEffect(() => {
+    if (!autoEnabled || autoDelayMinutes <= 0 || pendingList.length === 0) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [autoEnabled, autoDelayMinutes, pendingList.length]);
+
+  const saveAutoConfig = async (
+    patch: {
+      auto_approve_all?: boolean;
+      auto_approve_delay_minutes?: number;
+      auto_approve_scope?: AutoApproveScope;
+    },
+    successMessage: string
+  ) => {
+    setSavingAuto(true);
+    try {
+      const res = await api.updateSettings(patch);
+      const s = res.settings;
+      const enabled = s.auto_approve_all !== false;
+      const delay = Math.max(0, Math.floor(Number(s.auto_approve_delay_minutes ?? 0) || 0));
+      const scope: AutoApproveScope = s.auto_approve_scope === 'yellow_only' ? 'yellow_only' : 'all';
+      setAutoEnabled(enabled);
+      setAutoDelayMinutes(delay);
+      setAutoScope(scope);
+      showToast(successMessage);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không thể lưu cấu hình tự động duyệt.');
+      await loadData();
+    } finally {
+      setSavingAuto(false);
+    }
+  };
+
+  const handleToggleAuto = (next: boolean) => {
+    setAutoEnabled(next);
+    const msg = next
+      ? autoDelayMinutes > 0
+        ? `Đã bật tự động phê duyệt sau ${formatDelayVi(autoDelayMinutes)} không phản hồi.`
+        : 'Đã bật tự động phê duyệt ngay.'
+      : 'Đã tắt tự động phê duyệt: mọi yêu cầu sẽ chờ Giám đốc duyệt.';
+    void saveAutoConfig({ auto_approve_all: next }, msg);
+  };
+
+  const handleScopeChange = (nextScope: AutoApproveScope) => {
+    setAutoScope(nextScope);
+    const msg =
+      nextScope === 'yellow_only'
+        ? 'Chỉ tự động duyệt Mức vàng; Mức đỏ luôn chờ Giám đốc duyệt.'
+        : 'Áp dụng tự động duyệt cho tất cả yêu cầu (cả Mức đỏ & Mức vàng).';
+    void saveAutoConfig({ auto_approve_scope: nextScope }, msg);
+  };
+
+  const handlePresetDelayChange = (val: string) => {
+    if (val === 'custom') {
+      setCustomDelayMode(true);
+      setCustomDelayInput(String(autoDelayMinutes > 0 ? autoDelayMinutes : 45));
+      return;
+    }
+    const mins = Math.max(0, Math.min(10080, Number(val) || 0));
+    setCustomDelayMode(false);
+    setAutoDelayMinutes(mins);
+    const msg =
+      mins > 0
+        ? `Đã cài tự động duyệt sau ${formatDelayVi(mins)} nếu Giám đốc chưa trả lời.`
+        : 'Đã cài chế độ tự động duyệt ngay (0 phút).';
+    void saveAutoConfig({ auto_approve_delay_minutes: mins }, msg);
+  };
+
+  const handleSaveCustomDelay = (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsed = Math.floor(Number(customDelayInput));
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 10080) {
+      showToast('Thời gian chờ phải từ 0 đến 10.080 phút (tối đa 7 ngày).');
+      return;
+    }
+    setAutoDelayMinutes(parsed);
+    if (PRESET_VALUES.has(parsed)) {
+      setCustomDelayMode(false);
+    }
+    const msg =
+      parsed > 0
+        ? `Đã cài tự động duyệt sau ${formatDelayVi(parsed)} nếu Giám đốc chưa trả lời.`
+        : 'Đã cài chế độ tự động duyệt ngay (0 phút).';
+    void saveAutoConfig({ auto_approve_delay_minutes: parsed }, msg);
+  };
+
+  const getAutoBadge = (item: Approval): { text: string; kind: 'countdown' | 'instant' | 'locked' } | null => {
+    if (item.status !== 'pending' || !autoEnabled) return null;
+    if (autoScope === 'yellow_only' && item.level === 'red') {
+      return { text: 'Luôn chờ duyệt', kind: 'locked' };
+    }
+    if (autoDelayMinutes <= 0) {
+      return { text: 'Sắp tự duyệt', kind: 'instant' };
+    }
+    const deadlineMs = new Date(item.created_at).getTime() + autoDelayMinutes * 60_000;
+    return { text: formatCountdownVi(deadlineMs - nowMs), kind: 'countdown' };
+  };
+
+  const autoSummaryText = useMemo(() => {
+    if (!autoEnabled) {
+      return 'Đang tắt: Mọi yêu cầu đều chờ Giám đốc duyệt thủ công.';
+    }
+    const scopeText =
+      autoScope === 'yellow_only'
+        ? 'Yêu cầu Mức vàng'
+        : 'Mọi yêu cầu (cả Mức đỏ & Mức vàng)';
+    const redNote = autoScope === 'yellow_only' ? ' Mức đỏ luôn chờ anh duyệt.' : '';
+    if (autoDelayMinutes <= 0) {
+      return `Đang bật: ${scopeText} được tự động duyệt ngay sau vài giây.${redNote}`;
+    }
+    return `Đang bật: ${scopeText} gửi tới quá ${formatDelayVi(autoDelayMinutes)} mà anh chưa phản hồi sẽ tự động duyệt.${redNote}`;
+  }, [autoEnabled, autoDelayMinutes, autoScope]);
   const projectOptions = useMemo(() => {
     const map = new Map<string, string>();
     for (const a of approvals) {
@@ -124,6 +296,86 @@ export function ApprovalsPage() {
           </span>
         </div>
       </header>
+
+      {/* Auto-approve on no-response configuration bar */}
+      <section className={`ap-auto-panel ${autoEnabled ? 'is-on' : ''}`} aria-label="Cấu hình phê duyệt tự động">
+        <div className="ap-auto-main">
+          <div className="ap-auto-title-row">
+            <label className="ap-auto-toggle">
+              <input
+                className="switch"
+                type="checkbox"
+                aria-label="Bật tắt phê duyệt tự động khi không phản hồi"
+                checked={autoEnabled}
+                disabled={savingAuto}
+                onChange={(e) => handleToggleAuto(e.target.checked)}
+              />
+              <ShieldCheck style={{ width: 16, height: 16, color: autoEnabled ? 'var(--brand, #2563eb)' : 'var(--muted)' }} />
+              <span className="strong small">Phê duyệt tự động khi Giám đốc không phản hồi</span>
+            </label>
+            <span className={`badge ${autoEnabled ? 'green' : 'neutral'}`}>
+              {autoEnabled ? (autoDelayMinutes > 0 ? `Sau ${formatDelayVi(autoDelayMinutes)}` : 'Duyệt ngay') : 'Đang tắt'}
+            </span>
+          </div>
+          <p className="tiny muted ap-auto-desc">{autoSummaryText}</p>
+        </div>
+
+        {autoEnabled && (
+          <div className="ap-auto-controls">
+            <label className="ap-auto-field">
+              <span className="tiny muted">Phạm vi</span>
+              <select
+                className="tasks-select"
+                aria-label="Phạm vi phê duyệt tự động"
+                value={autoScope}
+                disabled={savingAuto}
+                onChange={(e) => handleScopeChange(e.target.value as AutoApproveScope)}
+              >
+                <option value="all">Tất cả (Đỏ &amp; Vàng)</option>
+                <option value="yellow_only">Chỉ Mức vàng (Đỏ luôn chờ duyệt)</option>
+              </select>
+            </label>
+
+            <label className="ap-auto-field">
+              <span className="tiny muted">Tự duyệt sau</span>
+              <select
+                className="tasks-select"
+                aria-label="Thời gian chờ trước khi tự động duyệt"
+                value={customDelayMode ? 'custom' : String(autoDelayMinutes)}
+                disabled={savingAuto}
+                onChange={(e) => handlePresetDelayChange(e.target.value)}
+              >
+                {DELAY_PRESETS.map((p) => (
+                  <option key={p.value} value={String(p.value)}>
+                    {p.label}
+                  </option>
+                ))}
+                <option value="custom">Tùy chỉnh (phút)...</option>
+              </select>
+            </label>
+
+            {customDelayMode && (
+              <form className="ap-auto-custom" onSubmit={handleSaveCustomDelay}>
+                <input
+                  type="number"
+                  className="field ap-auto-num"
+                  min={0}
+                  max={10080}
+                  step={1}
+                  aria-label="Số phút chờ tùy chỉnh"
+                  value={customDelayInput}
+                  disabled={savingAuto}
+                  onChange={(e) => setCustomDelayInput(e.target.value)}
+                />
+                <span className="tiny muted">phút</span>
+                <button type="submit" className="btn primary sm" disabled={savingAuto}>
+                  Lưu
+                </button>
+              </form>
+            )}
+          </div>
+        )}
+      </section>
 
       {/* Unified Filter Bar */}
       <div className="tasks-toolbar">
@@ -230,6 +482,7 @@ export function ApprovalsPage() {
               const isSelected = active?.id === item.id;
               const isRed = item.level === 'red';
               const stMeta = APPROVAL_STATUS_META[item.status];
+              const autoBadge = getAutoBadge(item);
               return (
                 <button
                   key={item.id}
@@ -253,10 +506,23 @@ export function ApprovalsPage() {
 
                   <div className="ap-row-foot">
                     <span className="tiny muted truncate">{item.project?.name || 'SocGO'}</span>
-                    {filterStatus === 'all' && (
-                      <span className={`badge ${stMeta.badge}`} style={{ fontSize: 10 }}>
-                        {stMeta.label}
+                    {autoBadge ? (
+                      <span className={`ap-auto-chip is-${autoBadge.kind}`}>
+                        {autoBadge.kind === 'locked' ? (
+                          <Lock style={{ width: 10, height: 10 }} />
+                        ) : autoBadge.kind === 'instant' ? (
+                          <Zap style={{ width: 10, height: 10 }} />
+                        ) : (
+                          <Clock style={{ width: 10, height: 10 }} />
+                        )}
+                        {autoBadge.text}
                       </span>
+                    ) : (
+                      filterStatus === 'all' && (
+                        <span className={`badge ${stMeta.badge}`} style={{ fontSize: 10 }}>
+                          {stMeta.label}
+                        </span>
+                      )
                     )}
                   </div>
                 </button>
@@ -287,6 +553,22 @@ export function ApprovalsPage() {
                         <ArrowUpRight style={{ width: 12, height: 12 }} />
                       </Link>
                     )}
+                    {(() => {
+                      const detailBadge = getAutoBadge(active);
+                      if (!detailBadge) return null;
+                      return (
+                        <span className={`ap-auto-chip is-${detailBadge.kind}`}>
+                          {detailBadge.kind === 'locked' ? (
+                            <Lock style={{ width: 11, height: 11 }} />
+                          ) : detailBadge.kind === 'instant' ? (
+                            <Zap style={{ width: 11, height: 11 }} />
+                          ) : (
+                            <Clock style={{ width: 11, height: 11 }} />
+                          )}
+                          {detailBadge.text}
+                        </span>
+                      );
+                    })()}
                   </div>
                   <span className="tiny muted">
                     {formatTimeVi(active.created_at)} · {formatDateVi(active.created_at)}
