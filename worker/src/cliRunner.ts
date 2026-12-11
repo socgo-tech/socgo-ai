@@ -85,6 +85,11 @@ export function detectInstalledTools(): DetectedTool[] {
       claudeAuthed = authRes.ok && authRes.stdout.includes('"loggedIn": true');
     }
   }
+  // Trên VPS (Docker) có thể đăng nhập bằng token thay cho trình duyệt:
+  // CLAUDE_CODE_OAUTH_TOKEN (tạo bằng `claude setup-token`, dùng gói Claude) hoặc ANTHROPIC_API_KEY.
+  if (claudeVer.ok && !claudeAuthed) {
+    claudeAuthed = Boolean(process.env.CLAUDE_CODE_OAUTH_TOKEN?.trim() || process.env.ANTHROPIC_API_KEY?.trim());
+  }
   results.push({
     name: 'claude',
     installed: claudeVer.ok,
@@ -99,6 +104,9 @@ export function detectInstalledTools(): DetectedTool[] {
     const statusRes = tryExec('codex', ['login', 'status']);
     const combined = `${statusRes.stdout} ${statusRes.stderr}`.toLowerCase();
     codexAuthed = statusRes.ok && combined.includes('logged in') && !combined.includes('not logged in');
+  }
+  if (codexVer.ok && !codexAuthed) {
+    codexAuthed = Boolean(process.env.OPENAI_API_KEY?.trim() || process.env.CODEX_API_KEY?.trim());
   }
   results.push({
     name: 'codex',

@@ -49,6 +49,7 @@ jobs:
           WEB_ROOT: /www/wwwroot/ceo.socgo.vn
           APP_ROOT: /opt/socgo-ai
           BACKEND_ENV: ${{ secrets.BACKEND_ENV }}
+          WORKER_ENV: ${{ secrets.WORKER_ENV }}
         run: |
           set -euo pipefail
 
@@ -115,10 +116,25 @@ jobs:
             -e "$SSH_CMD" backend/ "$USER@$HOST:$APP_ROOT/backend/"
           rsync -az -e "$SSH_CMD" docker-compose.yml "$USER@$HOST:$APP_ROOT/docker-compose.yml"
 
+          # 2b. Đồng bộ Worker (AI CEO + nhân sự AI chạy 24/7 trên VPS)
+          echo "==> Syncing Worker source -> $APP_ROOT/worker..."
+          $REMOTE "mkdir -p '$APP_ROOT/worker'"
+          rsync -az --delete \
+            --exclude="/.env" \
+            --exclude="/node_modules" \
+            --exclude="/dist" \
+            -e "$SSH_CMD" worker/ "$USER@$HOST:$APP_ROOT/worker/"
+
           # 3. Cập nhật backend/.env nếu có secret BACKEND_ENV
           if [ -n "$BACKEND_ENV" ]; then
             echo "==> Updating $APP_ROOT/backend/.env from BACKEND_ENV secret..."
             printf "%s\n" "$BACKEND_ENV" | tr -d '\r' | $REMOTE "umask 077 && cat > '$APP_ROOT/backend/.env'"
+          fi
+
+          # 3b. Cập nhật worker/.env nếu có secret WORKER_ENV (vd: CLAUDE_CODE_OAUTH_TOKEN=...)
+          if [ -n "$WORKER_ENV" ]; then
+            echo "==> Updating $APP_ROOT/worker/.env from WORKER_ENV secret..."
+            printf "%s\n" "$WORKER_ENV" | tr -d '\r' | $REMOTE "umask 077 && cat > '$APP_ROOT/worker/.env'"
           fi
 
           # 4. Build & khởi động lại container Backend trên VPS
@@ -132,6 +148,16 @@ jobs:
             echo "::error::Thiếu $APP_ROOT/backend/.env trên máy chủ."
             exit 1
           fi
+
+          # Worker: luôn có WORKER_TOKEN (lấy từ backend/.env) + thư mục dữ liệu cho user node (uid 1000)
+          touch "$APP_ROOT/worker/.env"
+          chmod 600 "$APP_ROOT/worker/.env"
+          if ! grep -q '^WORKER_TOKEN=.' "$APP_ROOT/worker/.env"; then
+            grep '^WORKER_TOKEN=' "$APP_ROOT/backend/.env" >> "$APP_ROOT/worker/.env" || true
+          fi
+          grep -q '^WORKER_NAME=' "$APP_ROOT/worker/.env" || echo 'WORKER_NAME=VPS-ceo.socgo.vn' >> "$APP_ROOT/worker/.env"
+          mkdir -p "$APP_ROOT/worker-home" "$APP_ROOT/worker-workspace"
+          chown -R 1000:1000 "$APP_ROOT/worker-home" "$APP_ROOT/worker-workspace"
 
           docker compose up -d --build --remove-orphans
 
