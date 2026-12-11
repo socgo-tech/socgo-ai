@@ -552,6 +552,14 @@ export interface ZaloChatMessage {
   created_at: string;
 }
 
+export interface ZaloGroupMember {
+  uid: string;
+  name: string;
+  avatar: string | null;
+  is_admin: boolean;
+  is_friend: boolean;
+}
+
 export interface ZaloGroup {
   id: string;
   account_id: string;

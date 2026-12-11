@@ -9443,3 +9443,8 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
 .zcd-convlink { display: inline-flex; align-items: center; gap: 2px; margin-top: 6px; font-size: 12.5px; font-weight: 600; color: #0056e0; text-decoration: none; }
 .zcd-convlink:hover { text-decoration: underline; }
 .zcd-convlink svg { width: 14px; height: 14px; }
+
+/* Tải danh sách đối tượng Excel/CSV */
+.zgm-upload { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 14px; border: 1.5px dashed #93b4f0; border-radius: 12px; background: #f5f9ff; }
+.zgm-upload-ico { width: 30px; height: 30px; color: #16a34a; flex: none; }
+[data-theme='dark'] .zgm-upload { background: rgba(0, 104, 255, 0.08); border-color: #335; }

@@ -307,6 +307,10 @@ class ZaloPersonalService {
   private pendingQRs = new Map<string, PendingQrState>();
   private listeningAccounts = new Set<string>();
   private userProfileCache = new Map<string, { displayName?: string; avatar?: string | null; fetchedAt: number }>();
+  private allGroupMembersCache = new Map<
+    string,
+    { members: { uid: string; name: string; avatar: string | null; is_admin: boolean }[]; fetchedAt: number }
+  >();
   private groupMembersCache = new Map<
     string,
     { members: { uid: string; name: string; avatar: string | null }[]; fetchedAt: number }
@@ -1079,6 +1083,97 @@ class ZaloPersonalService {
         reason,
       });
     }
+  }
+
+  /**
+   * Lấy TOÀN BỘ thành viên nhóm (dùng cho chiến dịch kết bạn từ nhóm).
+   * Khác getGroupMembers (chỉ lấy tối đa ~60 người cho @tag): ở đây phân giải tên theo từng lô.
+   */
+  async getAllGroupMembers(
+    accountId: string,
+    groupId: string
+  ): Promise<{ uid: string; name: string; avatar: string | null; is_admin: boolean }[]> {
+    const cleanGid = String(groupId || '').replace(/^group_/, '').trim();
+    if (!cleanGid) return [];
+    const cacheKey = `${accountId}:${cleanGid}`;
+    const cached = this.allGroupMembersCache.get(cacheKey);
+    if (cached && Date.now() - cached.fetchedAt < 30 * 60 * 1000) return cached.members;
+
+    let api = this.getSession(accountId);
+    if (!api) {
+      await this.restoreSession(accountId).catch(() => {});
+      api = this.getSession(accountId);
+    }
+    if (!api) throw new Error('Tài khoản Zalo chưa kết nối hoặc phiên đã hết hạn.');
+    if (typeof api.getGroupInfo !== 'function') throw new Error('Phiên bản Zalo hiện tại chưa hỗ trợ lấy thành viên nhóm.');
+
+    const withTimeout = <T,>(p: Promise<T>, ms: number) =>
+      Promise.race([p, new Promise<T>((_, reject) => setTimeout(() => reject(new Error('timeout')), ms))]);
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const gRes: any = await withTimeout(api.getGroupInfo(cleanGid), 15_000);
+    const gInfo = gRes?.gridInfoMap?.[cleanGid] || gRes;
+    const map = new Map<string, { uid: string; name: string; avatar: string | null; is_admin: boolean }>();
+    const admins = new Set<string>(
+      [...(Array.isArray(gInfo?.adminIds) ? gInfo.adminIds : []), gInfo?.creatorId]
+        .filter(Boolean)
+        .map((x: unknown) => String(x).split('_')[0])
+    );
+    const add = (uidRaw: unknown, name = '', avatar: string | null = null) => {
+      const uid = String(uidRaw || '').split('_')[0].trim();
+      if (!uid || uid === '0' || !/^\d+$/.test(uid)) return;
+      const cur = map.get(uid);
+      if (!cur) map.set(uid, { uid, name, avatar, is_admin: admins.has(uid) });
+      else {
+        if (!cur.name && name) cur.name = name;
+        if (!cur.avatar && avatar) cur.avatar = avatar;
+      }
+    };
+    if (Array.isArray(gInfo?.currentMems)) {
+      for (const cm of gInfo.currentMems) {
+        add(cm?.id || cm?.uid || cm?.userId, String(cm?.dName || cm?.zaloName || cm?.displayName || '').trim(), cm?.avatar || null);
+      }
+    }
+    for (const item of [
+      ...(Array.isArray(gInfo?.memVerList) ? gInfo.memVerList : []),
+      ...(Array.isArray(gInfo?.memberIds) ? gInfo.memberIds : []),
+      ...(Array.isArray(gInfo?.adminIds) ? gInfo.adminIds : []),
+    ]) {
+      add(item);
+    }
+
+    // Phân giải tên + avatar theo lô 50 người (tối đa 5000 thành viên)
+    const unresolved = Array.from(map.values())
+      .filter((m) => !m.name)
+      .map((m) => m.uid)
+      .slice(0, 5000);
+    if (unresolved.length > 0 && typeof api.getGroupMembersInfo === 'function') {
+      for (let i = 0; i < unresolved.length; i += 50) {
+        const chunk = unresolved.slice(i, i + 50);
+        try {
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const mRes: any = await withTimeout(api.getGroupMembersInfo(chunk), 10_000);
+          const profObj = mRes?.profiles || mRes?.data || mRes;
+          if (profObj && typeof profObj === 'object') {
+            for (const [k, v] of Object.entries(profObj)) {
+              // eslint-disable-next-line @typescript-eslint/no-explicit-any
+              const p = v as any;
+              if (!p || typeof p !== 'object') continue;
+              add(p.id || p.userId || p.uid || k, String(p.displayName || p.zaloName || p.dName || '').trim(), p.avatar || null);
+            }
+          }
+        } catch {
+          // bỏ qua lô lỗi, vẫn giữ UID
+        }
+        if (i + 50 < unresolved.length) await new Promise((r) => setTimeout(r, 300));
+      }
+    }
+
+    const members = Array.from(map.values())
+      .map((m) => ({ ...m, name: m.name || `Thành viên ${m.uid.slice(-4)}` }))
+      .sort((a, b) => Number(b.is_admin) - Number(a.is_admin) || a.name.localeCompare(b.name, 'vi'));
+    this.allGroupMembersCache.set(cacheKey, { members, fetchedAt: Date.now() });
+    return members;
   }
 
   async getGroupMembers(

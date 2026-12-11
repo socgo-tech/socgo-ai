@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { Info, Search, ShieldAlert, X } from 'lucide-react';
+import { Download, FileSpreadsheet, Info, Loader2, RefreshCw, Search, ShieldAlert, Users, X } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useToast } from '@/context/ToastContext';
 import { ZaloNavTabs, ZALO_TASK_TYPE_LABELS } from '@/components/ZaloNavTabs';
@@ -13,10 +13,86 @@ import type {
   ZaloAiSource,
   ZaloCampaignTarget,
   ZaloGroup,
+  ZaloGroupMember,
   ZaloCampaignMedia,
   ZaloLead,
   ZaloTaskType,
 } from '@/types';
+
+type TargetSourceMode = 'contacts' | 'crm' | 'groups' | 'manual' | 'group_members';
+
+// Nguồn đối tượng phù hợp từng loại chiến dịch
+const SOURCES_BY_TASK: Record<ZaloTaskType, TargetSourceMode[]> = {
+  // Kết bạn: người CHƯA là bạn -> không lấy từ danh bạ bạn bè
+  friend: ['crm', 'manual', 'group_members'],
+  message: ['contacts', 'crm', 'manual', 'groups'],
+  group: ['groups'],
+  post: ['groups'],
+};
+
+const SOURCE_HINT: Record<ZaloTaskType, string> = {
+  friend: 'Kết bạn với người chưa có trong danh bạ: chọn từ Khách hàng CRM, tải tệp Excel/CSV, hoặc chọn thành viên trong nhóm Zalo.',
+  message: 'Chọn từ danh bạ Zalo của bạn, Khách hàng CRM, nhóm Zalo, hoặc tải tệp Excel/CSV.',
+  group: 'Chọn các nhóm Zalo mà tài khoản đã tham gia.',
+  post: 'Chọn các nhóm Zalo cho phép đăng bài.',
+};
+
+const PHONE_RE = /(?:\+84|84|0)(?:3|5|7|8|9)\d{8}/;
+
+/** Đổi bảng (Excel/CSV) thành các dòng "SĐT - Tên" hoặc "UID - Tên". */
+function rowsToTargetLines(rows: string[][]): string[] {
+  const clean = rows.filter((r) => r.some((c) => c));
+  if (clean.length === 0) return [];
+  const norm = (v: string) => normalizeVi(v || '').toLowerCase();
+  const header = clean[0].map(norm);
+  let phoneCol = header.findIndex((h) => /(sdt|so dien thoai|dien thoai|phone|mobile|so dt)/.test(h));
+  let uidCol = header.findIndex((h) => /(uid|zalo id|ma zalo)/.test(h));
+  let nameCol = header.findIndex((h) => /(ho ten|ho va ten|ten|name|khach hang)/.test(h) && !/(zalo id|uid)/.test(h));
+  const hasHeader = phoneCol >= 0 || uidCol >= 0 || nameCol >= 0;
+  const body = hasHeader ? clean.slice(1) : clean;
+  if (phoneCol < 0 && uidCol < 0) {
+    // Không có tiêu đề: tự tìm cột chứa SĐT
+    const width = Math.max(...body.map((r) => r.length));
+    for (let c = 0; c < width && phoneCol < 0; c++) {
+      if (body.some((r) => PHONE_RE.test((r[c] || '').replace(/[\s.-]/g, '')))) phoneCol = c;
+    }
+    for (let c = 0; c < width && uidCol < 0; c++) {
+      if (c !== phoneCol && body.some((r) => /^\d{12,22}$/.test(r[c] || ''))) uidCol = c;
+    }
+  }
+  if (nameCol < 0) {
+    const width = Math.max(...body.map((r) => r.length));
+    for (let c = 0; c < width; c++) {
+      if (c === phoneCol || c === uidCol) continue;
+      if (body.some((r) => /[a-zA-ZÀ-ỹ]/.test(r[c] || ''))) {
+        nameCol = c;
+        break;
+      }
+    }
+  }
+  const out: string[] = [];
+  for (const r of body) {
+    const name = nameCol >= 0 ? (r[nameCol] || '').trim() : '';
+    let phone = phoneCol >= 0 ? (r[phoneCol] || '').replace(/[\s.-]/g, '') : '';
+    // Excel hay làm mất số 0 đầu: 912345678 -> 0912345678
+    if (/^[35789]\d{8}$/.test(phone)) phone = `0${phone}`;
+    const pm = PHONE_RE.exec(phone);
+    const uid = uidCol >= 0 ? (r[uidCol] || '').trim() : '';
+    if (pm) out.push(name ? `${pm[0].replace(/^(\+84|84)/, '0')} - ${name}` : pm[0].replace(/^(\+84|84)/, '0'));
+    else if (/^\d{8,22}$/.test(uid)) out.push(name ? `${uid} - ${name}` : uid);
+  }
+  return out;
+}
+
+function downloadTargetTemplate() {
+  const csv = '\uFEFFSố điện thoại,Họ tên\n0912345678,Nguyễn Văn A\n0987654321,Trần Thị B\n';
+  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'mau-danh-sach-zalo.csv';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 
 function ZaloContactAvatar({ src, name }: { src?: string | null; name: string }) {
   const [failed, setFailed] = useState(false);
@@ -73,9 +149,16 @@ export function ZaloCreateCampaignPage() {
   const [taskType, setTaskType] = useState<ZaloTaskType>(initialTask);
 
   // Step 2: Targets
-  const [targetSourceMode, setTargetSourceMode] = useState<'contacts' | 'crm' | 'groups' | 'manual'>(
-    initialTask === 'post' || initialTask === 'group' ? 'groups' : 'contacts'
-  );
+  const [targetSourceMode, setTargetSourceMode] = useState<TargetSourceMode>(SOURCES_BY_TASK[initialTask][0]);
+  // Kết bạn từ thành viên nhóm
+  const [gmGroupKey, setGmGroupKey] = useState('');
+  const [gmMembers, setGmMembers] = useState<ZaloGroupMember[]>([]);
+  const [gmLoading, setGmLoading] = useState(false);
+  const [gmError, setGmError] = useState('');
+  const [gmQuery, setGmQuery] = useState('');
+  const [gmHideFriends, setGmHideFriends] = useState(true);
+  const [pickedMembers, setPickedMembers] = useState<Record<string, ZaloCampaignTarget>>({});
+  const [fileInfo, setFileInfo] = useState('');
   const [selectedGroupIds, setSelectedGroupIds] = useState<string[]>([]);
   const [selectedContactKeys, setSelectedContactKeys] = useState<string[]>([]);
   const [contactQuery, setContactQuery] = useState('');
@@ -205,18 +288,122 @@ export function ZaloCreateCampaignPage() {
   };
 
   const handleCsvUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const input = e.target;
+    const file = input.files?.[0];
     if (!file) return;
-    const text = await file.text();
-    const lines = text
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter((l) => l && !l.toLowerCase().startsWith('phone') && !l.toLowerCase().startsWith('sdt'));
-    setTargetsText((prev) => (prev ? `${prev}\n${lines.join('\n')}` : lines.join('\n')));
-    showToast(`Đã đọc ${lines.length} dòng từ tệp ${file.name}.`);
+    try {
+      let rows: string[][];
+      if (/\.xlsx$/i.test(file.name)) {
+        const { readSheet } = await import('read-excel-file/browser');
+        const data = await readSheet(file);
+        rows = data.map((r) => r.map((c) => (c === null || c === undefined ? '' : String(c).trim())));
+      } else if (/\.xls$/i.test(file.name)) {
+        showToast('Tệp .xls (Excel cũ) chưa hỗ trợ. Anh mở tệp bằng Excel rồi Lưu thành .xlsx hoặc .csv nhé.');
+        return;
+      } else {
+        const text = await file.text();
+        rows = text
+          .replace(/^\uFEFF/, '')
+          .split(/\r?\n/)
+          .map((l) => l.split(/[,;\t]/).map((c) => c.replace(/^"|"$/g, '').trim()));
+      }
+      const lines = rowsToTargetLines(rows);
+      if (lines.length === 0) {
+        showToast(`Không tìm thấy số điện thoại hoặc UID nào trong tệp ${file.name}.`);
+        return;
+      }
+      setTargetsText((prev) => (prev.trim() ? `${prev.trim()}\n${lines.join('\n')}` : lines.join('\n')));
+      setFileInfo(`Đã đọc ${lines.length} người từ tệp ${file.name}`);
+      showToast(`Đã đọc ${lines.length} người từ tệp ${file.name}.`);
+    } catch (err) {
+      showToast(err instanceof Error ? `Không đọc được tệp: ${err.message}` : 'Không đọc được tệp.');
+    } finally {
+      input.value = '';
+    }
   };
 
+  const loadGroupMembers = async (key: string, force = false) => {
+    setGmGroupKey(key);
+    setGmQuery('');
+    setGmError('');
+    if (!key) {
+      setGmMembers([]);
+      return;
+    }
+    const [accountId, groupId] = key.split('|');
+    setGmLoading(true);
+    try {
+      const list = await api.zaloGroupMembers(accountId, groupId);
+      setGmMembers(list);
+      if (force) showToast(`Đã tải lại ${list.length} thành viên.`);
+    } catch (err) {
+      setGmMembers([]);
+      setGmError(err instanceof Error ? err.message : 'Không lấy được thành viên nhóm.');
+    } finally {
+      setGmLoading(false);
+    }
+  };
+
+  const gmGroup = useMemo(() => {
+    const [aid, gid] = gmGroupKey.split('|');
+    return groups.find((g) => g.account_id === aid && g.group_id === gid) || null;
+  }, [gmGroupKey, groups]);
+
+  const filteredMembers = useMemo(() => {
+    const q = normalizeVi(gmQuery.trim());
+    return gmMembers.filter((m) => {
+      if (gmHideFriends && taskType === 'friend' && m.is_friend) return false;
+      if (q && !normalizeVi(m.name).includes(q) && !m.uid.includes(q)) return false;
+      return true;
+    });
+  }, [gmMembers, gmQuery, gmHideFriends, taskType]);
+
+  const memberTarget = (m: ZaloGroupMember): ZaloCampaignTarget => ({
+    uid: m.uid,
+    name: m.name,
+    basis: `Thành viên nhóm ${gmGroup?.group_name || ''}`.trim(),
+  });
+
+  const toggleMember = (m: ZaloGroupMember) => {
+    setPickedMembers((prev) => {
+      const next = { ...prev };
+      if (next[m.uid]) delete next[m.uid];
+      else next[m.uid] = memberTarget(m);
+      return next;
+    });
+  };
+
+  const selectAllMembers = () => {
+    setPickedMembers((prev) => {
+      const next = { ...prev };
+      filteredMembers.forEach((m) => {
+        if (!next[m.uid]) next[m.uid] = memberTarget(m);
+      });
+      return next;
+    });
+  };
+
+  const unselectGroupMembers = () => {
+    setPickedMembers((prev) => {
+      const next = { ...prev };
+      filteredMembers.forEach((m) => delete next[m.uid]);
+      return next;
+    });
+  };
+
+  const pickedCount = Object.keys(pickedMembers).length;
+  const groupsByAccount = useMemo(() => {
+    const map = new Map<string, ZaloGroup[]>();
+    groups.forEach((g) => {
+      const k = g.account_name || 'Tài khoản Zalo';
+      map.set(k, [...(map.get(k) || []), g]);
+    });
+    map.forEach((list) => list.sort((a, b) => a.group_name.localeCompare(b.group_name, 'vi')));
+    return Array.from(map.entries());
+  }, [groups]);
+
   const buildTargetsList = (): ZaloCampaignTarget[] => {
+    if (targetSourceMode === 'group_members') return Object.values(pickedMembers);
     if (targetSourceMode === 'contacts') {
       const selectedSet = new Set(selectedContactKeys);
       const seenUid = new Set<string>();
@@ -279,8 +466,9 @@ export function ZaloCreateCampaignPage() {
         const name = line.replace(m[0], '').replace(/[-,|;]+/g, ' ').trim();
         return { phone, name: name || phone, basis: 'Danh sách hợp lệ' };
       }
-      if (/^\d{8,22}$/.test(line)) {
-        return { uid: line, name: `Zalo ${line.slice(-4)}`, basis: 'Danh sách UID' };
+      const u = /^(\d{8,22})(?:\s*[-,|;:]\s*|\s+)?(.*)$/.exec(line);
+      if (u) {
+        return { uid: u[1], name: u[2].trim() || `Zalo ${u[1].slice(-4)}`, basis: 'Danh sách UID' };
       }
       return { name: line, basis: 'Danh sách nhập' };
     });
@@ -336,6 +524,7 @@ export function ZaloCreateCampaignPage() {
     if (targetSourceMode === 'contacts') return `Danh bạ Zalo đã đồng bộ (${selectedContactKeys.length} liên hệ)`;
     if (targetSourceMode === 'crm') return `Khách hàng CRM (${selectedCrmIds.length} khách đã chọn)`;
     if (targetSourceMode === 'groups') return `${selectedGroupIds.length} nhóm Zalo đã chọn`;
+    if (targetSourceMode === 'group_members') return `Thành viên nhóm Zalo (${pickedCount} người đã chọn)`;
     return 'Danh sách nhập tay / CSV có căn cứ liên hệ';
   })();
 
@@ -470,6 +659,7 @@ export function ZaloCreateCampaignPage() {
                       checked={taskType === val}
                       onChange={() => {
                         setTaskType(val);
+                        if (!SOURCES_BY_TASK[val].includes(targetSourceMode)) setTargetSourceMode(SOURCES_BY_TASK[val][0]);
                         setDailyLimit(val === 'friend' ? 20 : val === 'post' || val === 'group' ? 10 : 30);
                       }}
                     />
@@ -487,9 +677,7 @@ export function ZaloCreateCampaignPage() {
             <div className="stack">
               <div>
                 <h2>02 · Xác định đối tượng</h2>
-                <p className="muted small">
-                  Chọn trực tiếp từ danh bạ Zalo của bạn, Khách hàng CRM, danh sách nhóm Zalo, hoặc nhập SĐT/CSV.
-                </p>
+                <p className="muted small">{SOURCE_HINT[taskType]}</p>
               </div>
 
               <label className="small strong">
@@ -499,10 +687,19 @@ export function ZaloCreateCampaignPage() {
                   value={targetSourceMode}
                   onChange={(e) => setTargetSourceMode(e.target.value as typeof targetSourceMode)}
                 >
-                  <option value="contacts">Chọn từ danh bạ Zalo của tôi ({contacts.length} liên hệ)</option>
-                  <option value="crm">Chọn từ Khách hàng CRM ({crmReachableCustomers.length} khách có SĐT/Zalo)</option>
-                  <option value="groups">Chọn nhóm Zalo đã đồng bộ ({groups.length} nhóm)</option>
-                  <option value="manual">Nhập danh sách SĐT / UID / CSV</option>
+                  {SOURCES_BY_TASK[taskType].map((m) => (
+                    <option key={m} value={m}>
+                      {m === 'contacts'
+                        ? `Chọn từ danh bạ Zalo của tôi (${contacts.length} liên hệ)`
+                        : m === 'crm'
+                          ? `Chọn từ Khách hàng CRM (${crmReachableCustomers.length} khách có SĐT/Zalo)`
+                          : m === 'groups'
+                            ? `Chọn nhóm Zalo đã đồng bộ (${groups.length} nhóm)`
+                            : m === 'group_members'
+                              ? `Chọn thành viên trong nhóm Zalo (${groups.length} nhóm)`
+                              : 'Tải tệp Excel / CSV hoặc nhập SĐT, UID'}
+                    </option>
+                  ))}
                 </select>
               </label>
 
@@ -837,22 +1034,190 @@ export function ZaloCreateCampaignPage() {
               )}
 
               {targetSourceMode === 'manual' && (
-                <>
+                <div className="stack" style={{ gap: 10 }}>
+                  <div className="zgm-upload">
+                    <FileSpreadsheet className="zgm-upload-ico" />
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div className="strong small">Tải danh sách từ tệp Excel (.xlsx) hoặc CSV</div>
+                      <div className="tiny muted">
+                        Tệp cần có cột <b>Số điện thoại</b> (hoặc <b>UID</b>) và cột <b>Họ tên</b>. Dòng đầu là tiêu đề cột.
+                      </div>
+                      {fileInfo && <div className="tiny" style={{ color: '#16a34a', marginTop: 4 }}>✓ {fileInfo}</div>}
+                    </div>
+                    <div className="row wrap" style={{ gap: 6 }}>
+                      <button type="button" className="btn ghost sm" onClick={downloadTargetTemplate}>
+                        <Download className="icon" /> Tệp mẫu
+                      </button>
+                      <label className="btn primary sm" style={{ cursor: 'pointer' }}>
+                        Chọn tệp
+                        <input type="file" accept=".xlsx,.xls,.csv,.txt" hidden onChange={handleCsvUpload} />
+                      </label>
+                    </div>
+                  </div>
                   <label className="small strong">
-                    Danh sách SĐT / UID (mỗi dòng 1 đối tượng, ví dụ: 0912345678 - Anh Tuấn)
+                    Danh sách (mỗi dòng 1 người, ví dụ: 0912345678 - Anh Tuấn). Có thể sửa trực tiếp ở đây.
                     <textarea
                       className="field"
-                      rows={4}
+                      rows={6}
                       placeholder="0912345678 - Anh Tuấn&#10;0987654321 - Chị Lan"
                       value={targetsText}
                       onChange={(e) => setTargetsText(e.target.value)}
                     />
                   </label>
-                  <label className="small strong">
-                    Hoặc nhập nhanh tệp CSV
-                    <input type="file" accept=".csv,.txt" className="field" onChange={handleCsvUpload} />
-                  </label>
-                </>
+                  {targetsText.trim() && (
+                    <div className="tiny muted">
+                      Đang có <b>{targetsText.split(/\r?\n/).filter((l) => l.trim()).length}</b> dòng trong danh sách.
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {targetSourceMode === 'group_members' && (
+                <div className="stack" style={{ gap: 10 }}>
+                  <div className="between wrap" style={{ gap: 8 }}>
+                    <div className="small strong">Chọn nhóm, rồi chọn thành viên ({pickedCount} người đã chọn)</div>
+                    {pickedCount > 0 && (
+                      <button type="button" className="btn ghost sm" onClick={() => setPickedMembers({})}>
+                        Bỏ chọn tất cả ({pickedCount})
+                      </button>
+                    )}
+                  </div>
+                  {groups.length === 0 ? (
+                    <div className="empty">
+                      Chưa có nhóm Zalo nào. Vào{' '}
+                      <Link to="/zalo/accounts" className="strong blue">
+                        Tài khoản Zalo
+                      </Link>{' '}
+                      bấm <b>Đồng bộ</b> để tải nhóm.
+                    </div>
+                  ) : (
+                    <>
+                      <div className="row" style={{ gap: 8 }}>
+                        <select
+                          className="field"
+                          style={{ flex: 1, minWidth: 0 }}
+                          value={gmGroupKey}
+                          onChange={(e) => void loadGroupMembers(e.target.value)}
+                        >
+                          <option value="">— Chọn nhóm Zalo —</option>
+                          {groupsByAccount.map(([accName, list]) => (
+                            <optgroup key={accName} label={accName}>
+                              {list.map((g) => (
+                                <option key={g.id} value={`${g.account_id}|${g.group_id}`}>
+                                  {g.group_name} ({g.total_members} thành viên)
+                                </option>
+                              ))}
+                            </optgroup>
+                          ))}
+                        </select>
+                        {gmGroupKey && (
+                          <button
+                            type="button"
+                            className="btn ghost sm"
+                            title="Tải lại thành viên"
+                            disabled={gmLoading}
+                            onClick={() => void loadGroupMembers(gmGroupKey, true)}
+                          >
+                            <RefreshCw className="icon" />
+                          </button>
+                        )}
+                      </div>
+
+                      {!gmGroupKey ? (
+                        <div className="empty">
+                          <Users className="icon" /> Chọn 1 nhóm để xem toàn bộ thành viên. Có thể chọn người ở nhiều nhóm khác nhau.
+                        </div>
+                      ) : gmLoading ? (
+                        <div className="empty">
+                          <Loader2 className="icon spin" /> Đang lấy danh sách thành viên từ Zalo (nhóm đông có thể mất 10–30 giây)...
+                        </div>
+                      ) : gmError ? (
+                        <div className="zalo-note red">
+                          <ShieldAlert className="icon" />
+                          <div>{gmError}</div>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="zalo-contact-filters">
+                            <div className="tasks-search-box" style={{ flex: '1 1 220px' }}>
+                              <Search className="tasks-search-ico" />
+                              <input
+                                type="search"
+                                placeholder="Tìm tên hoặc UID thành viên..."
+                                aria-label="Tìm thành viên nhóm"
+                                value={gmQuery}
+                                onChange={(e) => setGmQuery(e.target.value)}
+                              />
+                            </div>
+                            {taskType === 'friend' && (
+                              <label className="row small" style={{ gap: 6, cursor: 'pointer' }}>
+                                <input
+                                  type="checkbox"
+                                  checked={gmHideFriends}
+                                  onChange={(e) => setGmHideFriends(e.target.checked)}
+                                />
+                                Ẩn người đã là bạn bè
+                              </label>
+                            )}
+                          </div>
+                          <div className="between wrap" style={{ gap: 8 }}>
+                            <span className="tiny muted">
+                              Nhóm có {gmMembers.length} thành viên
+                              {taskType === 'friend' ? ` · ${gmMembers.filter((m) => m.is_friend).length} người đã là bạn bè` : ''}
+                              {' '}· đang hiện {filteredMembers.length}
+                            </span>
+                            <div className="row wrap" style={{ gap: 6 }}>
+                              <button
+                                type="button"
+                                className="btn ghost sm"
+                                disabled={filteredMembers.length === 0}
+                                onClick={selectAllMembers}
+                              >
+                                Chọn tất cả đang hiện ({filteredMembers.length})
+                              </button>
+                              {filteredMembers.some((m) => pickedMembers[m.uid]) && (
+                                <button type="button" className="btn ghost sm" onClick={unselectGroupMembers}>
+                                  Bỏ chọn nhóm này
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          {filteredMembers.length === 0 ? (
+                            <div className="empty">Không có thành viên nào phù hợp.</div>
+                          ) : (
+                            <div className="zalo-contact-picker">
+                              {filteredMembers.map((m) => {
+                                const checked = Boolean(pickedMembers[m.uid]);
+                                return (
+                                  <label key={m.uid} className={`zalo-choice zalo-contact-card ${checked ? 'selected' : ''}`}>
+                                    <input type="checkbox" checked={checked} onChange={() => toggleMember(m)} />
+                                    <ZaloContactAvatar src={m.avatar} name={m.name} />
+                                    <div className="zalo-contact-info">
+                                      <div className="zalo-contact-head">
+                                        <span className="strong small truncate" title={m.name}>
+                                          {m.name}
+                                        </span>
+                                      </div>
+                                      <div className="zalo-contact-meta">
+                                        {m.is_admin && <span className="badge blue">Quản trị nhóm</span>}
+                                        {m.is_friend ? (
+                                          <span className="badge green">Đã là bạn</span>
+                                        ) : (
+                                          <span className="badge neutral">Chưa kết bạn</span>
+                                        )}
+                                      </div>
+                                      <div className="tiny muted truncate">UID: {m.uid}</div>
+                                    </div>
+                                  </label>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </>
+                  )}
+                </div>
               )}
 
               <label className="row" style={{ gap: 8, alignItems: 'flex-start', cursor: 'pointer' }}>

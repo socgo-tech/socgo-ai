@@ -1169,6 +1169,40 @@ zaloRouter.patch('/inbox/:id', async (req, res, next) => {
 });
 
 // ---- 6. Groups & Leads ----
+// Toàn bộ thành viên của 1 nhóm (chiến dịch kết bạn từ nhóm)
+zaloRouter.get('/groups/:groupId/members', async (req, res, next) => {
+  try {
+    const accountId = typeof req.query.accountId === 'string' ? req.query.accountId : '';
+    if (!accountId) throw new AppError('Thiếu tài khoản Zalo của nhóm.', 400, 'VALIDATION_ERROR');
+    const acc = await zaloRepo.getAccount(accountId);
+    if (!acc) throw new AppError('Không tìm thấy tài khoản Zalo.', 404, 'NOT_FOUND');
+    let members: { uid: string; name: string; avatar: string | null; is_admin: boolean }[];
+    try {
+      members = await zaloPersonalService.getAllGroupMembers(accountId, req.params.groupId);
+    } catch (err) {
+      throw new AppError(
+        err instanceof Error && err.message !== 'timeout'
+          ? err.message
+          : 'Zalo phản hồi chậm, chưa lấy được thành viên nhóm. Anh thử lại sau ít phút.',
+        502,
+        'ZALO_ERROR'
+      );
+    }
+    const friends = await zaloRepo.listFriends(accountId).catch(() => []);
+    const friendSet = new Set(friends.map((f) => String(f.zalo_user_id)));
+    const selfIds = new Set(
+      (await zaloRepo.listAccounts()).map((a) => String(a.zalo_id || '')).filter(Boolean)
+    );
+    res.json({
+      data: members
+        .filter((m) => !selfIds.has(m.uid))
+        .map((m) => ({ ...m, is_friend: friendSet.has(m.uid) })),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 zaloRouter.get('/groups', async (req, res, next) => {
   try {
     const accountId = typeof req.query.accountId === 'string' && req.query.accountId ? req.query.accountId : undefined;

@@ -27,6 +27,7 @@ import type {
   ZaloCampaign,
   ZaloCampaignDetail,
   ZaloCampaignMedia,
+  ZaloGroupMember,
   ZaloChatMessage,
   ZaloConversation,
   ZaloGroup,
@@ -659,6 +660,12 @@ export const api = {
       { method: 'PATCH', body: JSON.stringify(patch) }
     );
     return { ...res.data, crm_customer: res.crm_customer ?? null };
+  },
+  async zaloGroupMembers(accountId: string, groupId: string) {
+    const res = await request<{ data: ZaloGroupMember[] }>(
+      `/zalo/groups/${encodeURIComponent(groupId)}/members?accountId=${encodeURIComponent(accountId)}`
+    );
+    return res.data;
   },
   async zaloListGroups(accountId?: string) {
     const qs = accountId ? `?accountId=${encodeURIComponent(accountId)}` : '';
