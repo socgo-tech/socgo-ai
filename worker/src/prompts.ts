@@ -244,12 +244,24 @@ export function buildReviewPrompt(
     rework_count: number;
   },
   outputText: string,
-  outputFiles: string[]
+  outputFiles: string[],
+  options?: { isCodeTask?: boolean }
 ): string {
+  const codeTaskGuidance = options?.isCodeTask
+    ? [
+        'Lưu ý môi trường phiếu CODE:',
+        '- AI chạy CLI trên mã nguồn repo, bị CẤM mở Chrome/trình duyệt và không truy cập được trang production đang đăng nhập; kiểm thử trực tiếp trên trình duyệt diễn ra sau khi VPS deploy.',
+        '- Đoạn "[Ghi chú tự động từ SocGO Worker sau khi AI kết thúc]" ở cuối bài nộp là do hệ thống Worker tự chạy build/commit/push gắn thêm sau khi AI trả lời, KHÔNG coi là mâu thuẫn với phần báo cáo của AI.',
+        '- Đánh pass=true nếu có thay đổi mã nguồn đúng phạm vi, Worker xác nhận build đạt ("build đạt"), và giải pháp đáp ứng các tiêu chí kỹ thuật/UI chính — KHÔNG đánh rớt chỉ vì thiếu ảnh chụp trình duyệt hoặc log console thực tế trên web production.',
+        '- Đánh pass=false nếu build lỗi ("Build CHƯA đạt"), không có thay đổi mã nguồn nào khi phiếu yêu cầu sửa code, hoặc thiếu rõ ràng chức năng chính.',
+      ].join('\n')
+    : '';
+
   return [
     `Chấm nghiệm thu nhanh phiếu ${task.code}: ${task.title}. KHÔNG dùng công cụ, KHÔNG viết dài, CHỈ trả đúng 1 khối JSON.`,
     `Tiêu chí: ${task.acceptance_criteria || task.expected_output || 'Đầy đủ, rõ ràng, tiếng Việt chuẩn'}`,
     `Lần làm lại: ${task.rework_count}`,
+    codeTaskGuidance,
     outputFiles.length > 0 ? `Tệp nộp: ${outputFiles.join(', ')}` : '',
     '--- BÀI NỘP ---',
     outputText.slice(0, 14000),

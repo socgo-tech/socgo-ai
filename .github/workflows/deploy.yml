@@ -29,6 +29,12 @@ jobs:
           npm ci
           npm run build
 
+      - name: Verify & Build Worker
+        working-directory: worker
+        run: |
+          npm ci
+          npm run build
+
       - name: Install & Build Frontend
         working-directory: frontend
         env:

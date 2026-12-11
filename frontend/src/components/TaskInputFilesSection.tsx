@@ -30,7 +30,11 @@ interface ImageLoadState {
 }
 
 export function normalizeUploadRef(ref: string): string {
-  return ref.trim().replace(/^\/?uploads\//i, '').replace(/^\/+/, '');
+  return ref
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\/?uploads\//i, '')
+    .replace(/^\/+/, '');
 }
 
 export function buildUploadUrl(ref: string): string {
@@ -65,7 +69,10 @@ export function isImageUploadRef(ref: string): boolean {
   return ext !== '' && ALLOWED_IMAGE_EXTENSIONS.has(ext);
 }
 
-async function fetchUploadBlob(ref: string, signal?: AbortSignal): Promise<Blob> {
+async function fetchUploadBlob(
+  ref: string,
+  options?: { signal?: AbortSignal; expectImage?: boolean }
+): Promise<Blob> {
   const token = getStoredToken();
   const headers: Record<string, string> = {};
   if (token) {
@@ -75,11 +82,18 @@ async function fetchUploadBlob(ref: string, signal?: AbortSignal): Promise<Blob>
   const res = await fetch(buildUploadUrl(ref), {
     method: 'GET',
     headers,
-    signal,
+    signal: options?.signal,
   });
 
   if (!res.ok) {
     throw new Error(`Không thể tải tệp (HTTP ${res.status})`);
+  }
+
+  if (options?.expectImage) {
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (contentType && !contentType.startsWith('image/') && !contentType.startsWith('application/octet-stream')) {
+      throw new Error('Phản hồi máy chủ không phải dữ liệu ảnh hợp lệ.');
+    }
   }
 
   return res.blob();
@@ -138,7 +152,7 @@ export function TaskInputFilesSection({ inputFiles }: TaskInputFilesSectionProps
   const loadImageRef = useCallback(async (ref: string, signal?: AbortSignal) => {
     setImageStates((prev) => ({ ...prev, [ref]: { status: 'loading' } }));
     try {
-      const blob = await fetchUploadBlob(ref, signal);
+      const blob = await fetchUploadBlob(ref, { signal, expectImage: true });
       const objectUrl = URL.createObjectURL(blob);
 
       if (signal?.aborted || !mountedRef.current) {
@@ -274,6 +288,12 @@ export function TaskInputFilesSection({ inputFiles }: TaskInputFilesSectionProps
                       src={state.blobUrl}
                       alt={item.displayName}
                       className="task-input-img-thumb"
+                      onError={() =>
+                        setImageStates((prev) => ({
+                          ...prev,
+                          [item.ref]: { status: 'error' },
+                        }))
+                      }
                     />
                     <span className="task-input-img-zoom" aria-hidden="true">
                       <ZoomIn style={{ width: 14, height: 14 }} />

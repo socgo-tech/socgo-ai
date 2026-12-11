@@ -59,6 +59,12 @@ function isAntigravityRole(): boolean {
   return workerConfig.role === 'antigravity';
 }
 
+function effectiveMaxConcurrency(): number {
+  return isAntigravityRole()
+    ? 1
+    : Math.min(10, Math.max(1, Number(currentSettings.max_concurrency) || 3));
+}
+
 function readyClis(): CliName[] {
   return detectedTools.filter((t) => t.installed && t.authenticated).map((t) => t.name);
 }
@@ -766,12 +772,12 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
   const taskDir = path.join(workerConfig.workspaceDir, task.code);
   fs.mkdirSync(taskDir, { recursive: true });
 
-  log(`Bắt đầu thực thi song song phiếu ${task.code}: ${task.title}`, {
+  log(`Bắt đầu thực thi phiếu ${task.code}: ${task.title}`, {
     attempt: run.attempt,
     executor: task.executor || 'auto',
     autonomy: task.autonomy,
     activeCount: activeTasks.size,
-    maxConcurrency: currentSettings.max_concurrency,
+    maxConcurrency: effectiveMaxConcurrency(),
   });
 
   try {
@@ -856,10 +862,13 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
       projectTasks: project_tasks,
     });
     if (repoDir) {
+      const pushTarget = isAntigravityRole()
+        ? 'build kiểm tra và tự commit/push lên main'
+        : 'tự commit/push lên nhánh riêng';
       prompt +=
         `\n\n## Môi trường code\nThư mục hiện tại là mã nguồn repo ${workerConfig.gitRepo} (backend/ Express+TS, frontend/ React+Vite, worker/). ` +
-        'Sửa trực tiếp các tệp cần thiết, giữ phong cách code sẵn có, KHÔNG tự git commit/push (Worker sẽ commit lên nhánh riêng). ' +
-        'Cuối cùng tóm tắt ngắn các tệp đã sửa và cách kiểm tra.';
+        `Sửa trực tiếp các tệp cần thiết, giữ phong cách code sẵn có, KHÔNG tự git commit/push (Worker sẽ ${pushTarget} ngay sau khi bạn kết thúc — không cần ghi "chưa commit/push" trong báo cáo). ` +
+        'Chạy kiểm tra build TypeScript/Vite cho phần bạn sửa, rồi tóm tắt ngắn các tệp đã sửa và kết quả build.';
     }
     const execLabel = executor === 'claude' ? `claude (${workerConfig.execModel})` : executor;
     await workerApi.updateRun(run.id, { executor: execLabel, prompt });
@@ -916,7 +925,10 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
 
     if (repoDir) {
       const pushNote = commitAndPushRepo(repoDir, task.code, task.title);
-      execResult = { ...execResult, stdout: `${execResult.stdout}\n\n---\n${pushNote}` };
+      execResult = {
+        ...execResult,
+        stdout: `${execResult.stdout}\n\n---\n[Ghi chú tự động từ SocGO Worker sau khi AI kết thúc]\n${pushNote}`,
+      };
     }
 
     const execSec = Math.round((Date.now() - startedAt) / 1000);
@@ -955,7 +967,9 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
         model: reviewModel || 'default',
         execSec,
       });
-      const reviewPrompt = buildReviewPrompt(task, execResult.stdout, uploadedNames);
+      const reviewPrompt = buildReviewPrompt(task, execResult.stdout, uploadedNames, {
+        isCodeTask: Boolean(repoDir),
+      });
       const revRes = await runCli(reviewerCli, reviewPrompt, taskDir, workerConfig.reviewTimeoutMs, {
         model: reviewModel,
         maxTurns: workerConfig.reviewMaxTurns,
@@ -1036,9 +1050,7 @@ async function pollTick() {
 
     // Claim up to max_concurrency eligible tasks atomically and run each in its own child process
     // Máy Antigravity dùng CHUNG 1 bản repo (_repo): chỉ chạy 1 phiếu code một lúc, tránh trộn code 2 phiếu vào nhau.
-    const maxConcurrency = isAntigravityRole()
-      ? 1
-      : Math.min(10, Math.max(1, Number(currentSettings.max_concurrency) || 3));
+    const maxConcurrency = effectiveMaxConcurrency();
     while (activeTasks.size < maxConcurrency && !shuttingDown) {
       const claimed = await workerApi.claimTask(
         workerId,
@@ -1116,7 +1128,7 @@ async function main() {
     workerId,
     worker_enabled: currentSettings.worker_enabled,
     auto_ceo: currentSettings.auto_ceo,
-    max_concurrency: currentSettings.max_concurrency,
+    max_concurrency: effectiveMaxConcurrency(),
     workspace: workerConfig.workspaceDir,
   });
 

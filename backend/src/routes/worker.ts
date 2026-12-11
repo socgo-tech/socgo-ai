@@ -749,12 +749,14 @@ workerRouter.post('/tasks/:id/review', async (req, res, next) => {
 
     let finalTask = await repo.getTask(task.id);
     if (body.requeueOnRework) {
-      finalTask = await repo.updateTask(task.id, { status: 'QUEUED' });
+      const isCodeTask = task.task_category === 'code' || (task.executor || '').toLowerCase() === 'antigravity';
+      const requeueStatus: TaskStatus = isCodeTask ? 'WAITING_ANTIGRAVITY' : 'QUEUED';
+      finalTask = await repo.updateTask(task.id, { status: requeueStatus });
       await repo.addTaskLog({
         task_id: task.id,
         actor: 'SocGO Worker',
         action: 'REQUEUE_REWORK',
-        note: `Đưa lại vào QUEUED để thực hiện sửa đổi lần #${nextReworkCount}.`,
+        note: `Đưa lại vào ${requeueStatus} để thực hiện sửa đổi lần #${nextReworkCount}.`,
       });
     }
 
@@ -821,7 +823,9 @@ workerRouter.post('/tasks/:id/release', async (req, res, next) => {
     const body = releaseSchema.parse(req.body);
 
     if (task.status === 'IN_PROGRESS') {
-      await repo.updateTask(task.id, { status: 'QUEUED' });
+      const isCodeTask = task.task_category === 'code' || (task.executor || '').toLowerCase() === 'antigravity';
+      const releaseStatus: TaskStatus = isCodeTask ? 'WAITING_ANTIGRAVITY' : 'QUEUED';
+      await repo.updateTask(task.id, { status: releaseStatus });
       await repo.addTaskLog({
         task_id: task.id,
         actor: 'SocGO Worker',
