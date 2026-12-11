@@ -189,6 +189,7 @@ export function ZaloCreateCampaignPage() {
   // Step 1
   const [title, setTitle] = useState('');
   const [taskType, setTaskType] = useState<ZaloTaskType>(initialTask);
+  const [pendingCategory, setPendingCategory] = useState<'join_group' | 'radar' | null>(null);
 
   // Step 2: Targets
   const [targetSourceMode, setTargetSourceMode] = useState<TargetSourceMode>(SOURCES_BY_TASK[initialTask][0]);
@@ -672,6 +673,11 @@ export function ZaloCreateCampaignPage() {
   })();
 
   const handleNext = () => {
+    if (step === 0 && pendingCategory) {
+      const label = pendingCategory === 'join_group' ? 'Tham gia nhóm' : 'Rada đi săn';
+      showToast(`Danh mục "${label}" chưa xử lý chức năng, vui lòng chọn 1 trong 4 tác vụ đang hoạt động để tiếp tục.`);
+      return;
+    }
     if (step === 0 && !title.trim()) {
       showToast('Vui lòng nhập tên chiến dịch.');
       return;
@@ -794,17 +800,40 @@ export function ZaloCreateCampaignPage() {
                 ).map(([val, heading, desc]) => (
                   <label
                     key={val}
-                    className={`zalo-choice ${taskType === val ? 'selected' : ''}`}
+                    className={`zalo-choice ${!pendingCategory && taskType === val ? 'selected' : ''}`}
                   >
                     <input
                       type="radio"
                       name="zalo_task_type"
-                      checked={taskType === val}
+                      checked={!pendingCategory && taskType === val}
                       onChange={() => {
+                        setPendingCategory(null);
                         setTaskType(val);
                         if (!SOURCES_BY_TASK[val].includes(targetSourceMode)) setTargetSourceMode(SOURCES_BY_TASK[val][0]);
                         setDailyLimit(val === 'friend' ? 20 : val === 'post' ? 10 : 30);
                       }}
+                    />
+                    <div>
+                      <div className="strong">{heading}</div>
+                      <div className="tiny muted">{desc}</div>
+                    </div>
+                  </label>
+                ))}
+                {(
+                  [
+                    ['join_group', 'Tham gia nhóm', 'Tham gia nhóm Zalo theo danh sách / liên kết (Danh mục mới)'],
+                    ['radar', 'Rada đi săn', 'Quét & phát hiện khách hàng tiềm năng trên Zalo (Danh mục mới)'],
+                  ] as const
+                ).map(([cat, heading, desc]) => (
+                  <label
+                    key={cat}
+                    className={`zalo-choice ${pendingCategory === cat ? 'selected' : ''}`}
+                  >
+                    <input
+                      type="radio"
+                      name="zalo_task_type"
+                      checked={pendingCategory === cat}
+                      onChange={() => setPendingCategory(cat)}
                     />
                     <div>
                       <div className="strong">{heading}</div>
