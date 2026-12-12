@@ -1525,11 +1525,19 @@ workerRouter.post('/ceo-review/submit', async (req, res, next) => {
           ? `${quickOutputs.join('\n\n---\n\n')}\n\n_(AI Content viết, AI CEO đã nghiệm thu. Anh bấm nút loa để nghe đọc.)_`
           : body.director_report;
 
+      // Video/ảnh/tệp nhân sự AI đã nộp đi kèm báo cáo để Giám đốc bấm xem ngay trong chat CEO.
+      const reportFiles: string[] = [];
+      for (const d of body.decisions) {
+        const t = await repo.getTask(d.task_id).catch(() => null);
+        for (const f of t?.output_files || []) {
+          if (f && /^(\/uploads\/|https?:\/\/)/.test(f) && !reportFiles.includes(f)) reportFiles.push(f);
+        }
+      }
       reportMessage = await repo.createCeoMessage({
         project_id: body.projectId ?? null,
         sender: 'ceo',
         content: reportContent,
-        attachments: [],
+        attachments: reportFiles.slice(0, 10),
         status: 'done',
         plan_data: null,
         approval_id: reportApproval.id,

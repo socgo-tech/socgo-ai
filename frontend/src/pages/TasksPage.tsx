@@ -27,6 +27,7 @@ import { useRealtime } from '@/context/RealtimeContext';
 import { useToast } from '@/context/ToastContext';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { AiAvatar } from '@/components/AiAvatar';
+import { OutputMedia } from '@/components/OutputMedia';
 import { CrmSuggestions } from '@/components/CrmSuggestions';
 import { TaskInputFilesSection } from '@/components/TaskInputFilesSection';
 import { TaskCardTimer, TaskStatusTimeline } from '@/components/TaskStatusTimer';
@@ -1037,14 +1038,7 @@ export function TasksPage() {
                     </p>
                     <CrmSuggestions outputText={selectedTask.output_text} />
                     {selectedTask.output_files && selectedTask.output_files.length > 0 && (
-                      <div className="row wrap" style={{ marginTop: 8 }}>
-                        {selectedTask.output_files.map((f, idx) => (
-                          <span key={idx} className="filechip">
-                            <Paperclip style={{ width: 12, height: 12 }} />
-                            {f}
-                          </span>
-                        ))}
-                      </div>
+                      <OutputMedia files={selectedTask.output_files} />
                     )}
                   </div>
                 </div>

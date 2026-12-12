@@ -37,6 +37,7 @@ import { useAttachments } from '@/hooks/useAttachments';
 import { useVoiceInput } from '@/hooks/useVoiceInput';
 import { SpeakButton, VoiceMicButton, voicePlaceholder } from '@/components/VoiceButtons';
 import { MAX_ATTACHMENT_SIZE_BYTES } from '@/lib/attachments';
+import { OutputMedia, findUploadRefs, isMediaRef } from '@/components/OutputMedia';
 import type { CeoMessage, CeoMonitorLog, Project } from '@/types';
 
 const STARTER_PROMPTS = [
@@ -740,9 +741,16 @@ export function CeoPage() {
 
                           <div className="ceo-ai-prose">{msg.content}</div>
 
-                          {msg.attachments && msg.attachments.length > 0 && (
+                          <OutputMedia
+                            files={[
+                              ...(msg.attachments || []).filter((f) => isMediaRef(f)),
+                              ...findUploadRefs(msg.content),
+                            ]}
+                          />
+
+                          {msg.attachments && msg.attachments.filter((f) => !isMediaRef(f)).length > 0 && (
                             <div className="row wrap" style={{ gap: 6 }}>
-                              {msg.attachments.map((file, i) => (
+                              {msg.attachments.filter((f) => !isMediaRef(f)).map((file, i) => (
                                 <span key={i} className="ceo-att-chip">
                                   <Paperclip style={{ width: 11, height: 11 }} />
                                   {file}
