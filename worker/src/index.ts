@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { workerApi, type AiConnectionsPayload, type DependencyOutput, type WorkerSettings } from './api.js';
 import {
+  cliLimitedUntil,
   detectInstalledTools,
   installCodexAuthFromEnv,
   killAllActiveCliProcesses,
@@ -41,6 +42,10 @@ let currentSettings: WorkerSettings = {
 // Map of currently running tasks: taskId -> taskCode
 const activeTasks = new Map<string, string>();
 let ceoBusy = false;
+/** Tin nhắn Giám đốc mà Auto-CEO đang xử lý (trả lại hàng chờ nếu Worker bị dừng giữa chừng, vd lúc deploy) */
+let currentCeoMessageId: string | null = null;
+/** Đã báo Giám đốc "AI hết hạn mức" tới thời điểm này (tránh báo lặp) */
+let limitNoticeUntil = 0;
 let ceoReviewBusy = false;
 let monitorBusy = false;
 let pollInProgress = false;
@@ -66,8 +71,26 @@ function effectiveMaxConcurrency(): number {
     : Math.min(10, Math.max(1, Number(currentSettings.max_concurrency) || 3));
 }
 
-function readyClis(): CliName[] {
+function authedClis(): CliName[] {
   return detectedTools.filter((t) => t.installed && t.authenticated).map((t) => t.name);
+}
+
+// CLI đã đăng nhập và KHÔNG đang tạm nghỉ vì hết hạn mức gói
+function readyClis(): CliName[] {
+  return authedClis().filter((c) => c === 'antigravity' || !cliLimitedUntil(c));
+}
+
+/** Mọi AI chạy trên Worker này (trừ Antigravity) đều đang hết hạn mức -> giờ sớm nhất có lại, ngược lại null */
+function allAiLimitedUntil(): number | null {
+  const ais = authedClis().filter((c) => c !== 'antigravity');
+  if (ais.length === 0) return null;
+  const untils = ais.map((c) => cliLimitedUntil(c));
+  if (untils.some((u) => u === null)) return null;
+  return Math.min(...(untils as number[]));
+}
+
+function fmtVnTime(ms: number): string {
+  return new Date(ms).toLocaleTimeString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit' });
 }
 
 function installedToolLabels(): string[] {
@@ -376,6 +399,8 @@ async function handleAutoCeo(): Promise<void> {
   if (ceoBusy || shuttingDown || !currentSettings.worker_enabled || !currentSettings.auto_ceo) return;
   const ceoCli = pickExecutor('claude') || readyClis().filter((c) => c !== 'antigravity')[0] || null;
   if (!ceoCli || ceoCli === 'image') {
+    // Hết hạn mức: để tin nhắn nằm chờ, có hạn mức lại sẽ tự trả lời (không báo "chưa đăng nhập")
+    if (allAiLimitedUntil()) return;
     await notifyCeoNoCli();
     return;
   }
@@ -386,6 +411,7 @@ async function handleAutoCeo(): Promise<void> {
     if (!claimed.data) return;
 
     const { message, context } = claimed.data;
+    currentCeoMessageId = message.id;
     log('Auto-CEO nhận tin nhắn mới từ Giám đốc', { messageId: message.id, cli: ceoCli });
 
     const ceoDir = path.join(workerConfig.workspaceDir, '_ceo');
@@ -414,18 +440,57 @@ async function handleAutoCeo(): Promise<void> {
         `\n\n## Ảnh/tệp Giám đốc đính kèm (đã tải về máy)\n${localAttachments.map((p) => `- ${p}`).join('\n')}\n` +
         'BẮT BUỘC mở và đọc từng tệp (ảnh: dùng công cụ Read để xem) trước khi lập kế hoạch; ghi rõ yêu cầu rút ra từ ảnh vào mục tiêu/đầu vào của từng phiếu.';
     }
-    const res = await runCli(ceoCli, prompt, ceoDir, workerConfig.execTimeoutMs, {
+    let usedCli: CliName = ceoCli;
+    let res = await runCli(usedCli, prompt, ceoDir, workerConfig.execTimeoutMs, {
       model: workerConfig.execModel,
       maxTurns: 4,
     });
+    // Claude hết hạn mức -> thử ngay AI khác còn hạn mức (vd Codex/ChatGPT)
+    while (!res.ok && res.limited && !shuttingDown) {
+      const next = pickExecutor('claude');
+      if (!next || next === 'image' || next === usedCli) break;
+      log(`Auto-CEO: ${usedCli} hết hạn mức -> chuyển sang ${next}`);
+      usedCli = next;
+      res = await runCli(usedCli, prompt, ceoDir, workerConfig.execTimeoutMs, {
+        model: usedCli === 'claude' ? workerConfig.execModel : undefined,
+        maxTurns: 4,
+      });
+    }
+
+    if (shuttingDown) return; // tin nhắn được trả lại hàng chờ trong gracefulShutdown
+
+    if (!res.ok && res.limited) {
+      // Mọi AI đều hết hạn mức: trả tin nhắn về hàng chờ, có hạn mức lại sẽ tự trả lời
+      await workerApi.releaseCeoMessage(message.id).catch(() => {});
+      currentCeoMessageId = null;
+      const until = allAiLimitedUntil();
+      log('Auto-CEO: mọi AI đều hết hạn mức, trả tin nhắn về hàng chờ', { until: until ? new Date(until).toISOString() : null });
+      if (Date.now() > limitNoticeUntil) {
+        limitNoticeUntil = until || Date.now() + 30 * 60_000;
+        await workerApi.replyCeo({
+          text:
+            `Em đã nhận tin nhắn của anh. Tài khoản Claude trên máy chủ đang báo hết hạn mức` +
+            (until ? `, dự kiến có lại lúc khoảng ${fmtVnTime(until)} (giờ VN)` : '') +
+            '. Em giữ tin nhắn trong hàng chờ và sẽ tự trả lời ngay khi có hạn mức lại, anh không cần gửi lại.',
+          projectId: message.project_id,
+          plan: null,
+        });
+      }
+      return;
+    }
 
     if (!res.ok) {
-      log('Auto-CEO CLI lỗi', { stderr: res.stderr.slice(0, 300) });
+      const detail = (res.stderr || res.stdout).slice(0, 200);
+      log('Auto-CEO CLI lỗi', { cli: usedCli, exitCode: res.exitCode, timedOut: res.timedOut, err: detail });
       await workerApi.replyCeo({
-        text: `Em đã nhận yêu cầu nhưng CLI ${ceoCli} gặp lỗi khi lập kế hoạch: ${res.stderr.slice(0, 200) || 'Không rõ lỗi'}. Anh kiểm tra lại trạng thái đăng nhập CLI nhé.`,
+        text: res.timedOut
+          ? `Em đã nhận yêu cầu nhưng lập kế hoạch quá lâu (quá ${Math.round(workerConfig.execTimeoutMs / 60000)} phút). Anh gửi lại hoặc chia nhỏ yêu cầu giúp em nhé.`
+          : `Em đã nhận yêu cầu nhưng AI ${usedCli} gặp lỗi khi lập kế hoạch: ${detail || 'Không rõ lỗi'}.`,
         projectId: message.project_id,
         plan: null,
+        messageId: message.id,
       });
+      currentCeoMessageId = null;
       return;
     }
 
@@ -441,6 +506,7 @@ async function handleAutoCeo(): Promise<void> {
           'Em đã lập xong kế hoạch triển khai chi tiết. Mời anh duyệt để đội ngũ AI tự động thực thi.',
         projectId: message.project_id,
         plan: parsed.plan,
+        messageId: message.id,
       });
       log('Auto-CEO đã gửi thẻ kế hoạch & tạo phê duyệt mức đỏ thành công');
     } else {
@@ -448,13 +514,20 @@ async function handleAutoCeo(): Promise<void> {
         text: res.stdout.slice(0, 4000) || 'Em đã tiếp nhận yêu cầu của anh.',
         projectId: message.project_id,
         plan: null,
+        messageId: message.id,
       });
       log('Auto-CEO trả lời dạng văn bản (không có JSON plan)');
     }
+    currentCeoMessageId = null;
   } catch (err) {
     log('Lỗi Auto-CEO', { error: err instanceof Error ? err.message : String(err) });
+    // Lỗi giữa chừng (mất kết nối backend…): trả tin nhắn về hàng chờ để lần sau xử lý lại
+    if (currentCeoMessageId && !shuttingDown) {
+      await workerApi.releaseCeoMessage(currentCeoMessageId).catch(() => {});
+      currentCeoMessageId = null;
+    }
   } finally {
-    ceoBusy = false;
+    if (!shuttingDown) ceoBusy = false;
   }
 }
 
@@ -1556,6 +1629,29 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
       });
     }
 
+    // Claude hết hạn mức trên phiếu thường -> chuyển AI khác còn hạn mức (không áp dụng phiếu code)
+    if (!execResult.ok && execResult.limited && executor !== 'antigravity' && !isCodeTask) {
+      const next = pickExecutor(null, task.department?.code);
+      if (next && next !== 'image' && next !== executor) {
+        log(`CLI "${executor}" hết hạn mức trên phiếu ${task.code} -> chuyển sang ${next}`);
+        executor = next;
+        await workerApi.updateRun(run.id, { executor: `${next} (fallback hết hạn mức)` });
+        execResult = await runCli(next, prompt, execCwd, workerConfig.execTimeoutMs, {
+          model: next === 'claude' ? workerConfig.execModel : undefined,
+          maxTurns: maxTurnsForTask,
+        });
+      }
+    }
+
+    // Vẫn hết hạn mức: KHÔNG chặn phiếu, trả về hàng chờ để chạy lại khi có hạn mức
+    if (!execResult.ok && execResult.limited && !shuttingDown) {
+      const reason = `AI ${executor} đang hết hạn mức gói — trả phiếu về hàng chờ, sẽ tự chạy lại khi có hạn mức.`;
+      await workerApi.finishRun(run.id, { status: 'failed', output: execResult.stdout, error: execResult.stderr.slice(0, 500) });
+      await workerApi.releaseTask(task.id, { reason, workerId });
+      log(`Phiếu ${task.code}: ${reason}`);
+      return;
+    }
+
     if (!execResult.ok && repoDir) {
       // Không để mất phần code đang làm dở: lưu vào nhánh ai/<mã>-dang-do để lần sau làm tiếp
       const wip = saveWipBranch(repoDir, task.code, task.title);
@@ -1710,6 +1806,8 @@ async function pollTick() {
     // Claim up to max_concurrency eligible tasks atomically and run each in its own child process
     // Máy Antigravity dùng CHUNG 1 bản repo (_repo): chỉ chạy 1 phiếu code một lúc, tránh trộn code 2 phiếu vào nhau.
     const maxConcurrency = effectiveMaxConcurrency();
+    // Mọi AI hết hạn mức: không nhận phiếu mới (tránh nhận-trả liên tục), chờ tới giờ reset
+    if (!isAntigravityRole() && allAiLimitedUntil()) return;
     while (activeTasks.size < maxConcurrency && !shuttingDown) {
       const claimed = await workerApi.claimTask(
         workerId,
@@ -1738,6 +1836,10 @@ async function gracefulShutdown(signal: string) {
   });
   killAllActiveCliProcesses();
   try {
+    if (currentCeoMessageId) {
+      await workerApi.releaseCeoMessage(currentCeoMessageId).catch(() => {});
+      currentCeoMessageId = null;
+    }
     const taskIds = Array.from(activeTasks.keys());
     for (const tid of taskIds) {
       await workerApi

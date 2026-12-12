@@ -14,6 +14,46 @@ export interface DetectedTool {
 
 const activeChildren = new Set<ChildProcess>();
 
+// ---- Hết hạn mức gói Claude/ChatGPT: tạm nghỉ CLI đó tới giờ reset rồi tự dùng lại ----
+const limitedUntil = new Map<CliName, number>();
+const LIMIT_RE =
+  /(usage limit reached|limit reached\s*[∙·•|-]?\s*resets?|hit your (usage )?limit|you'?ve reached your (usage|weekly|5-hour) limit|weekly limit reached|5-hour limit|session limit reached|out of extra usage|usage_limit_reached|exceeded your current quota)/i;
+
+/** Nhận diện thông báo hết hạn mức; trả về thời điểm reset (ms) nếu đọc được. */
+export function detectUsageLimit(text: string): { limited: boolean; resetAt: number | null } {
+  if (!text || !LIMIT_RE.test(text)) return { limited: false, resetAt: null };
+  const epoch = text.match(/usage limit reached\|(\d{10})/i);
+  if (epoch) return { limited: true, resetAt: Number(epoch[1]) * 1000 };
+  const m = text.match(/resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i);
+  if (m) {
+    let h = Number(m[1]) % 12;
+    if (!m[3] && Number(m[1]) >= 12) h = Number(m[1]);
+    if (m[3]?.toLowerCase() === 'pm') h += 12;
+    const d = new Date();
+    d.setUTCHours(h, Number(m[2] || 0), 0, 0);
+    if (d.getTime() <= Date.now()) d.setUTCDate(d.getUTCDate() + 1);
+    return { limited: true, resetAt: d.getTime() };
+  }
+  return { limited: true, resetAt: null };
+}
+
+export function markCliLimited(cli: CliName, resetAt: number | null) {
+  // Không tin giờ reset quá xa (đọc sai múi giờ…): tối đa 6 tiếng, mặc định thử lại sau 30 phút
+  const max = Date.now() + 6 * 3600_000;
+  const until = resetAt && resetAt > Date.now() ? Math.min(resetAt + 60_000, max) : Date.now() + 30 * 60_000;
+  limitedUntil.set(cli, until);
+}
+
+export function cliLimitedUntil(cli: CliName): number | null {
+  const until = limitedUntil.get(cli);
+  if (!until) return null;
+  if (until <= Date.now()) {
+    limitedUntil.delete(cli);
+    return null;
+  }
+  return until;
+}
+
 export function killProcessTree(pid: number | undefined) {
   if (!pid) return;
   try {
@@ -165,6 +205,8 @@ export interface CliRunResult {
   stderr: string;
   exitCode: number | null;
   timedOut: boolean;
+  /** CLI báo hết hạn mức gói (Claude 5 giờ/tuần, ChatGPT…) */
+  limited?: boolean;
 }
 
 export interface CliRunOptions {
@@ -278,12 +320,21 @@ export function runCli(
     child.on('close', (code) => {
       clearTimeout(timer);
       activeChildren.delete(child);
+      const out = stdout.trim();
+      const errText = stderr.trim();
+      // Hết hạn mức: CLI có thể thoát mã 0 mà chỉ in 1 dòng báo lỗi -> coi là thất bại để chuyển AI khác
+      const shortOrFailed = code !== 0 || out.length < 400;
+      const lim = !timedOut && (cli === 'claude' || cli === 'codex') && shortOrFailed
+        ? detectUsageLimit(`${out}\n${errText}`)
+        : { limited: false, resetAt: null };
+      if (lim.limited) markCliLimited(cli, lim.resetAt);
       resolve({
-        ok: code === 0 && !timedOut,
-        stdout: stdout.trim(),
-        stderr: stderr.trim(),
+        ok: code === 0 && !timedOut && !lim.limited,
+        stdout: out,
+        stderr: lim.limited ? `[HET_HAN_MUC] ${errText || out}`.slice(0, 1000) : errText,
         exitCode: code,
         timedOut,
+        limited: lim.limited,
       });
     });
 

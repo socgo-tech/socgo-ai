@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { config } from '../config.js';
 import { crmRepo } from '../crm/crmRepo.js';
 import { repo } from '../db/index.js';
+import { getPool } from '../db/pgClient.js';
 import type { Approval, KnowledgeItem, PlanPayload, Task, TaskLog, TaskStatus } from '../types.js';
 import { AppError } from '../utils/errors.js';
 import {
@@ -240,6 +241,7 @@ const planTaskSchema = z.object({
 
 const ceoReplySchema = z.object({
   text: z.string().trim().min(1),
+  messageId: z.string().uuid().optional(),
   projectId: z.string().uuid().nullable().optional(),
   plan: z
     .object({
@@ -898,6 +900,21 @@ workerRouter.post('/tasks/:id/release', async (req, res, next) => {
   }
 });
 
+// 9a. Trả tin nhắn Giám đốc về hàng chờ (Worker dừng giữa chừng / AI hết hạn mức)
+workerRouter.post('/ceo/release', async (req, res, next) => {
+  try {
+    const { messageId } = z.object({ messageId: z.string().uuid() }).parse(req.body);
+    await getPool().query(
+      `UPDATE public.ceo_messages SET status = 'new', claimed_at = NULL
+       WHERE id = $1 AND sender = 'director' AND status = 'read'`,
+      [messageId]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // 9. Claim next director message (status='new') for Auto-CEO planning
 workerRouter.post('/ceo/claim', async (_req, res, next) => {
   try {
@@ -1040,6 +1057,11 @@ workerRouter.post('/ceo/reply', async (req, res, next) => {
       plan_data: planData,
       approval_id: approval?.id ?? null,
     });
+    if (body.messageId) {
+      await getPool()
+        .query(`UPDATE public.ceo_messages SET status = 'done' WHERE id = $1 AND sender = 'director'`, [body.messageId])
+        .catch(() => {});
+    }
     if (approval) {
       const didAuto = await autoApproveIfFullMode(approval.id);
       if (didAuto) {

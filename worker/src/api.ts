@@ -271,7 +271,21 @@ export const workerApi = {
     });
   },
 
-  replyCeo(payload: { text: string; projectId?: string | null; plan?: Record<string, unknown> | null }) {
+  /** Trả tin nhắn Giám đốc về hàng chờ (status new) khi chưa xử lý xong */
+  releaseCeoMessage(messageId: string) {
+    return req('/worker/ceo/release', {
+      method: 'POST',
+      body: JSON.stringify({ messageId }),
+    });
+  },
+
+  replyCeo(payload: {
+    text: string;
+    projectId?: string | null;
+    plan?: Record<string, unknown> | null;
+    /** Tin nhắn Giám đốc được trả lời -> đánh dấu đã xong */
+    messageId?: string;
+  }) {
     return req('/worker/ceo/reply', {
       method: 'POST',
       body: JSON.stringify(payload),
