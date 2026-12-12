@@ -75,6 +75,7 @@ export function EmailOverviewPage() {
   };
 
   const chartDays = summary?.daily_chart || [];
+  const hasChartData = chartDays.some((d) => d.sent > 0 || d.opened > 0 || d.replied > 0);
   const maxDayVal = Math.max(1, ...chartDays.flatMap((d) => [d.sent, d.opened, d.replied]));
   const isLocalTracking =
     !summary?.tracking_base_url || summary.tracking_base_url.includes('localhost');
@@ -119,7 +120,7 @@ export function EmailOverviewPage() {
       <EmailNav />
 
       {/* 5-Cell Architectural Ledger */}
-      <section className="rp-ledger" aria-label="Chỉ số Kênh Email">
+      <section className="rp-ledger em-ledger" aria-label="Chỉ số Kênh Email">
         <div className="zo-ledger-cell">
           <div className="zo-ledger-label">Gmail đang bật</div>
           <div className="zo-ledger-val">
@@ -187,8 +188,8 @@ export function EmailOverviewPage() {
 
       {/* Main Split: 7-Day Email Funnel Chart + Quick Controls & Tracking Domain */}
       <div className="zo-main-split">
-        <section className="zo-panel">
-          <header className="zo-panel-head">
+        <section className="zo-panel em-chart-panel">
+          <header className="zo-panel-head em-chart-head">
             <div>
               <h2>Hiệu suất gửi · đọc · trả lời (7 ngày)</h2>
               <p className="tiny muted">Theo dõi trực tiếp phản ứng người nhận theo từng ngày (UTC+7)</p>
@@ -209,7 +210,10 @@ export function EmailOverviewPage() {
             </div>
           </header>
 
-          <div style={{ padding: '18px 22px' }}>
+          <div className="em-chart-body">
+            {!hasChartData && (
+              <p className="em-chart-empty tiny muted">Chưa có dữ liệu gửi trong 7 ngày qua</p>
+            )}
             <div className="rp-grouped-bars" style={{ gridTemplateColumns: 'repeat(7, minmax(0, 1fr))' }}>
               {chartDays.map((d) => {
                 const cols = [
@@ -219,7 +223,7 @@ export function EmailOverviewPage() {
                 ];
                 return (
                   <div key={d.date} className="rp-bar-group">
-                    <div className="rp-bar-cols" style={{ height: 140, gap: 4 }}>
+                    <div className="rp-bar-cols em-bar-cols" style={{ gap: 4 }}>
                       {cols.map((c) => {
                         const pct = c.val > 0 ? Math.max(10, Math.round((c.val / maxDayVal) * 100)) : 0;
                         return (

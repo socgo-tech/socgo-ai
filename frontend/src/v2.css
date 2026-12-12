@@ -10671,3 +10671,35 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
     padding: 0 8px;
   }
 }
+
+/* SG-048: Email overview — mobile layout */
+.em-chart-body { padding: 18px 22px; }
+.em-chart-empty { text-align: center; margin-bottom: 8px; }
+.em-bar-cols { height: 140px; }
+@media (max-width: 600px) {
+  /* Tabs: one line, swipe horizontally, never clipped */
+  .m-bleed > .tabs { display: flex; flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; gap: 20px; scroll-snap-type: x proximity; }
+  .m-bleed > .tabs .tab { flex: 0 0 auto; white-space: nowrap; line-height: 20px; padding: 12px 0; scroll-snap-align: start; }
+  .m-bleed { gap: 12px; }
+
+  /* KPI: 2 equal columns, equal row height, left-aligned; 5th tile full width */
+  .em-ledger { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: 1fr; }
+  .em-ledger .zo-ledger-cell { padding: 12px 14px; gap: 4px; align-items: flex-start; justify-content: flex-start; text-align: left; min-height: 96px; border-right: 0; border-bottom: 1px solid var(--border); }
+  .em-ledger .zo-ledger-cell:nth-child(odd):not(:last-child) { border-right: 1px solid var(--border); }
+  .em-ledger .zo-ledger-cell:last-child { grid-column: 1 / -1; border-bottom: 0; min-height: 0; }
+  .em-ledger .zo-ledger-label { font-size: 12px; line-height: 16px; }
+  .em-ledger .zo-ledger-val { font-size: 22px; line-height: 28px; }
+  .em-ledger .zo-ledger-sub { font-size: 11px; line-height: 15px; margin-top: auto; }
+  .em-ledger .zo-quota-row { margin-top: auto; justify-content: flex-start; }
+
+  /* Chart header: title on top, legend below on a single row */
+  .em-chart-head { flex-direction: column; align-items: stretch; gap: 8px; }
+  .em-chart-head h2 { font-size: 15px; line-height: 20px; }
+  .em-chart-head .rp-inline-legend { white-space: nowrap; gap: 14px; flex-wrap: nowrap; }
+  .em-chart-head .rp-inline-legend span { white-space: nowrap; }
+  .em-chart-body { padding: 12px 14px 14px; }
+  .em-bar-cols { height: 104px; padding: 0 2px; }
+  .em-chart-body .rp-bar-col { width: 8px !important; }
+  .em-chart-body .rp-grouped-bars { gap: 6px; }
+  .em-chart-body .rp-bar-group { gap: 6px; }
+}
