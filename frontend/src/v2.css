@@ -15452,3 +15452,17 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
 
 /* cache-bust v3: ensure brand-new CSS hash after SW cache purge */
 .v2-shell { min-height: 100dvh; }
+
+@media (max-width: 767px) {
+  .pr-head-actions {
+    width: 100%;
+    flex-wrap: nowrap !important;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px !important;
+  }
+  .pr-head-actions .btn.primary {
+    margin-left: auto;
+    white-space: nowrap;
+  }
+}

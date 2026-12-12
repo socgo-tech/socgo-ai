@@ -317,7 +317,7 @@ export function ProjectsPage() {
           </p>
         </div>
 
-        <div className="row wrap" style={{ gap: 10 }}>
+        <div className="row wrap pr-head-actions" style={{ gap: 10 }}>
           <div className="tasks-view-switch" role="tablist" aria-label="Chế độ hiển thị dự án">
             <button
               type="button"
