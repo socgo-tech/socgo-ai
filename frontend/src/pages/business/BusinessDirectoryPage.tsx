@@ -151,6 +151,67 @@ export function BusinessDirectoryPage() {
     duration_ms: number;
   } | null>(null);
 
+  // Batch Website Enricher (Đợt 1 — 10s/web)
+  const [batchOpen, setBatchOpen] = useState(false);
+  const [batchProvince, setBatchProvince] = useState('');
+  const [batchConcurrency, setBatchConcurrency] = useState(16);
+  const [batchStatus, setBatchStatus] = useState<Awaited<ReturnType<typeof api.businessBatchEnrichStatus>> | null>(null);
+  const [batchBusy, setBatchBusy] = useState(false);
+
+  const loadBatchStatus = useCallback(async (prov?: string) => {
+    try {
+      const st = await api.businessBatchEnrichStatus(prov);
+      setBatchStatus(st);
+      return st;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadBatchStatus();
+  }, [loadBatchStatus]);
+
+  useEffect(() => {
+    if (!batchStatus?.running && !batchOpen) return;
+    const ms = batchStatus?.running ? 3000 : 8000;
+    const id = window.setInterval(() => {
+      void loadBatchStatus(batchOpen && !batchStatus?.running ? batchProvince : undefined);
+    }, ms);
+    return () => window.clearInterval(id);
+  }, [batchStatus?.running, batchOpen, batchProvince, loadBatchStatus]);
+
+  const handleStartBatchEnrich = async () => {
+    setBatchBusy(true);
+    try {
+      const st = await api.businessBatchEnrichStart({
+        province: batchProvince,
+        concurrency: batchConcurrency,
+        timeout_ms: 10_000,
+      });
+      setBatchStatus(st);
+      showToast('Đã bật Quét Website hàng loạt (Đợt 1 · 10 giây/web).');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không bật được quét hàng loạt.');
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleStopBatchEnrich = async () => {
+    setBatchBusy(true);
+    try {
+      const st = await api.businessBatchEnrichStop();
+      setBatchStatus(st);
+      showToast('Đang tạm dừng quét hàng loạt — dữ liệu đã quét được lưu an toàn.');
+      await loadData();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không dừng được.');
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
   useEffect(() => {
     const t = setTimeout(() => setDebouncedSearch(search.trim()), 320);
     return () => clearTimeout(t);
@@ -629,6 +690,66 @@ export function BusinessDirectoryPage() {
           </div>
         </button>
       </section>
+
+      {/* Đợt 1: Thanh điều khiển Quét Website hàng loạt (10s/web) */}
+      {batchStatus && (
+        <div className={`card bd-batch-bar ${batchStatus.running ? 'is-running' : ''}`}>
+          <div className="bd-batch-left">
+            <span className="zg-kpi-ico purple" aria-hidden="true">
+              {batchStatus.running ? (
+                <Loader2 className="voice-spin" style={{ width: 16, height: 16 }} />
+              ) : (
+                <Sparkles style={{ width: 16, height: 16 }} />
+              )}
+            </span>
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div className="strong small">
+                {batchStatus.running
+                  ? `Đang quét Website Đợt 1 (10s/web · ${batchStatus.concurrency} luồng)${batchStatus.province ? ` · ${batchStatus.province}` : ''}`
+                  : 'Quét bổ sung Email & SĐT từ Website (Đợt 1 · 10s/web · 0đ)'}
+              </div>
+              <div className="tiny muted">
+                {batchStatus.running ? (
+                  <>
+                    Phiên này: <strong>{batchStatus.processed.toLocaleString('vi-VN')}</strong> web ·{' '}
+                    <span style={{ color: 'var(--success)' }}>+{batchStatus.found_email} Email</span> ·{' '}
+                    +{batchStatus.found_phone} SĐT · {batchStatus.rate_per_min} web/phút
+                    {batchStatus.eta_minutes ? ` · Còn ~${batchStatus.eta_minutes >= 60 ? `${(batchStatus.eta_minutes / 60).toFixed(1)}g` : `${batchStatus.eta_minutes}p`}` : ''}
+                    {batchStatus.last_item ? ` · ${batchStatus.last_item}` : ''}
+                  </>
+                ) : (
+                  <>
+                    Còn <strong>{batchStatus.overview.pending.toLocaleString('vi-VN')}</strong> / {batchStatus.overview.total_with_website.toLocaleString('vi-VN')} đối tác có Website chờ quét (tự lưu tiến độ, dừng lúc nào chạy tiếp lúc đó).
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+          <div className="row" style={{ gap: 8, flexShrink: 0 }}>
+            {batchStatus.running ? (
+              <button
+                type="button"
+                className="btn sm"
+                disabled={batchBusy || batchStatus.stopping}
+                onClick={() => void handleStopBatchEnrich()}
+              >
+                {batchStatus.stopping ? 'Đang dừng...' : 'Tạm dừng'}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="btn primary sm"
+              onClick={() => {
+                setBatchOpen(true);
+                void loadBatchStatus(batchProvince);
+              }}
+            >
+              <Globe style={{ width: 14, height: 14 }} />
+              <span>{batchStatus.running ? 'Xem tiến độ' : 'Quét Đợt 1'}</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Main Unified Workspace Card */}
       <section className="card bd-main-card">
@@ -1205,6 +1326,150 @@ export function BusinessDirectoryPage() {
                     <Layers style={{ width: 14, height: 14 }} />
                   )}
                   <span>{dedupRunning ? 'Đang gộp dữ liệu trùng...' : 'Bắt đầu gộp trùng'}</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Batch Website Enricher Modal (Đợt 1 — 10s/web) */}
+      <Dialog open={batchOpen} onOpenChange={setBatchOpen}>
+        <DialogContent
+          title="Quét bổ sung Email & SĐT từ Website (Đợt 1)"
+          description="Mỗi Website quét tối đa 10 giây (trang chủ + /lien-he + /contact + /gioi-thieu). Lưu tiến độ trực tiếp vào PostgreSQL, tạm dừng chạy tiếp không bị quét trùng."
+        >
+          <div className="stack" style={{ gap: 14 }}>
+            {batchStatus && (
+              <>
+                <div className="grid3" style={{ gap: 8 }}>
+                  <div className="card" style={{ padding: '10px 12px' }}>
+                    <div className="tiny muted">Chờ quét</div>
+                    <div className="strong" style={{ fontSize: 18 }}>
+                      {batchStatus.overview.pending.toLocaleString('vi-VN')}
+                    </div>
+                  </div>
+                  <div className="card" style={{ padding: '10px 12px' }}>
+                    <div className="tiny muted">Đã có Email</div>
+                    <div className="strong" style={{ fontSize: 18, color: 'var(--success)' }}>
+                      {batchStatus.overview.with_email.toLocaleString('vi-VN')}
+                    </div>
+                  </div>
+                  <div className="card" style={{ padding: '10px 12px' }}>
+                    <div className="tiny muted">Đã quét xong</div>
+                    <div className="strong" style={{ fontSize: 18, color: 'var(--primary)' }}>
+                      {(batchStatus.overview.enriched + batchStatus.overview.no_data + batchStatus.overview.error).toLocaleString('vi-VN')}
+                    </div>
+                  </div>
+                </div>
+
+                {batchStatus.overview.total_with_website > 0 && (
+                  <div>
+                    <div className="between tiny muted" style={{ marginBottom: 4 }}>
+                      <span>Tiến độ tổng Đợt 1</span>
+                      <span>
+                        {Math.round(
+                          ((batchStatus.overview.total_with_website - batchStatus.overview.pending) /
+                            batchStatus.overview.total_with_website) *
+                            100
+                        )}
+                        %
+                      </span>
+                    </div>
+                    <div className="zo-quota-track" style={{ height: 8 }}>
+                      <i
+                        style={{
+                          width: `${Math.min(
+                            100,
+                            Math.round(
+                              ((batchStatus.overview.total_with_website - batchStatus.overview.pending) /
+                                batchStatus.overview.total_with_website) *
+                                100
+                            )
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {batchStatus.running && (
+                  <div className="card" style={{ padding: '10px 12px', background: 'var(--surface-subtle)' }}>
+                    <div className="tiny">
+                      <strong>Phiên đang chạy:</strong> {batchStatus.processed.toLocaleString('vi-VN')} web ·{' '}
+                      <span style={{ color: 'var(--success)' }}>+{batchStatus.found_email} Email</span> ·{' '}
+                      +{batchStatus.found_phone} SĐT · +{batchStatus.found_social} MXH · {batchStatus.errors} web chết/timeout
+                    </div>
+                    <div className="tiny muted" style={{ marginTop: 4 }}>
+                      Tốc độ: <strong>{batchStatus.rate_per_min} web/phút</strong>
+                      {batchStatus.eta_minutes
+                        ? ` · Ước tính còn ~${batchStatus.eta_minutes >= 60 ? `${(batchStatus.eta_minutes / 60).toFixed(1)} giờ` : `${batchStatus.eta_minutes} phút`}`
+                        : ''}
+                      {batchStatus.last_item ? ` · Gần nhất: ${batchStatus.last_item}` : ''}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+
+            <div className="grid2" style={{ gap: 10 }}>
+              <label className="zjg-field">
+                <span>Phạm vi Tỉnh / Thành</span>
+                <select
+                  className="field"
+                  value={batchProvince}
+                  disabled={Boolean(batchStatus?.running)}
+                  onChange={(e) => {
+                    setBatchProvince(e.target.value);
+                    void loadBatchStatus(e.target.value);
+                  }}
+                >
+                  <option value="">Toàn bộ tỉnh / thành</option>
+                  {provinces.map(([p, cnt]) => (
+                    <option key={p} value={p}>
+                      {p} ({cnt.toLocaleString('vi-VN')})
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="zjg-field">
+                <span>Số luồng song song (10s/web)</span>
+                <select
+                  className="field"
+                  value={batchConcurrency}
+                  disabled={Boolean(batchStatus?.running)}
+                  onChange={(e) => setBatchConcurrency(Number(e.target.value))}
+                >
+                  <option value={10}>10 luồng (nhẹ máy chủ)</option>
+                  <option value={16}>16 luồng (khuyên dùng)</option>
+                  <option value={22}>22 luồng (nhanh)</option>
+                </select>
+              </label>
+            </div>
+
+            <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
+              <button type="button" className="btn" onClick={() => setBatchOpen(false)}>
+                Đóng
+              </button>
+              {batchStatus?.running ? (
+                <button
+                  type="button"
+                  className="btn em-danger-btn"
+                  disabled={batchBusy || batchStatus.stopping}
+                  onClick={() => void handleStopBatchEnrich()}
+                >
+                  {batchStatus.stopping ? 'Đang tạm dừng...' : 'Tạm dừng quét'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn primary"
+                  disabled={batchBusy || (batchStatus?.overview.pending ?? 0) === 0}
+                  onClick={() => void handleStartBatchEnrich()}
+                >
+                  <Sparkles style={{ width: 14, height: 14 }} />
+                  <span>{batchBusy ? 'Đang khởi động...' : 'Bắt đầu quét Đợt 1 (10s/web)'}</span>
                 </button>
               )}
             </div>

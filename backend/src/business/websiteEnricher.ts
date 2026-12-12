@@ -187,9 +187,12 @@ function isValidEmail(email: string): boolean {
  * Quét chi tiết Website doanh nghiệp (trang chủ + /lien-he + /contact + fallback /gioi-thieu, /about)
  * dựa theo logic class_map_scraper.php::scrape_website_data()
  */
-export async function scrapeWebsiteContacts(rawWebsite: string): Promise<WebsiteEnrichResult> {
+export async function scrapeWebsiteContacts(
+  rawWebsite: string,
+  totalBudgetMs = 10_000
+): Promise<WebsiteEnrichResult> {
   const url = normalizeUrl(rawWebsite);
-  if (!url || /google\.com/i.test(url)) {
+  if (!url || /google\.com|goo\.gl|maps\.app/i.test(url)) {
     return {
       phone: '',
       email: '',
@@ -201,6 +204,24 @@ export async function scrapeWebsiteContacts(rawWebsite: string): Promise<Website
       pages_scanned: 0,
       found_any: false,
     };
+  }
+
+  // Nếu cột website thực chất là link mạng xã hội -> tách sang đúng cột MXH luôn, không tốn 10s tải
+  const lowerUrl = url.toLowerCase();
+  if (/(facebook\.com|fb\.com|fb\.me)\//i.test(lowerUrl)) {
+    return { phone: '', email: '', facebook_url: url, zalo_url: '', instagram_url: '', tiktok_url: '', youtube_url: '', pages_scanned: 0, found_any: true };
+  }
+  if (/zalo\.me\//i.test(lowerUrl)) {
+    return { phone: '', email: '', facebook_url: '', zalo_url: url, instagram_url: '', tiktok_url: '', youtube_url: '', pages_scanned: 0, found_any: true };
+  }
+  if (/tiktok\.com\//i.test(lowerUrl)) {
+    return { phone: '', email: '', facebook_url: '', zalo_url: '', instagram_url: '', tiktok_url: url, youtube_url: '', pages_scanned: 0, found_any: true };
+  }
+  if (/instagram\.com\//i.test(lowerUrl)) {
+    return { phone: '', email: '', facebook_url: '', zalo_url: '', instagram_url: url, tiktok_url: '', youtube_url: '', pages_scanned: 0, found_any: true };
+  }
+  if (/(youtube\.com|youtu\.be)\//i.test(lowerUrl)) {
+    return { phone: '', email: '', facebook_url: '', zalo_url: '', instagram_url: '', tiktok_url: '', youtube_url: url, pages_scanned: 0, found_any: true };
   }
 
   let origin = '';
@@ -230,9 +251,12 @@ export async function scrapeWebsiteContacts(rawWebsite: string): Promise<Website
     youtube: '',
   };
 
-  // Phase 1: Priority pages in parallel (Homepage + /lien-he + /contact)
+  const deadline = Date.now() + Math.max(3_000, Math.min(20_000, totalBudgetMs));
+
+  // Phase 1: Trang chủ + /lien-he + /contact song song (tối đa ~6.5s)
+  const p1Timeout = Math.max(2_500, Math.min(6_500, deadline - Date.now()));
   const priorityUrls = Array.from(new Set([url, `${origin}/lien-he`, `${origin}/contact`]));
-  const phase1 = await Promise.all(priorityUrls.map((u) => fetchHtml(u, 10_000)));
+  const phase1 = await Promise.all(priorityUrls.map((u) => fetchHtml(u, p1Timeout)));
   let pagesScanned = 0;
   for (const html of phase1) {
     if (!html) continue;
@@ -240,10 +264,11 @@ export async function scrapeWebsiteContacts(rawWebsite: string): Promise<Website
     extractContactsFromHtml(html, acc);
   }
 
-  // Phase 2: Fallback pages if phone or email is still missing
-  if (acc.phones.size === 0 || acc.emails.size === 0) {
-    const fallbackUrls = [`${origin}/contact-us`, `${origin}/gioi-thieu`, `${origin}/ve-chung-toi`, `${origin}/about`];
-    const phase2 = await Promise.all(fallbackUrls.map((u) => fetchHtml(u, 6_000)));
+  // Phase 2: Chỉ quét thêm trang phụ nếu vẫn thiếu email/SĐT, trang chủ sống, và còn đủ quỹ thời gian trong 10s
+  const remainingMs = deadline - Date.now();
+  if (pagesScanned > 0 && (acc.phones.size === 0 || acc.emails.size === 0) && remainingMs >= 2_200) {
+    const fallbackUrls = [`${origin}/gioi-thieu`, `${origin}/about`];
+    const phase2 = await Promise.all(fallbackUrls.map((u) => fetchHtml(u, remainingMs)));
     for (const html of phase2) {
       if (!html) continue;
       pagesScanned++;

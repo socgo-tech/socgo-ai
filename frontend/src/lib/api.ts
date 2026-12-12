@@ -1406,6 +1406,56 @@ export const api = {
     }>('/businesses/deduplicate/run', { method: 'POST' });
     return res.data;
   },
+  async businessBatchEnrichStatus(province?: string) {
+    const qs = province ? `?province=${encodeURIComponent(province)}` : '';
+    const res = await request<{
+      data: {
+        running: boolean;
+        stopping: boolean;
+        province: string;
+        concurrency: number;
+        timeout_ms: number;
+        started_at: string | null;
+        finished_at: string | null;
+        processed: number;
+        found_email: number;
+        found_phone: number;
+        found_social: number;
+        no_data: number;
+        errors: number;
+        rate_per_min: number;
+        eta_minutes: number | null;
+        last_item: string;
+        overview: {
+          total_with_website: number;
+          pending: number;
+          enriched: number;
+          no_data: number;
+          error: number;
+          with_email: number;
+          with_phone: number;
+        };
+      };
+    }>(`/businesses/batch-enrich/status${qs}`);
+    return res.data;
+  },
+  async businessBatchEnrichStart(payload: { province?: string; concurrency?: number; timeout_ms?: number } = {}) {
+    const res = await request<{ data: Awaited<ReturnType<typeof api.businessBatchEnrichStatus>> }>(
+      '/businesses/batch-enrich/start',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+    return res.data;
+  },
+  async businessBatchEnrichStop() {
+    const res = await request<{ data: Awaited<ReturnType<typeof api.businessBatchEnrichStatus>> }>(
+      '/businesses/batch-enrich/stop',
+      { method: 'POST' }
+    );
+    return res.data;
+  },
 
   // ---- Việc định kỳ ----
   async listRecurringTasks() {

@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { businessRepo, type BulkUpsertRow } from './businessRepo.js';
+import { batchEnricher } from './batchEnricher.js';
 import { AppError } from '../utils/errors.js';
 
 export const businessRouter = Router();
@@ -35,6 +36,40 @@ businessRouter.get('/deduplicate/status', (_req, res) => {
 businessRouter.post('/deduplicate/run', (_req, res) => {
   const status = businessRepo.startDeduplicateAsync();
   res.status(202).json({ data: status });
+});
+
+// Đợt 1: Quét Website hàng loạt (10s/web, chạy nền có checkpoint lưu PostgreSQL)
+businessRouter.get('/batch-enrich/status', async (req, res, next) => {
+  try {
+    const province = typeof req.query.province === 'string' ? req.query.province : undefined;
+    const data = await batchEnricher.getStatus(province);
+    res.json({ data });
+  } catch (err) {
+    next(err);
+  }
+});
+
+businessRouter.post('/batch-enrich/start', async (req, res, next) => {
+  try {
+    const body = req.body || {};
+    const data = await batchEnricher.start({
+      province: typeof body.province === 'string' ? body.province : '',
+      concurrency: body.concurrency ? Number(body.concurrency) : 16,
+      timeout_ms: body.timeout_ms ? Number(body.timeout_ms) : 10_000,
+    });
+    res.status(202).json({ data });
+  } catch (err) {
+    next(err);
+  }
+});
+
+businessRouter.post('/batch-enrich/stop', async (_req, res, next) => {
+  try {
+    const data = await batchEnricher.stop();
+    res.json({ data });
+  } catch (err) {
+    next(err);
+  }
 });
 
 businessRouter.post('/bulk-upsert', async (req, res, next) => {
