@@ -116,6 +116,19 @@ async function toWav16k(blob: Blob): Promise<Blob> {
   }
 }
 
+// Self-hosted VietASR on the server gives proper Vietnamese text (casing, punctuation,
+// numbers). When it is up, every device records + sends audio to it.
+let asrStatusPromise: Promise<boolean> | null = null;
+function serverAsrAvailable(): Promise<boolean> {
+  if (!asrStatusPromise) {
+    asrStatusPromise = api.asrStatus().catch(() => {
+      asrStatusPromise = null;
+      return false;
+    });
+  }
+  return asrStatusPromise;
+}
+
 export function useVoiceInput(opts: {
   getText: () => string;
   setText: (v: string) => void;
@@ -132,6 +145,16 @@ export function useVoiceInput(opts: {
   const useRecorderRef = useRef<boolean>(isIOS() || !getRecognitionCtor());
 
   const supported = Boolean(getRecognitionCtor()) || canRecord();
+
+  useEffect(() => {
+    let alive = true;
+    void serverAsrAvailable().then((ok) => {
+      if (alive && ok && canRecord()) useRecorderRef.current = true;
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const fail = (msg: string) => optsRef.current.onError?.(msg);
 

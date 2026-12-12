@@ -32,12 +32,28 @@ services:
     environment:
       - NODE_ENV=production
       - PORT=4000
+      # Nhận giọng nói tiếng Việt tự chạy trên VPS (dịch vụ asr bên dưới)
+      - ASR_URL=http://asr:8000
       # Mã băm SHA-256 của mã Worker Antigravity trên máy anh Hải (không phải mã gốc)
       - WORKER_TOKEN_PC_SHA256=962b5fe4cabe6584a2e9030f1eeb24843d114a9673dc58da7a34ed9ba28ab4de
     ports:
       - "127.0.0.1:4000:4000"
     volumes:
       - ./backend/uploads:/app/uploads
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # Nhận giọng nói tiếng Việt (VietASR, Apache-2.0) — chạy CPU, model ~78 MB có sẵn trong image.
+  # Chỉ mở trong mạng nội bộ docker; backend gọi http://asr:8000/v1/audio/transcriptions
+  asr:
+    image: dangvansam/viet-asr:0.1.0
+    container_name: socgo-ai-asr
+    restart: unless-stopped
+    mem_limit: 1g
+    cpus: 2
     logging:
       driver: "json-file"
       options:

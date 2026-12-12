@@ -163,6 +163,10 @@ export const api = {
     });
     return res.data.text;
   },
+  async asrStatus() {
+    const res = await request<{ data: { available: boolean } }>('/ceo/asr-status');
+    return res.data.available;
+  },
   async ceoInbox() {
     const res = await request<{ data: CeoMessage[] }>('/ceo/inbox');
     return res.data;
