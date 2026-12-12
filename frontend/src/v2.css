@@ -14950,17 +14950,48 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
   }
 }
 @media (max-width: 767px) {
-  .em-top-full,
-  .em-top-short {
-    display: none;
+  .v2-topbar {
+    padding: 0 12px;
+    gap: 8px;
   }
-  .em-top-btn {
+  .v2-top-actions {
+    gap: 4px;
+    align-items: center;
+  }
+  .v2-top-actions .v2-worker-pill {
+    order: 1;
+    height: 28px;
+    padding: 0 9px;
+    margin-right: 2px;
+  }
+  .v2-top-actions .v2-search-trigger {
+    order: 2;
+    width: 34px;
+    height: 34px;
+  }
+  .v2-top-actions .v2-notif-btn {
+    order: 3;
+    width: 34px;
+    height: 34px;
+  }
+  .v2-top-actions .em-top-btn {
+    order: 4;
     width: 32px;
     height: 32px;
     padding: 0;
     justify-content: center;
     gap: 0;
     flex: 0 0 auto;
+    margin-left: 2px;
+  }
+  .v2-top-actions .v2-mobile-menu {
+    order: 5;
+    width: 34px;
+    height: 34px;
+  }
+  .em-top-full,
+  .em-top-short {
+    display: none;
   }
   .em-banner {
     padding: 8px 12px;

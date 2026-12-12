@@ -597,7 +597,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
             <button
               type="button"
-              className="v2-icon-btn"
+              className="v2-icon-btn v2-notif-btn"
               aria-label="Thông báo"
               onClick={() => setActiveDrawer('notifications')}
             >
