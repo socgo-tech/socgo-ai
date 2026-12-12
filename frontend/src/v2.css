@@ -6530,12 +6530,14 @@ table td {
     display: none;
   }
   .org3d-rooms-grid {
-    grid-template-columns: 1fr !important;
+    grid-template-columns: minmax(0, 1fr) !important;
     gap: 18px;
     margin-top: 14px;
   }
   .org3d-room {
     padding-top: 0;
+    min-width: 0;
+    width: 100%;
   }
 }
 
@@ -11484,10 +11486,20 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
     width: 100%;
   }
 
-  /* Sơ đồ tổ chức trên mobile: gọn, mạch lạc phân cấp cây dọc */
+  /* Sơ đồ tổ chức trên mobile: chống tràn ngang tuyệt đối, hiển thị đầy đủ 100% nội dung */
   .org3d-stage {
     padding: 12px !important;
     border-radius: 14px !important;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+  }
+  .org3d-scene {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    align-items: stretch;
   }
   .org3d-topbar {
     flex-direction: column;
@@ -11495,6 +11507,8 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
     gap: 8px !important;
     margin-bottom: 14px !important;
     padding-bottom: 10px !important;
+    width: 100%;
+    min-width: 0;
   }
   .org3d-tier-legend {
     display: flex;
@@ -11523,15 +11537,19 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
   /* Tầng 1 Giám đốc & Tầng 2 AI CEO: full-width tinh gọn */
   .org3d-tier-wrap {
     width: 100%;
+    min-width: 0;
   }
   .org3d-director-slab,
   .org3d-ceo-deck {
     width: 100% !important;
-    max-width: none !important;
+    max-width: 100% !important;
     min-width: 0 !important;
+    box-sizing: border-box;
   }
   .org3d-director-face,
   .org3d-ceo-face {
+    width: 100%;
+    box-sizing: border-box;
     padding: 12px 13px !important;
     gap: 11px !important;
     border-radius: 13px !important;
@@ -11539,15 +11557,22 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
   .org3d-director-logo {
     width: 40px !important;
     height: 40px !important;
+    flex: 0 0 auto;
+  }
+  .org3d-director-meta {
+    min-width: 0;
+    flex: 1;
   }
   .org3d-director-meta strong {
     font-size: 15px !important;
   }
   .org3d-director-meta span:last-child {
     font-size: 12px !important;
+    white-space: normal;
   }
   .org3d-ceo-body {
     min-width: 0;
+    flex: 1;
   }
   .org3d-ceo-body > .row {
     flex-wrap: wrap;
@@ -11560,6 +11585,7 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
   .org3d-ceo-desc {
     font-size: 12px !important;
     line-height: 1.4;
+    white-space: normal;
   }
   .org3d-open-btn {
     width: 30px !important;
@@ -11570,9 +11596,11 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
   /* Đường nối phân cấp dọc gọn gàng giữa các tầng */
   .org3d-conduit-v {
     height: 22px !important;
+    align-self: center;
   }
   .org3d-bridge {
     height: 22px !important;
+    width: 100%;
   }
   .org3d-bridge-stem {
     height: 22px !important;
@@ -11580,8 +11608,24 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
 
   /* Tầng 3: Các khối phòng ban dạng thẻ phân cấp có thể thu gọn/mở rộng */
   .org3d-rooms-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
     gap: 12px !important;
     margin-top: 2px !important;
+  }
+  .org3d-room,
+  .org3d-room-slab,
+  .org3d-room-head,
+  .org3d-room-floor,
+  .org3d-lead-zone,
+  .org3d-desks-stack,
+  .org3d-desk {
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+    box-sizing: border-box;
   }
   .org3d-room-slab {
     border-radius: 13px !important;
@@ -11590,9 +11634,15 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
   .org3d-room-head {
     padding: 11px 12px !important;
   }
+  .org3d-room-head-top {
+    gap: 6px;
+    min-width: 0;
+  }
   .org3d-room-title-row {
     gap: 6px;
     margin-top: 4px;
+    flex-wrap: wrap;
+    min-width: 0;
   }
   .org3d-room-title-row h2 {
     font-size: 15px !important;
@@ -11604,6 +11654,9 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
   .org3d-room-sub {
     font-size: 11.5px !important;
     margin-top: 2px !important;
+    white-space: normal !important;
+    overflow: visible !important;
+    text-overflow: unset !important;
   }
   .org3d-room-collapse {
     display: inline-flex;
@@ -11627,11 +11680,18 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
 
   /* Bên trong phòng ban: nhánh cây sơ đồ dọc nối từ Trưởng phòng xuống chuyên môn */
   .org3d-room-floor {
-    padding: 10px 11px 12px !important;
+    padding: 10px 10px 12px !important;
     gap: 8px !important;
   }
   .org3d-sub-stem {
     margin: 6px 0 2px !important;
+    width: 100%;
+    min-width: 0;
+    justify-content: center;
+    font-size: 10px !important;
+  }
+  .org3d-sub-stem span {
+    white-space: nowrap;
   }
   .org3d-desks-stack {
     position: relative;
@@ -11666,21 +11726,51 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
   }
   .org3d-desk-top {
     gap: 9px !important;
+    align-items: flex-start !important;
+    min-width: 0;
+  }
+  .org3d-desk-info {
+    min-width: 0;
+    flex: 1;
+  }
+  .org3d-desk-name {
+    flex-wrap: wrap;
+    gap: 5px;
   }
   .org3d-desk-name strong {
     font-size: 13.5px !important;
+    white-space: normal !important;
+    overflow: visible !important;
+    text-overflow: unset !important;
+    word-break: break-word;
   }
   .org3d-desk-role {
     font-size: 11.5px !important;
+    line-height: 1.35;
+    white-space: normal !important;
+    overflow: visible !important;
+    text-overflow: unset !important;
+    word-break: break-word;
   }
   .org3d-desk-foot {
     padding-top: 7px !important;
     gap: 6px !important;
     flex-wrap: wrap;
   }
-  .pp-skill-chip {
+  .pp-member-skills {
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .pp-skill-chip,
+  .org3d-rooms-grid.is-dense .pp-skill-chip {
+    max-width: none !important;
+    white-space: normal !important;
+    overflow: visible !important;
+    text-overflow: unset !important;
     font-size: 10.5px !important;
-    padding: 2px 6px !important;
+    padding: 2px 7px !important;
+    line-height: 1.3;
   }
   .pp-member-metrics {
     font-size: 11px !important;
