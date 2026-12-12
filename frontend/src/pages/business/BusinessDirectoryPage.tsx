@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Building2,
   Check,
@@ -24,7 +24,6 @@ import {
 import { api } from '@/lib/api';
 import { useToast } from '@/context/ToastContext';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
-import { normalizeVi } from '@/lib/utils';
 import type { BusinessRecord } from '@/types';
 
 type QuickFilter = '' | 'has_website' | 'has_phone' | 'has_email' | 'enriched' | 'pending' | 'imported' | 'not_imported';
@@ -107,10 +106,14 @@ const EMPTY_FORM = {
 export function BusinessDirectoryPage() {
   const { showToast } = useToast();
   const [items, setItems] = useState<BusinessRecord[]>([]);
+  const [total, setTotal] = useState(0);
+  const [stats, setStats] = useState({ total: 0, withWebsite: 0, withPhone: 0, withEmail: 0, imported: 0 });
+  const [provinces, setProvinces] = useState<[string, number][]>([]);
   const [loading, setLoading] = useState(true);
 
-  // Filters & Pagination
+  // Filters & Pagination (server-side for 1.37M+ records)
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [provinceFilter, setProvinceFilter] = useState('');
   const [quickFilter, setQuickFilter] = useState<QuickFilter>('');
   const [page, setPage] = useState(1);
@@ -129,69 +132,46 @@ export function BusinessDirectoryPage() {
   const [form, setForm] = useState(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
 
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(search.trim()), 320);
+    return () => clearTimeout(t);
+  }, [search]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [debouncedSearch, provinceFilter, quickFilter, pageSize]);
+
   const loadData = useCallback(async () => {
+    setLoading(true);
     try {
-      const list = await api.businessList();
-      setItems(list);
+      const res = await api.businessList({
+        page,
+        pageSize,
+        search: debouncedSearch,
+        province: provinceFilter,
+        filter: quickFilter,
+      });
+      setItems(res.items);
+      setTotal(res.total);
+      setStats(res.stats);
+      setProvinces(res.provinces);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Không tải được danh sách doanh nghiệp.');
+      showToast(err instanceof Error ? err.message : 'Không tải được danh bạ đối tác.');
     } finally {
       setLoading(false);
     }
-  }, [showToast]);
+  }, [page, pageSize, debouncedSearch, provinceFilter, quickFilter, showToast]);
 
   useEffect(() => {
     void loadData();
   }, [loadData]);
 
-  useEffect(() => {
-    setPage(1);
-  }, [search, provinceFilter, quickFilter, pageSize]);
-
-  const stats = useMemo(() => {
-    const total = items.length;
-    const withWebsite = items.filter((r) => Boolean(r.website?.trim())).length;
-    const withPhone = items.filter((r) => Boolean(r.phone?.trim())).length;
-    const withEmail = items.filter((r) => Boolean(r.email?.trim())).length;
-    const imported = items.filter((r) => r.is_imported_to_crm).length;
-    return { total, withWebsite, withPhone, withEmail, imported };
-  }, [items]);
-
-  const provinces = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const r of items) {
-      const p = (r.province || '').trim();
-      if (p) map.set(p, (map.get(p) || 0) + 1);
-    }
-    return Array.from(map.entries()).sort((a, b) => b[1] - a[1]);
-  }, [items]);
-
-  const filtered = useMemo(() => {
-    const q = normalizeVi(search.trim());
-    return items.filter((r) => {
-      if (provinceFilter && r.province !== provinceFilter) return false;
-      if (quickFilter === 'has_website' && !r.website?.trim()) return false;
-      if (quickFilter === 'has_phone' && !r.phone?.trim()) return false;
-      if (quickFilter === 'has_email' && !r.email?.trim()) return false;
-      if (quickFilter === 'enriched' && r.enrich_status !== 'enriched') return false;
-      if (quickFilter === 'pending' && r.enrich_status !== 'pending') return false;
-      if (quickFilter === 'imported' && !r.is_imported_to_crm) return false;
-      if (quickFilter === 'not_imported' && r.is_imported_to_crm) return false;
-      if (q) {
-        const hay = normalizeVi(
-          `${r.business_name} ${r.phone} ${r.email} ${r.website} ${r.address} ${r.province} ${r.industry}`
-        );
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
-  }, [items, search, provinceFilter, quickFilter]);
-
-  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const safePage = Math.min(page, totalPages);
   const startIdx = (safePage - 1) * pageSize;
-  const endIdx = Math.min(startIdx + pageSize, filtered.length);
-  const paged = useMemo(() => filtered.slice(startIdx, startIdx + pageSize), [filtered, startIdx, pageSize]);
+  const endIdx = Math.min(startIdx + items.length, total);
+  const paged = items;
+  const filtered = items;
 
   const allOnPageSelected = paged.length > 0 && paged.every((r) => selectedIds.has(r.id));
 
@@ -670,15 +650,15 @@ export function BusinessDirectoryPage() {
               <span>Chọn trang này</span>
             </label>
             <strong className="small">
-              {filtered.length.toLocaleString('vi-VN')} đối tác
+              {total.toLocaleString('vi-VN')} đối tác
             </strong>
             <span className="tiny muted bd-desktop-hint">
               · Tích chọn hoặc bấm cập nhật ở từng dòng để lấy SĐT, Email, MXH công khai từ Website
             </span>
           </div>
-          {!loading && filtered.length > 0 && (
+          {!loading && total > 0 && (
             <span className="tiny muted">
-              Trang <b>{safePage}</b>/{totalPages}
+              Trang <b>{safePage.toLocaleString('vi-VN')}</b>/{totalPages.toLocaleString('vi-VN')}
             </span>
           )}
         </div>
@@ -1032,10 +1012,10 @@ export function BusinessDirectoryPage() {
         )}
 
         {/* Pagination */}
-        {filtered.length > 0 && (
+        {total > 0 && (
           <div className="zg-pagination">
             <span className="tiny muted">
-              Hiển thị <b>{startIdx + 1}</b>–<b>{endIdx}</b> / <b>{filtered.length.toLocaleString('vi-VN')}</b> đối tác
+              Hiển thị <b>{(startIdx + 1).toLocaleString('vi-VN')}</b>–<b>{endIdx.toLocaleString('vi-VN')}</b> / <b>{total.toLocaleString('vi-VN')}</b> đối tác
             </span>
             <div className="zg-page-btns">
               <button
@@ -1048,7 +1028,7 @@ export function BusinessDirectoryPage() {
                 <ChevronLeft style={{ width: 14, height: 14 }} />
               </button>
               <span className="tiny strong" style={{ padding: '0 8px' }}>
-                Trang {safePage} / {totalPages}
+                Trang {safePage.toLocaleString('vi-VN')} / {totalPages.toLocaleString('vi-VN')}
               </span>
               <button
                 type="button"

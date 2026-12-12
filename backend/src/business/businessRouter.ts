@@ -1,13 +1,35 @@
 import { Router } from 'express';
-import { businessRepo } from './businessRepo.js';
+import { businessRepo, type BulkUpsertRow } from './businessRepo.js';
 import { AppError } from '../utils/errors.js';
 
 export const businessRouter = Router();
 
-businessRouter.get('/', async (_req, res, next) => {
+businessRouter.get('/', async (req, res, next) => {
   try {
-    const items = await businessRepo.list();
-    res.json({ data: items });
+    const data = await businessRepo.listPaginated({
+      page: Number(req.query.page) || 1,
+      pageSize: Number(req.query.pageSize) || 20,
+      search: typeof req.query.search === 'string' ? req.query.search : '',
+      province: typeof req.query.province === 'string' ? req.query.province : '',
+      filter: typeof req.query.filter === 'string' ? req.query.filter : '',
+    });
+    res.json({ data });
+  } catch (err) {
+    next(err);
+  }
+});
+
+businessRouter.post('/bulk-upsert', async (req, res, next) => {
+  try {
+    const rows = Array.isArray(req.body?.rows) ? (req.body.rows as BulkUpsertRow[]) : [];
+    if (rows.length === 0) {
+      throw new AppError('Danh sách rows trống.', 400, 'BAD_REQUEST');
+    }
+    if (rows.length > 5000) {
+      throw new AppError('Tối đa 5.000 bản ghi mỗi lần đẩy.', 400, 'BAD_REQUEST');
+    }
+    const result = await businessRepo.bulkUpsert(rows);
+    res.json({ data: result });
   } catch (err) {
     next(err);
   }
@@ -79,11 +101,10 @@ businessRouter.post('/bulk-enrich', async (req, res, next) => {
   try {
     const rawIds: string[] = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : [];
     if (rawIds.length === 0) {
-      throw new AppError('Vui lòng chọn ít nhất 1 doanh nghiệp để quét Website.', 400, 'BAD_REQUEST');
+      throw new AppError('Vui lòng chọn ít nhất 1 đối tác để cập nhật Website.', 400, 'BAD_REQUEST');
     }
     const ids = rawIds.slice(0, 25);
     const results: Array<{ id: string; record: unknown; found_any: boolean; pages_scanned: number }> = [];
-    // Process in chunks of 3 concurrently so it stays fast and polite
     for (let i = 0; i < ids.length; i += 3) {
       const batch = ids.slice(i, i + 3);
       const batchRes = await Promise.all(
@@ -113,7 +134,7 @@ businessRouter.post('/bulk-import-crm', async (req, res, next) => {
   try {
     const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : [];
     if (ids.length === 0) {
-      throw new AppError('Vui lòng chọn ít nhất 1 doanh nghiệp để nhập CRM.', 400, 'BAD_REQUEST');
+      throw new AppError('Vui lòng chọn ít nhất 1 đối tác để nhập CRM.', 400, 'BAD_REQUEST');
     }
     const imported: unknown[] = [];
     for (const id of ids.slice(0, 100)) {

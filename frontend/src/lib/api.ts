@@ -1257,9 +1257,31 @@ export const api = {
     return res.data;
   },
 
-  // ---- Thông tin doanh nghiệp & Quét Website Enrich ----
-  async businessList() {
-    const res = await request<{ data: BusinessRecord[] }>('/businesses');
+  // ---- Danh bạ Đối Tác & Cập nhật Website ----
+  async businessList(params?: {
+    page?: number;
+    pageSize?: number;
+    search?: string;
+    province?: string;
+    filter?: string;
+  }) {
+    const qs = new URLSearchParams();
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
+    if (params?.search) qs.set('search', params.search);
+    if (params?.province) qs.set('province', params.province);
+    if (params?.filter) qs.set('filter', params.filter);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    const res = await request<{
+      data: {
+        items: BusinessRecord[];
+        total: number;
+        page: number;
+        pageSize: number;
+        stats: { total: number; withWebsite: number; withPhone: number; withEmail: number; imported: number };
+        provinces: [string, number][];
+      };
+    }>(`/businesses${suffix}`);
     return res.data;
   },
   async businessCreate(data: Partial<BusinessRecord>) {
