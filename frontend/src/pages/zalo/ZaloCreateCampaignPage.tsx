@@ -13,6 +13,7 @@ import {
 } from '@/components/DateRangeFilter';
 import { getInitials, normalizeVi } from '@/lib/utils';
 import { ZaloMediaPicker } from '@/components/ZaloMediaPicker';
+import { ZaloJoinGroupStudio } from '@/components/ZaloJoinGroupStudio';
 import type {
   CrmCustomer,
   CrmCustomerType,
@@ -890,6 +891,20 @@ export function ZaloCreateCampaignPage() {
 
       <ZaloNavTabs />
 
+      {!pendingCategory && taskType === 'join_group' ? (
+        <ZaloJoinGroupStudio
+          accounts={accounts}
+          groups={groups}
+          initialTitle={title}
+          onChangeType={() => {
+            setTaskType('message');
+            setTargetSourceMode('contacts');
+            setStep(0);
+          }}
+          onCancel={() => navigate('/zalo/campaigns')}
+          onCreated={() => navigate('/approvals')}
+        />
+      ) : (
       <div className="zalo-wizard">
         <aside className="card" style={{ alignSelf: 'start' }}>
           <div className="zalo-steps">
@@ -2298,6 +2313,7 @@ export function ZaloCreateCampaignPage() {
           </div>
         </section>
       </div>
+      )}
     </>
   );
 }
