@@ -552,21 +552,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 type="button"
                 className="em-top-btn is-active"
                 onClick={openResumeDialog}
+                aria-label="Chạy lại sau dừng khẩn cấp"
                 title="Đang dừng khẩn cấp — bấm để mở danh sách chạy lại"
               >
-                <Play style={{ width: 14, height: 14 }} />
-                <span>Chạy lại</span>
+                <Play style={{ width: 15, height: 15 }} />
+                <span className="em-top-full">Chạy lại</span>
               </button>
             ) : (
               <button
                 type="button"
                 className="em-top-btn"
                 onClick={() => setStopConfirmOpen(true)}
+                aria-label="Dừng khẩn cấp"
                 title="Dừng khẩn cấp mọi hoạt động gửi tin / đăng bài ra ngoài"
               >
-                <AlertOctagon style={{ width: 14, height: 14 }} />
+                <AlertOctagon style={{ width: 15, height: 15 }} />
                 <span className="em-top-full">Dừng khẩn cấp</span>
-                <span className="em-top-short">Dừng</span>
               </button>
             )}
 
