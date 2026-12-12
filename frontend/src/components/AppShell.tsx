@@ -20,7 +20,6 @@ import {
   Mail,
   Menu,
   MessageCircle,
-  Moon,
   PanelLeft,
   Play,
   Search,
@@ -28,13 +27,11 @@ import {
   Share2,
   ShieldCheck,
   Sparkles,
-  Sun,
   Users,
   X,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useRealtime } from '@/context/RealtimeContext';
-import { useTheme } from '@/context/ThemeContext';
 import { api } from '@/lib/api';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { ApprovalPopupModal } from '@/components/ApprovalPopupModal';
@@ -99,7 +96,6 @@ const QUICK_ROUTES = [
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const { user, logout } = useAuth();
-  const { theme, toggleTheme } = useTheme();
   const { showToast } = useToast();
   const location = useLocation();
   const navigate = useNavigate();
@@ -798,11 +794,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   ))}
                 </div>
                 <div className="v2-drawer-foot">
-                  <button type="button" className="btn" onClick={toggleTheme}>
-                    {theme === 'dark' ? <Sun className="icon" /> : <Moon className="icon" />}
-                    {theme === 'dark' ? 'Giao diện sáng' : 'Giao diện tối'}
-                  </button>
-                  <button type="button" className="btn v2-drawer-logout" onClick={handleLogout}>
+                  <button type="button" className="btn v2-drawer-logout" style={{ width: '100%', justifyContent: 'center' }} onClick={handleLogout}>
                     <LogOut className="icon" />
                     Đăng xuất
                   </button>
