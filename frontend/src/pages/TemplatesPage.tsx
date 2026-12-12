@@ -318,17 +318,17 @@ export function TemplatesPage() {
 
   return (
     <div className="tpl-page m-bleed">
-      <div className="pagehead">
-        <div>
+      <div className="pagehead tpl-pagehead">
+        <div className="tpl-pagehead-text">
           <div className="eyebrow">ĐIỀU HÀNH</div>
           <h1>Mẫu việc sẵn</h1>
           <p>
-            Lưu sẵn quy trình việc hay làm. Chỉ cần nhắn AI CEO kiểu <strong>&ldquo;làm video mẫu VIDEO30 chủ đề Tết&rdquo;</strong> để chạy ngay, không cần lập kế hoạch lại.
+            Quy trình dựng sẵn — nhắn CEO <strong>&ldquo;mẫu VIDEO30...&rdquo;</strong> để chạy ngay.
           </p>
         </div>
-        <button type="button" className="btn primary" onClick={openCreate}>
+        <button type="button" className="btn primary tpl-add-btn" onClick={openCreate}>
           <Plus className="icon" />
-          Tạo mẫu mới
+          <span>Tạo mẫu</span>
         </button>
       </div>
 

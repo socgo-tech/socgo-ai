@@ -230,20 +230,16 @@ export function RecurringTasksPage() {
 
   return (
     <div className="rt-page m-bleed">
-      <div className="pagehead bd-pagehead">
-        <div>
+      <div className="pagehead rt-pagehead">
+        <div className="rt-pagehead-text">
           <div className="eyebrow">ĐIỀU HÀNH</div>
           <h1>Việc định kỳ</h1>
-          <p>
-            Lập lịch tự động giao việc cho AI theo ngày, tuần, tháng (giờ Việt Nam) — tới giờ tự tạo phiếu, tự duyệt và hoàn thành trong ngày.
-          </p>
+          <p>Tự động giao việc cho AI theo lịch (giờ VN).</p>
         </div>
-        <div className="row wrap" style={{ gap: 8 }}>
-          <button type="button" className="btn primary" onClick={openCreate}>
-            <Plus className="icon" />
-            <span>Tạo việc định kỳ</span>
-          </button>
-        </div>
+        <button type="button" className="btn primary rt-add-btn" onClick={openCreate}>
+          <Plus className="icon" />
+          <span>Tạo lịch</span>
+        </button>
       </div>
 
       {/* Compact Summary Strip */}
