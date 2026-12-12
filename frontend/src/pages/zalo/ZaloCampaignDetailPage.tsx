@@ -38,7 +38,7 @@ const LOGS_PER_PAGE = 10;
 
 type LogFilter = 'all' | 'success' | 'error' | 'replied';
 
-const OK_STATUSES = new Set(['success', 'already_friends']);
+const OK_STATUSES = new Set(['success']);
 
 /** Giải thích lỗi Zalo bằng lời dễ hiểu + gợi ý xử lý. */
 function explainError(msg: string): { text: string; hint: string } {
@@ -505,7 +505,11 @@ export function ZaloCampaignDetailPage() {
             {pagedLogs.map((lg) => {
               const ok = OK_STATUSES.has(lg.status);
               const who = lg.recipient_name || lg.recipient_phone || lg.recipient_zalo_id || 'Người nhận';
-              const err = ok ? null : explainError(lg.error_msg || '');
+              const err = ok
+                ? null
+                : lg.status === 'already_friends'
+                  ? { text: 'Đã là bạn nhưng lúc đó chưa gửi tin chat (lỗi cũ, đã sửa)', hint: '' }
+                  : explainError(lg.error_msg || '');
               return (
                 <li key={lg.id} className={ok ? 'ok' : 'err'}>
                   <PersonAvatar name={who} src={lg.recipient_avatar} small />
@@ -513,7 +517,7 @@ export function ZaloCampaignDetailPage() {
                     <div className="zcd-log-top">
                       <b className="truncate">{who}</b>
                       <span className={`zcd-pill ${ok ? 'ok' : 'err'}`}>
-                        {lg.status === 'already_friends' ? 'Đã là bạn' : ok ? 'Thành công' : 'Lỗi'}
+                        {lg.status === 'already_friends' ? 'Chưa gửi' : ok ? 'Thành công' : 'Lỗi'}
                       </span>
                       {lg.has_replied && <span className="zcd-pill reply">Đã phản hồi</span>}
                     </div>
@@ -527,7 +531,10 @@ export function ZaloCampaignDetailPage() {
                         {lg.error_msg && err.text !== lg.error_msg ? ` (${lg.error_msg})` : ''}
                       </div>
                     ) : (
-                      <div className="zcd-log-msg">{lg.message_content}</div>
+                      <>
+                        <div className="zcd-log-msg">{lg.message_content}</div>
+                        {lg.error_msg && <div className="zcd-log-sub">{lg.error_msg}</div>}
+                      </>
                     )}
                     {lg.has_replied && (
                       <div className="zcd-reply">

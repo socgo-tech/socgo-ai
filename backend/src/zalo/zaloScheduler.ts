@@ -108,6 +108,40 @@ async function sendCampaignContent(
   return firstMsgId;
 }
 
+/** Ghi tin vừa gửi vào hộp thư chung để khách trả lời là nối đúng hội thoại. */
+async function recordOutgoingDirect(
+  acc: ZaloAccount,
+  threadId: string,
+  peerName: string,
+  target: ZaloCampaignTarget,
+  camp: ZaloCampaign,
+  text: string,
+  sentMsgId: string | null
+): Promise<void> {
+  const conv = await zaloRepo.upsertConversation({
+    account_id: acc.id,
+    peer_id: threadId,
+    peer_name: peerName,
+    peer_phone: target.phone || null,
+    conversation_type: threadId === acc.zalo_id ? 'SELF' : 'DIRECT',
+    last_message: text,
+    last_message_at: new Date().toISOString(),
+    campaign_id: camp.id,
+    contact_basis: target.basis || camp.target_source || 'Chiến dịch Zalo đã duyệt',
+  });
+  // Gắn msg_id của Zalo: khi Zalo báo lại tin vừa gửi (selfListen), bản ghi trùng sẽ bị bỏ qua
+  await zaloRepo.addChatMessage({
+    conversation_id: conv.id,
+    msg_id: sentMsgId,
+    sender_id: acc.zalo_id || null,
+    sender_type: 'user',
+    sender_name: acc.name,
+    is_self: true,
+    content: text,
+  });
+  broadcastRealtime('zalo_inbox', 'INSERT', conv.id);
+}
+
 function randomDelayMs(minSec: number, maxSec: number): number {
   const lo = Math.max(10, minSec || 25);
   const hi = Math.max(lo, maxSec || lo + 25);
@@ -221,10 +255,24 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
         message: finalMsg,
         displayName: target.name,
       });
-      sendOk = res.ok;
       resolvedUid = res.uid || resolvedUid;
       resolvedName = res.displayName || resolvedName;
-      logStatus = res.alreadyFriends ? 'already_friends' : 'success';
+      if (res.alreadyFriends && resolvedUid) {
+        // Đã là bạn (hoặc vừa thành bạn) -> lời mời không được gửi, nên phải nhắn lời chào
+        // thành tin nhắn chat thật. Chỉ ghi "thành công" khi Zalo xác nhận đã gửi tin.
+        const sentMsgId = await sendCampaignContent(chosenAcc.id, resolvedUid, false, finalMsg, camp.attachments);
+        await recordOutgoingDirect(chosenAcc, resolvedUid, resolvedName, target, camp, finalMsg, sentMsgId);
+        sendOk = true;
+        logStatus = 'success';
+        errorMsg =
+          res.outcome === 'accepted'
+            ? 'Đã thành bạn (người kia mời trước), đã gửi tin nhắn chat.'
+            : 'Đã là bạn, đã gửi tin nhắn chat.';
+      } else {
+        sendOk = res.ok;
+        logStatus = 'success';
+        errorMsg = 'Đã gửi lời mời kết bạn. Lời chào nằm trong lời mời, người nhận thấy khi mở lời mời.';
+      }
     } else if (taskType === 'post' || taskType === 'group') {
       const gid = target.group_id || target.uid;
       if (!gid) throw new Error('Thiếu mã nhóm Zalo (group_id).');
@@ -249,29 +297,7 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
       logStatus = 'success';
       resolvedUid = threadId;
 
-      // Record outgoing message in unified inbox so replies link directly!
-      const conv = await zaloRepo.upsertConversation({
-        account_id: chosenAcc.id,
-        peer_id: threadId,
-        peer_name: resolvedName,
-        peer_phone: target.phone || null,
-        conversation_type: threadId === chosenAcc.zalo_id ? 'SELF' : 'DIRECT',
-        last_message: finalMsg,
-        last_message_at: new Date().toISOString(),
-        campaign_id: camp.id,
-        contact_basis: target.basis || camp.target_source || 'Chiến dịch Zalo đã duyệt',
-      });
-      // Gắn msg_id của Zalo: khi Zalo báo lại tin vừa gửi (selfListen), bản ghi trùng sẽ bị bỏ qua
-      await zaloRepo.addChatMessage({
-        conversation_id: conv.id,
-        msg_id: sentMsgId,
-        sender_id: chosenAcc.zalo_id || null,
-        sender_type: 'user',
-        sender_name: chosenAcc.name,
-        is_self: true,
-        content: finalMsg,
-      });
-      broadcastRealtime('zalo_inbox', 'INSERT', conv.id);
+      await recordOutgoingDirect(chosenAcc, threadId, resolvedName, target, camp, finalMsg, sentMsgId);
     }
   } catch (err) {
     sendOk = false;

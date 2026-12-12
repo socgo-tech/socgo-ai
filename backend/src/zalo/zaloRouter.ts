@@ -453,7 +453,7 @@ zaloRouter.get('/campaigns/:id', async (req, res, next) => {
         avatar: acc?.avatar || null,
         status: acc?.status || 'disconnected',
         processed: aLogs.length,
-        success: aLogs.filter((l) => l.status === 'success' || l.status === 'already_friends').length,
+        success: aLogs.filter((l) => l.status === 'success').length,
         error: aLogs.filter((l) => l.status === 'error' || l.status === 'blocked').length,
         sent_today: acc?.sent_today || 0,
         daily_limit: acc?.daily_stranger_limit || camp.daily_limit,

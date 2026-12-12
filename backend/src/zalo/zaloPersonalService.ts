@@ -1557,18 +1557,32 @@ class ZaloPersonalService {
       150
     );
 
+    // Mã lỗi Zalo (theo zca-js): 225 = đã là bạn; 222 = người kia đã gửi lời mời trước -> Zalo coi như
+    // đồng ý, hai bên thành bạn; 215 = người nhận có thể đã chặn. Trước đây 215/216/221 bị ghi "thành công"
+    // dù không có gì được gửi -> nay báo lỗi rõ ràng.
+    type Outcome = 'sent' | 'already_friends' | 'accepted';
+    const out = (outcome: Outcome, res?: unknown) => ({
+      ok: true,
+      outcome,
+      alreadyFriends: outcome !== 'sent',
+      uid,
+      displayName: resolvedName,
+      res,
+    });
     try {
       const res = await api.sendFriendRequest(msg, String(uid));
-      return { ok: true, alreadyFriends: false, uid, displayName: resolvedName, res };
+      return out('sent', res);
     } catch (err: unknown) {
       const e = err as { code?: number; message?: string };
-      if (e?.code === 225) {
-        return { ok: true, alreadyFriends: true, uid, displayName: resolvedName };
-      }
-      if (e?.code === 215 || e?.code === 216 || e?.code === 221 || e?.code === 222) {
-        return { ok: true, alreadyFriends: false, uid, displayName: resolvedName };
+      if (e?.code === 225) return out('already_friends');
+      if (e?.code === 222) return out('accepted');
+      if (e?.code === 215) {
+        throw new Error('Người nhận đã chặn hoặc không nhận lời mời kết bạn (Zalo mã 215).');
       }
       await this.handlePossibleRestriction(accountId, err);
+      if (e?.code) {
+        throw new Error(`Zalo từ chối lời mời kết bạn (mã ${e.code}): ${e.message || 'không rõ lý do'}`);
+      }
       throw err;
     }
   }
