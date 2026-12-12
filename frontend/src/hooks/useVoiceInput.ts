@@ -116,25 +116,15 @@ async function toWav16k(blob: Blob): Promise<Blob> {
   }
 }
 
-// Self-hosted VietASR on the server gives proper Vietnamese text (casing, punctuation,
-// numbers). When it is up, every device records + sends audio to it.
-let asrStatusPromise: Promise<boolean> | null = null;
-function serverAsrAvailable(): Promise<boolean> {
-  if (!asrStatusPromise) {
-    asrStatusPromise = api.asrStatus().catch(() => {
-      asrStatusPromise = null;
-      return false;
-    });
-  }
-  return asrStatusPromise;
-}
-
 export function useVoiceInput(opts: {
   getText: () => string;
   setText: (v: string) => void;
   onError?: (msg: string) => void;
 }) {
   const [state, setState] = useState<VoiceState>('idle');
+  const [liveFinal, setLiveFinal] = useState('');
+  const [liveInterim, setLiveInterim] = useState('');
+  const [elapsedSec, setElapsedSec] = useState(0);
   const optsRef = useRef(opts);
   optsRef.current = opts;
 
@@ -142,19 +132,23 @@ export function useVoiceInput(opts: {
   const mediaRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const timerRef = useRef<number | null>(null);
+  // Prefer native Web Speech (realtime interim text while speaking) on Chrome/Android/Edge;
+  // use MediaRecorder + server ASR (VietASR / Gemini) only on iOS or browsers without Web Speech.
   const useRecorderRef = useRef<boolean>(isIOS() || !getRecognitionCtor());
 
   const supported = Boolean(getRecognitionCtor()) || canRecord();
 
   useEffect(() => {
-    let alive = true;
-    void serverAsrAvailable().then((ok) => {
-      if (alive && ok && canRecord()) useRecorderRef.current = true;
-    });
-    return () => {
-      alive = false;
-    };
-  }, []);
+    if (state !== 'listening' && state !== 'recording') {
+      setElapsedSec(0);
+      return;
+    }
+    const startedAt = Date.now();
+    const iv = window.setInterval(() => {
+      setElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
+    }, 500);
+    return () => window.clearInterval(iv);
+  }, [state]);
 
   const fail = (msg: string) => optsRef.current.onError?.(msg);
 
@@ -212,8 +206,6 @@ export function useVoiceInput(opts: {
           fail('Chưa nghe rõ, anh nói lại giúp em nhé.');
         }
       } catch (err) {
-        // Clear cached ASR availability so subsequent attempts don't stay pinned to a failing endpoint
-        asrStatusPromise = null;
         if (!isIOS() && getRecognitionCtor()) {
           useRecorderRef.current = false;
           fail('Máy chủ nhận giọng nói đang bận, đã tự chuyển sang nhận giọng nói trực tiếp — anh bấm micro nói lại nhé.');
@@ -244,17 +236,29 @@ export function useVoiceInput(opts: {
     rec.continuous = true;
     rec.interimResults = true;
     const base = optsRef.current.getText();
-    let finals = '';
+    let finalText = '';
+    let interimText = '';
     let gotResult = false;
+    setLiveFinal('');
+    setLiveInterim('');
+
     rec.onresult = (e: AnyRecognition) => {
       gotResult = true;
-      let interim = '';
-      for (let i = e.resultIndex; i < e.results.length; i++) {
+      let nextFinal = '';
+      let nextInterim = '';
+      // Recompute from index 0 to prevent duplicated words on Android Chrome
+      for (let i = 0; i < e.results.length; i++) {
         const r = e.results[i];
-        if (r.isFinal) finals = joinText(finals, r[0].transcript);
-        else interim = joinText(interim, r[0].transcript);
+        const piece = String(r?.[0]?.transcript || '').trim();
+        if (!piece) continue;
+        if (r.isFinal) nextFinal = joinText(nextFinal, piece);
+        else nextInterim = joinText(nextInterim, piece);
       }
-      optsRef.current.setText(joinText(joinText(base, finals), interim));
+      finalText = nextFinal;
+      interimText = nextInterim;
+      setLiveFinal(nextFinal);
+      setLiveInterim(nextInterim);
+      optsRef.current.setText(joinText(joinText(base, nextFinal), nextInterim));
     };
     rec.onerror = (e: AnyRecognition) => {
       const code = String(e?.error || '');
@@ -273,7 +277,13 @@ export function useVoiceInput(opts: {
     };
     rec.onend = () => {
       recRef.current = null;
-      optsRef.current.setText(joinText(base, finals));
+      // Preserve last interim speech so stopping mid-sentence never drops spoken words
+      const spoken = joinText(finalText, interimText);
+      if (spoken) {
+        optsRef.current.setText(joinText(base, spoken));
+      }
+      setLiveFinal('');
+      setLiveInterim('');
       setState('idle');
     };
     recRef.current = rec;
@@ -324,7 +334,7 @@ export function useVoiceInput(opts: {
     []
   );
 
-  return { state, toggle, stop, supported };
+  return { state, liveFinal, liveInterim, elapsedSec, toggle, stop, supported };
 }
 
 /* ------------------------------------------------------------------ */

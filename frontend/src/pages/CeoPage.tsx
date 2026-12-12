@@ -35,7 +35,7 @@ import { AiAvatar } from '@/components/AiAvatar';
 import { AttachmentPreviewStrip } from '@/components/AttachmentPreviewStrip';
 import { useAttachments } from '@/hooks/useAttachments';
 import { useVoiceInput } from '@/hooks/useVoiceInput';
-import { SpeakButton, VoiceMicButton, voicePlaceholder } from '@/components/VoiceButtons';
+import { SpeakButton, VoiceLiveBar, VoiceMicButton, voicePlaceholder } from '@/components/VoiceButtons';
 import { MAX_ATTACHMENT_SIZE_BYTES } from '@/lib/attachments';
 import type { CeoMessage, CeoMonitorLog, Project } from '@/types';
 
@@ -845,6 +845,13 @@ export function CeoPage() {
               onClearError={attachments.clearError}
             />
 
+            <VoiceLiveBar
+              state={voice.state}
+              liveFinal={voice.liveFinal}
+              liveInterim={voice.liveInterim}
+              elapsedSec={voice.elapsedSec}
+              onStop={voice.stop}
+            />
             <div className="voice-field">
             <textarea
               ref={textareaRef}
