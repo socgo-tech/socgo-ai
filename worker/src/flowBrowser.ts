@@ -77,6 +77,15 @@ async function reportResult(
   }
 }
 
+// Trình duyệt đã đăng nhập sẵn Email Google. Trang Flow/Gemini thường vẫn hiện nút "Sign in"/"Create with Google Flow"
+// riêng của trang: bấm vào sẽ ra trang chọn tài khoản Google đã đăng nhập — chỉ cần bấm chọn tài khoản, không phải nhập mật khẩu.
+const LOGIN_RULE_LINES = [
+  '2. ĐĂNG NHẬP: Trình duyệt ĐÃ đăng nhập sẵn Email Google của anh Hải. Trang Flow/Gemini có thể vẫn hiện trang giới thiệu hoặc nút "Sign in" / "Đăng nhập" / "Create with Google Flow" / "Get started" của riêng trang: hãy BẤM nút đó để vào công cụ.',
+  '   - Nếu hiện trang chọn tài khoản Google ("Choose an account" / "Chọn tài khoản") có sẵn email: BẤM chọn email đó, bấm Continue/Tiếp tục/Allow/Đồng ý nếu được hỏi, rồi làm tiếp.',
+  '   - Nếu hiện hộp thoại điều khoản/chào mừng (Terms, Welcome, Got it, Agree): bấm đồng ý/đóng rồi làm tiếp.',
+  '   - CHỈ trả need_login=true khi trang bắt GÕ email hoặc mật khẩu (ô nhập "Email or phone" / "Enter your password") hoặc bắt xác minh 2 bước. KHÔNG tự nhập mật khẩu. Khi đó chụp ảnh màn hình "can-dang-nhap.png" và ghi rõ đang thấy gì vào trường "error".',
+];
+
 function buildBrowserPrompt(c: ClaimedGoogleTask, outDir: string): string {
   const depText = c.dependency_outputs
     .map((d) => `- [${d.code}] ${d.title}: ${d.output_text.slice(0, 1200)}`)
@@ -99,7 +108,7 @@ function buildBrowserPrompt(c: ClaimedGoogleTask, outDir: string): string {
       '',
       'CÁC BƯỚC THỰC HIỆN TRÊN GEMINI WEB:',
       `1. Mở ${c.flow_url}. Chụp snapshot kiểm tra trạng thái.`,
-      '2. Nếu thấy trang yêu cầu đăng nhập Google ("Sign in", "Đăng nhập"): KHÔNG tự nhập mật khẩu, dừng ngay và trả need_login=true.',
+      ...LOGIN_RULE_LINES,
       '3. Tạo cuộc trò chuyện mới (New chat), dán yêu cầu viết nội dung đầy đủ bằng tiếng Việt chuẩn thương hiệu SocGO vào ô chat và gửi.',
       '4. Chờ Gemini trả lời xong hoàn toàn (nút stop hết quay / nội dung đầy đủ hiện ra), đọc toàn bộ câu trả lời của Gemini và chụp ảnh màn hình "ket-qua.png".',
       '5. Đưa TOÀN BỘ nội dung bài viết/kịch bản Gemini vừa tạo vào trường "summary" của dòng JSON cuối cùng (escape newline thành \\n).',
@@ -115,7 +124,7 @@ function buildBrowserPrompt(c: ClaimedGoogleTask, outDir: string): string {
       '',
       'CÁC BƯỚC THIẾT KẾ ẢNH TRÊN GEMINI WEB:',
       `1. Mở ${c.flow_url}. Chụp snapshot kiểm tra trạng thái.`,
-      '2. Nếu thấy trang đăng nhập Google ("Sign in", "Đăng nhập"): dừng ngay và trả need_login=true.',
+      ...LOGIN_RULE_LINES,
       '3. Tạo chat mới (New chat), chọn công cụ Tạo hình ảnh / Imagen (nếu có) và nhập prompt yêu cầu thiết kế ảnh chuyên nghiệp (bám sát màu thương hiệu SocGO xanh dương #2563EB và cam #F97316, chữ rõ nét không lỗi dấu).',
       '4. Đợi ảnh render xong, bấm tải ảnh về thư mục tải xuống và chụp ảnh màn hình "ket-qua.png".',
       `5. Đảm bảo tệp ảnh/screenshot lưu trong ${outDir}.`,
@@ -131,7 +140,7 @@ function buildBrowserPrompt(c: ClaimedGoogleTask, outDir: string): string {
     '',
     `CÁC BƯỚC TẠO VIDEO TRÊN ${c.provider === 'gemini' ? 'GEMINI' : 'AI FLOW'}:`,
     `1. Mở trang ${c.flow_url}. Chụp snapshot để kiểm tra trạng thái.`,
-    '2. Nếu thấy màn hình yêu cầu đăng nhập Google ("Sign in", "Đăng nhập"): KHÔNG tự nhập mật khẩu, dừng ngay và trả need_login=true.',
+    ...LOGIN_RULE_LINES,
     '3. Tạo project/video mới (New project / Create), nhập prompt mô tả cảnh quay sắc nét (bằng tiếng Anh chuẩn điện ảnh, kèm chi tiết thương hiệu SocGO / lời thoại nếu cần) dựa trên MỤC TIÊU & KỊCH BẢN ở trên.',
     '4. Bấm Generate / Tạo video và đợi trình duyệt render xong (kiểm tra định kỳ bằng wait/snapshot tới khi video xuất hiện).',
     `5. Bấm Download / Tải xuống file .mp4 lưu vào ${outDir}, đồng thời chụp ảnh màn hình kết quả đặt tên "ket-qua.png".`,
@@ -305,7 +314,8 @@ async function runJob(c: ClaimedGoogleTask): Promise<void> {
     await reportResult(c.task.id, {
       ok: false,
       need_login: true,
-      error: 'Phiên Google (Gemini / AI Flow) yêu cầu đăng nhập lại bằng Email Google.',
+      files: uploadedUrls,
+      error: `Phiên Google (Gemini / AI Flow) yêu cầu đăng nhập lại bằng Email Google.${parsed.error ? ` (${parsed.error.slice(0, 300)})` : ''}`,
       runId: c.runId,
     });
     log(`Phiếu ${c.task.code}: cần đăng nhập Email Google (dang-nhap-google.bat).`);
