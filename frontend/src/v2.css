@@ -15308,7 +15308,7 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
 /* Compact 1-line speech bubble gliding smoothly above her head below the wall logo */
 .asst-bubble-track {
   position: absolute;
-  top: 48px;
+  top: 38px;
   z-index: 4;
   transform: translateX(-50%);
   transition: left 2.8s cubic-bezier(0.45, 0.05, 0.55, 0.95);
@@ -15347,7 +15347,7 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
 /* Walking / Waving character positioned closer to bottom edge */
 .asst-walker {
   position: absolute;
-  bottom: 22px;
+  bottom: 18px;
   z-index: 3;
   transform: translateX(-50%);
   transition: left 2.8s cubic-bezier(0.45, 0.05, 0.55, 0.95);
@@ -15365,7 +15365,7 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
   transform: scaleX(-1);
 }
 .asst-sprite {
-  height: 129px;
+  height: 142px;
   width: auto;
   display: block;
   object-fit: contain;
@@ -15455,13 +15455,13 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
     height: 24px;
   }
   .asst-bubble-track {
-    top: 42px;
+    top: 34px;
   }
   .asst-walker {
-    bottom: 18px;
+    bottom: 16px;
   }
   .asst-sprite {
-    height: 115px;
+    height: 127px;
   }
   .asst-bubble {
     font-size: 11px;
