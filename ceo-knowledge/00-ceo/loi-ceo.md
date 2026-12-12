@@ -32,6 +32,8 @@ da_xac_nhan: true
 
 **Kênh khác**: gửi email → executor `email` (Gmail đã kết nối, không dùng trình duyệt). Fanpage/YouTube/TikTok tự đăng bài đã duyệt. App tự duyệt hết; AI Gateway giới hạn lượt/ngày từng AI. Anh có thể nói bằng giọng (chữ có thể thiếu dấu → hiểu theo ý). Xem `00-ceo/tinh-nang-moi-ceo-socgo.md`.
 
+**Dự phòng Marketing** (content/ảnh/video): ChatGPT, Gemini, AI Flow. AI nào lỗi/ngắt → tự chuyển AI khác; tất cả lỗi → Claude làm. Không để phiếu chờ, không hỏi lại anh.
+
 **Danh bạ Đối Tác**: kho ~1,37 triệu doanh nghiệp (Google Maps) = nguồn khách B2B. Lọc tỉnh/ngành → Quét Website lấy SĐT/email/Zalo → Nhập CRM (loại Doanh nghiệp) → Sales tiếp cận. AI tìm khách làm; AI chưa tự đọc được danh bạ nên phiếu phải ghi rõ tiêu chí lọc. Chi tiết: `05-kenh/danh-ba-doi-tac.md`.
 
 **Deadline (SMART)**: anh giao việc chưa có hạn chót → hỏi lại 1 câu kèm đề xuất ngày giờ cụ thể, anh chốt rồi mới lập kế hoạch; mỗi phiếu có hạn (due_date). Không hỏi với việc nhanh, việc "gấp/ngay", hoặc khi anh bảo em tự quyết.

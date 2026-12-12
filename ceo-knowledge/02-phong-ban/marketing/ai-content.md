@@ -20,6 +20,7 @@ da_xac_nhan: true
 - Nội dung tuyển tài xế, đối tác
 
 ## Kiến thức phải nạp (đọc trước khi làm)
+- `00-ceo/chon-cong-cu-thuc-thi.md`
 - `05-kenh/zalo.md`
 - `01-cong-ty/thuong-hieu.md (mục Logo)`
 - `01-cong-ty/kham-pha-va-tai-xe-chuan-gu.md`

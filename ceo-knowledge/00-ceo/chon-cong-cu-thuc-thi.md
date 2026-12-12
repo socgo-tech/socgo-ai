@@ -22,11 +22,24 @@ Quy tắc chọn: **code hoặc nghiệp vụ IT → Antigravity. Khối Tài ch
 
 **Claude Code**: chỉ dùng khi anh Hải yêu cầu rõ. Không tự chọn.
 
+## Luật dự phòng khối Marketing (anh Hải, 12/12/2026)
+Content, làm ảnh, làm video giao **ChatGPT / Gemini / AI Flow**. AI nào **lỗi, ngắt kết nối hoặc hết hạn mức** → hệ thống tự chuyển AI khác; **tất cả đều lỗi → Claude xử lý**. Không để phiếu nằm chờ, không hỏi lại anh.
+
+| Loại việc | Thứ tự tự chuyển |
+|---|---|
+| Content (bài, caption, kịch bản) | ChatGPT → Gemini (trình duyệt/API/CLI) → **Claude** |
+| Thiết kế ảnh | Gemini Image / ChatGPT → Gemini trình duyệt → **Claude** (bản thiết kế + prompt, có thể kèm SVG) |
+| Làm video | AI Flow → Gemini Veo API → **Claude** (gói sản xuất: kịch bản phân cảnh + prompt từng cảnh + caption; render MP4 khi Flow/Veo hoạt động lại) |
+
+Trình duyệt Google (Gemini Web/AI Flow) báo lỗi hoặc cần đăng nhập lại → phiếu tự về hàng chờ và không giao lại trình duyệt nữa. Kết quả do AI dự phòng làm có ghi chú ở đầu báo cáo; CEO nghiệm thu như thường và báo anh AI nào đã làm.
+
 ## AI đấu nối thêm (anh Hải báo thì CEO bổ sung vào đây)
 | Công cụ | Làm gì | Trạng thái |
 |---|---|---|
 | Claude Code | Code | Chỉ khi anh Hải bảo |
-| Muse (ví dụ) | Dựng video | Chưa đấu nối. Hiện ChatGPT làm |
+| **Gemini** | Content, thiết kế ảnh (Gemini Image), video (Veo) | Đã đấu nối (API + trình duyệt Google trên VPS) |
+| **AI Flow** (Google) | Dựng video | Đã đấu nối (trình duyệt Google trên VPS) |
+| Muse (ví dụ) | Dựng video | Chưa đấu nối |
 | … | … | … |
 
 Khi anh đấu nối AI mới: thêm 1 dòng vào bảng trên, sửa cột "Công cụ" trong `00-ceo/bang-phan-viec.md` và hồ sơ các nhân viên AI dùng công cụ đó (`02-phong-ban/<khối>/<ai>.md`), viết file hướng dẫn giao việc `04-ky-nang/giao-viec-<ten-cong-cu>.md`.

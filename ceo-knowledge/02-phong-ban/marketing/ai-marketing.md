@@ -19,6 +19,7 @@ da_xac_nhan: true
 - Chia việc cho Content, Designer, Video
 
 ## Kiến thức phải nạp (đọc trước khi làm)
+- `00-ceo/chon-cong-cu-thuc-thi.md`
 - `05-kenh/danh-ba-doi-tac.md`
 - `05-kenh/zalo.md`
 - `00-ceo/tinh-nang-moi-ceo-socgo.md`

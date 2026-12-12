@@ -2247,6 +2247,24 @@ workerRouter.post('/flow/claim', async (req, res, next) => {
   }
 });
 
+/**
+ * Luật anh Hải 12/12 (Marketing: content / ảnh / video): AI nào lỗi/ngắt -> chuyển AI khác; tất cả lỗi -> Claude.
+ * Trình duyệt Google (Gemini Web / AI Flow) lỗi -> đưa phiếu về hàng chờ, ghi log GOOGLE_AI_FAILED để Worker
+ * không giao lại trình duyệt: content/ảnh chuyển ChatGPT (rồi Gemini API → Claude), video thử Gemini Veo API rồi Claude.
+ */
+async function requeueAfterGoogleAiFailure(task: Task, workerName: string, reason: string) {
+  const exec = (task.executor || '').toLowerCase();
+  const isVideo = task.task_category === 'video' || exec === 'flow';
+  const nextExecutor = isVideo ? task.executor : exec === 'gemini' ? 'chatgpt' : task.executor;
+  await repo.updateTask(task.id, { status: 'QUEUED', executor: nextExecutor });
+  await repo.addTaskLog({
+    task_id: task.id,
+    actor: workerName,
+    action: 'GOOGLE_AI_FAILED',
+    note: `${reason} → tự chuyển AI khác (${isVideo ? 'Gemini Veo API, rồi Claude' : 'ChatGPT / Gemini API, rồi Claude'}).`,
+  });
+}
+
 workerRouter.post('/flow/jobs/:taskId/result', async (req, res, next) => {
   try {
     const task = await repo.getTask(req.params.taskId);
@@ -2276,13 +2294,7 @@ workerRouter.post('/flow/jobs/:taskId/result', async (req, res, next) => {
         flow_need_login: true,
         flow_last_error: 'Phiên đăng nhập Google Flow hết hạn — cần chạy dang-nhap-flow.bat để đăng nhập lại.',
       });
-      await repo.updateTask(task.id, { status: 'BLOCKED' });
-      await repo.addTaskLog({
-        task_id: task.id,
-        actor: workerName,
-        action: 'BLOCKED',
-        note: 'AI Flow cần đăng nhập lại tài khoản Google (chạy dang-nhap-flow.bat).',
-      });
+      await requeueAfterGoogleAiFailure(task, workerName, 'Trình duyệt Google (Gemini / AI Flow) cần đăng nhập lại');
       broadcastRealtime('settings', 'UPDATE');
       broadcastRealtime('tasks', 'UPDATE', task.id);
       res.json({ ok: true, need_login: true });
@@ -2305,13 +2317,7 @@ workerRouter.post('/flow/jobs/:taskId/result', async (req, res, next) => {
       });
     } else {
       await repo.updateSettings({ flow_last_error: errorMsg || 'Không tạo được video trên AI Flow.' });
-      await repo.updateTask(task.id, { status: 'BLOCKED' });
-      await repo.addTaskLog({
-        task_id: task.id,
-        actor: workerName,
-        action: 'BLOCKED',
-        note: `AI Flow gặp lỗi: ${errorMsg || 'Không rõ nguyên nhân'}.`,
-      });
+      await requeueAfterGoogleAiFailure(task, workerName, `Gemini / AI Flow gặp lỗi: ${errorMsg || 'không rõ nguyên nhân'}`);
     }
 
     broadcastRealtime('settings', 'UPDATE');

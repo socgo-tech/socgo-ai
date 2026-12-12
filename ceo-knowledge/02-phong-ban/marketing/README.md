@@ -32,3 +32,6 @@ Hồ sơ từng AI: `ai-marketing.md`, `ai-content.md`, `ai-designer.md`, `ai-vi
 
 ## Nội dung cho Zalo (cập nhật 12/12/2026)
 Mỗi chiến dịch Zalo cần **lời nhắn chính + 1 bản biến thể** (gửi xen kẽ), ngắn, có tên người nhận, ảnh đúng logo. Lời chào kết bạn phải tự đứng được (người nhận đọc trong lời mời). Xem `05-kenh/zalo.md`.
+
+## Công cụ và dự phòng (anh Hải, 12/12/2026)
+Content, ảnh, video dùng **ChatGPT / Gemini / AI Flow**. AI nào lỗi/ngắt → tự chuyển AI khác; tất cả lỗi → **Claude** làm (video: gói sản xuất kịch bản + prompt; ảnh: bản thiết kế + prompt). Thứ tự chi tiết: `00-ceo/chon-cong-cu-thuc-thi.md`.
