@@ -237,7 +237,7 @@ function pickExecutor(explicit: string | null | undefined, deptCode?: string): C
   let normalized = (explicit || '').toLowerCase().trim();
   if (normalized === 'image') return 'image';
   // Antigravity (IDE) và ChatGPT không chạy được không giao diện -> dùng Codex CLI (tài khoản ChatGPT), dự phòng Claude
-  // Phiếu code (antigravity) không bao giờ giao AI khác
+  // Phiếu code (antigravity) chỉ máy Antigravity làm; khi Antigravity tắt, máy chủ đổi executor sang "claude" trước khi giao
   if (normalized === 'antigravity') return null;
   if (normalized === 'chatgpt') normalized = 'codex';
   if (normalized === 'claude' || normalized === 'codex' || normalized === 'gemini') {
@@ -799,13 +799,13 @@ function saveWipBranch(repoDir: string, code: string, title: string): string | n
 }
 
 /** Máy Giám đốc: commit, build thử; đạt thì đẩy thẳng main (VPS tự deploy), lỗi thì đẩy nhánh ai/<mã>. */
-function commitAndPushMain(repoDir: string, code: string, title: string): string {
+function commitAndPushMain(repoDir: string, code: string, title: string, actor = 'Antigravity'): string {
   const branch = repoBranch(code);
   try {
     git(['add', '-A'], repoDir);
-    if (!git(['status', '--porcelain'], repoDir)) return 'Antigravity không thay đổi tệp mã nguồn nào.';
+    if (!git(['status', '--porcelain'], repoDir)) return `${actor} không thay đổi tệp mã nguồn nào.`;
     git(
-      ['-c', 'user.name=SocGO AI Antigravity', '-c', 'user.email=worker@socgo.vn', 'commit', '-q', '-m', `${code}: ${title}`],
+      ['-c', `user.name=SocGO AI ${actor}`, '-c', 'user.email=worker@socgo.vn', 'commit', '-q', '-m', `${code}: ${title}`],
       repoDir
     );
     const stat = git(['diff', '--stat', `origin/${workerConfig.gitBaseBranch}`, 'HEAD'], repoDir);
@@ -816,7 +816,7 @@ function commitAndPushMain(repoDir: string, code: string, title: string): string
         git(['push', '-q', 'origin', `HEAD:refs/heads/${workerConfig.gitBaseBranch}`], repoDir);
         const sha = git(['rev-parse', '--short', 'HEAD'], repoDir);
         return (
-          `Antigravity đã code xong, build đạt (${build.note}) và đẩy lên main (commit ${sha}). ` +
+          `${actor} đã code xong, build đạt (${build.note}) và đẩy lên main (commit ${sha}). ` +
           `VPS ceo.socgo.vn tự deploy trong vài phút: https://github.com/${workerConfig.gitRepo}/commit/${sha}\n${stat}`
         );
       } catch (pushErr) {
@@ -848,6 +848,8 @@ function commitAndPushMain(repoDir: string, code: string, title: string): string
 /** Commit thay đổi của AI và push lên nhánh ai/<mã phiếu>; trả về ghi chú cho báo cáo. */
 function commitAndPushRepo(repoDir: string, code: string, title: string): string {
   if (isAntigravityRole()) return commitAndPushMain(repoDir, code, title);
+  // VPS làm thay Antigravity: build đạt thì đẩy thẳng main y như Antigravity (VPS tự deploy)
+  if (workerConfig.pushToMain) return commitAndPushMain(repoDir, code, title, 'Claude (thay Antigravity)');
   const branch = repoBranch(code);
   try {
     git(['add', '-A'], repoDir);
@@ -1477,7 +1479,7 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
       }
     }
     if (repoDir) {
-      const pushTarget = isAntigravityRole()
+      const pushTarget = isAntigravityRole() || workerConfig.pushToMain
         ? 'build kiểm tra và tự commit/push lên main'
         : 'tự commit/push lên nhánh riêng';
       prompt +=
@@ -1813,7 +1815,9 @@ async function pollTick() {
         workerId,
         workerConfig.autoExternal,
         workerConfig.autoExternalCode && Boolean(workerConfig.githubToken),
-        isAntigravityRole()
+        isAntigravityRole(),
+        // Antigravity tắt/chờ quá lâu -> VPS (Claude) nhận phiếu code (cần GITHUB_TOKEN để đẩy code)
+        !isAntigravityRole() && workerConfig.codeFallback && Boolean(workerConfig.githubToken)
       );
       if (!claimed.data) break;
       const { task } = claimed.data;

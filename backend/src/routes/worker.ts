@@ -182,7 +182,32 @@ const claimSchema = z.object({
   canCode: z.boolean().optional().default(false),
   // Worker Antigravity trên máy Giám đốc: chỉ nhận phiếu "Chờ Antigravity"
   codeOnly: z.boolean().optional().default(false),
+  // Worker VPS (Claude) có quyền đẩy code: nhận phiếu "Chờ Antigravity" khi Antigravity trên máy Giám đốc
+  // không chạy (mất tín hiệu) hoặc phiếu đã chờ quá lâu — để việc không bao giờ nằm chờ.
+  codeFallback: z.boolean().optional().default(false),
 });
+
+// Antigravity coi là "đang chạy" nếu có Worker báo tín hiệu trong 3 phút gần nhất và có CLI antigravity đã đăng nhập
+const ANTIGRAVITY_OFFLINE_MS = 3 * 60_000;
+// Antigravity đang chạy nhưng phiếu chờ quá lâu (máy bận/kẹt) -> vẫn giao Claude
+const ANTIGRAVITY_MAX_WAIT_MS = 15 * 60_000;
+
+async function antigravityFallbackReason(): Promise<string | null> {
+  const workers = await repo.listWorkers();
+  const now = Date.now();
+  const antiOnline = workers.some((w) => {
+    const tools = (Array.isArray(w.tools) ? w.tools : []).map((t) => String(t).toLowerCase().trim());
+    const seen = w.last_seen_at ? new Date(w.last_seen_at).getTime() : 0;
+    return tools.includes('antigravity') && w.status === 'online' && now - seen < ANTIGRAVITY_OFFLINE_MS;
+  });
+  if (!antiOnline) {
+    return 'Antigravity trên máy anh Hải đang tắt (không có tín hiệu Worker Antigravity trong 3 phút)';
+  }
+  const waiting = await repo.listTasks({ status: 'WAITING_ANTIGRAVITY' });
+  const stale = waiting.some((t) => now - new Date(t.updated_at).getTime() > ANTIGRAVITY_MAX_WAIT_MS);
+  if (stale) return 'Phiếu đã chờ Antigravity quá 15 phút mà Antigravity chưa nhận';
+  return null;
+}
 
 const finishRunSchema = z.object({
   status: z.enum(['succeeded', 'failed']),
@@ -381,6 +406,27 @@ workerRouter.post('/claim', async (req, res, next) => {
       }
     }
 
+    // Luật Giám đốc (12/12): code giao Antigravity trước; Antigravity tắt/chờ quá lâu -> CEO giao ngược cho Claude trên VPS
+    if (!claimedTask && !body.codeOnly && body.codeFallback) {
+      const reason = await antigravityFallbackReason();
+      if (reason) {
+        const fb = await repo.claimNextTask(worker.id, 'WAITING_ANTIGRAVITY');
+        if (fb) {
+          await repo.updateTask(fb.id, { executor: 'claude', task_category: 'code' });
+          fb.executor = 'claude';
+          fb.task_category = 'code';
+          await repo.addTaskLog({
+            task_id: fb.id,
+            actor: 'AI CEO',
+            action: 'CODE_FALLBACK_CLAUDE',
+            note: `${reason} → CEO chuyển phiếu code sang Claude trên VPS "${worker.name}" làm luôn (code, build, đẩy lên main như Antigravity) để việc không phải chờ.`,
+          });
+          broadcastRealtime('tasks', 'UPDATE', fb.id);
+          claimedTask = fb;
+        }
+      }
+    }
+
     if (body.autoExternal && !body.codeOnly) {
       const waiting = [
         ...(body.canCode ? await repo.listTasks({ status: 'WAITING_ANTIGRAVITY' }) : []),
@@ -398,7 +444,7 @@ workerRouter.post('/claim', async (req, res, next) => {
       }
     }
 
-    for (let guard = 0; guard < 5 && !body.codeOnly; guard += 1) {
+    for (let guard = 0; guard < 5 && !body.codeOnly && !claimedTask; guard += 1) {
       const candidate = await repo.claimNextTask(worker.id);
       if (!candidate) break;
 

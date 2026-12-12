@@ -25,6 +25,8 @@ export const workerConfig = {
   githubToken: (process.env.GITHUB_TOKEN || '').trim(),
   // VPS có tự code không (mặc định KHÔNG: phiếu code để Antigravity trên máy Giám đốc làm)
   autoExternalCode: ['1', 'true', 'yes'].includes(String(process.env.AUTO_EXTERNAL_CODE || '').toLowerCase()),
+  // Antigravity tắt/chờ quá lâu -> VPS giao Claude làm phiếu code (mặc định BẬT, tắt bằng CODE_FALLBACK=0)
+  codeFallback: !['0', 'false', 'no'].includes(String(process.env.CODE_FALLBACK || '1').toLowerCase()),
   // "antigravity": Worker trên máy Giám đốc chỉ nhận phiếu code, giao Antigravity CLI (agy) làm rồi đẩy lên GitHub
   role: (process.env.WORKER_ROLE || 'all').trim().toLowerCase(),
   // Phiếu code build đạt thì đẩy thẳng main (VPS tự deploy); lỗi build thì đẩy nhánh ai/<mã>

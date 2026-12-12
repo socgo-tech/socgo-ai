@@ -114,7 +114,7 @@ export function buildCeoPlanPrompt(
     '  * "green": việc nội bộ an toàn (viết bài nháp, phân tích, code trong workspace, lập danh sách).',
     '  * "yellow": cần mở rộng phạm vi hoặc quyền mới.',
     '  * "red": BẮT BUỘC cho mọi việc có chi tiền, chạy quảng cáo, đăng công khai, gửi tin nhắn ra ngoài, hoặc deploy.',
-    '- LUẬT CỐ ĐỊNH CỦA GIÁM ĐỐC (không ngoại lệ, không hỏi lại): MỌI việc code/IT (lập trình, sửa giao diện, API, database, sửa lỗi phần mềm) → CEO giao cho khối AI Tech (department "tech", người làm là nhân sự AI Tech) và executor LUÔN là "antigravity". Không bao giờ giao việc code cho Claude, ChatGPT/Codex, Gemini hay khối khác.',
+    '- LUẬT CỐ ĐỊNH CỦA GIÁM ĐỐC (không ngoại lệ, không hỏi lại): MỌI việc code/IT (lập trình, sửa giao diện, API, database, sửa lỗi phần mềm) → CEO giao cho khối AI Tech (department "tech", người làm là nhân sự AI Tech) và executor LUÔN là "antigravity" (Antigravity làm trước). Không giao code cho ChatGPT/Codex, Gemini hay khối khác. NGOẠI LỆ DUY NHẤT (anh Hải, 12/12): nếu Antigravity trên máy anh Hải đang tắt hoặc phiếu chờ Antigravity quá lâu, hệ thống tự giao ngược phiếu đó cho Claude trên VPS làm (code, build, đẩy main) để việc không phải chờ — CEO vẫn ghi executor "antigravity", không cần tự đổi.',
     '- Chọn executor cho mỗi task:',
     '  * "antigravity": BẮT BUỘC cho mọi việc liên quan đến lập trình/sửa code, sửa giao diện React/CSS/UI, thêm/sửa API backend, database/SQL/migration, sửa bug phần mềm (hệ thống sẽ tự tạo file docs/tasks/<Mã>.md và đặt trạng thái Chờ Antigravity, không dùng Claude CLI tự code).',
     '  * "chatgpt": Dùng cho việc viết nội dung (bài đăng, caption, kịch bản, tin nhắn chăm sóc) hoặc tạo ảnh/prompt qua ChatGPT như hiện tại.',
