@@ -4,6 +4,7 @@ import {
   Calendar,
   Check,
   Crosshair,
+  Eye,
   HeartHandshake,
   KeyRound,
   Loader2,
@@ -26,6 +27,34 @@ import { useToast } from '@/context/ToastContext';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { formatTimeVi, getInitials, normalizeVi } from '@/lib/utils';
 import type { ZaloAccount, ZaloGroup, ZaloRadarLead, ZaloRadarSession } from '@/types';
+
+function buildLeadExcerpt(text: string, matchedKeywords?: string[], maxLen = 135): { excerpt: string; truncated: boolean } {
+  const normalized = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!normalized) return { excerpt: '', truncated: false };
+  if (normalized.length <= maxLen && !String(text || '').includes('\n')) {
+    return { excerpt: normalized, truncated: false };
+  }
+  const low = normalizeVi(normalized).toLowerCase();
+  let start = 0;
+  if (matchedKeywords && matchedKeywords.length > 0) {
+    for (const kw of matchedKeywords) {
+      const k = normalizeVi(kw).toLowerCase().trim();
+      if (!k) continue;
+      const idx = low.indexOf(k);
+      if (idx > 65) {
+        start = Math.max(0, idx - 35);
+        break;
+      }
+    }
+  }
+  const end = Math.min(normalized.length, start + maxLen);
+  const prefix = start > 0 ? '…' : '';
+  const suffix = end < normalized.length ? '…' : '';
+  return {
+    excerpt: `${prefix}${normalized.slice(start, end).trim()}${suffix}`,
+    truncated: start > 0 || end < normalized.length || String(text || '').includes('\n'),
+  };
+}
 
 function MiniAvatar({ src, name, size = 32 }: { src?: string | null; name: string; size?: number }) {
   const [broken, setBroken] = useState(false);
@@ -104,6 +133,7 @@ export function ZaloRadarHunterStudio({
   const [scriptReply, setScriptReply] = useState('Cảm ơn [name] đã phản hồi, em gửi thông tin ngay ạ.');
 
   // Quick Action Modals
+  const [detailTarget, setDetailTarget] = useState<ZaloRadarLead | null>(null);
   const [friendTarget, setFriendTarget] = useState<ZaloRadarLead | null>(null);
   const [friendMsg, setFriendMsg] = useState('');
   const [msgTarget, setMsgTarget] = useState<ZaloRadarLead | null>(null);
@@ -304,6 +334,7 @@ export function ZaloRadarHunterStudio({
     try {
       const res = await api.zaloRadarLeadSaveCrm(lead.id);
       setLeads((prev) => prev.map((l) => (l.id === res.lead.id ? res.lead : l)));
+      setDetailTarget((prev) => (prev && prev.id === res.lead.id ? res.lead : prev));
       showToast(`Đã lưu ${lead.sender_name} vào Khách hàng CRM!`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Lưu CRM thất bại.');
@@ -713,7 +744,9 @@ export function ZaloRadarHunterStudio({
                 </p>
               </div>
             ) : (
-              leads.map((lead) => (
+              leads.map((lead) => {
+                const { excerpt } = buildLeadExcerpt(lead.message_text, lead.matched_keywords);
+                return (
                 <article key={lead.id} className="zrh-lead-card">
                   <div className="zrh-lead-top">
                     <MiniAvatar src={lead.sender_avatar} name={lead.sender_name} size={32} />
@@ -725,17 +758,41 @@ export function ZaloRadarHunterStudio({
                     </div>
                   </div>
 
-                  <div className="zrh-lead-msg">{lead.message_text}</div>
-
-                  {lead.matched_keywords && lead.matched_keywords.length > 0 && (
-                    <div className="row wrap" style={{ gap: 4 }}>
-                      {lead.matched_keywords.map((kw) => (
-                        <span key={kw} className="zrh-match-pill">
-                          #{kw}
-                        </span>
-                      ))}
+                  <div
+                    className="zrh-lead-msg is-excerpt"
+                    role="button"
+                    tabIndex={0}
+                    title="Bấm để xem toàn bộ tin nhắn"
+                    onClick={() => setDetailTarget(lead)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setDetailTarget(lead);
+                      }
+                    }}
+                  >
+                    <p className="zrh-lead-msg-text">“{excerpt}”</p>
+                    <div className="zrh-lead-msg-foot">
+                      <div className="row wrap" style={{ gap: 4, minWidth: 0 }}>
+                        {lead.matched_keywords && lead.matched_keywords.map((kw) => (
+                          <span key={kw} className="zrh-match-pill">
+                            #{kw}
+                          </span>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        className="zrh-lead-more"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setDetailTarget(lead);
+                        }}
+                      >
+                        <Eye style={{ width: 12, height: 12 }} />
+                        <span>Xem chi tiết</span>
+                      </button>
                     </div>
-                  )}
+                  </div>
 
                   <div className="zrh-lead-actions">
                     <button
@@ -775,7 +832,8 @@ export function ZaloRadarHunterStudio({
                     </button>
                   </div>
                 </article>
-              ))
+                );
+              })
             )}
           </div>
 
@@ -789,6 +847,86 @@ export function ZaloRadarHunterStudio({
           )}
         </section>
       </div>
+
+      {/* Modal Xem chi tiết tin nhắn tín hiệu */}
+      <Dialog open={Boolean(detailTarget)} onOpenChange={(o) => !o && setDetailTarget(null)}>
+        <DialogContent
+          title={detailTarget ? detailTarget.sender_name : 'Chi tiết tin nhắn'}
+          description={detailTarget ? `${detailTarget.group_name} · ${formatTimeVi(detailTarget.msg_timestamp)}` : undefined}
+          className="modalbox v2-modal"
+          style={{ maxWidth: 560 }}
+        >
+          {detailTarget && (
+            <div className="stack" style={{ gap: 12 }}>
+              <div className="zrh-detail-meta">
+                <MiniAvatar src={detailTarget.sender_avatar} name={detailTarget.sender_name} size={36} />
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div className="strong small truncate">{detailTarget.sender_name}</div>
+                  <div className="tiny muted truncate">
+                    {detailTarget.group_name} · {formatTimeVi(detailTarget.msg_timestamp)}
+                  </div>
+                </div>
+                {detailTarget.matched_keywords && detailTarget.matched_keywords.length > 0 && (
+                  <div className="row wrap" style={{ gap: 4 }}>
+                    {detailTarget.matched_keywords.map((kw) => (
+                      <span key={kw} className="zrh-match-pill">
+                        #{kw}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="zrh-detail-body">{detailTarget.message_text}</div>
+
+              <div className="row wrap" style={{ justifyContent: 'space-between', gap: 8 }}>
+                <div className="row wrap" style={{ gap: 6 }}>
+                  <button
+                    type="button"
+                    className={`btn ghost sm${detailTarget.friend_sent ? ' is-done' : ''}`}
+                    disabled={actionBusyId === detailTarget.id}
+                    onClick={() => {
+                      const target = detailTarget;
+                      setDetailTarget(null);
+                      setFriendTarget(target);
+                      setFriendMsg(scriptConnect.replace(/\[name\]/gi, target.sender_name));
+                    }}
+                  >
+                    {detailTarget.friend_sent ? <Check style={{ width: 13, height: 13 }} /> : <UserPlus style={{ width: 13, height: 13 }} />}
+                    <span>{detailTarget.friend_sent ? 'Đã kết bạn' : 'Kết bạn'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn ghost sm${detailTarget.message_sent ? ' is-done' : ''}`}
+                    disabled={actionBusyId === detailTarget.id}
+                    onClick={() => {
+                      const target = detailTarget;
+                      setDetailTarget(null);
+                      setMsgTarget(target);
+                      setDirectMsg(scriptMessage.replace(/\[name\]/gi, target.sender_name));
+                    }}
+                  >
+                    {detailTarget.message_sent ? <Check style={{ width: 13, height: 13 }} /> : <MessageSquare style={{ width: 13, height: 13 }} />}
+                    <span>{detailTarget.message_sent ? 'Đã nhắn' : 'Nhắn tin'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn ghost sm${detailTarget.saved_crm ? ' is-done' : ''}`}
+                    disabled={detailTarget.saved_crm || actionBusyId === detailTarget.id}
+                    onClick={() => void handleSaveCrm(detailTarget)}
+                  >
+                    {detailTarget.saved_crm ? <Check style={{ width: 13, height: 13 }} /> : <HeartHandshake style={{ width: 13, height: 13 }} />}
+                    <span>{detailTarget.saved_crm ? 'Đã lưu CRM' : 'Lưu CRM'}</span>
+                  </button>
+                </div>
+                <button type="button" className="btn sm" onClick={() => setDetailTarget(null)}>
+                  Đóng
+                </button>
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
 
       {/* Modal Kết bạn nhanh */}
       <Dialog open={Boolean(friendTarget)} onOpenChange={(o) => !o && setFriendTarget(null)}>
