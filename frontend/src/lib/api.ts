@@ -156,6 +156,13 @@ export const api = {
     });
     return res.data;
   },
+  async transcribeAudio(audio: string, mimeType: string) {
+    const res = await request<{ data: { text: string } }>('/ceo/transcribe', {
+      method: 'POST',
+      body: JSON.stringify({ audio, mimeType }),
+    });
+    return res.data.text;
+  },
   async ceoInbox() {
     const res = await request<{ data: CeoMessage[] }>('/ceo/inbox');
     return res.data;

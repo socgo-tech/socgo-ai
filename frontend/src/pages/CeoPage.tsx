@@ -34,6 +34,8 @@ import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { AiAvatar } from '@/components/AiAvatar';
 import { AttachmentPreviewStrip } from '@/components/AttachmentPreviewStrip';
 import { useAttachments } from '@/hooks/useAttachments';
+import { useVoiceInput } from '@/hooks/useVoiceInput';
+import { SpeakButton, VoiceMicButton, voicePlaceholder } from '@/components/VoiceButtons';
 import { MAX_ATTACHMENT_SIZE_BYTES } from '@/lib/attachments';
 import type { CeoMessage, CeoMonitorLog, Project } from '@/types';
 
@@ -47,6 +49,7 @@ export function CeoPage() {
   const { showToast } = useToast();
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const voiceStopRef = useRef<(() => void) | null>(null);
   const sendingRef = useRef(false);
 
   const [messages, setMessages] = useState<CeoMessage[]>([]);
@@ -310,6 +313,7 @@ export function CeoPage() {
       }
       sendingRef.current = true;
       setSending(true);
+      voiceStopRef.current?.();
       try {
         let attachmentNames: string[] = [];
         if (pendingFiles.length > 0) {
@@ -335,6 +339,14 @@ export function CeoPage() {
     },
     [text, attachments, composeProjectId, filterProjectId, loadData, showToast]
   );
+
+  const voice = useVoiceInput({
+    getText: () => textareaRef.current?.value ?? '',
+    setText: (v) => setText(v),
+    onError: (msg) => showToast(msg),
+  });
+
+  voiceStopRef.current = voice.stop;
 
   const handleSend = (e: React.FormEvent) => {
     e.preventDefault();
@@ -670,6 +682,7 @@ export function CeoPage() {
                           <div className="ceo-ai-header">
                             <strong className="small">AI CEO</strong>
                             <span className="tiny muted">{formatTimeVi(msg.created_at)}</span>
+                            <SpeakButton id={msg.id} text={msg.content} />
                           </div>
 
                           <div className="ceo-ai-prose">{msg.content}</div>
@@ -829,15 +842,17 @@ export function CeoPage() {
               onClearError={attachments.clearError}
             />
 
+            <div className="voice-field">
             <textarea
               ref={textareaRef}
               rows={2}
               aria-label="Nội dung giao việc cho AI CEO"
-              placeholder={
+              placeholder={voicePlaceholder(
+                voice.state,
                 activeProject
                   ? `Chỉ đạo cho dự án ${activeProject.name}… (Ctrl+V để dán ảnh)`
                   : 'Nhập mục tiêu, chỉ đạo hoặc câu hỏi cho AI CEO… (Ctrl+V để dán ảnh)'
-              }
+              )}
               value={text}
               disabled={sending}
               onChange={(e) => setText(e.target.value)}
@@ -848,6 +863,10 @@ export function CeoPage() {
                 }
               }}
             />
+            {voice.supported && (
+              <VoiceMicButton state={voice.state} onToggle={voice.toggle} disabled={sending} />
+            )}
+            </div>
 
             <div className="ceo-composer-foot">
               <div className="ceo-composer-left">

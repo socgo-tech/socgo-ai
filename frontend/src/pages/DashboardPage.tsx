@@ -29,6 +29,8 @@ import {
 import { AiAvatar } from '@/components/AiAvatar';
 import { AttachmentPreviewStrip } from '@/components/AttachmentPreviewStrip';
 import { useAttachments } from '@/hooks/useAttachments';
+import { useVoiceInput } from '@/hooks/useVoiceInput';
+import { VoiceMicButton, voicePlaceholder } from '@/components/VoiceButtons';
 import { MAX_ATTACHMENT_SIZE_BYTES } from '@/lib/attachments';
 import { useRealtime } from '@/context/RealtimeContext';
 import { useToast } from '@/context/ToastContext';
@@ -142,6 +144,13 @@ export function DashboardPage() {
     return () => window.clearInterval(id);
   }, [autoApproveEnabled, autoApproveDelay, autoApproveScope, approvals, loadData, nowMs]);
 
+  const voice = useVoiceInput({
+    getText: () => quickTextareaRef.current?.value ?? '',
+    setText: (v) => setQuickText(v),
+    onError: (msg) => showToast(msg),
+  });
+  const voiceStop = voice.stop;
+
   const submitQuickAssign = useCallback(async () => {
     if (sendingRef.current) return;
     const raw = quickTextareaRef.current?.value ?? quickText;
@@ -154,6 +163,7 @@ export function DashboardPage() {
     }
     sendingRef.current = true;
     setSending(true);
+    voiceStop();
     try {
       let attachmentNames: string[] = [];
       if (pendingFiles.length > 0) {
@@ -176,7 +186,7 @@ export function DashboardPage() {
       sendingRef.current = false;
       setSending(false);
     }
-  }, [quickText, attachments, selectedProjectId, navigate, showToast]);
+  }, [quickText, attachments, selectedProjectId, navigate, showToast, voiceStop]);
 
   const handleToggleAutoApprove = async () => {
     if (savingAutoApprove) return;
@@ -358,10 +368,14 @@ export function DashboardPage() {
                   onClearError={attachments.clearError}
                   compact
                 />
+                <div className="voice-field">
                 <textarea
                   ref={quickTextareaRef}
                   aria-label="Yêu cầu giao cho AI CEO"
-                  placeholder="Ví dụ: Lập kế hoạch tuyển 20 tài xế đối tác tại miền Bắc trong tháng 1/2027… (Enter để gửi, Ctrl+V dán ảnh)"
+                  placeholder={voicePlaceholder(
+                    voice.state,
+                    'Ví dụ: Lập kế hoạch tuyển 20 tài xế đối tác tại miền Bắc trong tháng 1/2027… (Enter để gửi, Ctrl+V dán ảnh)'
+                  )}
                   value={quickText}
                   onChange={(e) => setQuickText(e.target.value)}
                   onKeyDown={(e) => {
@@ -371,6 +385,10 @@ export function DashboardPage() {
                     }
                   }}
                 />
+                {voice.supported && (
+                  <VoiceMicButton state={voice.state} onToggle={voice.toggle} disabled={sending} />
+                )}
+                </div>
                 <div className="v2-composer-footer">
                   <div className="v2-composer-tools">
                     <label

@@ -5,6 +5,7 @@ import type { PlanPayload } from '../types.js';
 import { detectSystemAnomalies } from '../utils/orchestration.js';
 import { broadcastRealtime } from '../utils/realtime.js';
 import { autoApproveIfFullMode } from '../utils/autoApprove.js';
+import { resolveGeminiApiKey } from './settings.js';
 
 export const ceoRouter = Router();
 
@@ -227,6 +228,70 @@ ceoRouter.post('/monitor/run', async (_req, res, next) => {
     broadcastRealtime('ceo_monitor_logs', 'INSERT', logItem.id);
     broadcastRealtime('settings', 'UPDATE');
     res.json({ data: logItem, check });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Voice input fallback: phones without Web Speech (iPhone PWA/Safari) record
+// audio and send it here; Gemini transcribes it to Vietnamese text.
+// ---------------------------------------------------------------------------
+const transcribeSchema = z.object({
+  audio: z.string().min(16).max(4_500_000),
+  mimeType: z.string().trim().min(3).max(80),
+});
+
+ceoRouter.post('/transcribe', async (req, res, next) => {
+  try {
+    const body = transcribeSchema.parse(req.body);
+    const settings = await repo.getSettings();
+    const apiKey = resolveGeminiApiKey(settings);
+    if (!apiKey) {
+      res.status(503).json({
+        error: { message: 'Chưa cấu hình Gemini API key nên chưa đổi giọng nói thành chữ được. Anh dùng nút micro trên bàn phím nhé.' },
+      });
+      return;
+    }
+    const mimeType = body.mimeType.split(';')[0].trim() || 'audio/webm';
+    const model = (process.env.GEMINI_STT_MODEL || 'gemini-2.5-flash').trim();
+    const r = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text:
+                    'Chép lại chính xác lời nói trong đoạn ghi âm này thành văn bản tiếng Việt có dấu, có dấu câu. ' +
+                    'Chỉ trả về đúng nội dung lời nói, không thêm giải thích. Nếu không nghe rõ lời nào, trả về chuỗi rỗng.',
+                },
+                { inline_data: { mime_type: mimeType, data: body.audio } },
+              ],
+            },
+          ],
+          generationConfig: { temperature: 0 },
+        }),
+        signal: AbortSignal.timeout(60_000),
+      }
+    );
+    const json = (await r.json().catch(() => ({}))) as {
+      candidates?: { content?: { parts?: { text?: string }[] } }[];
+      error?: { message?: string };
+    };
+    if (!r.ok) {
+      res.status(502).json({ error: { message: `Không đổi được giọng nói thành chữ: ${json?.error?.message || `HTTP ${r.status}`}` } });
+      return;
+    }
+    const text = (json.candidates?.[0]?.content?.parts || [])
+      .map((p) => p.text || '')
+      .join(' ')
+      .trim();
+    res.json({ data: { text } });
   } catch (err) {
     next(err);
   }

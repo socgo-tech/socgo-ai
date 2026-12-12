@@ -10099,3 +10099,79 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
 @keyframes install-banner-in { from { transform: translateY(16px); opacity: 0; } to { transform: none; opacity: 1; } }
 .install-banner--ios .install-banner__text span { opacity: 0.85; line-height: 1.45; }
 .install-banner__glyph { display: inline-block; vertical-align: -2px; color: #0056e0; }
+
+/* ==========================================================================
+   Voice input (mic in composer corner) + read-aloud button on CEO replies
+   ========================================================================== */
+.voice-field {
+  position: relative;
+}
+.voice-field > textarea {
+  padding-right: 54px !important;
+}
+.voice-mic-btn {
+  position: absolute;
+  right: 10px;
+  bottom: 8px;
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  display: inline-grid;
+  place-items: center;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle, var(--surface));
+  color: var(--primary-text, var(--primary));
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s, border-color 0.14s, box-shadow 0.14s;
+  -webkit-tap-highlight-color: transparent;
+}
+.voice-mic-btn:hover:not(:disabled) {
+  background: var(--primary-soft, var(--surface-hover));
+  border-color: var(--primary);
+}
+.voice-mic-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.voice-mic-btn.is-active {
+  background: var(--danger, #dc2626);
+  border-color: var(--danger, #dc2626);
+  color: #fff;
+  animation: voice-pulse 1.4s ease-out infinite;
+}
+.voice-mic-btn.is-busy {
+  color: var(--muted);
+}
+@keyframes voice-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.45); }
+  70% { box-shadow: 0 0 0 10px rgba(220, 38, 38, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0); }
+}
+.voice-spin {
+  animation: voice-spin 0.9s linear infinite;
+}
+@keyframes voice-spin {
+  to { transform: rotate(360deg); }
+}
+.voice-speak-btn {
+  margin-left: auto;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.voice-speak-btn:hover,
+.voice-speak-btn.is-active {
+  color: var(--primary-text, var(--primary));
+  border-color: var(--primary);
+}
