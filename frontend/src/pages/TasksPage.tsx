@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -120,6 +120,7 @@ export function TasksPage() {
   const [autonomyFilter, setAutonomyFilter] = useState('');
   const [dateRange, setDateRange] = useState<DateRangeValue>(INITIAL_DATE_RANGE);
   const [currentPage, setCurrentPage] = useState(1);
+  const summaryBarRef = useRef<HTMLElement | null>(null);
 
   // Drawer state
   const [selectedTask, setSelectedTask] = useState<Task | null>(null);
@@ -355,6 +356,24 @@ export function TasksPage() {
     return map;
   }, [visibleTasks]);
 
+  const visibleLanes = useMemo(() => {
+    if (quickFocus === 'all') return LANES;
+    if (quickFocus === 'attention') {
+      const nonEmpty = LANES.filter((lane) => tasksByLane[lane.key].length > 0);
+      return nonEmpty.length > 0 ? nonEmpty : LANES;
+    }
+    return LANES.filter((lane) => lane.key === quickFocus);
+  }, [quickFocus, tasksByLane]);
+
+  const handleSelectFocus = (next: QuickFocus) => {
+    setQuickFocus(next);
+    if (typeof window !== 'undefined' && window.innerWidth <= 767) {
+      window.requestAnimationFrame(() => {
+        summaryBarRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    }
+  };
+
   useEffect(() => {
     setCurrentPage(1);
   }, [viewMode, query, quickFocus, projectId, departmentId, assigneeId, autonomyFilter, dateRange.preset, dateRange.from, dateRange.to]);
@@ -402,7 +421,7 @@ export function TasksPage() {
           </p>
         </div>
 
-        <div className="row wrap" style={{ gap: 10 }}>
+        <div className="tasks-head-actions">
           <div className="tasks-view-switch" role="tablist" aria-label="Chế độ hiển thị công việc">
             <button
               type="button"
@@ -426,7 +445,7 @@ export function TasksPage() {
             </button>
           </div>
 
-          <button type="button" className="btn primary" onClick={() => setCreateOpen(true)}>
+          <button type="button" className="btn primary tasks-create-btn" onClick={() => setCreateOpen(true)}>
             <Plus className="icon" />
             Tạo phiếu công việc
           </button>
@@ -434,12 +453,12 @@ export function TasksPage() {
       </div>
 
       {/* Executive Summary & Quick Focus Strip */}
-      <section className="tasks-summary-bar" aria-label="Tóm tắt tiến độ công việc">
+      <section ref={summaryBarRef} className="tasks-summary-bar" aria-label="Tóm tắt tiến độ công việc">
         <div className="tasks-quick-pills">
           <button
             type="button"
             className={`tasks-stat-pill ${quickFocus === 'all' ? 'active' : ''}`}
-            onClick={() => setQuickFocus('all')}
+            onClick={() => handleSelectFocus('all')}
           >
             <span className="tasks-stat-label">Tổng phiếu</span>
             <strong className="tasks-stat-val">{metrics.total}</strong>
@@ -450,7 +469,7 @@ export function TasksPage() {
               key={lane.key}
               type="button"
               className={`tasks-stat-pill ${quickFocus === lane.key ? 'active' : ''}`}
-              onClick={() => setQuickFocus(quickFocus === lane.key ? 'all' : lane.key)}
+              onClick={() => handleSelectFocus(quickFocus === lane.key ? 'all' : lane.key)}
               title={`Chỉ xem cột ${lane.label}`}
             >
               <span className="tasks-lane-dot" style={{ background: lane.dotColor }} />
@@ -466,7 +485,7 @@ export function TasksPage() {
             className={`tasks-stat-pill ${metrics.attention > 0 ? 'warn' : ''} ${
               quickFocus === 'attention' ? 'active' : ''
             }`}
-            onClick={() => setQuickFocus(quickFocus === 'attention' ? 'all' : 'attention')}
+            onClick={() => handleSelectFocus(quickFocus === 'attention' ? 'all' : 'attention')}
             title="Phiếu bị chặn, chờ duyệt hoặc mức Đỏ chưa xong (nằm rải rác trong các cột)"
           >
             <ShieldAlert
@@ -587,8 +606,8 @@ export function TasksPage() {
 
       {/* MAIN VIEW: PRO KANBAN BOARD OR EXECUTIVE TABLE LIST */}
       {viewMode === 'board' ? (
-        <div className="tasks-board" id="board">
-          {LANES.map((lane) => {
+        <div className={`tasks-board${visibleLanes.length === 1 ? ' tasks-board-focused' : ''}`} id="board">
+          {visibleLanes.map((lane) => {
             const laneTasks = tasksByLane[lane.key];
             const pagedLaneTasks = laneTasks.slice(startIndex, startIndex + TASKS_PER_PAGE);
             return (
