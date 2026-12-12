@@ -17,7 +17,7 @@ import { useRealtime } from '@/context/RealtimeContext';
 import { useToast } from '@/context/ToastContext';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { AiAvatar } from '@/components/AiAvatar';
-import { formatDateVi, formatTimeVi, pad2, TASK_STATUS_META } from '@/lib/utils';
+import { formatDateVi, formatTimeVi, TASK_STATUS_META } from '@/lib/utils';
 import type { Agent, ProjectDetail, ProjectStatus } from '@/types';
 
 type ProjectTab = 'overview' | 'tasks' | 'people' | 'docs' | 'knowledge';
@@ -134,40 +134,40 @@ export function ProjectDetailPage() {
   ];
 
   return (
-    <>
-      <div className="pagehead">
+    <div className="pd-page">
+      <Link className="small blue pd-back" to="/projects">
+        ← Tất cả dự án
+      </Link>
+
+      <div className="pagehead pd-head">
         <div>
           <h1>{project.name}</h1>
           <p>
             {project.code} · {project.pm_agent?.name || 'AI Tech'} · Hạn {formatDateVi(project.due_date)}
           </p>
         </div>
-        <div className="row wrap" style={{ gap: 8 }}>
-          <button type="button" className="btn" onClick={openEditModal}>
+        <div className="row wrap pd-actions" style={{ gap: 8 }}>
+          <button type="button" className="btn pd-edit" onClick={openEditModal}>
             <Pencil className="icon" />
             Sửa dự án
           </button>
           <button
             type="button"
-            className="btn ghost"
+            className="btn ghost pd-delete"
             style={{ color: 'var(--danger)' }}
             onClick={() => setDeleteOpen(true)}
           >
             <Trash2 className="icon" />
             Xóa
           </button>
-          <Link className="btn primary" to="/ceo">
+          <Link className="btn primary pd-chat" to="/ceo">
             <Bot className="icon" />
             Trao đổi với AI CEO
           </Link>
         </div>
       </div>
 
-      <Link className="small blue" to="/projects">
-        ← Tất cả dự án
-      </Link>
-
-      <div className="tabs" role="tablist">
+      <div className="tabs pd-tabs" role="tablist">
         {tabs.map((t) => (
           <button
             key={t.key}
@@ -184,7 +184,7 @@ export function ProjectDetailPage() {
 
       {tab === 'overview' && (
         <div className="stack">
-          <div className="grid4">
+          <div className="grid4 pd-stats">
             <section className="card stat">
               <div className="between">
                 <span className="label">Tiến độ</span>
@@ -194,7 +194,13 @@ export function ProjectDetailPage() {
               </div>
               <div className="num">{project.progress ?? 0}%</div>
               <div className="delta">
-                {project.status === 'active' ? 'Đang triển khai' : project.status}
+                {project.status === 'active'
+                  ? 'Đang triển khai'
+                  : project.status === 'paused'
+                    ? 'Tạm dừng'
+                    : project.status === 'done'
+                      ? 'Đã hoàn thành'
+                      : project.status}
               </div>
             </section>
 
@@ -220,7 +226,7 @@ export function ProjectDetailPage() {
                   <Users className="icon" />
                 </span>
               </div>
-              <div className="num">{pad2(project.agents.length)}</div>
+              <div className="num">{project.agents.length}</div>
               <div className="delta">Đang tham gia dự án</div>
             </section>
 
@@ -231,7 +237,7 @@ export function ProjectDetailPage() {
                   <ShieldCheck className="icon" />
                 </span>
               </div>
-              <div className="num">{pad2(project.pending_approvals ?? 0)}</div>
+              <div className="num">{project.pending_approvals ?? 0}</div>
               <div className="delta">Cần Giám đốc phản hồi</div>
             </section>
           </div>
@@ -547,6 +553,6 @@ export function ProjectDetailPage() {
           </div>
         </DialogContent>
       </Dialog>
-    </>
+    </div>
   );
 }

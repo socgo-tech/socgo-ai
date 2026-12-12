@@ -9879,3 +9879,169 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
     padding: 0 12px;
   }
 }
+
+/* ==========================================================================
+   Mobile design pass (2026-12-12): drawer footer, project detail header,
+   tabs, compact stat tiles.
+   ========================================================================== */
+.v2-drawer-foot {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+.v2-drawer-foot .btn {
+  width: 100%;
+  border-radius: 10px;
+}
+.v2-drawer-logout {
+  color: var(--danger, #dc2626);
+  border-color: color-mix(in srgb, var(--danger, #dc2626) 28%, var(--border));
+}
+.v2-drawer-logout:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger, #dc2626) 8%, var(--surface));
+}
+
+.pd-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: fit-content;
+  font-weight: 600;
+}
+
+@media (max-width: 767px) {
+  .v2-drawer {
+    padding: 20px 18px calc(16px + env(safe-area-inset-bottom));
+  }
+
+  /* Page headers */
+  .pagehead {
+    gap: 12px;
+    align-items: stretch;
+  }
+  .pagehead h1 {
+    font-size: 20px;
+    line-height: 1.3;
+  }
+  .pagehead p {
+    font-size: 12.5px;
+  }
+
+  /* Project detail: primary action full width, Sửa | Xóa as equal halves */
+  .pd-actions {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+  }
+  .pd-actions .btn {
+    width: 100%;
+    border-radius: 10px;
+  }
+  .pd-actions .pd-chat {
+    grid-column: 1 / -1;
+    order: -1;
+    min-height: 44px;
+  }
+  .pd-actions .pd-delete {
+    border: 1px solid color-mix(in srgb, var(--danger, #dc2626) 28%, var(--border));
+    background: var(--surface);
+  }
+
+  /* Tabs: swipeable, no grey scrollbar */
+  .tabs {
+    gap: 18px;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .tabs::-webkit-scrollbar {
+    display: none;
+  }
+  .tab {
+    flex-shrink: 0;
+  }
+
+  /* Compact stat tiles */
+  .grid4 {
+    gap: 10px;
+  }
+  .card.stat {
+    padding: 12px 14px;
+    gap: 6px;
+  }
+  .stat .num {
+    font-size: 24px;
+    letter-spacing: -0.6px;
+  }
+  .stat .tileicon {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+  }
+  .stat .tileicon .icon {
+    width: 15px;
+    height: 15px;
+  }
+  .stat .delta {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Cards: slightly tighter on phones */
+  .card {
+    padding: 16px;
+  }
+  .card.flush {
+    padding: 0;
+  }
+  .card h2 {
+    font-size: 16px;
+  }
+}
+.pd-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+.pd-page > .pd-back {
+  margin-bottom: -8px;
+}
+@media (max-width: 767px) {
+  .pd-page {
+    gap: 14px;
+  }
+}
+
+/* Page header action rows on phones: a neat grid instead of a ragged
+   right-aligned wrap (CRM and similar headers). */
+@media (max-width: 767px) {
+  .zo-head > .btn {
+    flex: 1 1 auto;
+  }
+  .crm-head > .row.wrap {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px !important;
+    width: 100%;
+    margin-left: 0;
+  }
+  .crm-head > .row.wrap > .tasks-view-switch {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  .crm-head > .row.wrap > .tasks-view-switch .tasks-view-btn {
+    justify-content: center;
+  }
+  .crm-head > .row.wrap > .btn {
+    width: 100%;
+    min-width: 0;
+    padding-left: 6px;
+    padding-right: 6px;
+    border-radius: 10px;
+  }
+}

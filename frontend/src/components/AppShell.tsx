@@ -648,12 +648,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     </div>
                   ))}
                 </div>
-                <div className="row" style={{ marginTop: 'auto', paddingTop: 12, borderTop: '1px solid var(--border)' }}>
-                  <button type="button" className="btn grow" onClick={toggleTheme}>
+                <div className="v2-drawer-foot">
+                  <button type="button" className="btn" onClick={toggleTheme}>
                     {theme === 'dark' ? <Sun className="icon" /> : <Moon className="icon" />}
                     {theme === 'dark' ? 'Giao diện sáng' : 'Giao diện tối'}
                   </button>
-                  <button type="button" className="btn ghost" onClick={handleLogout}>
+                  <button type="button" className="btn v2-drawer-logout" onClick={handleLogout}>
                     <LogOut className="icon" />
                     Đăng xuất
                   </button>
