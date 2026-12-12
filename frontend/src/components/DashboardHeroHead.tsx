@@ -292,16 +292,25 @@ export function DashboardHeroHead() {
   const occasion = useMemo(() => resolveOccasion(now), [now]);
   const dayPhase = useMemo(() => getDayPhase(now.getHours()), [now]);
 
-  const todayDisplay = useMemo(
+  const todayWeekday = useMemo(
     () =>
       now.toLocaleDateString('vi-VN', {
         weekday: 'long',
+      }),
+    [now]
+  );
+
+  const todayDateNum = useMemo(
+    () =>
+      now.toLocaleDateString('vi-VN', {
         day: '2-digit',
         month: '2-digit',
         year: 'numeric',
       }),
     [now]
   );
+
+  const todayDisplay = `${todayWeekday}, ${todayDateNum}`;
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
@@ -365,26 +374,76 @@ export function DashboardHeroHead() {
 
   return (
     <div className={`v2-page-head v2-hero-banner tone-${occasion.tone} phase-${dayPhase}`}>
+      {/* Painterly atmospheric canvas: celestial orb, aurora, gentle horizon hills & seasonal silhouette */}
       <div className="v2-hero-sky" aria-hidden="true">
         <span className="v2-hero-orb" />
         <span className="v2-hero-aurora" />
+        <svg className="v2-hero-art" viewBox="0 0 1200 180" preserveAspectRatio="none">
+          <defs>
+            <linearGradient id="heroHillBack" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="currentColor" stopOpacity="0.14" />
+              <stop offset="100%" stopColor="currentColor" stopOpacity="0.02" />
+            </linearGradient>
+            <linearGradient id="heroHillFront" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="currentColor" stopOpacity="0.22" />
+              <stop offset="100%" stopColor="currentColor" stopOpacity="0.04" />
+            </linearGradient>
+          </defs>
+          {/* Soft rolling watercolor horizon layers */}
+          <path
+            d="M0,140 C180,95 360,155 580,115 C800,75 980,130 1200,92 L1200,180 L0,180 Z"
+            fill="url(#heroHillBack)"
+          />
+          <path
+            d="M0,156 C240,126 420,168 680,134 C910,104 1060,148 1200,126 L1200,180 L0,180 Z"
+            fill="url(#heroHillFront)"
+          />
+          {dayPhase === 'night' && (
+            <g opacity="0.55">
+              {/* Soft crescent moon in upper sky */}
+              <path
+                d="M845 28 A18 18 0 1 0 868 50 A14 14 0 1 1 845 28 Z"
+                fill="#fef9c3"
+              />
+              <circle cx="770" cy="36" r="1.6" fill="#ffffff" opacity="0.85" />
+              <circle cx="910" cy="48" r="1.4" fill="#e0e7ff" opacity="0.7" />
+              <circle cx="655" cy="26" r="1.8" fill="#fef08a" opacity="0.75" />
+              <circle cx="515" cy="42" r="1.2" fill="#ffffff" opacity="0.55" />
+            </g>
+          )}
+          {occasion.tone === 'xmas' && (
+            <g opacity="0.28" fill="currentColor">
+              {/* Gentle pine tree silhouettes along the misty ridge */}
+              <polygon points="620,145 632,108 644,145" />
+              <polygon points="642,148 652,118 662,148" />
+              <polygon points="738,142 748,112 758,142" />
+            </g>
+          )}
+        </svg>
       </div>
+
       <div className="v2-hero-left">
         <div className="v2-hero-occasion">
           <span className="v2-hero-emoji" aria-hidden="true">
             {occasion.emoji}
           </span>
           <span className="v2-hero-occasion-text">{occasion.badge}</span>
-          <Sparkles className="v2-hero-sparkle" style={{ width: 13, height: 13, opacity: 0.85, flex: 'none' }} />
+          <Sparkles className="v2-hero-sparkle" style={{ width: 14, height: 14, opacity: 0.85, flex: 'none' }} />
         </div>
         <p className="muted v2-hero-sub">{occasion.subtitle}</p>
       </div>
 
       <div className="v2-hero-right">
-        <div className="v2-date-line row">
-          <Calendar className="icon" style={{ width: 15, height: 15 }} />
-          <span>{todayDisplay}</span>
+        <div className="v2-date-line" title={todayDisplay}>
+          <Calendar className="v2-date-ico" style={{ width: 14, height: 14 }} />
+          <div className="v2-date-stack">
+            <span className="v2-date-weekday">{todayWeekday}</span>
+            <span className="v2-date-num">{todayDateNum}</span>
+          </div>
+          <span className="v2-date-inline">{todayDisplay}</span>
         </div>
+
+        <span className="v2-hero-divider" aria-hidden="true" />
 
         <div className="v2-weather-wrap" ref={menuRef}>
           <button
@@ -396,18 +455,21 @@ export function DashboardHeroHead() {
           >
             {weatherMeta && weather ? (
               <>
-                <WeatherGlyph kind={weatherMeta.kind} />
-                <strong className="v2-weather-temp">{weather.temp}°C</strong>
-                <span className="v2-weather-desc">{weatherMeta.label}</span>
-                <span className="v2-weather-sep">·</span>
-                <span className="v2-weather-city">
-                  <MapPin style={{ width: 12, height: 12 }} />
-                  {weather.cityName}
+                <span className="v2-weather-glyph">
+                  <WeatherGlyph kind={weatherMeta.kind} />
                 </span>
+                <strong className="v2-weather-temp">{weather.temp}°</strong>
+                <div className="v2-weather-meta">
+                  <span className="v2-weather-city">
+                    <MapPin style={{ width: 11, height: 11 }} />
+                    {weather.cityName}
+                  </span>
+                  <span className="v2-weather-desc">{weatherMeta.label}</span>
+                </div>
               </>
             ) : (
               <>
-                <CloudSun style={{ width: 15, height: 15, color: '#d97706' }} />
+                <CloudSun style={{ width: 16, height: 16, color: '#d97706' }} />
                 <span className="v2-weather-city">{city.name}</span>
               </>
             )}
