@@ -21,6 +21,7 @@ import { broadcastRealtime } from '../utils/realtime.js';
 import { resolveUploadRefs, uploadRefToPath } from '../utils/uploadRefs.js';
 import { getBlockedExecutors } from '../utils/aiGateway.js';
 import { autoApproveIfFullMode, isFullAutoApproveEnabled } from '../utils/autoApprove.js';
+import { decideApproval } from './approvals.js';
 import { claimBrowserJob, finishBrowserJob } from '../social/browserJobs.js';
 import { isFlowRunnerOnline, resolveGeminiApiKey } from './settings.js';
 import { zaloRepo } from '../zalo/zaloRepo.js';
@@ -276,6 +277,7 @@ const ceoReplySchema = z.object({
       title: z.string().min(1),
       goal: z.string().optional(),
       level: z.enum(['green', 'yellow', 'red']).optional(),
+      quick: z.boolean().optional(),
       allocations: z
         .array(
           z.object({
@@ -292,6 +294,20 @@ const ceoReplySchema = z.object({
     .nullable()
     .optional(),
 });
+
+// Việc nhanh: đánh dấu phiếu bằng tool này để khi CEO nghiệm thu thì gửi nguyên nội dung vào chat CEO.
+const QUICK_REPLY_TOOL = 'quick_reply';
+// Phiếu việc nhanh chỉ được là việc viết nội bộ: không gửi/đăng/đọc giọng nói/thao tác trình duyệt/code.
+const QUICK_UNSAFE_EXECUTORS = new Set(['browser', 'zalo', 'email', 'antigravity', 'flow', 'veo', 'manual', 'image']);
+const QUICK_UNSAFE_TITLE_RE =
+  /(nh[aắ]n tin|g[uử]i (tin|email|cho)|đ[aă]ng b[aà]i|đọc (lại|to|cho)|chuyển (thành )?giọng|text.?to.?speech|tts|ghi âm|gọi điện)/i;
+function isQuickSafeTask(t: { title: string; executor?: string; autonomy?: string }): boolean {
+  if (t.autonomy === 'red') return false;
+  if (t.executor && QUICK_UNSAFE_EXECUTORS.has(t.executor.toLowerCase())) return false;
+  // Phiếu viết ("Viết truyện vui gửi anh…") vẫn là việc viết; chỉ loại phiếu chỉ để gửi/đọc/đăng.
+  if (/^\s*(viết|soạn|sáng tác|kể|trả lời|giải thích)/i.test(t.title)) return true;
+  return !QUICK_UNSAFE_TITLE_RE.test(t.title);
+}
 
 // 1. Register worker & recover any stuck IN_PROGRESS task owned by this worker
 workerRouter.post('/register', async (req, res, next) => {
@@ -1067,6 +1083,11 @@ workerRouter.post('/ceo/reply', async (req, res, next) => {
     let planData: PlanPayload | null = null;
     let approval = null;
 
+    // Việc nhanh (truyện vui, thơ, trả lời ngắn cho Giám đốc): chỉ phiếu nội bộ an toàn → tự duyệt ngay,
+    // không giao "browser"/gửi tin/đọc giọng nói; kết quả đầy đủ được đưa thẳng vào chat CEO khi nghiệm thu.
+    const quickTasks = body.plan?.quick ? (body.plan.tasks || []).filter((t) => isQuickSafeTask(t)) : [];
+    const isQuick = Boolean(body.plan?.quick) && quickTasks.length > 0;
+
     if (body.plan) {
       planData = {
         code: body.plan.code || `KH-${String(Math.floor(100 + Math.random() * 899))}`,
@@ -1074,7 +1095,16 @@ workerRouter.post('/ceo/reply', async (req, res, next) => {
         goal: body.plan.goal || '',
         level: 'red',
         allocations: body.plan.allocations || [],
-        tasks: body.plan.tasks || [],
+        tasks: isQuick
+          ? quickTasks.slice(0, 2).map((t, i) => ({
+              ...t,
+              autonomy: 'green' as const,
+              executor: t.executor && ['chatgpt', 'gemini', 'claude', 'codex'].includes(t.executor.toLowerCase()) ? t.executor : 'claude',
+              tools: Array.from(new Set([...(t.tools || []), QUICK_REPLY_TOOL])),
+              depends_on_index: (t.depends_on_index || []).filter((d) => d < i),
+            }))
+          : body.plan.tasks || [],
+        ...(isQuick ? { quick: true } : {}),
       };
 
       const approvalContent = [
@@ -1120,7 +1150,17 @@ workerRouter.post('/ceo/reply', async (req, res, next) => {
         .catch(() => {});
     }
     if (approval) {
-      const didAuto = await autoApproveIfFullMode(approval.id);
+      let didAuto = false;
+      if (isQuick) {
+        didAuto = await decideApproval(
+          approval.id,
+          'approved',
+          'Việc nhanh nội bộ (mức xanh) — hệ thống tự duyệt ngay để AI Content làm luôn, kết quả gửi thẳng vào chat CEO.'
+        )
+          .then(() => true)
+          .catch(() => false);
+      }
+      if (!didAuto) didAuto = await autoApproveIfFullMode(approval.id);
       if (didAuto) {
         approval = { ...approval, status: 'approved' };
       } else {
@@ -1377,10 +1417,23 @@ workerRouter.post('/ceo-review/submit', async (req, res, next) => {
         level: 'yellow',
       });
 
+      // Việc nhanh: gửi nguyên văn kết quả (truyện, thơ, câu trả lời…) để Giám đốc đọc/nghe ngay trong chat CEO
+      const quickOutputs: string[] = [];
+      for (const d of body.decisions) {
+        const t = await repo.getTask(d.task_id);
+        if (t && t.status === 'COMPLETED' && (t.tools || []).includes(QUICK_REPLY_TOOL) && t.output_text?.trim()) {
+          quickOutputs.push(t.output_text.trim());
+        }
+      }
+      const reportContent =
+        quickOutputs.length > 0
+          ? `${quickOutputs.join('\n\n---\n\n')}\n\n_(AI Content viết, AI CEO đã nghiệm thu. Anh bấm nút loa để nghe đọc.)_`
+          : body.director_report;
+
       reportMessage = await repo.createCeoMessage({
         project_id: body.projectId ?? null,
         sender: 'ceo',
-        content: body.director_report,
+        content: reportContent,
         attachments: [],
         status: 'done',
         plan_data: null,

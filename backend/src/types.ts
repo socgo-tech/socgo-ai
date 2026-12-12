@@ -169,6 +169,8 @@ export interface PlanPayload {
   tasks?: PlanTaskSpec[];
   summary?: string;
   content?: string;
+  /** Việc nhanh: tự duyệt, kết quả đầy đủ gửi thẳng vào chat CEO */
+  quick?: boolean;
 }
 
 export interface CeoMessage {
