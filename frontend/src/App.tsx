@@ -5,6 +5,7 @@ import { RealtimeProvider } from '@/context/RealtimeContext';
 import { ThemeProvider } from '@/context/ThemeContext';
 import { ToastProvider } from '@/context/ToastContext';
 import { AppShell } from '@/components/AppShell';
+import { InstallAppBanner } from '@/components/InstallAppBanner';
 import { LoginPage } from '@/pages/LoginPage';
 import { DashboardPage } from '@/pages/DashboardPage';
 import { CeoPage } from '@/pages/CeoPage';
@@ -310,6 +311,7 @@ export function App() {
               />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
+            <InstallAppBanner />
           </BrowserRouter>
         </RealtimeProvider>
         </AuthProvider>
