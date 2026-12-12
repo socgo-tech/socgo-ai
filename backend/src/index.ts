@@ -59,6 +59,11 @@ app.use(
 );
 app.use(express.json({ limit: '5mb' }));
 app.use(requestLogger);
+// Đường dẫn cũ /api/v1/... vẫn chạy như /api/...
+app.use((req, _res, next) => {
+  if (req.url === '/api/v1' || req.url.startsWith('/api/v1/')) req.url = '/api' + req.url.slice(7);
+  next();
+});
 
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,

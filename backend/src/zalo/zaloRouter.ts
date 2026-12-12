@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { Router } from 'express';
+import { Router, type NextFunction, type Request, type Response } from 'express';
 import multer from 'multer';
 import { z } from 'zod';
 import { config } from '../config.js';
@@ -1318,13 +1318,34 @@ zaloRouter.get('/groups/member-visibility', async (req, res, next) => {
 });
 
 // Toàn bộ thành viên của 1 nhóm (chiến dịch kết bạn từ nhóm)
-zaloRouter.get('/groups/:groupId/members', async (req, res, next) => {
-  try {
-    const accountId = typeof req.query.accountId === 'string' ? req.query.accountId : '';
-    if (!accountId) throw new AppError('Thiếu tài khoản Zalo của nhóm.', 400, 'VALIDATION_ERROR');
-    const acc = await zaloRepo.getAccount(accountId);
+// Nếu không truyền accountId: tự chọn tài khoản Zalo đang kết nối có nhóm này.
+async function resolveGroupAccountId(gid: string, rawAccountId: unknown): Promise<string> {
+  const given = typeof rawAccountId === 'string' ? rawAccountId.trim() : '';
+  if (given) {
+    const acc = await zaloRepo.getAccount(given);
     if (!acc) throw new AppError('Không tìm thấy tài khoản Zalo.', 404, 'NOT_FOUND');
-    const gid = String(req.params.groupId).replace(/^group_/, '');
+    return given;
+  }
+  const groups = (await zaloRepo.listGroups()).filter(
+    (g) => String(g.group_id).replace(/^group_/, '') === gid
+  );
+  if (groups.length === 0) {
+    throw new AppError(
+      'Chưa thấy nhóm này trong danh sách nhóm đã đồng bộ. Anh vào Nhóm & Danh bạ, đồng bộ nhóm rồi thử lại.',
+      404,
+      'NOT_FOUND'
+    );
+  }
+  const accounts = await zaloRepo.listAccounts();
+  const active = new Set(accounts.filter((a) => a.status === 'active').map((a) => a.id));
+  return (groups.find((g) => active.has(g.account_id)) || groups[0]).account_id;
+}
+
+async function handleGroupMembers(req: Request, res: Response, next: NextFunction, forceRefresh: boolean) {
+  try {
+    const gid = String(req.params.groupId).replace(/^group_/, '').trim();
+    if (!/^\d+$/.test(gid)) throw new AppError('Mã nhóm Zalo không hợp lệ.', 400, 'VALIDATION_ERROR');
+    const accountId = await resolveGroupAccountId(gid, req.query.accountId ?? req.body?.accountId);
     // Người từng nhắn trong nhóm (đã lưu ở Hộp thư) để bổ sung khi Zalo không trả đủ danh sách
     const senders = await getPool()
       .query<{ uid: string; name: string; avatar: string | null }>(
@@ -1342,7 +1363,7 @@ zaloRouter.get('/groups/:groupId/members', async (req, res, next) => {
     let meta: unknown = null;
     try {
       const out = await zaloPersonalService.getAllGroupMembers(accountId, gid, {
-        force: req.query.refresh === '1',
+        force: forceRefresh || req.query.refresh === '1',
         extraUids: senders,
       });
       members = out.members;
@@ -1365,12 +1386,17 @@ zaloRouter.get('/groups/:groupId/members', async (req, res, next) => {
       data: members
         .filter((m) => !selfIds.has(m.uid))
         .map((m) => ({ ...m, is_friend: friendSet.has(m.uid) })),
-      meta,
+      meta: meta ? { ...(meta as object), account_id: accountId } : { account_id: accountId },
     });
   } catch (err) {
     next(err);
   }
-});
+}
+
+zaloRouter.get('/groups/:groupId/members', (req, res, next) => handleGroupMembers(req, res, next, false));
+// "Quét lại thành viên": luôn bỏ cache, lấy mới từ Zalo
+zaloRouter.get('/groups/:groupId/sync-members', (req, res, next) => handleGroupMembers(req, res, next, true));
+zaloRouter.post('/groups/:groupId/sync-members', (req, res, next) => handleGroupMembers(req, res, next, true));
 
 zaloRouter.get('/groups', async (req, res, next) => {
   try {
