@@ -9673,3 +9673,124 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
 .ap-pop-reject-btn:hover:not(:disabled) {
   background: color-mix(in srgb, var(--danger, #dc2626) 10%, var(--surface));
 }
+
+/* ==========================================================================
+   Mobile fit (2026-12-12) — no horizontal overflow on Reports / Approvals /
+   Projects; filter rows wrap, tab rows scroll inside their pill, KPI grids
+   stay balanced.
+   ========================================================================== */
+@media (max-width: 1100px) {
+  /* Reports 5-tile ledger in 2 columns: last tile spans full width */
+  .rp-ledger .zo-ledger-cell:nth-child(2n) {
+    border-right: 0;
+  }
+  .rp-ledger .zo-ledger-cell:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+    border-bottom: 0;
+  }
+}
+
+@media (max-width: 767px) {
+  .v2-main-content {
+    min-width: 0;
+    overflow-x: clip;
+  }
+  .zo-page,
+  .ap-page {
+    min-width: 0;
+  }
+
+  /* Toolbars: wrap instead of pushing the page wider */
+  .tasks-toolbar {
+    flex-wrap: wrap;
+    align-items: stretch;
+  }
+  .tasks-toolbar .tasks-view-switch {
+    display: flex;
+    flex-wrap: wrap;
+    height: auto;
+    width: 100%;
+    max-width: 100%;
+  }
+  .tasks-toolbar .tasks-view-btn {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+  .tasks-filter-selects {
+    flex-wrap: wrap;
+    flex-shrink: 1;
+    width: 100%;
+  }
+  .tasks-filter-selects > .tasks-select,
+  .tasks-filter-selects > .drf-wrap {
+    flex: 1 1 140px;
+    min-width: 0;
+    max-width: none;
+  }
+  .tasks-filter-selects > .drf-wrap .drf-select-box,
+  .tasks-filter-selects > .drf-wrap .drf-select {
+    width: 100%;
+    max-width: none;
+  }
+  .tasks-filter-selects > .drf-wrap .drf-select-box {
+    flex: 1 1 auto;
+  }
+
+  /* Approvals header + auto-approve card */
+  .ap-legend {
+    flex-wrap: wrap;
+    gap: 6px 14px;
+  }
+  .ap-auto-main {
+    min-width: 0;
+    flex-basis: 100%;
+  }
+  .ap-auto-controls {
+    width: 100%;
+  }
+  .ap-auto-field {
+    flex: 1 1 100%;
+    white-space: normal;
+  }
+  .ap-auto-field > span {
+    flex: 0 0 82px;
+  }
+  .ap-auto-field .tasks-select {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: none;
+  }
+}
+
+/* Small phones: 4-tile ledgers become a 2x2 grid instead of one tall column */
+@media (max-width: 600px) {
+  .zo-ledger {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .zo-ledger-cell {
+    padding: 14px 10px;
+    border-right: 0;
+    border-bottom: 0;
+  }
+  .zo-ledger-cell:nth-child(odd):not(:last-child) {
+    border-right: 1px solid var(--border);
+  }
+  .zo-ledger-cell:nth-child(-n + 2) {
+    border-bottom: 1px solid var(--border);
+  }
+  .zo-ledger-cell:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+  .zo-ledger-val {
+    font-size: 22px;
+  }
+  .zo-ledger-sub {
+    font-size: 11px;
+  }
+  .rp-ledger .zo-ledger-cell {
+    border-bottom: 1px solid var(--border);
+  }
+  .rp-ledger .zo-ledger-cell:last-child {
+    border-bottom: 0;
+  }
+}
