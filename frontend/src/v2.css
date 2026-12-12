@@ -7216,10 +7216,6 @@ table td {
   }
 }
 @media (max-width: 640px) {
-  .rp-donut-layout {
-    flex-direction: column;
-    align-items: flex-start;
-  }
   .rp-mini-grid4 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -10226,5 +10222,106 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
   /* Home: the 1-col dashboard sits right under the greeting */
   .v2-page-head {
     margin-bottom: 14px;
+  }
+}
+
+/* Reports: donut legend as an aligned table, department workload as
+   horizontal stacked bars (readable on phones, balanced on desktop). */
+.rp-donut-row {
+  display: grid;
+  grid-template-columns: 10px minmax(0, 1fr) 32px 40px;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  padding: 2px 0;
+}
+.rp-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+.rp-donut-label {
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rp-donut-count {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+.rp-donut-pct {
+  text-align: right;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.rp-hbars {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-top: 4px;
+}
+.rp-hbar-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.rp-hbar-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+}
+.rp-hbar-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-weight: 600;
+  color: var(--ink);
+}
+.rp-hbar-nums {
+  flex: none;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.rp-hbar-nums b {
+  color: var(--ink);
+}
+.rp-hbar-blocked {
+  color: #dc2626;
+}
+.rp-hbar-track {
+  height: 10px;
+  border-radius: 99px;
+  background: var(--surface-hover);
+  overflow: hidden;
+  display: flex;
+  gap: 2px;
+}
+.rp-hbar-track i {
+  display: block;
+  height: 100%;
+  border-radius: 99px;
+  transition: width 0.3s ease;
+}
+@media (max-width: 640px) {
+  .rp-donut-layout {
+    flex-direction: row;
+    align-items: center;
+    gap: 16px;
+  }
+  .rp-donut-box {
+    width: 116px;
+    height: 116px;
+  }
+  .rp-donut-row {
+    grid-template-columns: 9px minmax(0, 1fr) 26px 34px;
+    gap: 6px;
+    font-size: 12.5px;
   }
 }

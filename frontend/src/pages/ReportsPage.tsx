@@ -395,9 +395,9 @@ export function ReportsPage() {
   }, [filteredApprovals]);
 
   const onlineWorkers = workers.filter((w) => w.computed_status === 'online').length;
-  const maxDeptBarVal = Math.max(
+  const maxDeptTotal = Math.max(
     1,
-    ...computed.depts.flatMap((d) => [d.completed_count, d.active_count, d.blocked_count])
+    ...computed.depts.map((d) => d.completed_count + d.active_count + d.blocked_count)
   );
 
   const handleExportCsv = () => {
@@ -810,14 +810,10 @@ export function ReportsPage() {
                 const pct = statusDonut.total > 0 ? Math.round((g.count / statusDonut.total) * 100) : 0;
                 return (
                   <div key={g.key} className="rp-donut-row">
-                    <span className="row" style={{ gap: 7 }}>
-                      <i className="rp-swatch" style={{ background: g.color }} />
-                      <span className="small">{g.label}</span>
-                    </span>
-                    <span className="rp-donut-val">
-                      <b>{g.count}</b>
-                      <span className="muted"> ({pct}%)</span>
-                    </span>
+                    <i className="rp-swatch" style={{ background: g.color }} />
+                    <span className="rp-donut-label">{g.label}</span>
+                    <b className="rp-donut-count">{g.count}</b>
+                    <span className="rp-donut-pct">{pct}%</span>
                   </div>
                 );
               })}
@@ -889,42 +885,47 @@ export function ReportsPage() {
             </div>
           </div>
 
-          <div className="rp-grouped-bars">
-            {computed.depts.map((d) => {
-              const items = [
-                { key: 'done', val: d.completed_count, color: '#0056e0', label: 'Hoàn thành' },
-                { key: 'active', val: d.active_count, color: '#93c5fd', label: 'Đang xử lý' },
-                { key: 'blocked', val: d.blocked_count, color: '#ef4444', label: 'Bị chặn' },
-              ];
-              return (
-                <div key={d.department_id} className="rp-bar-group">
-                  <div className="rp-bar-cols">
-                    {items.map((it) => {
-                      const pct = it.val > 0 ? Math.max(10, Math.round((it.val / maxDeptBarVal) * 100)) : 0;
-                      return (
-                        <div key={it.key} className="rp-bar-col">
-                          <span className="rp-bar-num">{it.val > 0 ? it.val : ''}</span>
-                          <div className="rp-bar-track">
-                            <div
-                              className="rp-bar-fill"
-                              style={{ height: `${pct}%`, background: it.color }}
-                              title={`${d.name} · ${it.label}: ${it.val}`}
-                            />
-                          </div>
-                        </div>
-                      );
-                    })}
+          <div className="rp-hbars">
+            {computed.depts.length === 0 ? (
+              <div className="agp-empty">Chưa có dữ liệu phòng ban.</div>
+            ) : (
+              computed.depts.map((d) => {
+                const total = d.completed_count + d.active_count + d.blocked_count;
+                const seg = (v: number) => `${(v / maxDeptTotal) * 100}%`;
+                return (
+                  <div key={d.department_id} className="rp-hbar-row">
+                    <div className="rp-hbar-head">
+                      <span className="rp-hbar-name">
+                        <span
+                          className="pp-dept-dot"
+                          style={{ background: getDeptColor(d.department_id, d.code) }}
+                        />
+                        <span className="truncate">{d.name}</span>
+                      </span>
+                      <span className="rp-hbar-nums">
+                        <b>{d.completed_count}</b> xong
+                        {d.active_count > 0 && <> · {d.active_count} chạy</>}
+                        {d.blocked_count > 0 && (
+                          <span className="rp-hbar-blocked"> · {d.blocked_count} chặn</span>
+                        )}
+                      </span>
+                    </div>
+                    <div
+                      className="rp-hbar-track"
+                      title={`${d.name}: ${d.completed_count} xong · ${d.active_count} đang chạy · ${d.blocked_count} bị chặn`}
+                    >
+                      {total > 0 && (
+                        <>
+                          <i style={{ width: seg(d.completed_count), background: '#0056e0' }} />
+                          <i style={{ width: seg(d.active_count), background: '#93c5fd' }} />
+                          <i style={{ width: seg(d.blocked_count), background: '#ef4444' }} />
+                        </>
+                      )}
+                    </div>
                   </div>
-                  <div className="rp-bar-x">
-                    <span
-                      className="pp-dept-dot"
-                      style={{ background: getDeptColor(d.department_id, d.code) }}
-                    />
-                    <span className="truncate">{d.name}</span>
-                  </div>
-                </div>
-              );
-            })}
+                );
+              })
+            )}
           </div>
         </section>
 
