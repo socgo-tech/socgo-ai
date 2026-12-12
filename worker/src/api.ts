@@ -263,6 +263,8 @@ export const workerApi = {
           }[];
           zaloAccounts?: ZaloAccountSummary[];
           aiConnections?: CeoAiConnectionsSummary;
+          recentMessages?: { sender: string; content: string; created_at: string }[];
+          today?: string;
         };
       } | null;
     }>('/worker/ceo/claim', {

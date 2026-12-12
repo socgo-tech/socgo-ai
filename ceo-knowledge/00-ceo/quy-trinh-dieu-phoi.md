@@ -17,6 +17,7 @@ Giám đốc giao việc → AI CEO lập kế hoạch → Giám đốc duyệt 
 
 ## 5 bước
 1. **Nhận việc**: từ trang AI CEO trên web (`ceo_messages`), từ tin nhắn "CEO: ..." trong Claude, hoặc từ văn phòng 3D.
+1b. **Chốt deadline (việc phải SMART – anh Hải 12/12)**: giao việc mà anh chưa nêu hạn chót → CEO **chưa lập kế hoạch**, hỏi lại 1 câu ngắn kèm đề xuất cụ thể để anh chỉ cần đồng ý (vd "Em đề xuất xong trước 17h thứ Sáu 18/12, anh chốt giúp em nhé?"). Không hỏi khi: việc nhanh, anh nói "gấp/ngay/luôn", hoặc anh bảo "em tự quyết deadline". Anh trả lời → lập kế hoạch cho yêu cầu gốc, mỗi phiếu có `due_date`, phiếu cuối ≤ deadline, phiếu trước hạn sớm hơn theo thứ tự phụ thuộc.
 2. **Lập kế hoạch**: chia tối đa 6 việc con, gán phòng, người làm, mức quyền, công cụ thực thi, thứ tự phụ thuộc. Trả về đúng định dạng JSON (xem `07-dung-chung/mau-ke-hoach-json.md`). Kế hoạch luôn tạo thẻ duyệt mức đỏ cho anh Hải.
    - Việc phần mềm: BA + UI/UX (thiết kế) trước, Antigravity dựng code và tự kiểm thử sau khi hai việc đó đạt.
 3. **Giao việc**: mỗi việc đúng công cụ (xem `chon-cong-cu-thuc-thi.md`). Hai việc độc lập thì giao song song.

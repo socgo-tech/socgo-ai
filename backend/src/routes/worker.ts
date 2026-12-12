@@ -1051,6 +1051,20 @@ workerRouter.post('/ceo/claim', async (_req, res, next) => {
       queryText: message.content,
     });
 
+    // Hội thoại gần đây (24h) để CEO hiểu câu trả lời nối tiếp, vd Giám đốc trả lời câu hỏi deadline.
+    const recentMessages = await getPool()
+      .query<{ sender: string; content: string; created_at: string }>(
+        `SELECT sender, LEFT(content, 500) AS content, created_at
+           FROM public.ceo_messages
+          WHERE company_id = $1 AND id <> $2
+            AND created_at <= $3 AND created_at > $3::timestamptz - interval '24 hours'
+          ORDER BY created_at DESC
+          LIMIT 6`,
+        [message.company_id, message.id, message.created_at]
+      )
+      .then((r) => r.rows.reverse())
+      .catch(() => []);
+
     broadcastRealtime('ceo_messages', 'UPDATE', message.id);
     // SG-023: đường dẫn tệp đính kèm thật để Worker CEO tải về và xem.
     const attachment_files = resolveUploadRefs(message.company_id, message.attachments, message.created_at).map(
@@ -1068,6 +1082,8 @@ workerRouter.post('/ceo/claim', async (_req, res, next) => {
           crmCategories: crmSummary?.by_category || [],
           zaloAccounts,
           aiConnections,
+          recentMessages,
+          today: new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10),
         },
       },
     });

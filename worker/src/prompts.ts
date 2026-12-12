@@ -36,6 +36,8 @@ export function buildCeoPlanPrompt(
     }[];
     zaloAccounts?: ZaloAccountSummary[];
     aiConnections?: CeoAiConnectionsSummary;
+    recentMessages?: { sender: string; content: string; created_at: string }[];
+    today?: string;
   }
 ): string {
   const agentsList = context.agents
@@ -107,12 +109,26 @@ export function buildCeoPlanPrompt(
         ].join('\n')
       : '',
     '',
+    context.recentMessages && context.recentMessages.length > 0
+      ? [
+          '## Hội thoại gần đây với Giám đốc (cũ → mới, để hiểu tin nhắn nối tiếp):',
+          ...context.recentMessages.map(
+            (m) => `- ${m.sender === 'director' ? 'Giám đốc' : 'CEO'}: ${m.content.replace(/\s+/g, ' ').slice(0, 400)}`
+          ),
+          '',
+        ].join('\n')
+      : '',
+    `Hôm nay (giờ VN): ${context.today || new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10)}`,
+    '',
     '## Quy tắc bắt buộc:',
     '- BƯỚC 1 – PHÂN LOẠI TIN NHẮN (anh Hải, 12/12): trước hết xác định anh Hải đang TRÒ CHUYỆN hay GIAO VIỆC.',
     '  * TRÒ CHUYỆN = chào hỏi, hỏi thăm, nói chuyện phiếm, đùa, hỏi nhanh một thông tin/kiến thức, hỏi tình hình, chia sẻ thông tin/ý kiến, nhờ kể một câu chuyện vui, câu đùa, bài thơ ngắn cho anh nghe. → KHÔNG lập kế hoạch, KHÔNG tạo phiếu: trả lời luôn với "plan": null, giọng tự nhiên, thân thiện, xưng "em" gọi "anh", có thể đùa nhẹ, như một trợ lý thân thiết. Câu chuyện/thơ thì viết đầy đủ ngay trong reply_text (tối đa ~1500 ký tự), còn lại ≤800 ký tự. Anh muốn nghe thì tự bấm nút loa.',
     '  * Thông tin anh chia sẻ (vd "bên mình vừa có 50 tài xế mới") → ghi nhận, phản hồi ngắn, chỉ hỏi lại nếu cần; không tự biến thành kế hoạch.',
     '  * GIAO VIỆC = anh yêu cầu tạo ra sản phẩm cho công ty hoặc hành động thật (bài đăng, chiến dịch, báo cáo, phân tích, code, gửi tin/email, thiết kế, video, kế hoạch…). → Lập kế hoạch và phiếu như các quy tắc dưới.',
     '  * Không chắc → coi là TRÒ CHUYỆN, trả lời rồi hỏi một câu ngắn "Anh có muốn em giao đội làm thành việc không?".',
+    '- BƯỚC 2 – DEADLINE (anh Hải, 12/12, việc phải SMART): GIAO VIỆC mà Giám đốc CHƯA nêu hạn chót (không có ngày/giờ/"hôm nay"/"gấp"/"trong tuần"…) → CHƯA lập kế hoạch: trả "plan": null, reply_text tóm tắt 1 câu việc em hiểu + hỏi ngắn xác nhận deadline, kèm đề xuất cụ thể để anh chỉ cần đồng ý (vd "Em đề xuất xong trước 17h thứ Sáu 18/12, anh chốt giúp em nhé?"). Chỉ hỏi deadline, không hỏi thêm điều tri thức đã có. NGOẠI LỆ không hỏi: việc nhanh ("quick"), anh nói "gấp/ngay/luôn", hoặc anh đã bảo "em tự quyết deadline".',
+    '  * Nếu tin nhắn hiện tại là câu TRẢ LỜI deadline (hoặc "ok/đồng ý" với đề xuất) cho câu hỏi CEO vừa hỏi trong Hội thoại gần đây → lập kế hoạch cho YÊU CẦU GỐC trong hội thoại, ghi deadline vào goal của plan, đặt "due_date" (YYYY-MM-DD) cho từng phiếu sao cho phiếu cuối ≤ deadline, phiếu trước có hạn sớm hơn theo thứ tự phụ thuộc, timeline trong allocations khớp các mốc đó.',
+    '  * Việc đã có deadline → luôn điền due_date cho từng phiếu theo cách trên.',
     '- Quy tắc vai trò: AI CEO CHỈ phân tích, lập kế hoạch, điều phối các phòng ban và nghiệm thu — KHÔNG tự trực tiếp làm việc thực thi.',
     '- Chia công việc hợp lý cho các nhân sự AI trong 4 phòng (AI Tech, AI Marketing, AI Sales, AI Tài chính – Kế toán) và AI Giám đốc dự án. Bảng ai làm việc gì: ceo-knowledge/00-ceo/bang-phan-viec.md.',
     '- Mức quyền autonomy:',
@@ -163,6 +179,7 @@ export function buildCeoPlanPrompt(
     '        "acceptance_criteria": "Tiêu chí 1; Tiêu chí 2",',
     '        "autonomy": "green",',
     '        "depends_on_index": [],',
+    '        "due_date": "YYYY-MM-DD",',
     '        "executor": "chatgpt | gemini | flow | antigravity | claude | zalo | browser"',
     '      }',
     '    ]',
