@@ -30,7 +30,7 @@ import { AiAvatar } from '@/components/AiAvatar';
 import { AttachmentPreviewStrip } from '@/components/AttachmentPreviewStrip';
 import { useAttachments } from '@/hooks/useAttachments';
 import { useVoiceInput } from '@/hooks/useVoiceInput';
-import { VoiceLiveBar, VoiceMicButton, voicePlaceholder } from '@/components/VoiceButtons';
+import { VoiceMicButton, voicePlaceholder } from '@/components/VoiceButtons';
 import { MAX_ATTACHMENT_SIZE_BYTES } from '@/lib/attachments';
 import { useRealtime } from '@/context/RealtimeContext';
 import { useToast } from '@/context/ToastContext';
@@ -367,13 +367,6 @@ export function DashboardPage() {
                   onRemove={attachments.removeAttachment}
                   onClearError={attachments.clearError}
                   compact
-                />
-                <VoiceLiveBar
-                  state={voice.state}
-                  liveFinal={voice.liveFinal}
-                  liveInterim={voice.liveInterim}
-                  elapsedSec={voice.elapsedSec}
-                  onStop={voice.stop}
                 />
                 <div className="voice-field">
                 <textarea
