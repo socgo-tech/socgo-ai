@@ -1,6 +1,21 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { Download, FileSpreadsheet, Info, Loader2, RefreshCw, Search, ShieldAlert, Users, X } from 'lucide-react';
+import {
+  Download,
+  FileSpreadsheet,
+  Info,
+  Loader2,
+  LogIn,
+  Megaphone,
+  MessageCircle,
+  Radar,
+  RefreshCw,
+  Search,
+  ShieldAlert,
+  UserPlus,
+  Users,
+  X,
+} from 'lucide-react';
 import { api } from '@/lib/api';
 import { useToast } from '@/context/ToastContext';
 import { ZaloNavTabs, ZALO_TASK_TYPE_LABELS } from '@/components/ZaloNavTabs';
@@ -45,11 +60,11 @@ const SOURCES_BY_TASK: Record<ZaloTaskType, TargetSourceMode[]> = {
 };
 
 const SOURCE_HINT: Record<ZaloTaskType, string> = {
-  friend: 'Kết bạn với người chưa có trong danh bạ: chọn từ Khách hàng CRM, tải tệp Excel/CSV, hoặc chọn thành viên trong nhóm Zalo.',
-  message: 'Chọn từ danh bạ Zalo của bạn, Khách hàng CRM, hoặc tải tệp Excel/CSV.',
-  group: 'Chọn 1 nhóm Zalo, hệ thống hiện danh sách thành viên. Tích chọn người rồi chọn Gửi tin nhắn hoặc Kết bạn.',
-  post: 'Chọn các nhóm Zalo cho phép đăng bài.',
-  join_group: 'Dán danh sách link nhóm (https://zalo.me/g/...), tải tệp TXT/CSV, hoặc lấy link mời từ nhóm của tài khoản Zalo khác.',
+  friend: 'Người chưa kết bạn: lấy từ CRM, tệp Excel hoặc thành viên nhóm.',
+  message: 'Lấy từ danh bạ Zalo, CRM hoặc tệp Excel.',
+  group: 'Chọn nhóm, tích thành viên rồi chọn nhắn tin hoặc kết bạn.',
+  post: 'Chỉ hiện nhóm cho phép đăng bài.',
+  join_group: 'Dán link nhóm, tải tệp hoặc lấy link mời từ nick khác.',
 };
 
 function extractZaloGroupLinks(raw: string): string[] {
@@ -902,10 +917,10 @@ export function ZaloCreateCampaignPage() {
         <div>
           <div className="eyebrow">KÊNH ZALO</div>
           <h1>Tạo chiến dịch Zalo</h1>
-          <p>Thiết lập trọn gói trên 1 màn hình — chọn tác vụ, đối tượng, nội dung, tài khoản và gửi duyệt ngay.</p>
+          <p>Chọn loại, đối tượng, nội dung rồi gửi duyệt.</p>
         </div>
         <Link className="btn" to="/zalo/campaigns">
-          Hủy / về danh sách
+          Về danh sách
         </Link>
       </div>
 
@@ -915,13 +930,13 @@ export function ZaloCreateCampaignPage() {
       <div className="zcs-type-bar" role="tablist" aria-label="Loại chiến dịch Zalo">
         {(
           [
-            ['friend', 'Kết bạn Zalo', 'Tối đa 20/ngày'],
-            ['message', 'Nhắn tin', 'Bạn bè / Người lạ'],
-            ['group', 'Tương tác nhóm', 'Nhắn / Kết bạn TV'],
-            ['post', 'Nhắn / Đăng nhóm', 'Nhóm cho phép đăng'],
-            ['join_group', 'Tham gia nhóm', 'Theo link / Excel'],
+            ['friend', 'Kết bạn', 'Tối đa 20/ngày', UserPlus],
+            ['message', 'Nhắn tin', 'Bạn bè / người lạ', MessageCircle],
+            ['group', 'Tương tác nhóm', 'Nhắn / kết bạn TV', Users],
+            ['post', 'Đăng nhóm', 'Nhóm cho phép đăng', Megaphone],
+            ['join_group', 'Tham gia nhóm', 'Theo link / Excel', LogIn],
           ] as const
-        ).map(([val, heading, sub]) => {
+        ).map(([val, heading, sub, Icon]) => {
           const isSelected = !pendingCategory && taskType === val;
           return (
             <button
@@ -945,8 +960,13 @@ export function ZaloCreateCampaignPage() {
                 }
               }}
             >
-              <strong>{heading}</strong>
-              <span>{sub}</span>
+              <i className="zcs-type-ico">
+                <Icon />
+              </i>
+              <span className="zcs-type-txt">
+                <strong>{heading}</strong>
+                <span>{sub}</span>
+              </span>
             </button>
           );
         })}
@@ -957,8 +977,13 @@ export function ZaloCreateCampaignPage() {
           className={`zcs-type-pill zcs-type-radar${pendingCategory === 'radar' ? ' active' : ''}`}
           onClick={() => setPendingCategory('radar')}
         >
-          <strong>Rada đi săn</strong>
-          <span>Quét từ khóa nhóm</span>
+          <i className="zcs-type-ico">
+            <Radar />
+          </i>
+          <span className="zcs-type-txt">
+            <strong>Rada đi săn</strong>
+            <span>Quét từ khóa nhóm</span>
+          </span>
         </button>
       </div>
 
@@ -992,10 +1017,14 @@ export function ZaloCreateCampaignPage() {
             <div className="stack">
               <div className="zcs-sec-head">
                 <div>
-                  <h2>1. Tên chiến dịch &amp; Đối tượng ({previewTargets.length} đã chọn)</h2>
-                  <p className="muted small">{SOURCE_HINT[taskType]}</p>
+                  <h2>
+                    <span className="zcs-step">1</span>Đối tượng
+                  </h2>
+                  <p className="zcs-hint">{SOURCE_HINT[taskType]}</p>
                 </div>
-                <span className="badge blue">{ZALO_TASK_TYPE_LABELS[taskType]}</span>
+                <span className={`badge ${previewTargets.length > 0 ? 'blue' : 'neutral'}`}>
+                  {previewTargets.length} đã chọn
+                </span>
               </div>
 
               <label className="small strong">
@@ -1018,18 +1047,18 @@ export function ZaloCreateCampaignPage() {
                   {SOURCES_BY_TASK[taskType].map((m) => (
                     <option key={m} value={m}>
                       {m === 'contacts'
-                        ? `Chọn từ danh bạ Zalo của tôi (${contacts.length} liên hệ)`
+                        ? `Danh bạ Zalo (${contacts.length})`
                         : m === 'crm'
-                          ? `Chọn từ Khách hàng CRM (${crmReachableCustomers.length} khách có SĐT/Zalo)`
+                          ? `Khách hàng CRM (${crmReachableCustomers.length})`
                           : m === 'groups'
-                            ? `Chọn nhóm Zalo đã đồng bộ (${groups.length} nhóm)`
+                            ? `Nhóm Zalo đã đồng bộ (${groups.length})`
                             : m === 'group_members'
-                              ? `Chọn thành viên trong nhóm Zalo (${groups.length} nhóm)`
+                              ? `Thành viên nhóm Zalo (${groups.length} nhóm)`
                               : m === 'group_links'
-                                ? `Dán danh sách link nhóm hoặc tải tệp TXT / CSV (${extractZaloGroupLinks(joinLinksText).length} link)`
+                                ? `Link nhóm / tệp TXT, CSV (${extractZaloGroupLinks(joinLinksText).length})`
                                 : m === 'from_account_groups'
-                                  ? `Lấy link mời từ nhóm của tài khoản Zalo khác (${groups.length} nhóm)`
-                                  : 'Tải tệp Excel / CSV hoặc nhập SĐT, UID'}
+                                  ? `Link mời từ nhóm của nick khác (${groups.length})`
+                                  : 'Tệp Excel / CSV hoặc nhập tay'}
                     </option>
                   ))}
                 </select>
@@ -1202,7 +1231,7 @@ export function ZaloCreateCampaignPage() {
                 <div className="stack" style={{ gap: 10 }}>
                   <div className="between wrap" style={{ gap: 8 }}>
                     <div className="small strong">
-                      Chọn liên hệ từ danh bạ Zalo ({selectedContactKeys.length}/{contacts.length} đã chọn)
+                      Danh bạ Zalo · {selectedContactKeys.length}/{contacts.length} đã chọn
                     </div>
                     {contacts.length > 0 && (
                       <div className="row wrap" style={{ gap: 6 }}>
@@ -1212,7 +1241,7 @@ export function ZaloCreateCampaignPage() {
                           disabled={filteredContacts.length === 0}
                           onClick={handleSelectAllFilteredContacts}
                         >
-                          Chọn tất cả đang lọc ({filteredContacts.length})
+                          Chọn tất cả ({filteredContacts.length})
                         </button>
                         {selectedContactKeys.length > 0 && (
                           <button
@@ -1356,7 +1385,7 @@ export function ZaloCreateCampaignPage() {
                 <div className="stack" style={{ gap: 10 }}>
                   <div className="between wrap" style={{ gap: 8 }}>
                     <div className="small strong">
-                      Chọn từ Khách hàng CRM ({selectedCrmIds.length}/{crmReachableCustomers.length} đã chọn)
+                      Khách hàng CRM · {selectedCrmIds.length}/{crmReachableCustomers.length} đã chọn
                     </div>
                     {crmReachableCustomers.length > 0 && (
                       <div className="row wrap" style={{ gap: 6 }}>
@@ -1366,7 +1395,7 @@ export function ZaloCreateCampaignPage() {
                           disabled={filteredCrmCustomers.length === 0}
                           onClick={handleSelectAllFilteredCrm}
                         >
-                          Chọn tất cả đang lọc ({filteredCrmCustomers.length})
+                          Chọn tất cả ({filteredCrmCustomers.length})
                         </button>
                         {selectedCrmIds.length > 0 && (
                           <button
@@ -1396,7 +1425,7 @@ export function ZaloCreateCampaignPage() {
                           <Search className="tasks-search-ico" />
                           <input
                             type="search"
-                            placeholder="Tìm tên, mã KH, SĐT, công ty, nhãn..."
+                            placeholder="Tìm tên, SĐT, công ty..."
                             aria-label="Tìm Khách hàng CRM"
                             value={crmQuery}
                             onChange={(e) => setCrmQuery(e.target.value)}
@@ -1725,9 +1754,9 @@ export function ZaloCreateCampaignPage() {
                   <div className="zgm-upload">
                     <FileSpreadsheet className="zgm-upload-ico" />
                     <div style={{ flex: 1, minWidth: 0 }}>
-                      <div className="strong small">Tải danh sách từ tệp Excel (.xlsx) hoặc CSV</div>
+                      <div className="strong small">Nhập từ tệp Excel / CSV</div>
                       <div className="tiny muted">
-                        Tệp cần có cột <b>Số điện thoại</b> (hoặc <b>UID</b>) và cột <b>Họ tên</b>. Dòng đầu là tiêu đề cột.
+                        Cần cột <b>Số điện thoại</b> (hoặc <b>UID</b>) và <b>Họ tên</b>.
                       </div>
                       {fileInfo && <div className="tiny" style={{ color: '#16a34a', marginTop: 4 }}>✓ {fileInfo}</div>}
                     </div>
@@ -1742,7 +1771,7 @@ export function ZaloCreateCampaignPage() {
                     </div>
                   </div>
                   <label className="small strong">
-                    Danh sách (mỗi dòng 1 người, ví dụ: 0912345678 - Anh Tuấn). Có thể sửa trực tiếp ở đây.
+                    Danh sách (mỗi dòng 1 người)
                     <textarea
                       className="field"
                       rows={6}
@@ -1764,13 +1793,13 @@ export function ZaloCreateCampaignPage() {
                   {taskType === 'group' && (
                     <div>
                       <div className="small strong" style={{ marginBottom: 6 }}>
-                        Làm gì với các thành viên được chọn?
+                        Hành động với thành viên
                       </div>
-                      <div className="grid2">
+                      <div className="grid2 zcs-choice2">
                         {(
                           [
-                            ['message', 'Gửi tin nhắn riêng', 'Nhắn tin cá nhân hóa cho từng thành viên (tối đa 30/ngày/tài khoản)'],
-                            ['friend', 'Gửi lời mời kết bạn', 'Kết bạn kèm lời chào với từng thành viên (tối đa 20/ngày/tài khoản)'],
+                            ['message', 'Nhắn tin riêng', 'Tối đa 30/ngày mỗi nick'],
+                            ['friend', 'Kết bạn', 'Tối đa 20/ngày mỗi nick'],
                           ] as const
                         ).map(([val, head, desc]) => (
                           <label key={val} className={`zalo-choice ${gmAction === val ? 'selected' : ''}`}>
@@ -1793,7 +1822,7 @@ export function ZaloCreateCampaignPage() {
                     </div>
                   )}
                   <div className="between wrap" style={{ gap: 8 }}>
-                    <div className="small strong">Chọn nhóm, rồi chọn thành viên ({pickedCount} người đã chọn)</div>
+                    <div className="small strong">Nhóm &amp; thành viên · {pickedCount} đã chọn</div>
                     {pickedCount > 0 && (
                       <button type="button" className="btn ghost sm" onClick={() => setPickedMembers({})}>
                         Bỏ chọn tất cả ({pickedCount})
@@ -1848,16 +1877,16 @@ export function ZaloCreateCampaignPage() {
 
                       {groupVis && Object.keys(groupVis).length > 0 && (
                         <div className="tiny muted">
-                          ✅ xem được đủ thành viên · 🔒 nhóm khóa danh sách ({lockedGroupCount}/{Object.keys(groupVis).length} nhóm): Zalo chỉ cho trưởng/phó nhóm xem thành viên, hệ thống chỉ lấy được quản trị viên và những người đã từng nhắn trong nhóm.
+                          ✅ xem đủ thành viên · 🔒 khóa danh sách ({lockedGroupCount}/{Object.keys(groupVis).length} nhóm): chỉ lấy được quản trị viên và người từng nhắn trong nhóm.
                         </div>
                       )}
                       {!gmGroupKey ? (
                         <div className="empty">
-                          <Users className="icon" /> Chọn 1 nhóm để xem toàn bộ thành viên. Có thể chọn người ở nhiều nhóm khác nhau.
+                          <Users className="icon" /> Chọn 1 nhóm để xem thành viên. Có thể chọn người từ nhiều nhóm.
                         </div>
                       ) : gmLoading ? (
                         <div className="empty">
-                          <Loader2 className="icon spin" /> Đang lấy danh sách thành viên từ Zalo. Nhóm đông hoặc nhóm khóa danh sách có thể mất 30–60 giây vì phải đọc cả lịch sử tin nhắn nhóm...
+                          <Loader2 className="icon spin" /> Đang lấy thành viên từ Zalo (nhóm đông có thể mất 30–60 giây)...
                         </div>
                       ) : gmError ? (
                         <div className="zalo-note red">
@@ -1972,7 +2001,7 @@ export function ZaloCreateCampaignPage() {
                   style={{ marginTop: 3 }}
                 />
                 <span className="small">
-                  Xác nhận có căn cứ liên hệ/đồng ý phù hợp; đã loại danh sách từ chối nhận tin.
+                  Danh sách có căn cứ liên hệ, đã loại người từ chối nhận tin.
                 </span>
               </label>
             </div>
@@ -1982,18 +2011,19 @@ export function ZaloCreateCampaignPage() {
           <section className="card zcs-card">
             <div className="stack">
               <div>
-                <h2>2. Nội dung chiến dịch &amp; Đính kèm</h2>
-                <p className="muted small">Lấy trực tiếp bài viết/ảnh từ kết quả công việc AI hoặc soạn mới; hỗ trợ cá nhân hóa theo tên.</p>
+                <h2>
+                  <span className="zcs-step">2</span>Nội dung
+                </h2>
               </div>
 
               <label className="small strong">
-                Nhập từ kết quả công việc AI (phiếu COMPLETED)
+                Lấy từ kết quả AI (tùy chọn)
                 <select
                   className="field"
                   value={selectedContentTaskId}
                   onChange={(e) => handleSelectAiContentTask(e.target.value)}
                 >
-                  <option value="">— Tự soạn hoặc chọn phiếu AI —</option>
+                  <option value="">— Tự soạn —</option>
                   {aiSources.map((t) => (
                     <option key={t.id} value={t.id}>
                       {t.code} · {t.title}
@@ -2011,13 +2041,13 @@ export function ZaloCreateCampaignPage() {
                   value={messageContent}
                   onChange={(e) => setMessageContent(e.target.value)}
                 />
-                <span className="tiny muted">
-                  Hỗ trợ biến tự động: <code>{'{ten}'}</code>, <code>{'{xung_ho}'}</code> (Anh/Chị/Bạn theo tên), <code>[icon]</code>.
+                <span className="zcs-hint">
+                  Biến: <code>{'{ten}'}</code> · <code>{'{xung_ho}'}</code> (Anh/Chị) · <code>[icon]</code>
                 </span>
               </label>
 
               <label className="small strong">
-                Biến thể nội dung (tùy chọn — luân phiên theo ngữ cảnh)
+                Biến thể (tùy chọn, gửi luân phiên)
                 <textarea
                   className="field"
                   rows={2}
@@ -2028,7 +2058,7 @@ export function ZaloCreateCampaignPage() {
               </label>
 
               <div className="small strong">
-                Ảnh / video gửi kèm (tùy chọn)
+                Ảnh / video (tùy chọn)
                 <ZaloMediaPicker value={media} onChange={setMedia} />
               </div>
 
@@ -2047,15 +2077,17 @@ export function ZaloCreateCampaignPage() {
           <section className="card zcs-card">
             <div className="stack">
               <div>
-                <h2>3. Tài khoản &amp; Lịch chạy an toàn</h2>
-                <p className="muted small">Chỉ chọn tài khoản Online đang bật; tự luân phiên và dãn cách ngẫu nhiên trong khung 07:00–21:00 (UTC+7).</p>
+                <h2>
+                  <span className="zcs-step">3</span>Tài khoản &amp; lịch chạy
+                </h2>
+                <p className="zcs-hint">Chỉ nick Online. Tự luân phiên, chạy trong 07:00–21:00.</p>
               </div>
 
               {accounts.length === 0 ? (
                 <div className="zalo-note">
                   <ShieldAlert className="icon" />
                   <div>
-                    Chưa có tài khoản Zalo nào kết nối. Anh vẫn có thể tạo chiến dịch chờ duyệt trước, rồi vào{' '}
+                    Chưa kết nối Zalo. Vẫn tạo được chiến dịch chờ duyệt, rồi vào{' '}
                     <Link to="/zalo/accounts" className="strong blue">
                       Tài khoản Zalo
                     </Link>{' '}
@@ -2063,7 +2095,7 @@ export function ZaloCreateCampaignPage() {
                   </div>
                 </div>
               ) : (
-                <div className="grid2">
+                <div className="zcs-acc-list">
                   {accounts.map((acc) => {
                     const disabled = acc.status !== 'active' || !acc.enabled;
                     const checked = selectedAccountIds.includes(acc.id);
@@ -2104,7 +2136,7 @@ export function ZaloCreateCampaignPage() {
                             return (
                               <div className="zacc-quota">
                                 <span className="tiny muted">
-                                  Hôm nay {used}/{limit} {kind === 'friend' ? 'lời mời' : kind === 'post' ? 'bài' : 'tin'}
+                                  {used}/{limit} {kind === 'friend' ? 'lời mời' : kind === 'post' ? 'bài' : 'tin'} hôm nay
                                 </span>
                                 <span className="zacc-bar">
                                   <i style={{ width: `${pct}%` }} className={pct >= 90 ? 'full' : ''} />
@@ -2119,9 +2151,9 @@ export function ZaloCreateCampaignPage() {
                 </div>
               )}
 
-              <div className="grid2">
+              <div className="grid2 zcs-sched">
                 <label className="small strong">
-                  Giờ bắt đầu (tối thiểu 07:00)
+                  Bắt đầu (từ 07:00)
                   <input
                     type="time"
                     min="07:00"
@@ -2132,7 +2164,7 @@ export function ZaloCreateCampaignPage() {
                   />
                 </label>
                 <label className="small strong">
-                  Giờ kết thúc (tối đa 21:00)
+                  Kết thúc (đến 21:00)
                   <input
                     type="time"
                     min="07:00"
@@ -2143,7 +2175,7 @@ export function ZaloCreateCampaignPage() {
                   />
                 </label>
                 <label className="small strong">
-                  Trần nội bộ / tài khoản / ngày
+                  Giới hạn / nick / ngày
                   <input
                     type="number"
                     min={1}
@@ -2154,21 +2186,21 @@ export function ZaloCreateCampaignPage() {
                   />
                 </label>
                 <label className="small strong">
-                  Phân bổ tài khoản
+                  Phân bổ nick
                   <select
                     className="field"
                     value={distributionMode}
                     onChange={(e) => setDistributionMode(e.target.value)}
                   >
-                    <option value="rotate">Luân phiên chia đều theo tải & hạn mức</option>
+                    <option value="rotate">Luân phiên theo hạn mức</option>
                     {taskType === 'join_group' && (
-                      <option value="all_accounts">Tất cả tài khoản đã chọn cùng tham gia danh sách nhóm</option>
+                      <option value="all_accounts">Tất cả nick cùng tham gia</option>
                     )}
-                    <option value="assigned">Theo tài khoản phụ trách</option>
+                    <option value="assigned">Theo nick phụ trách</option>
                   </select>
                 </label>
                 <label className="small strong">
-                  Giãn cách tối thiểu (giây)
+                  Giãn cách từ (giây)
                   <input
                     type="number"
                     min={10}
@@ -2179,7 +2211,7 @@ export function ZaloCreateCampaignPage() {
                   />
                 </label>
                 <label className="small strong">
-                  Giãn cách tối đa (giây)
+                  Giãn cách đến (giây)
                   <input
                     type="number"
                     min={15}
@@ -2197,7 +2229,9 @@ export function ZaloCreateCampaignPage() {
           <section className="card zcs-card zcs-summary-card">
             <div className="stack">
               <div className="between">
-                <h2>4. Xem lại &amp; Gửi duyệt</h2>
+                <h2>
+                  <span className="zcs-step">4</span>Xem lại &amp; gửi duyệt
+                </h2>
                 <span className="badge red">Mức đỏ</span>
               </div>
 
@@ -2214,8 +2248,8 @@ export function ZaloCreateCampaignPage() {
                   <span className="muted">Tài khoản</span>
                   <strong>
                     {selectedAccountsNames.length > 0
-                      ? `${selectedAccountsNames.length} nick (${selectedAccountsNames.join(', ')})`
-                      : 'Tự chọn tài khoản online'}
+                      ? `${selectedAccountsNames.length} nick · ${selectedAccountsNames.join(', ')}`
+                      : 'Tự chọn nick online'}
                   </strong>
                 </div>
                 <div className="zalo-kv">
@@ -2233,10 +2267,10 @@ export function ZaloCreateCampaignPage() {
                   onChange={(e) => setConfirmReview(e.target.checked)}
                   style={{ marginTop: 3 }}
                 />
-                <span className="tiny muted">Xác nhận đã rà soát nội dung, đối tượng và quyền liên hệ.</span>
+                <span className="small">Đã rà soát nội dung, đối tượng và quyền liên hệ.</span>
               </label>
 
-              <div className="row" style={{ gap: 8, justifyContent: 'flex-end' }}>
+              <div className="row zcs-submit-row" style={{ gap: 8, justifyContent: 'flex-end' }}>
                 <Link className="btn" to="/zalo/campaigns">
                   Hủy
                 </Link>
@@ -2247,7 +2281,7 @@ export function ZaloCreateCampaignPage() {
                   disabled={submitting}
                   onClick={handleSubmit}
                 >
-                  {submitting ? 'Đang gửi duyệt...' : 'Tạo & Gửi Giám đốc duyệt'}
+                  {submitting ? 'Đang gửi duyệt...' : 'Tạo & gửi duyệt'}
                 </button>
               </div>
             </div>

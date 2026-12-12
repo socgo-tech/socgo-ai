@@ -180,7 +180,7 @@ export function ZaloMediaPicker({
       />
       {!disabled && (
         <div className="zmp-hint">
-          Ảnh tối đa {MAX_IMAGE_MB}MB, video MP4 tối đa {MAX_VIDEO_MB}MB. Video được gửi dạng phát ngay trong khung chat Zalo.
+          Ảnh ≤ {MAX_IMAGE_MB}MB · Video MP4 ≤ {MAX_VIDEO_MB}MB
         </div>
       )}
     </div>

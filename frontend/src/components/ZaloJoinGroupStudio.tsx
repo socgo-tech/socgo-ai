@@ -1,7 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  ArrowLeft,
   CheckCircle2,
   Clock,
   Database,
@@ -299,23 +298,17 @@ export function ZaloJoinGroupStudio({
             <Rocket style={{ width: 18, height: 18 }} />
           </span>
           <div>
-            <h2>Tạo kịch bản Tham gia nhóm Zalo</h2>
-            <p className="tiny muted">
-              Thiết lập nhanh trên 1 màn hình: cấu hình nhịp độ an toàn, dán/nhập danh sách link và chọn tài khoản Zalo.
-            </p>
+            <h2>Tham gia nhóm Zalo</h2>
+            <p className="tiny muted">Dán link nhóm, chọn nick rồi gửi duyệt.</p>
           </div>
         </div>
-        <button type="button" className="btn ghost sm" onClick={onChangeType}>
-          <ArrowLeft style={{ width: 14, height: 14 }} />
-          Đổi loại chiến dịch
-        </button>
       </div>
 
       {/* 3-Column Studio Body */}
       <div className="zjg-grid">
         {/* CỘT 1: Cấu hình kịch bản */}
         <div className="zjg-col">
-          <div className="zjg-col-title">1. Cấu hình kịch bản</div>
+          <div className="zjg-col-title">1. Cấu hình</div>
 
           <label className="zjg-field">
             <span>
@@ -370,13 +363,13 @@ export function ZaloJoinGroupStudio({
           {isOverHardLimit && (
             <div className="zjg-alert danger">
               <ShieldAlert style={{ width: 15, height: 15, flex: 'none' }} />
-              <span>Vượt quá 50 nhóm/ngày sẽ bị khóa chạy để bảo vệ tài khoản Zalo. Anh giảm xuống 5–15 nhóm/ngày nhé.</span>
+              <span>Trên 50 nhóm/ngày sẽ bị chặn chạy. Nên đặt 5–15.</span>
             </div>
           )}
           {isOverWarnLimit && (
             <div className="zjg-alert warn">
               <AlertTriangle style={{ width: 15, height: 15, flex: 'none' }} />
-              <span>Cảnh báo: nhập trên 20 nhóm/ngày có rủi ro bị Zalo hạn chế. Khuyến nghị 5–15 nhóm/ngày.</span>
+              <span>Trên 20 nhóm/ngày dễ bị Zalo hạn chế. Nên đặt 5–15.</span>
             </div>
           )}
 
@@ -406,19 +399,19 @@ export function ZaloJoinGroupStudio({
           </div>
 
           <label className="zjg-field">
-            <span>Phân bổ khi chọn nhiều tài khoản</span>
+            <span>Phân bổ nhiều nick</span>
             <select
               className="field"
               value={distributionMode}
               onChange={(e) => setDistributionMode(e.target.value as 'rotate' | 'all_accounts')}
             >
-              <option value="rotate">Chia đều danh sách nhóm cho các tài khoản</option>
-              <option value="all_accounts">Tất cả tài khoản đã chọn cùng tham gia</option>
+              <option value="rotate">Chia đều nhóm cho các nick</option>
+              <option value="all_accounts">Tất cả nick cùng tham gia</option>
             </select>
           </label>
 
           <label className="zjg-field">
-            <span>Nhãn / Ghi chú nhóm (tùy chọn)</span>
+            <span>Ghi chú (tùy chọn)</span>
             <input
               type="text"
               className="field"
@@ -471,7 +464,7 @@ export function ZaloJoinGroupStudio({
 
           <textarea
             className="field zjg-links-area"
-            placeholder={'Nhập hoặc dán link nhóm Zalo (mỗi dòng 1 link)...\nVí dụ:\nhttps://zalo.me/g/nhwheb131\nhttps://zalo.me/g/abcxyz456'}
+            placeholder={'Dán link nhóm, mỗi dòng 1 link\nhttps://zalo.me/g/abc123\nhttps://zalo.me/g/xyz456'}
             value={linksText}
             onChange={(e) => setLinksText(e.target.value)}
           />
@@ -544,7 +537,7 @@ export function ZaloJoinGroupStudio({
           </div>
 
           <p className="tiny zjg-acc-note">
-            <b>***</b> Khi chọn nhiều tài khoản, hệ thống tự chia đều số nhóm (hoặc tất cả cùng vào theo cấu hình cột 1).
+            Nhiều nick: tự chia đều nhóm, hoặc cùng tham gia (theo mục Phân bổ).
           </p>
 
           <label className="zjg-select-all">
@@ -554,7 +547,7 @@ export function ZaloJoinGroupStudio({
               disabled={activeAccounts.length === 0}
               onChange={toggleAllAccounts}
             />
-            <span>Chọn tất cả tài khoản Online ({activeAccounts.length})</span>
+            <span>Chọn tất cả nick Online ({activeAccounts.length})</span>
           </label>
 
           <div className="zjg-acc-list">
@@ -601,8 +594,8 @@ export function ZaloJoinGroupStudio({
         <div className="tiny muted zjg-foot-summary">
           <CheckCircle2 style={{ width: 14, height: 14, color: '#16a34a', flex: 'none' }} />
           <span>
-            <b>{totalEstimatedRuns}</b> lượt tham gia · <b>{selectedAccountIds.length}</b> tài khoản · Chờ{' '}
-            <b>{delaySec}s</b> · Tối đa <b>{dailyLimit}</b>/ngày · Khung {startTime}–{endTime}
+            <b>{totalEstimatedRuns}</b> lượt · <b>{selectedAccountIds.length}</b> nick · Chờ{' '}
+            <b>{delaySec}s</b> · <b>{dailyLimit}</b>/ngày · {startTime}–{endTime}
           </span>
         </div>
         <div className="row" style={{ gap: 8 }}>
@@ -615,7 +608,7 @@ export function ZaloJoinGroupStudio({
             ) : (
               <Rocket style={{ width: 15, height: 15 }} />
             )}
-            <span>{submitting ? 'Đang lưu kịch bản...' : 'Lưu & Gửi duyệt kịch bản'}</span>
+            <span>{submitting ? 'Đang gửi...' : 'Lưu & gửi duyệt'}</span>
           </button>
         </div>
       </div>

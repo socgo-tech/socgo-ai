@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  ArrowLeft,
   Bot,
   Calendar,
   Check,
@@ -15,7 +14,6 @@ import {
   Reply,
   Search,
   Send,
-  ShieldCheck,
   Square,
   Trash2,
   UserPlus,
@@ -326,21 +324,9 @@ export function ZaloRadarHunterStudio({
             <Radio style={{ width: 19, height: 19 }} />
           </span>
           <div>
-            <h2>Rada đi săn · Auto Hunter Zalo</h2>
-            <p className="tiny muted">
-              Quét tin nhắn nhóm theo từ khóa (thời gian thực hoặc lịch sử), phát hiện ngay khách hàng tiềm năng &amp; kết bạn / nhắn tin / lưu CRM 1 chạm.
-            </p>
+            <h2>Rada đi săn</h2>
+            <p className="tiny muted">Quét tin nhắn nhóm theo từ khóa, bắt khách tiềm năng rồi kết bạn, nhắn tin hoặc lưu CRM.</p>
           </div>
-        </div>
-        <div className="row wrap" style={{ gap: 8 }}>
-          <span className="badge green" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-            <ShieldCheck style={{ width: 13, height: 13 }} />
-            Hệ thống đang bảo vệ
-          </span>
-          <button type="button" className="btn ghost sm" onClick={onChangeType}>
-            <ArrowLeft style={{ width: 14, height: 14 }} />
-            Đổi loại chiến dịch
-          </button>
         </div>
       </div>
 
@@ -351,7 +337,7 @@ export function ZaloRadarHunterStudio({
             <Radio style={{ width: 18, height: 18 }} />
           </span>
           <div>
-            <div className="tiny muted">Phiên đã chạy</div>
+            <div className="tiny muted">Phiên quét</div>
             <div className="zrh-stat-val">{totalSessions}</div>
           </div>
         </div>
@@ -360,7 +346,7 @@ export function ZaloRadarHunterStudio({
             <Crosshair style={{ width: 18, height: 18 }} />
           </span>
           <div>
-            <div className="tiny muted">Mục tiêu phát hiện</div>
+            <div className="tiny muted">Mục tiêu</div>
             <div className="zrh-stat-val">{totalLeads}</div>
           </div>
         </div>
@@ -369,7 +355,7 @@ export function ZaloRadarHunterStudio({
             <Play style={{ width: 18, height: 18 }} />
           </span>
           <div>
-            <div className="tiny muted">Đang hoạt động</div>
+            <div className="tiny muted">Đang chạy</div>
             <div className="zrh-stat-val">{runningCount}</div>
           </div>
         </div>
@@ -383,7 +369,7 @@ export function ZaloRadarHunterStudio({
           <div className="zrh-sec">
             <div className="zrh-sec-title">
               <Users style={{ width: 14, height: 14 }} />
-              1. Chọn tài khoản Zalo
+              1. Tài khoản Zalo
             </div>
             <div className="zrh-acc-list">
               {accounts.map((acc) => {
@@ -419,7 +405,7 @@ export function ZaloRadarHunterStudio({
             <div className="between">
               <div className="zrh-sec-title" style={{ marginBottom: 0 }}>
                 <Users style={{ width: 14, height: 14 }} />
-                2. Chọn nhóm quét
+                2. Nhóm cần quét
               </div>
               <span className="tiny muted">({selectedGroupIds.length} đã chọn)</span>
             </div>
@@ -429,7 +415,7 @@ export function ZaloRadarHunterStudio({
                 <Search className="tasks-search-ico" />
                 <input
                   type="search"
-                  placeholder="Tìm kiếm tên nhóm..."
+                  placeholder="Tìm nhóm..."
                   value={groupSearch}
                   onChange={(e) => setGroupSearch(e.target.value)}
                 />
@@ -476,13 +462,13 @@ export function ZaloRadarHunterStudio({
           <div className="zrh-sec">
             <div className="zrh-sec-title">
               <KeyRound style={{ width: 14, height: 14 }} />
-              3. Từ khóa mục tiêu
+              3. Từ khóa
             </div>
             <div className="zrh-kw-row">
               <input
                 type="text"
                 className="field"
-                placeholder="Nhập từ khóa rồi nhấn Enter hoặc + ..."
+                placeholder="Nhập từ khóa, Enter để thêm"
                 value={keywordInput}
                 onChange={(e) => setKeywordInput(e.target.value)}
                 onKeyDown={(e) => {
@@ -518,7 +504,7 @@ export function ZaloRadarHunterStudio({
           <div className="zrh-sec">
             <div className="zrh-sec-title">
               <Calendar style={{ width: 14, height: 14 }} />
-              4. Thời gian tìm kiếm
+              4. Khoảng thời gian
             </div>
             <select className="field" value={timeSearch} onChange={(e) => setTimeSearch(e.target.value)}>
               <optgroup label="Thời gian thực">
@@ -580,7 +566,7 @@ export function ZaloRadarHunterStudio({
           <div className="zrh-sec">
             <div className="zrh-sec-title">
               <Bot style={{ width: 14, height: 14 }} />
-              5. Chế độ vận hành tự động
+              5. Tự động hóa
             </div>
 
             <div className="zrh-toggle-card">
@@ -589,7 +575,7 @@ export function ZaloRadarHunterStudio({
                   <UserPlus style={{ width: 15, height: 15, color: '#0056e0' }} />
                   <div>
                     <div className="small strong">Tự động Kết bạn</div>
-                    <div className="tiny muted">Gửi lời mời kết bạn khi bắt được tín hiệu</div>
+                    <div className="tiny muted">Gửi lời mời khi bắt được tín hiệu</div>
                   </div>
                 </div>
                 <input
@@ -617,7 +603,7 @@ export function ZaloRadarHunterStudio({
                   <MessageSquare style={{ width: 15, height: 15, color: '#16a34a' }} />
                   <div>
                     <div className="small strong">Tự động Nhắn tin</div>
-                    <div className="tiny muted">Gửi tin nhắn riêng ngay khi khớp từ khóa</div>
+                    <div className="tiny muted">Nhắn riêng khi khớp từ khóa</div>
                   </div>
                 </div>
                 <input
@@ -645,7 +631,7 @@ export function ZaloRadarHunterStudio({
                   <Reply style={{ width: 15, height: 15, color: '#7c3aed' }} />
                   <div>
                     <div className="small strong">Tự động Trả lời</div>
-                    <div className="tiny muted">Lưu kịch bản phản hồi khi khách nhắn lại</div>
+                    <div className="tiny muted">Trả lời khi khách nhắn lại</div>
                   </div>
                 </div>
                 <input
@@ -681,7 +667,7 @@ export function ZaloRadarHunterStudio({
             ) : (
               <Play style={{ width: 16, height: 16 }} fill="currentColor" />
             )}
-            <span>{isRunning ? 'DỪNG RADA ĐI SĂN' : 'BẮT ĐẦU ĐI SĂN'}</span>
+            <span>{isRunning ? 'Dừng đi săn' : 'Bắt đầu đi săn'}</span>
           </button>
         </section>
 
@@ -736,7 +722,7 @@ export function ZaloRadarHunterStudio({
               <div className="zrh-feed-empty">
                 <Radio style={{ width: 34, height: 34, opacity: 0.35 }} />
                 <p className="tiny muted">
-                  Nhấn <b>"Bắt đầu đi săn"</b> để quét tín hiệu khách hàng khớp từ khóa từ các nhóm Zalo.
+                  Bấm <b>Bắt đầu đi săn</b> để quét khách khớp từ khóa.
                 </p>
               </div>
             ) : (

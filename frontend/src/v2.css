@@ -12773,3 +12773,351 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
     padding: 12px !important;
   }
 }
+
+/* ==========================================================================
+   Zalo Studio — redesign 2026-12-12: gọn, đều hàng, mobile-first
+   ========================================================================== */
+/* Thanh loại chiến dịch: icon + nhãn */
+.zcs-type-pill {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.zcs-type-ico {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  flex: 0 0 auto;
+  display: inline-grid;
+  place-items: center;
+  background: var(--surface-subtle, #f4f6fa);
+  color: var(--muted);
+  font-style: normal;
+}
+.zcs-type-ico svg {
+  width: 17px;
+  height: 17px;
+}
+.zcs-type-txt {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.zcs-type-txt strong,
+.zcs-type-txt span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.zcs-type-pill.active .zcs-type-ico {
+  background: var(--primary, #0056e0);
+  color: #fff;
+}
+.zcs-type-radar.active .zcs-type-ico {
+  background: linear-gradient(135deg, #4f46e5 0%, #0ea5e9 100%);
+}
+
+/* Tiêu đề khối có số bước */
+.zcs-card h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15.5px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+.zcs-step {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  display: inline-grid;
+  place-items: center;
+  font-size: 12.5px;
+  font-weight: 800;
+  background: var(--primary-soft, #e8f0ff);
+  color: var(--primary-text, #0056e0);
+}
+.zcs-hint {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--muted);
+  font-weight: 400;
+}
+.zcs-hint code {
+  font-size: 12px;
+}
+.zcs-sec-head {
+  align-items: center;
+}
+.zcs-sec-head .badge {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+/* Chặn nội dung tràn khỏi thẻ */
+.zcs-card .stack {
+  grid-template-columns: minmax(0, 1fr);
+}
+.zcs-card .stack > * {
+  min-width: 0;
+}
+.zcs-card .tasks-filter-selects {
+  flex-wrap: wrap;
+  flex-shrink: 1;
+}
+.zcs-card .tasks-select {
+  max-width: none;
+}
+.zcs-main-col .zalo-contact-picker {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.zcs-card .zalo-contact-filters .tasks-search-box {
+  flex: 1 1 100% !important;
+  max-width: none;
+}
+.zcs-card .zalo-contact-filters .tasks-filter-selects {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+  width: 100%;
+}
+.zcs-card .zalo-contact-filters .tasks-filter-selects > * {
+  width: 100%;
+  min-width: 0;
+}
+.zcs-card .zalo-contact-filters .tasks-filter-selects .btn {
+  justify-content: center;
+}
+
+/* Danh sách nick: 1 cột, quota thẳng hàng */
+.zcs-acc-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.zcs-acc-list .zalo-choice {
+  align-items: center;
+  padding: 10px 12px;
+}
+.zcs-acc-list .zacc-quota {
+  margin-top: 6px;
+}
+.zcs-acc-list .zacc-quota .tiny {
+  white-space: nowrap;
+  min-width: 112px;
+}
+
+/* Tóm tắt */
+.zcs-summary-card .zalo-kv {
+  gap: 12px;
+}
+.zcs-summary-card .zalo-kv strong {
+  text-align: right;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.zcs-submit-row .btn {
+  min-height: 42px;
+}
+
+@media (max-width: 1120px) {
+  .zcs-type-bar {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 680px) {
+  .zcs-main-col .zalo-contact-picker {
+    grid-template-columns: 1fr;
+  }
+  /* 6 loại: lưới 3x2, icon trên, nhãn dưới */
+  .zcs-type-bar {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+    margin-top: 8px;
+    margin-bottom: 12px;
+  }
+  .zcs-type-pill {
+    flex-direction: column;
+    justify-content: center;
+    gap: 6px;
+    padding: 10px 4px;
+    text-align: center;
+    min-height: 74px;
+  }
+  .zcs-type-txt {
+    align-items: center;
+    width: 100%;
+  }
+  .zcs-type-txt strong {
+    font-size: 12.5px;
+    white-space: normal;
+    line-height: 1.2;
+  }
+  .zcs-type-txt span {
+    display: none;
+  }
+  .zcs-type-ico {
+    width: 30px;
+    height: 30px;
+  }
+  .zcs-card {
+    padding: 14px !important;
+  }
+  .zcs-card h2 {
+    font-size: 15px;
+  }
+  .zcs-sched {
+    gap: 10px !important;
+  }
+  .zcs-submit-row .btn.primary {
+    font-size: 14px;
+  }
+}
+
+/* ----- Tham gia nhóm (zjg): gọn tiêu đề, mobile ----- */
+.zjg-head p {
+  margin-top: 2px;
+}
+@media (max-width: 767px) {
+  .zjg-group-tools {
+    display: grid !important;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px !important;
+  }
+  .zjg-tool-btn {
+    justify-content: center;
+    padding-left: 6px !important;
+    padding-right: 6px !important;
+    font-size: 12.5px !important;
+    white-space: nowrap;
+  }
+  .zjg-foot {
+    flex-direction: column;
+    align-items: stretch !important;
+  }
+  .zjg-foot > .row,
+  .zjg-foot > div:last-child {
+    display: flex;
+    gap: 8px;
+  }
+  .zjg-foot .btn.primary {
+    flex: 1;
+    justify-content: center;
+  }
+}
+
+/* ----- Rada đi săn (zrh): 2 cột, radar thành dải gọn ----- */
+.zrh-head p {
+  margin: 2px 0 0;
+}
+.zrh-grid {
+  grid-template-columns: minmax(330px, 400px) minmax(0, 1fr);
+  grid-template-areas:
+    'ctrl radar'
+    'ctrl feed';
+  grid-template-rows: auto 1fr;
+}
+.zrh-control { grid-area: ctrl; }
+.zrh-radar-stage {
+  grid-area: radar;
+  min-height: 0;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 18px;
+  padding: 14px 16px;
+}
+.zrh-radar-disc {
+  width: 132px;
+  height: 132px;
+  margin-top: 0;
+  flex: 0 0 auto;
+}
+.zrh-terminal {
+  flex: 1;
+  min-width: 0;
+}
+.zrh-feed {
+  grid-area: feed;
+  min-height: 360px;
+}
+@media (max-width: 1100px) {
+  .zrh-grid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: 'ctrl' 'radar' 'feed';
+    grid-template-rows: auto;
+  }
+  .zrh-radar-stage {
+    min-height: 0;
+  }
+  .zrh-radar-disc {
+    width: 120px;
+    height: 120px;
+  }
+}
+@media (max-width: 767px) {
+  .zrh-head {
+    padding: 12px 14px !important;
+  }
+  .zrh-stat-card {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+  }
+  .zrh-stat-card .tiny {
+    white-space: nowrap;
+  }
+  .zrh-radar-stage {
+    gap: 12px;
+    padding: 12px;
+  }
+  .zrh-radar-disc {
+    width: 92px;
+    height: 92px;
+  }
+  .zrh-terminal {
+    font-size: 10.5px;
+    padding: 8px 10px;
+    line-height: 1.55;
+  }
+  .zrh-feed {
+    min-height: 0;
+  }
+}
+@media (max-width: 680px) {
+  .zcs-sched {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+  .zcs-sched > label:nth-child(3),
+  .zcs-sched > label:nth-child(4) {
+    grid-column: 1 / -1;
+  }
+}
+@media (max-width: 767px) {
+  .zrh-stat-ico {
+    display: none !important;
+  }
+  .zrh-stat-card {
+    padding: 10px 12px !important;
+    gap: 2px;
+  }
+}
+@media (max-width: 767px) {
+  .zjg-acc-list {
+    min-height: 0;
+    flex: 0 0 auto;
+  }
+}
+@media (max-width: 680px) {
+  .zcs-choice2 {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 8px !important;
+  }
+  .zcs-choice2 .zalo-choice {
+    padding: 10px !important;
+  }
+}
