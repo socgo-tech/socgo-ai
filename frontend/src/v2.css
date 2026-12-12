@@ -9795,28 +9795,87 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
   }
 }
 
-/* Home "Giao việc cho AI CEO" composer on phones: tools wrap, submit on its
-   own full-width row so it never covers the Tự duyệt chip. */
+/* Home "Giao việc cho AI CEO" composer on phones: a tidy 2x2 grid of
+   equal controls (Đính kèm | Dự án, Tự duyệt | Thời gian) and a full-width
+   Giao việc button. All controls share one height, radius and border. */
 @media (max-width: 720px) {
   .v2-ceo-card > .between {
     flex-wrap: wrap;
     gap: 8px 12px;
   }
   .v2-composer-footer {
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    padding: 10px;
+    border-top: 1px solid var(--border);
   }
-  .v2-composer-tools {
-    flex: 1 1 100%;
-    flex-wrap: wrap;
+  .v2-composer-tools,
+  .v2-composer-approve-group {
+    display: contents;
   }
-  .v2-composer-project {
-    flex: 1 1 120px;
+  .v2-composer-footer .v2-composer-attach,
+  .v2-composer-footer .v2-composer-project,
+  .v2-composer-footer .v2-composer-approve-btn,
+  .v2-composer-footer .v2-composer-delay {
+    display: inline-flex;
+    width: 100%;
+    max-width: none;
+    min-width: 0;
+    height: 40px;
+    min-height: 40px;
+    margin: 0;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface);
+    font-size: 13px;
+    font-weight: 500;
+  }
+  .v2-composer-footer .v2-composer-attach,
+  .v2-composer-footer .v2-composer-approve-btn {
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 0 10px;
+    color: var(--text);
+  }
+  .v2-composer-footer .v2-composer-project,
+  .v2-composer-footer .v2-composer-delay {
+    padding: 0 10px;
+    color: var(--ink);
+  }
+  .v2-composer-footer .v2-composer-approve-btn.is-on {
+    border-color: color-mix(in srgb, var(--success, #16a34a) 40%, var(--border));
+    background: color-mix(in srgb, var(--success, #16a34a) 9%, var(--surface));
+    color: var(--success, #15803d);
+  }
+  /* auto-approve off: no timing select, toggle takes the whole row */
+  .v2-composer-footer .v2-composer-approve-btn:last-child {
+    grid-column: 1 / -1;
   }
   .v2-composer-submit {
-    flex: 1 1 100%;
+    grid-column: 1 / -1;
+    height: 44px;
+    border-radius: 10px;
     justify-content: center;
+    font-size: 14px;
   }
-  .v2-composer-delay {
-    display: inline-block;
+  /* Quick suggestions: one clean swipeable row */
+  .v2-suggestions {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    margin-right: -16px;
+    padding-right: 16px;
+  }
+  .v2-suggestions::-webkit-scrollbar {
+    display: none;
+  }
+  .v2-suggestion {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    height: 34px;
+    border-radius: 999px;
+    padding: 0 12px;
   }
 }
