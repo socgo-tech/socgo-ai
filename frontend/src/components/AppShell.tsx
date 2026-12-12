@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
+  AlertOctagon,
   ArrowRight,
   BarChart3,
   Bell,
@@ -10,6 +11,7 @@ import {
   Check,
   ChevronRight,
   Columns3,
+  FolderArchive,
   FolderKanban,
   HeartHandshake,
   Home,
@@ -20,6 +22,7 @@ import {
   MessageCircle,
   Moon,
   PanelLeft,
+  Play,
   Search,
   Settings,
   Share2,
@@ -37,7 +40,8 @@ import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { ApprovalPopupModal } from '@/components/ApprovalPopupModal';
 import { parseAutoApproveScope, type AutoApproveScope } from '@/lib/autoApprove';
 import { formatDateVi, normalizeVi } from '@/lib/utils';
-import type { Approval, Project, Task, WorkerMetrics, WorkerRecord } from '@/types';
+import { useToast } from '@/context/ToastContext';
+import type { Approval, EmergencyStatus, Project, Task, WorkerMetrics, WorkerRecord } from '@/types';
 
 const PAGE_TITLES: Record<string, { section: string; title: string }> = {
   '/': { section: 'Điều hành', title: 'Tổng quan' },
@@ -46,6 +50,7 @@ const PAGE_TITLES: Record<string, { section: string; title: string }> = {
   '/tasks': { section: 'Điều hành', title: 'Công việc' },
   '/recurring': { section: 'Điều hành', title: 'Việc định kỳ' },
   '/templates': { section: 'Điều hành', title: 'Mẫu việc' },
+  '/assets': { section: 'Điều hành', title: 'Kho tài sản' },
   '/approvals': { section: 'Điều hành', title: 'Phê duyệt' },
   '/people': { section: 'Nguồn lực AI', title: 'Nhân sự AI' },
   '/knowledge': { section: 'Nguồn lực AI', title: 'Kho tri thức' },
@@ -79,6 +84,7 @@ const QUICK_ROUTES = [
   { to: '/tasks', label: 'Công việc', group: 'Điều hành', icon: Columns3 },
   { to: '/recurring', label: 'Việc định kỳ', group: 'Điều hành', icon: CalendarClock },
   { to: '/templates', label: 'Mẫu việc', group: 'Điều hành', icon: Layers },
+  { to: '/assets', label: 'Kho tài sản', group: 'Điều hành', icon: FolderArchive },
   { to: '/approvals', label: 'Phê duyệt', group: 'Điều hành', icon: ShieldCheck },
   { to: '/crm', label: 'Khách hàng CRM', group: 'Khách hàng & Kênh', icon: HeartHandshake },
   { to: '/businesses', label: 'Danh bạ Đối Tác', group: 'Khách hàng & Kênh', icon: Building2 },
@@ -94,6 +100,7 @@ const QUICK_ROUTES = [
 export function AppShell({ children }: { children: React.ReactNode }) {
   const { user, logout } = useAuth();
   const { theme, toggleTheme } = useTheme();
+  const { showToast } = useToast();
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -126,9 +133,25 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     completed_runs_count: 0,
   });
 
+  // Emergency Stop state
+  const [emergency, setEmergency] = useState<EmergencyStatus>({
+    active: false,
+    stopped_by: '',
+    stopped_at: null,
+    reason: '',
+    paused_items: [],
+    recent_logs: [],
+  });
+  const [stopConfirmOpen, setStopConfirmOpen] = useState(false);
+  const [stopReason, setStopReason] = useState('');
+  const [stopBusy, setStopBusy] = useState(false);
+  const [resumeModalOpen, setResumeModalOpen] = useState(false);
+  const [selectedResumeIds, setSelectedResumeIds] = useState<string[]>([]);
+  const [resumeBusy, setResumeBusy] = useState(false);
+
   const loadShellData = useCallback(async () => {
     try {
-      const [appRes, workerRes, settingsRes] = await Promise.all([
+      const [appRes, workerRes, settingsRes, emRes] = await Promise.all([
         api.listApprovals('pending').catch(() => []),
         api.listWorkers().catch(() => ({
           data: [],
@@ -136,11 +159,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           metrics: { active_task_count: 0, avg_duration_sec: null, completed_runs_count: 0 },
         })),
         api.getSettings().catch(() => null),
+        api.getEmergencyStatus().catch(() => null),
       ]);
       setPendingApprovals(appRes);
       setWorkers(workerRes.data);
       setWorkerEnabled(workerRes.settings.worker_enabled);
       if (workerRes.metrics) setWorkerMetrics(workerRes.metrics);
+      if (emRes) setEmergency(emRes);
       if (settingsRes?.settings) {
         setAutoEnabled(settingsRes.settings.auto_approve_all !== false);
         setAutoDelayMinutes(
@@ -201,6 +226,49 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const handleLogout = async () => {
     await logout();
     navigate('/login', { replace: true });
+  };
+
+  const handleConfirmEmergencyStop = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setStopBusy(true);
+    try {
+      const st = await api.triggerEmergencyStop(stopReason.trim() || 'Giám đốc bấm nút Dừng khẩn cấp');
+      setEmergency(st);
+      setStopConfirmOpen(false);
+      setStopReason('');
+      showToast(`Đã bật Dừng khẩn cấp — tạm dừng ${st.paused_items.length} mục gửi ra ngoài.`);
+    } catch (err) {
+      showToast(`Không bật được Dừng khẩn cấp: ${err instanceof Error ? err.message : ''}`);
+    } finally {
+      setStopBusy(false);
+    }
+  };
+
+  const openResumeDialog = () => {
+    setSelectedResumeIds([]);
+    setResumeModalOpen(true);
+  };
+
+  const handleResume = async (mode: 'none' | 'selected' | 'all') => {
+    setResumeBusy(true);
+    try {
+      const res = await api.resumeEmergencyStop({
+        ids: mode === 'selected' ? selectedResumeIds : [],
+        resume_all: mode === 'all',
+      });
+      setEmergency(res.status);
+      setResumeModalOpen(false);
+      setSelectedResumeIds([]);
+      showToast(
+        res.resumed.length > 0
+          ? `Đã tắt Dừng khẩn cấp và chạy lại ${res.resumed.length} mục.`
+          : 'Đã tắt Dừng khẩn cấp (chưa tự chạy lại chiến dịch nào).'
+      );
+    } catch (err) {
+      showToast(`Không chạy lại được: ${err instanceof Error ? err.message : ''}`);
+    } finally {
+      setResumeBusy(false);
+    }
   };
 
   const isZaloSection = location.pathname.startsWith('/zalo');
@@ -280,6 +348,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <NavLink to="/templates" className={({ isActive }) => `v2-nav-item ${isActive ? 'active' : ''}`} title="Mẫu việc">
               <Layers className="icon" />
               <span className="v2-hide-mini grow">Mẫu việc</span>
+            </NavLink>
+            <NavLink to="/assets" className={({ isActive }) => `v2-nav-item ${isActive ? 'active' : ''}`} title="Kho tài sản">
+              <FolderArchive className="icon" />
+              <span className="v2-hide-mini grow">Kho tài sản</span>
             </NavLink>
             <NavLink to="/approvals" className={({ isActive }) => `v2-nav-item ${isActive ? 'active' : ''}`} title="Phê duyệt">
               <ShieldCheck className="icon" />
@@ -433,6 +505,35 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       {/* Main Column */}
       <div className="v2-main-shell">
+        {emergency.active && (
+          <div className="em-banner" role="alert">
+            <div className="em-banner-left">
+              <AlertOctagon className="em-banner-ico" />
+              <span>
+                <strong>Đang dừng khẩn cấp</strong>
+                {emergency.reason ? ` · ${emergency.reason}` : ''}
+                {emergency.paused_items.length > 0 ? ` (${emergency.paused_items.length} mục đang tạm dừng)` : ''}
+              </span>
+            </div>
+            <button type="button" className="em-resume-btn" onClick={openResumeDialog}>
+              <Play style={{ width: 13, height: 13 }} />
+              Chạy lại
+            </button>
+          </div>
+        )}
+        {!emergency.active && emergency.paused_items.length > 0 && (
+          <div className="em-banner is-pending">
+            <div className="em-banner-left">
+              <span>
+                Có <strong>{emergency.paused_items.length} mục</strong> đã tạm dừng từ đợt dừng khẩn cấp trước.
+              </span>
+            </div>
+            <button type="button" className="em-resume-btn" onClick={openResumeDialog}>
+              <Play style={{ width: 13, height: 13 }} />
+              Chọn chạy lại
+            </button>
+          </div>
+        )}
         <header className="v2-topbar">
           <div className="v2-crumb">
             <span>{crumb.section}</span>
@@ -446,6 +547,29 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </Link>
 
           <div className="v2-top-actions">
+            {emergency.active ? (
+              <button
+                type="button"
+                className="em-top-btn is-active"
+                onClick={openResumeDialog}
+                title="Đang dừng khẩn cấp — bấm để mở danh sách chạy lại"
+              >
+                <Play style={{ width: 14, height: 14 }} />
+                <span>Chạy lại</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="em-top-btn"
+                onClick={() => setStopConfirmOpen(true)}
+                title="Dừng khẩn cấp mọi hoạt động gửi tin / đăng bài ra ngoài"
+              >
+                <AlertOctagon style={{ width: 14, height: 14 }} />
+                <span className="em-top-full">Dừng khẩn cấp</span>
+                <span className="em-top-short">Dừng</span>
+              </button>
+            )}
+
             <button
               type="button"
               className="v2-search-trigger"
@@ -687,6 +811,111 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </section>
         </div>
       )}
+
+      {/* Emergency Stop Confirm Dialog */}
+      <Dialog open={stopConfirmOpen} onOpenChange={setStopConfirmOpen}>
+        <DialogContent
+          title="Xác nhận Dừng khẩn cấp?"
+          description="Mọi chiến dịch Zalo, Email, lịch đăng Fanpage/TikTok/YouTube, đăng nhóm trình duyệt và việc định kỳ sẽ dừng NGAY LẬP TỨC. Việc nội bộ vẫn chạy bình thường."
+        >
+          <form onSubmit={handleConfirmEmergencyStop} className="stack" style={{ gap: 12 }}>
+            <label className="field-group">
+              <span className="field-label">Lý do dừng (tuỳ chọn)</span>
+              <input
+                className="field"
+                placeholder="VD: Phát hiện tin Zalo gửi nhầm đối tượng"
+                value={stopReason}
+                onChange={(e) => setStopReason(e.target.value)}
+                autoFocus
+              />
+            </label>
+            <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
+              <button type="button" className="btn" onClick={() => setStopConfirmOpen(false)}>
+                Huỷ
+              </button>
+              <button type="submit" className="btn em-danger-btn" disabled={stopBusy}>
+                <AlertOctagon style={{ width: 15, height: 15 }} />
+                {stopBusy ? 'Đang dừng...' : 'Xác nhận dừng hết'}
+              </button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Emergency Resume Selective Dialog */}
+      <Dialog open={resumeModalOpen} onOpenChange={setResumeModalOpen}>
+        <DialogContent
+          title="Chạy lại sau dừng khẩn cấp"
+          description="Để an toàn, các chiến dịch không tự chạy lại hết. Chọn từng mục anh muốn mở lại hoặc bấm Chạy lại tất cả."
+        >
+          <div className="stack" style={{ gap: 12 }}>
+            {emergency.paused_items.length === 0 ? (
+              <div className="tiny muted">Không có chiến dịch hoặc lịch nào đang tạm dừng.</div>
+            ) : (
+              <div className="em-resume-list">
+                {emergency.paused_items.map((item) => {
+                  const checked = selectedResumeIds.includes(item.id);
+                  return (
+                    <label key={`${item.kind}-${item.id}`} className={`em-resume-item ${checked ? 'checked' : ''}`}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() =>
+                          setSelectedResumeIds((prev) =>
+                            prev.includes(item.id) ? prev.filter((x) => x !== item.id) : [...prev, item.id]
+                          )
+                        }
+                      />
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div className="strong small truncate">{item.title}</div>
+                        <div className="tiny muted">{item.detail}</div>
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="row wrap" style={{ justifyContent: 'flex-end', gap: 8 }}>
+              {emergency.active && (
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={resumeBusy}
+                  onClick={() => void handleResume('none')}
+                >
+                  Chỉ tắt chế độ dừng
+                </button>
+              )}
+              {selectedResumeIds.length > 0 && (
+                <button
+                  type="button"
+                  className="btn primary"
+                  disabled={resumeBusy}
+                  onClick={() => void handleResume('selected')}
+                >
+                  Chạy lại đã chọn ({selectedResumeIds.length})
+                </button>
+              )}
+              {emergency.paused_items.length > 0 && (
+                <button
+                  type="button"
+                  className="btn primary"
+                  disabled={resumeBusy}
+                  onClick={() => void handleResume('all')}
+                >
+                  Chạy lại tất cả ({emergency.paused_items.length})
+                </button>
+              )}
+              {!emergency.active && emergency.paused_items.length === 0 && (
+                <button type="button" className="btn" onClick={() => setResumeModalOpen(false)}>
+                  Đóng
+                </button>
+              )}
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       {/* Command Palette (Ctrl+K) */}
       <Dialog open={searchOpen} onOpenChange={setSearchOpen}>

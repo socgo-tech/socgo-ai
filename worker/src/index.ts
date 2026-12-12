@@ -514,6 +514,7 @@ async function handleAutoCeo(): Promise<void> {
       plan?: Record<string, unknown>;
       recurring_action?: Record<string, unknown> | null;
       template_action?: Record<string, unknown> | null;
+      emergency_action?: { action: 'stop' | 'resume'; reason?: string; resume_all?: boolean } | null;
       improvement_lesson?: { agent_name: string; title: string; content: string } | null;
     }>(res.stdout);
 
@@ -526,16 +527,21 @@ async function handleAutoCeo(): Promise<void> {
         plan: parsed.plan,
         recurring_action: parsed.recurring_action ?? null,
         template_action: parsed.template_action ?? null,
+        emergency_action: parsed.emergency_action ?? null,
         improvement_lesson: parsed.improvement_lesson ?? null,
         messageId: message.id,
       });
       log('Auto-CEO đã gửi thẻ kế hoạch & tạo phê duyệt mức đỏ thành công');
-    } else if (parsed?.reply_text?.trim() || parsed?.recurring_action || parsed?.template_action) {
-      // Trò chuyện / trao đổi thông tin / hành động việc định kỳ / chạy mẫu việc
+    } else if (parsed?.reply_text?.trim() || parsed?.recurring_action || parsed?.template_action || parsed?.emergency_action) {
+      // Trò chuyện / trao đổi thông tin / hành động việc định kỳ / chạy mẫu việc / chế độ khẩn cấp
       await workerApi.replyCeo({
         text: (
           parsed?.reply_text ||
-          (parsed?.template_action ? 'Em đang chạy mẫu việc theo yêu cầu của anh.' : 'Em đã cập nhật lịch việc định kỳ theo yêu cầu của anh.')
+          (parsed?.emergency_action
+            ? 'Em đã thực thi lệnh chế độ khẩn cấp theo yêu cầu của anh.'
+            : parsed?.template_action
+              ? 'Em đang chạy mẫu việc theo yêu cầu của anh.'
+              : 'Em đã cập nhật lịch việc định kỳ theo yêu cầu của anh.')
         )
           .trim()
           .slice(0, 4000),
@@ -543,10 +549,11 @@ async function handleAutoCeo(): Promise<void> {
         plan: null,
         recurring_action: parsed?.recurring_action ?? null,
         template_action: parsed?.template_action ?? null,
+        emergency_action: parsed?.emergency_action ?? null,
         improvement_lesson: parsed?.improvement_lesson ?? null,
         messageId: message.id,
       });
-      log(parsed?.template_action ? 'Auto-CEO chạy/lưu mẫu việc thành công' : 'Auto-CEO trò chuyện (không lập kế hoạch)');
+      log(parsed?.emergency_action ? 'Auto-CEO thực thi chế độ khẩn cấp' : parsed?.template_action ? 'Auto-CEO chạy/lưu mẫu việc thành công' : 'Auto-CEO trò chuyện (không lập kế hoạch)');
     } else {
       await workerApi.replyCeo({
         text: res.stdout.slice(0, 4000) || 'Em đã tiếp nhận yêu cầu của anh.',
@@ -1623,6 +1630,7 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
       dependencyOutputs: enrichedDeps,
       projectTasks: project_tasks,
       zaloSummary,
+      relevantAssets: claimedData.relevant_assets,
     });
 
     if (mediaFallback) prompt += mediaFallbackNote(mediaFallback);

@@ -27,6 +27,13 @@ import { isFlowRunnerOnline, resolveGeminiApiKey } from './settings.js';
 import { getAllAgentScores, invalidateAgentScoreCache } from '../utils/agentScoring.js';
 import { recurringRepo } from '../recurring/recurringRepo.js';
 import { templateRepo } from '../templates/templateRepo.js';
+import { assetRepo } from '../assets/assetRepo.js';
+import {
+  getEmergencyStatus,
+  isEmergencyStopActive,
+  resumeEmergencyStop,
+  triggerEmergencyStop,
+} from '../emergency/emergencyService.js';
 import { zaloRepo } from '../zalo/zaloRepo.js';
 import { triggerZaloSchedulerTick } from '../zalo/zaloScheduler.js';
 import type { ZaloCampaignTarget } from '../zalo/types.js';
@@ -392,6 +399,14 @@ const ceoReplySchema = z.object({
     })
     .nullable()
     .optional(),
+  emergency_action: z
+    .object({
+      action: z.enum(['stop', 'resume']),
+      reason: z.string().optional(),
+      resume_all: z.boolean().optional(),
+    })
+    .nullable()
+    .optional(),
 });
 
 // Việc nhanh: đánh dấu phiếu bằng tool này để khi CEO nghiệm thu thì gửi nguyên nội dung vào chat CEO.
@@ -561,9 +576,16 @@ workerRouter.post('/claim', async (req, res, next) => {
       }
     }
 
+    const emergencyActive = await isEmergencyStopActive();
+    const skippedEmergencyIds: string[] = [];
+
     for (let guard = 0; guard < 5 && !body.codeOnly && !claimedTask; guard += 1) {
       const candidate = await repo.claimNextTask(worker.id);
       if (!candidate) break;
+      if (skippedEmergencyIds.includes(candidate.id)) {
+        await repo.updateTask(candidate.id, { status: 'QUEUED' });
+        break;
+      }
 
       const candAssignee = agents.find((a) => a.id === candidate.assignee_agent_id) || null;
       const candDept = candAssignee?.department_id
@@ -578,6 +600,34 @@ workerRouter.post('/claim', async (req, res, next) => {
         executor: candidate.executor,
         departmentCode: candDept?.code,
       });
+
+      // Chế độ khẩn cấp: KHÔNG nhận thêm phiếu có hành động gửi/đăng ra ngoài; phiếu nội bộ vẫn chạy bình thường
+      if (emergencyActive) {
+        const ex = String(candidate.executor || '').toLowerCase();
+        const cat = String(routing.category || '').toLowerCase();
+        const isOutgoing =
+          ex === 'zalo' ||
+          ex === 'email' ||
+          ex === 'browser' ||
+          cat === 'zalo' ||
+          cat === 'email' ||
+          (candidate.autonomy === 'red' &&
+            /(gui|dang|nhan|zalo|email|facebook|tiktok|youtube|quang cao)/i.test(
+              normalizeViText(`${candidate.title} ${candidate.goal || ''}`)
+            ));
+        if (isOutgoing) {
+          skippedEmergencyIds.push(candidate.id);
+          await repo.updateTask(candidate.id, { status: 'QUEUED' });
+          const freshWorker = await repo.getWorker(worker.id);
+          const remaining = (freshWorker?.current_task_ids || []).filter((id) => id !== candidate.id);
+          await repo.updateWorker(worker.id, {
+            current_task_ids: remaining,
+            current_task_id: remaining[0] ?? null,
+          });
+          broadcastRealtime('tasks', 'UPDATE', candidate.id);
+          continue;
+        }
+      }
 
       if (
         body.autoExternal &&
@@ -788,6 +838,10 @@ workerRouter.post('/claim', async (req, res, next) => {
       queryText: `${task.title} ${task.goal ?? ''}`,
     });
 
+    const relevantAssets = await assetRepo
+      .findRelevant(`${task.title} ${task.goal ?? ''} ${project?.name ?? ''}`, 3)
+      .catch(() => []);
+
     broadcastRealtime('tasks', 'UPDATE', task.id);
     broadcastRealtime('workers', 'UPDATE', worker.id);
     broadcastRealtime('task_runs', 'INSERT', run.id);
@@ -798,6 +852,7 @@ workerRouter.post('/claim', async (req, res, next) => {
         run,
         logs,
         knowledge: rankedKnowledge,
+        relevant_assets: relevantAssets,
         dependency_outputs,
         project_tasks,
       },
@@ -1171,10 +1226,12 @@ workerRouter.post('/ceo/claim', async (_req, res, next) => {
     const attachment_files = resolveUploadRefs(message.company_id, attSource.attachments, attSource.created_at).map(
       (f) => ({ name: f.name, url: f.url, size: f.size })
     );
-    const [agentScores, recurringTasks, enabledTemplates] = await Promise.all([
+    const [agentScores, recurringTasks, enabledTemplates, relevantAssets, emergencyStatus] = await Promise.all([
       getAllAgentScores().catch(() => []),
       recurringRepo.list().catch(() => []),
       templateRepo.list(true).catch(() => []),
+      assetRepo.findRelevant(message.content, 6).catch(() => []),
+      getEmergencyStatus().catch(() => null),
     ]);
     res.json({
       data: {
@@ -1211,6 +1268,14 @@ workerRouter.post('/ceo/claim', async (_req, res, next) => {
             category: tpl.category,
             required_vars: tpl.required_vars,
           })),
+          relevantAssets,
+          emergencyStatus: emergencyStatus
+            ? {
+                active: emergencyStatus.active,
+                reason: emergencyStatus.reason,
+                paused_count: emergencyStatus.paused_items.length,
+              }
+            : { active: false, reason: '', paused_count: 0 },
           projects,
           knowledge: rankedKnowledge,
           crmCategories: crmSummary?.by_category || [],
@@ -1381,6 +1446,29 @@ workerRouter.post('/ceo/reply', async (req, res, next) => {
 
     let finalText = body.text;
     let templateProjectId: string | null = null;
+
+    if (body.emergency_action) {
+      try {
+        if (body.emergency_action.action === 'stop') {
+          const st = await triggerEmergencyStop('AI CEO (theo lệnh Giám đốc)', body.emergency_action.reason || 'Giám đốc yêu cầu dừng khẩn cấp');
+          const lines = st.paused_items.map((it, i) => `${i + 1}. **${it.title}** (${it.detail})`).join('\n');
+          finalText = `${finalText}\n\n🚨 **Đã bật Chế độ dừng khẩn cấp (${st.paused_items.length} mục đã tạm dừng):**\n${lines || '• Không có mục đang chạy.'}`;
+        } else if (body.emergency_action.action === 'resume') {
+          const resR = await resumeEmergencyStop('AI CEO (theo lệnh Giám đốc)', {
+            ids: [],
+            resumeAll: Boolean(body.emergency_action.resume_all),
+          });
+          finalText = `${finalText}\n\n✅ **Đã tắt Chế độ dừng khẩn cấp.** ${
+            resR.resumed.length > 0
+              ? `Đã chạy lại ${resR.resumed.length} mục.`
+              : `Còn ${resR.status.paused_items.length} mục tạm dừng chờ anh chọn chạy lại trên thanh đầu trang.`
+          }`;
+        }
+      } catch (err) {
+        finalText = `${finalText}\n\n⚠️ Lỗi chế độ khẩn cấp: ${err instanceof Error ? err.message : ''}`;
+      }
+    }
+
     if (body.template_action) {
       const ta = body.template_action;
       try {
@@ -1713,6 +1801,14 @@ const ceoBatchSubmitSchema = z.object({
     })
     .nullable()
     .optional(),
+  emergency_action: z
+    .object({
+      action: z.enum(['stop', 'resume']),
+      reason: z.string().optional(),
+      resume_all: z.boolean().optional(),
+    })
+    .nullable()
+    .optional(),
 });
 
 // 13. CEO Batch Review Submit (approve -> COMPLETED, rework -> REWORK/QUEUED max 1 CEO round, report to Director, save retrospective)
@@ -1762,6 +1858,16 @@ workerRouter.post('/ceo-review/submit', async (req, res, next) => {
           ceo_review_note: note,
         });
         invalidateAgentScoreCache();
+        // Tự động lưu mọi file & nội dung đầu ra đạt vào Kho tài sản dùng chung (không chặn luồng chính)
+        void (async () => {
+          try {
+            const proj = task.project_id ? await repo.getProject(task.project_id) : null;
+            const ag = task.assignee_agent_id ? (await repo.listAgents()).find((a) => a.id === task.assignee_agent_id) : null;
+            await assetRepo.saveFromApprovedTask(task, proj, ag?.name || 'AI');
+          } catch {
+            // non-blocking
+          }
+        })();
         await repo.addTaskLog({
           task_id: task.id,
           actor: 'AI CEO',

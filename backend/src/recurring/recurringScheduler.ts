@@ -1,5 +1,6 @@
 import { recurringRepo } from './recurringRepo.js';
 import { logInfo, logWarn } from '../utils/logger.js';
+import { isEmergencyStopActive } from '../emergency/emergencyService.js';
 
 let running = false;
 
@@ -7,6 +8,7 @@ export async function runRecurringTaskTick(): Promise<void> {
   if (running) return;
   running = true;
   try {
+    if (await isEmergencyStopActive()) return;
     const due = await recurringRepo.listDueTasks();
     for (const rt of due) {
       try {

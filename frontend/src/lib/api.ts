@@ -6,6 +6,7 @@ import type {
   Approval,
   ApprovalLevel,
   ApprovalStatus,
+  AssetItem,
   AuthUser,
   BusinessRecord,
   CeoMessage,
@@ -50,6 +51,8 @@ import type {
   EmailMessage,
   EmailSummary,
   EmailThread,
+  EmergencyPausedItem,
+  EmergencyStatus,
   SocialAccount,
   SocialAiAsset,
   SocialPlatform,
@@ -1479,6 +1482,71 @@ export const api = {
         body: JSON.stringify(payload),
       }
     );
+    return res.data;
+  },
+
+  // ---- Kho tài sản dùng chung (Asset Library) ----
+  async listAssets(params: {
+    kind?: string;
+    tag?: string;
+    channel?: string;
+    q?: string;
+    date_from?: string;
+    date_to?: string;
+    prompt_only?: boolean;
+  } = {}) {
+    const sp = new URLSearchParams();
+    if (params.kind) sp.set('kind', params.kind);
+    if (params.tag) sp.set('tag', params.tag);
+    if (params.channel) sp.set('channel', params.channel);
+    if (params.q) sp.set('q', params.q);
+    if (params.date_from) sp.set('date_from', params.date_from);
+    if (params.date_to) sp.set('date_to', params.date_to);
+    if (params.prompt_only) sp.set('prompt_only', 'true');
+    const qs = sp.toString() ? `?${sp.toString()}` : '';
+    const res = await request<{ data: AssetItem[] }>(`/assets${qs}`);
+    return res.data;
+  },
+  async getAsset(id: string) {
+    const res = await request<{ data: AssetItem }>(`/assets/${encodeURIComponent(id)}`);
+    return res.data;
+  },
+  async updateAsset(id: string, data: Partial<Pick<AssetItem, 'title' | 'description' | 'tags' | 'channel' | 'is_prompt_template'>>) {
+    const res = await request<{ data: AssetItem }>(`/assets/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    });
+    return res.data;
+  },
+  async deleteAsset(id: string) {
+    return request<{ data: { ok: boolean } }>(`/assets/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+  async reuseAsset(id: string) {
+    const res = await request<{ data: AssetItem }>(`/assets/${encodeURIComponent(id)}/reuse`, {
+      method: 'POST',
+    });
+    return res.data;
+  },
+
+  // ---- Chế độ khẩn cấp (Emergency Stop) ----
+  async getEmergencyStatus() {
+    const res = await request<{ data: EmergencyStatus }>('/emergency/status');
+    return res.data;
+  },
+  async triggerEmergencyStop(ly_do?: string) {
+    const res = await request<{ data: EmergencyStatus }>('/emergency/stop', {
+      method: 'POST',
+      body: JSON.stringify({ ly_do }),
+    });
+    return res.data;
+  },
+  async resumeEmergencyStop(payload: { ids?: string[]; resume_all?: boolean } = {}) {
+    const res = await request<{ data: { status: EmergencyStatus; resumed: EmergencyPausedItem[] } }>('/emergency/resume', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
     return res.data;
   },
 };

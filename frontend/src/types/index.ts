@@ -1307,3 +1307,65 @@ export interface TaskTemplate {
   created_at: string;
   updated_at: string;
 }
+
+
+export type AssetKind = 'video' | 'anh' | 'bai_viet' | 'kich_ban' | 'prompt';
+
+export interface AssetItem {
+  id: string;
+  company_id: string;
+  kind: AssetKind;
+  title: string;
+  description: string;
+  file_path: string;
+  content_text: string;
+  duration_sec: number | null;
+  size_bytes: number | null;
+  channel: string;
+  tags: string[];
+  source_task_id: string | null;
+  source_project_id: string | null;
+  source_task_code?: string | null;
+  source_project_code?: string | null;
+  source_project_name?: string | null;
+  created_by_agent: string;
+  tool_used: string;
+  approved: boolean;
+  is_prompt_template: boolean;
+  reuse_count: number;
+  content_hash: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export type EmergencyItemKind =
+  | 'zalo_campaign'
+  | 'email_campaign'
+  | 'social_post'
+  | 'browser_job'
+  | 'recurring_task';
+
+export interface EmergencyPausedItem {
+  id: string;
+  kind: EmergencyItemKind;
+  title: string;
+  detail: string;
+  prev_status: string;
+  paused_at: string;
+}
+
+export interface EmergencyStatus {
+  active: boolean;
+  stopped_by: string;
+  stopped_at: string | null;
+  reason: string;
+  paused_items: EmergencyPausedItem[];
+  recent_logs: {
+    id: string;
+    action: 'stop' | 'resume';
+    actor: string;
+    reason: string;
+    affected_items: EmergencyPausedItem[];
+    created_at: string;
+  }[];
+}

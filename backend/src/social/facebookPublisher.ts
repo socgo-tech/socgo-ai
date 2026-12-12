@@ -13,6 +13,7 @@ import { logInfo, logWarn } from '../utils/logger.js';
 import { broadcastRealtime } from '../utils/realtime.js';
 import { socialRepo } from './socialRepo.js';
 import type { SocialAccount, SocialPost } from './types.js';
+import { isEmergencyStopActive } from '../emergency/emergencyService.js';
 
 const GRAPH = 'https://graph.facebook.com/v21.0';
 const GRAPH_VIDEO = 'https://graph-video.facebook.com/v21.0';
@@ -241,6 +242,7 @@ function isAutoPage(acc: SocialAccount | undefined): acc is SocialAccount {
 }
 
 async function publishDuePosts(): Promise<void> {
+  if (await isEmergencyStopActive()) return;
   const [posts, accounts] = await Promise.all([socialRepo.listPosts('facebook'), socialRepo.listAccounts('facebook')]);
   const accMap = new Map(accounts.map((a) => [a.id, a]));
   const now = Date.now();

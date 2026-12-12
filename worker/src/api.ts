@@ -170,6 +170,16 @@ export const workerApi = {
         knowledge: { layer: string; title: string; content: string }[];
         dependency_outputs?: DependencyOutput[];
         project_tasks?: ProjectTaskSummary[];
+        relevant_assets?: {
+          id: string;
+          kind: string;
+          title: string;
+          tags: string[];
+          file_path: string;
+          channel?: string;
+          tool_used?: string;
+          is_prompt_template?: boolean;
+        }[];
       } | null;
     }>('/worker/claim', {
       method: 'POST',
@@ -279,6 +289,22 @@ export const workerApi = {
             category: string;
             required_vars: string[];
           }[];
+          relevantAssets?: {
+            id: string;
+            kind: string;
+            title: string;
+            tags: string[];
+            file_path: string;
+            channel: string;
+            tool_used: string;
+            is_prompt_template: boolean;
+            reuse_count: number;
+          }[];
+          emergencyStatus?: {
+            active: boolean;
+            reason: string;
+            paused_count: number;
+          };
           projects: { id: string; code: string; name: string; goal: string }[];
           knowledge: { layer: string; title: string; content: string }[];
           crmCategories?: {
@@ -316,6 +342,7 @@ export const workerApi = {
     recurring_action?: Record<string, unknown> | null;
     improvement_lesson?: { agent_name: string; title: string; content: string } | null;
     template_action?: Record<string, unknown> | null;
+    emergency_action?: { action: 'stop' | 'resume'; reason?: string; resume_all?: boolean } | null;
     /** Tin nhắn Giám đốc được trả lời -> đánh dấu đã xong */
     messageId?: string;
   }) {

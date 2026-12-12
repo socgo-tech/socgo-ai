@@ -39,6 +39,7 @@ import { CrmPage } from '@/pages/crm/CrmPage';
 import { BusinessDirectoryPage } from '@/pages/business/BusinessDirectoryPage';
 import { RecurringTasksPage } from '@/pages/RecurringTasksPage';
 import { TemplatesPage } from '@/pages/TemplatesPage';
+import { AssetsPage } from '@/pages/AssetsPage';
 
 function ProtectedShell({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
@@ -117,6 +118,14 @@ export function App() {
                 element={
                   <ProtectedShell>
                     <TemplatesPage />
+                  </ProtectedShell>
+                }
+              />
+              <Route
+                path="/assets"
+                element={
+                  <ProtectedShell>
+                    <AssetsPage />
                   </ProtectedShell>
                 }
               />

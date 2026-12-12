@@ -16,6 +16,7 @@ import { broadcastRealtime } from '../utils/realtime.js';
 import { buildMessage, resolveMedia } from './facebookPublisher.js';
 import { socialRepo } from './socialRepo.js';
 import type { SocialAccount, SocialPlatform, SocialPost } from './types.js';
+import { isEmergencyStopActive } from '../emergency/emergencyService.js';
 
 export type VideoPlatform = 'youtube' | 'tiktok';
 const VIDEO_EXT = new Set(['.mp4', '.mov', '.m4v', '.avi', '.webm', '.mkv']);
@@ -609,6 +610,7 @@ function isAuto(acc: SocialAccount | undefined, platform: SocialPlatform): acc i
 }
 
 async function publishDue(platform: VideoPlatform): Promise<void> {
+  if (await isEmergencyStopActive()) return;
   const [posts, accounts] = await Promise.all([socialRepo.listPosts(platform), socialRepo.listAccounts(platform)]);
   const accMap = new Map(accounts.map((a) => [a.id, a]));
   const now = Date.now();

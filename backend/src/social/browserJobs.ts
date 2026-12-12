@@ -13,6 +13,7 @@ import { logInfo, logWarn } from '../utils/logger.js';
 import { broadcastRealtime } from '../utils/realtime.js';
 import { socialRepo } from './socialRepo.js';
 import type { SocialAccount, SocialPost } from './types.js';
+import { isEmergencyStopActive } from '../emergency/emergencyService.js';
 
 const COMPANY = config.defaultCompanyId;
 const MIN_GAP_MS = 4 * 60_000;
@@ -76,6 +77,7 @@ export function mediaForWorker(ref: string): string | null {
 
 /** Tạo việc cho các bài đã duyệt, đến giờ, của tài khoản đăng qua trình duyệt. */
 export async function enqueueDueBrowserPosts(): Promise<void> {
+  if (await isEmergencyStopActive()) return;
   const [posts, accounts, targets] = await Promise.all([
     socialRepo.listPosts('facebook'),
     socialRepo.listAccounts('facebook'),
@@ -163,6 +165,9 @@ export async function claimBrowserJob(workerName: string): Promise<{
 } | { wait_reason: string; next_at?: string }> {
   lastSeen = Date.now();
   lastWorkerName = workerName;
+  if (await isEmergencyStopActive()) {
+    return { wait_reason: 'Đang bật Chế độ dừng khẩn cấp.' };
+  }
   const pool = getPool();
   // việc chạy quá lâu (máy tắt giữa chừng) -> báo lỗi để người dùng kiểm tra
   const stale = await pool.query<BrowserJob>(

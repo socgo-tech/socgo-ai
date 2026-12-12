@@ -15,6 +15,7 @@ import {
   type SyncedInboundItem,
 } from './emailService.js';
 import type { EmailAccount, EmailCampaign, EmailCampaignStep } from './types.js';
+import { isEmergencyStopActive } from '../emergency/emergencyService.js';
 
 let timer: NodeJS.Timeout | null = null;
 let ticking = false;
@@ -54,6 +55,7 @@ export async function handleAutoReplyForInbound(
   inbound: SyncedInboundItem,
   account: EmailAccount
 ): Promise<void> {
+  if (await isEmergencyStopActive()) return;
   if (inbound.isBounce) {
     await emailRepo.updateThread(inbound.threadId, {
       ai_intent: 'Email lỗi / Không tồn tại (Bounce)',
@@ -429,6 +431,7 @@ export async function triggerEmailSchedulerTick(): Promise<void> {
   if (ticking) return;
   ticking = true;
   try {
+    if (await isEmergencyStopActive()) return;
     const settings = await emailRepo.getEmailSettings();
     if (settings.email_global_paused) return;
 

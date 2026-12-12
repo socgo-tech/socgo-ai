@@ -1,11 +1,17 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { repo } from '../db/index.js';
+import { getPool } from '../db/pgClient.js';
 import type { PlanPayload } from '../types.js';
 import { detectSystemAnomalies } from '../utils/orchestration.js';
 import { broadcastRealtime } from '../utils/realtime.js';
 import { autoApproveIfFullMode } from '../utils/autoApprove.js';
 import { resolveGeminiApiKey } from './settings.js';
+import {
+  isEmergencyStopActive,
+  resumeEmergencyStop,
+  triggerEmergencyStop,
+} from '../emergency/emergencyService.js';
 
 export const ceoRouter = Router();
 
@@ -101,6 +107,63 @@ ceoRouter.post('/messages', async (req, res, next) => {
     });
     if (body.clientRequestId) rememberClientRequest(body.clientRequestId, message);
     broadcastRealtime('ceo_messages', 'INSERT', message.id);
+
+    // Chế độ khẩn cấp qua chat CEO: xử lý TỨC THÌ 0ms không chờ worker/AI
+    const normCmd = body.content
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/g, 'd')
+      .replace(/[!?.]+$/g, '')
+      .trim();
+
+    if (/^(dung het|dung khan cap|stop all|emergency stop)$/.test(normCmd)) {
+      try {
+        const st = await triggerEmergencyStop('Giám đốc (Chat CEO)', body.content);
+        await getPool().query(`UPDATE public.ceo_messages SET status = 'done' WHERE id = $1`, [message.id]);
+        const listLines =
+          st.paused_items.length > 0
+            ? st.paused_items.map((it, i) => `${i + 1}. **${it.title}** (${it.detail})`).join('\n')
+            : '• Không có chiến dịch/lịch gửi nào đang chạy tại thời điểm này.';
+        const ceoReply = await repo.createCeoMessage({
+          project_id: body.projectId ?? null,
+          sender: 'ceo',
+          content: `🚨 **ĐÃ BẬT CHẾ ĐỘ DỪNG KHẨN CẤP NGAY LẬP TỨC**\nMọi bộ hẹn giờ gửi Zalo, Email, đăng Fanpage/TikTok/YouTube, đăng nhóm trình duyệt và phiếu gửi ra ngoài đã bị chặn cứng (việc nội bộ vẫn chạy bình thường).\n\n**Các mục đã tạm dừng (${st.paused_items.length}):**\n${listLines}\n\nKhi cần mở lại, anh bấm nút **Chạy lại** trên thanh đỏ đầu trang hoặc nhắn **"chạy lại"**.`,
+          attachments: [],
+          status: 'done',
+          plan_data: null,
+          approval_id: null,
+        });
+        broadcastRealtime('ceo_messages', 'UPDATE', message.id);
+        broadcastRealtime('ceo_messages', 'INSERT', ceoReply.id);
+      } catch {
+        // fallback to normal flow
+      }
+    } else if (/^(chay lai|mo lai|resume|tat dung khan cap)$/.test(normCmd) && (await isEmergencyStopActive())) {
+      try {
+        const resResume = await resumeEmergencyStop('Giám đốc (Chat CEO)', { ids: [] });
+        await getPool().query(`UPDATE public.ceo_messages SET status = 'done' WHERE id = $1`, [message.id]);
+        const remaining = resResume.status.paused_items;
+        const listLines =
+          remaining.length > 0
+            ? remaining.map((it, i) => `${i + 1}. **${it.title}** (${it.detail})`).join('\n')
+            : '• Không có mục nào đang tạm dừng.';
+        const ceoReply = await repo.createCeoMessage({
+          project_id: body.projectId ?? null,
+          sender: 'ceo',
+          content: `✅ **Đã tắt Chế độ dừng khẩn cấp.**\nĐể đảm bảo an toàn, các chiến dịch/lịch đã dừng **không tự chạy lại hết**.\n\n**Danh sách mục đang chờ anh chọn chạy lại (${remaining.length}):**\n${listLines}\n\nAnh có thể mở nút **Chạy lại** trên thanh đầu trang để tích chọn từng mục hoặc bấm **Chạy lại tất cả**.`,
+          attachments: [],
+          status: 'done',
+          plan_data: null,
+          approval_id: null,
+        });
+        broadcastRealtime('ceo_messages', 'UPDATE', message.id);
+        broadcastRealtime('ceo_messages', 'INSERT', ceoReply.id);
+      } catch {
+        // fallback
+      }
+    }
+
     res.status(201).json({ data: message });
   } catch (err) {
     next(err);

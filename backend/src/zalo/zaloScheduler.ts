@@ -6,6 +6,7 @@ import { readMediaMeta, resolveMediaRef } from './campaignMedia.js';
 import type { ZaloAccount, ZaloCampaign, ZaloCampaignTarget } from './types.js';
 import { zaloPersonalService } from './zaloPersonalService.js';
 import { getTodayVnDate, zaloRepo } from './zaloRepo.js';
+import { isEmergencyStopActive } from '../emergency/emergencyService.js';
 
 let schedulerTimer: NodeJS.Timeout | null = null;
 let ticking = false;
@@ -76,6 +77,9 @@ async function sendCampaignContent(
   text: string,
   attachments: string[]
 ): Promise<string | null> {
+  if (await isEmergencyStopActive()) {
+    throw new Error('Đang bật Chế độ dừng khẩn cấp — chặn gửi tin nhắn Zalo.');
+  }
   const resolved = (Array.isArray(attachments) ? attachments : [])
     .map((ref) => resolveMediaRef(ref))
     .filter((p): p is string => Boolean(p));
@@ -390,6 +394,7 @@ export async function triggerZaloSchedulerTick(): Promise<void> {
   if (ticking) return;
   ticking = true;
   try {
+    if (await isEmergencyStopActive()) return;
     const globalPaused = await zaloRepo.getGlobalPaused();
     if (globalPaused) return;
 

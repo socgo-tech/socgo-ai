@@ -52,6 +52,22 @@ export function buildCeoPlanPrompt(
       category: string;
       required_vars: string[];
     }[];
+    relevantAssets?: {
+      id: string;
+      kind: string;
+      title: string;
+      tags: string[];
+      file_path: string;
+      channel: string;
+      tool_used: string;
+      is_prompt_template: boolean;
+      reuse_count: number;
+    }[];
+    emergencyStatus?: {
+      active: boolean;
+      reason: string;
+      paused_count: number;
+    };
     projects: { code: string; name: string; goal: string; status?: string; due_date?: string | null; created_at?: string }[];
     knowledge: { layer: string; title: string; content: string }[];
     crmCategories?: {
@@ -103,6 +119,17 @@ export function buildCeoPlanPrompt(
           .join('\n')
       : '';
 
+  const assetsList =
+    context.relevantAssets && context.relevantAssets.length > 0
+      ? context.relevantAssets
+          .slice(0, 6)
+          .map(
+            (a) =>
+              `- #${a.id.slice(0, 8)} [${a.kind}${a.is_prompt_template ? '·PROMPT MẪU' : ''}] ${a.title} | nhãn: ${(a.tags || []).join(', ')}${a.file_path ? ` | file: ${a.file_path}` : ''}`
+          )
+          .join('\n')
+      : '';
+
   const projectsList = context.projects
     .map(
       (p) =>
@@ -147,6 +174,10 @@ export function buildCeoPlanPrompt(
     agentScoresList ? '\n## Bảng chấm điểm nhân sự AI (30 ngày gần nhất):\n' + agentScoresList : '',
     recurringList ? '\n## Danh sách Việc định kỳ hiện có:\n' + recurringList : '',
     templatesList ? '\n## Mẫu việc sẵn đang bật (Task Templates):\n' + templatesList : '',
+    assetsList ? '\n## Kho tài sản dùng chung liên quan (ưu tiên dùng lại để tiết kiệm Flow/token):\n' + assetsList : '',
+    context.emergencyStatus?.active
+      ? `\n## ⚠️ TRẠNG THÁI KHẨN CẤP: ĐANG BẬT DỪNG KHẨN CẤP (lý do: ${context.emergencyStatus.reason || 'Giám đốc bật'}, đang tạm dừng ${context.emergencyStatus.paused_count} mục). KHÔNG gửi tin/email/đăng bài ra ngoài cho tới khi Giám đốc tắt.`
+      : '',
     '',
     '## Dự án hiện có:',
     projectsList,
@@ -208,6 +239,9 @@ export function buildCeoPlanPrompt(
     '  * Nếu Giám đốc đồng ý lưu thành mẫu (sau gợi ý "Lưu thành mẫu?") → trả "plan": null và "template_action": { "action": "save", "code": "MAU_...", "name": "...", "description": "...", "category": "video|bai_fanpage|zalo_campaign|email|khac", "required_vars": ["chu_de"], "steps": [ { "title": "...", "department": "...", "assignee_name": "...", "executor": "...", "prompt_template": "...", "depends_on_index": [] } ] }.',
     '  * GIỚI HẠN VIDEO FLOW (Veo 3.1) BẮT BUỘC: mỗi cảnh Flow tối đa 8 giây; video > 8s phải chia ceil(thoi_luong / 8) cảnh, giữ mô tả nhân vật giống hệt nhau giữa các cảnh, nối bằng Extend (~7s/lần) hoặc Scenebuilder xuất 1 file MP4; thời lượng tối đa 120 giây. Nếu Giám đốc yêu cầu video > 120 giây → KHÔNG chạy mẫu/plan ("plan": null, "template_action": null), báo rõ Flow chỉ làm được tối đa 120 giây và đề xuất chia thành nhiều video. Dự phòng: Flow lỗi → Gemini Veo (8s/cảnh) → Claude làm gói kịch bản + prompt từng cảnh.',
     '  * Chiến dịch Zalo theo mẫu ZALO: chỉ gửi đúng {doi_tuong} đã ghi, KHÔNG BAO GIỜ gửi cả danh sách bạn bè.',
+    '- BƯỚC 6 – KHO TÀI SẢN DÙNG CHUNG & CHẾ ĐỘ KHẨN CẤP:',
+    '  * Kho tài sản: trước khi giao việc tạo mới video/ảnh/bài viết, kiểm tra mục "Kho tài sản dùng chung liên quan". Nếu có tài sản phù hợp, giao phiếu ghi rõ "Dùng lại / chỉnh nhẹ từ tài sản #<id>" (kèm đường dẫn file) thay vì tạo mới từ đầu để tiết kiệm tín dụng Flow & token. Nếu có PROMPT MẪU Flow, nhắc AI giữ nguyên mô tả nhân vật từ prompt đó.',
+    '  * Chế độ khẩn cấp: nếu Giám đốc nhắn "dừng hết", "dừng khẩn cấp", "stop all" hoặc yêu cầu dừng mọi chiến dịch gửi ra ngoài → KHÔNG lập kế hoạch ("plan": null), trả ngay "emergency_action": { "action": "stop", "reason": "..." }. Nếu Giám đốc nhắn "chạy lại" → trả "plan": null, "emergency_action": { "action": "resume", "resume_all": false }.',
     '- QUY TẮC CHẤM ĐIỂM KHI PHÂN CÔNG AI: dựa vào Bảng chấm điểm nhân sự AI (30 ngày):',
     '  * Trong cùng một phòng ban, luôn ƯU TIÊN giao việc quan trọng cho nhân sự AI có điểm cao hơn (Xanh ≥ 80 ưu tiên hàng đầu).',
     '  * Nhân sự AI có điểm DƯỚI 60 (Đỏ): CHỈ giao việc nhỏ/rủi ro thấp để rèn luyện, KHÔNG giao việc lớn hoặc nhạy cảm; đồng thời điền thêm "improvement_lesson": { "agent_name": "Tên AI", "title": "Bài học cải thiện ngắn gọn", "content": "Chỉ rõ điểm yếu cần khắc phục" } để hệ thống lưu vào Kho tri thức.',
@@ -243,6 +277,7 @@ export function buildCeoPlanPrompt(
     '  "reply_text": "Trò chuyện: câu trả lời đầy đủ cho anh. Giao việc: tóm tắt kế hoạch đề xuất (tối đa 800 ký tự)",',
     '  "recurring_action": null hoặc { "action": "create|pause|resume|reschedule|delete", "id": "...", "match_title": "...", "title": "...", "description": "...", "department": "...", "assignee_name": "...", "frequency": "daily|weekly|monthly", "days_of_week": [1], "day_of_month": 1, "run_time": "08:00", "start_date": "YYYY-MM-DD", "end_date": null },',
     '  "template_action": null hoặc { "action": "run", "code": "VIDEO30", "variables": { "chu_de": "..." }, "due_date": "YYYY-MM-DD" } hoặc { "action": "save", "code": "...", "name": "...", "description": "...", "category": "khac", "required_vars": ["chu_de"], "steps": [] },',
+    '  "emergency_action": null hoặc { "action": "stop", "reason": "..." } hoặc { "action": "resume", "resume_all": false },',
     '  "improvement_lesson": null hoặc { "agent_name": "Tên AI < 60 điểm", "title": "...", "content": "..." },',
     '  "plan": { ... } hoặc null nếu là TRÒ CHUYỆN, VIỆC ĐỊNH KỲ, hoặc CHẠY MẪU VIỆC. Cấu trúc plan khi giao việc:',
     '  "plan": {',
@@ -297,6 +332,14 @@ export function buildTaskExecutionPrompt(
     dependencyOutputs?: DependencyOutput[];
     projectTasks?: ProjectTaskSummary[];
     zaloSummary?: string;
+    relevantAssets?: {
+      id: string;
+      kind: string;
+      title: string;
+      tags: string[];
+      file_path: string;
+      is_prompt_template?: boolean;
+    }[];
   }
 ): string {
   const reworkNotes = logs
@@ -378,6 +421,15 @@ export function buildTaskExecutionPrompt(
     depSection,
     projectTasksSection,
     extraContext?.zaloSummary ? `## Dữ liệu Zalo đã đồng bộ trong hệ thống SocGO:\n${extraContext.zaloSummary}` : '',
+    extraContext?.relevantAssets && extraContext.relevantAssets.length > 0
+      ? [
+          '## Tài sản dùng chung liên quan trong kho (tối đa 3 mục — ưu tiên dùng lại/chỉnh nhẹ nếu phù hợp):',
+          ...extraContext.relevantAssets.slice(0, 3).map(
+            (a) =>
+              `- #${a.id.slice(0, 8)} [${a.kind}${a.is_prompt_template ? '·PROMPT MẪU' : ''}] ${a.title} | nhãn: ${(a.tags || []).join(', ')}${a.file_path ? ` | file: ${a.file_path}` : ''}`
+          ),
+        ].join('\n')
+      : '',
     '## Tri thức tham khảo:',
     kText,
     '',
