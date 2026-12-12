@@ -524,6 +524,15 @@ async function handleAutoCeo(): Promise<void> {
         messageId: message.id,
       });
       log('Auto-CEO đã gửi thẻ kế hoạch & tạo phê duyệt mức đỏ thành công');
+    } else if (parsed?.reply_text?.trim()) {
+      // Trò chuyện / trao đổi thông tin: CEO trả lời thẳng, không lập kế hoạch
+      await workerApi.replyCeo({
+        text: parsed.reply_text.trim().slice(0, 4000),
+        projectId: message.project_id,
+        plan: null,
+        messageId: message.id,
+      });
+      log('Auto-CEO trò chuyện (không lập kế hoạch)');
     } else {
       await workerApi.replyCeo({
         text: res.stdout.slice(0, 4000) || 'Em đã tiếp nhận yêu cầu của anh.',
