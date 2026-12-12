@@ -116,7 +116,7 @@ export function BusinessDirectoryPage() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
 
-  // Selection & Enrich visual states (mirrors web-scraper.tpl)
+  // Selection & Enrich visual states
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [scanningIds, setScanningIds] = useState<Set<string>>(new Set());
   const [rowFlash, setRowFlash] = useState<Record<string, 'enriched' | 'no_data' | 'error'>>({});
@@ -296,7 +296,9 @@ export function BusinessDirectoryPage() {
           })
         );
       }
-      showToast(`Hoàn tất quét Website ${capped.length} doanh nghiệp — trích xuất thêm dữ liệu cho ${enrichedCount} đơn vị.`);
+      showToast(
+        `Hoàn tất quét Website ${capped.length} doanh nghiệp — trích xuất thêm dữ liệu cho ${enrichedCount} đơn vị.`
+      );
     } finally {
       setBulkBusy(false);
       setTimeout(() => setBulkProgress(null), 1500);
@@ -421,16 +423,77 @@ export function BusinessDirectoryPage() {
 
   const hasFilters = Boolean(search.trim() || provinceFilter || quickFilter);
 
+  const renderStatusBadges = (row: BusinessRecord, isScanning: boolean) => (
+    <div className="row wrap" style={{ gap: 4 }}>
+      {isScanning ? (
+        <span className="badge blue">Đang quét...</span>
+      ) : row.enrich_status === 'enriched' ? (
+        <span className="badge green" title={row.enrich_note}>
+          Đã Enrich
+        </span>
+      ) : row.enrich_status === 'no_data' ? (
+        <span className="badge amber" title={row.enrich_note}>
+          Ít dữ liệu
+        </span>
+      ) : row.enrich_status === 'error' ? (
+        <span className="badge red" title={row.enrich_note}>
+          Lỗi web
+        </span>
+      ) : (
+        <span className="badge neutral">Chờ quét</span>
+      )}
+      {row.is_imported_to_crm && (
+        <span className="badge green" title="Đã lưu vào Khách hàng CRM">
+          CRM
+        </span>
+      )}
+    </div>
+  );
+
+  const renderSocialLinks = (row: BusinessRecord) => {
+    const hasAny = row.facebook_url || row.zalo_url || row.instagram_url || row.tiktok_url || row.google_maps_url;
+    if (!hasAny) return <span className="tiny muted">—</span>;
+    return (
+      <div className="bd-socials">
+        {row.facebook_url && (
+          <a href={safeHref(row.facebook_url)} target="_blank" rel="noreferrer" className="bd-soc fb" title="Facebook">
+            FB
+          </a>
+        )}
+        {row.zalo_url && (
+          <a href={safeHref(row.zalo_url)} target="_blank" rel="noreferrer" className="bd-soc zalo" title="Zalo">
+            ZL
+          </a>
+        )}
+        {row.instagram_url && (
+          <a href={safeHref(row.instagram_url)} target="_blank" rel="noreferrer" className="bd-soc ig" title="Instagram">
+            IG
+          </a>
+        )}
+        {row.tiktok_url && (
+          <a href={safeHref(row.tiktok_url)} target="_blank" rel="noreferrer" className="bd-soc tt" title="TikTok">
+            TT
+          </a>
+        )}
+        {row.google_maps_url && (
+          <a href={safeHref(row.google_maps_url)} target="_blank" rel="noreferrer" className="bd-soc map" title="Google Maps">
+            Map
+          </a>
+        )}
+      </div>
+    );
+  };
+
   return (
     <div className="bd-page m-bleed">
       {/* Page Head */}
-      <div className="pagehead">
+      <div className="pagehead bd-pagehead">
         <div>
           <div className="eyebrow">KHÁCH HÀNG &amp; KÊNH</div>
           <h1>Thông tin doanh nghiệp</h1>
           <p>Kho dữ liệu doanh nghiệp, tự động quét Website trích xuất Hotline, Email, Mạng xã hội và đẩy sang CRM.</p>
         </div>
-        <div className="row wrap" style={{ gap: 8 }}>
+        <div className="bd-head-actions">
           <button
             type="button"
             className="btn"
@@ -438,222 +501,136 @@ export function BusinessDirectoryPage() {
             disabled={filtered.length === 0}
           >
             <Download className="icon" />
-            Xuất Excel
+            <span>Xuất Excel</span>
           </button>
           <button type="button" className="btn primary" onClick={openCreateModal}>
             <Plus className="icon" />
-            Thêm doanh nghiệp
+            <span>Thêm doanh nghiệp</span>
           </button>
         </div>
       </div>
 
-      {/* KPI Strip (5 compact cards) */}
+      {/* KPI Strip */}
       <section className="bd-kpi-strip" aria-label="Tổng quan kho doanh nghiệp">
         <button
           type="button"
-          className={`zg-kpi ${quickFilter === '' ? 'active' : ''}`}
+          className={`zg-kpi bd-kpi-card ${quickFilter === '' ? 'active' : ''}`}
           onClick={() => setQuickFilter('')}
         >
           <span className="zg-kpi-ico blue">
             <Building2 style={{ width: 16, height: 16 }} />
           </span>
-          <div>
-            <div className="tiny muted">Tổng doanh nghiệp</div>
+          <div className="bd-kpi-body">
+            <div className="tiny muted truncate">Tổng doanh nghiệp</div>
             <div className="zg-kpi-num">{stats.total.toLocaleString('vi-VN')}</div>
           </div>
         </button>
 
         <button
           type="button"
-          className={`zg-kpi ${quickFilter === 'has_website' ? 'active' : ''}`}
+          className={`zg-kpi bd-kpi-card ${quickFilter === 'has_website' ? 'active' : ''}`}
           onClick={() => setQuickFilter(quickFilter === 'has_website' ? '' : 'has_website')}
         >
           <span className="zg-kpi-ico purple">
             <Globe style={{ width: 16, height: 16 }} />
           </span>
-          <div>
-            <div className="tiny muted">Có Website</div>
+          <div className="bd-kpi-body">
+            <div className="tiny muted truncate">Có Website</div>
             <div className="zg-kpi-num">{stats.withWebsite.toLocaleString('vi-VN')}</div>
           </div>
         </button>
 
         <button
           type="button"
-          className={`zg-kpi ${quickFilter === 'has_phone' ? 'active' : ''}`}
+          className={`zg-kpi bd-kpi-card ${quickFilter === 'has_phone' ? 'active' : ''}`}
           onClick={() => setQuickFilter(quickFilter === 'has_phone' ? '' : 'has_phone')}
         >
           <span className="zg-kpi-ico green">
             <Phone style={{ width: 16, height: 16 }} />
           </span>
-          <div>
-            <div className="tiny muted">Có Hotline / SĐT</div>
+          <div className="bd-kpi-body">
+            <div className="tiny muted truncate">Có Hotline / SĐT</div>
             <div className="zg-kpi-num">{stats.withPhone.toLocaleString('vi-VN')}</div>
           </div>
         </button>
 
         <button
           type="button"
-          className={`zg-kpi ${quickFilter === 'has_email' ? 'active' : ''}`}
+          className={`zg-kpi bd-kpi-card ${quickFilter === 'has_email' ? 'active' : ''}`}
           onClick={() => setQuickFilter(quickFilter === 'has_email' ? '' : 'has_email')}
         >
           <span className="zg-kpi-ico amber">
             <Mail style={{ width: 16, height: 16 }} />
           </span>
-          <div>
-            <div className="tiny muted">Có Email</div>
+          <div className="bd-kpi-body">
+            <div className="tiny muted truncate">Có Email</div>
             <div className="zg-kpi-num">{stats.withEmail.toLocaleString('vi-VN')}</div>
           </div>
         </button>
 
         <button
           type="button"
-          className={`zg-kpi ${quickFilter === 'imported' ? 'active' : ''}`}
+          className={`zg-kpi bd-kpi-card ${quickFilter === 'imported' ? 'active' : ''}`}
           onClick={() => setQuickFilter(quickFilter === 'imported' ? '' : 'imported')}
         >
           <span className="zg-kpi-ico slate">
             <HeartHandshake style={{ width: 16, height: 16 }} />
           </span>
-          <div>
-            <div className="tiny muted">Đã nhập CRM</div>
+          <div className="bd-kpi-body">
+            <div className="tiny muted truncate">Đã nhập CRM</div>
             <div className="zg-kpi-num">{stats.imported.toLocaleString('vi-VN')}</div>
           </div>
         </button>
       </section>
 
-      {/* Filter Bar */}
-      <div className="tasks-filter-bar">
-        <div className="tasks-search-wrap" style={{ flex: '1 1 260px' }}>
-          <Search className="tasks-search-ico" />
-          <input
-            type="search"
-            className="tasks-search-input"
-            placeholder="Tìm tên doanh nghiệp, SĐT, email, website, địa chỉ..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-        </div>
-
-        <div className="tasks-filter-selects">
-          <select
-            className="tasks-select"
-            aria-label="Lọc theo tỉnh thành"
-            value={provinceFilter}
-            onChange={(e) => setProvinceFilter(e.target.value)}
-          >
-            <option value="">Tất cả tỉnh / thành ({provinces.length})</option>
-            {provinces.map(([p, count]) => (
-              <option key={p} value={p}>
-                {p} ({count})
-              </option>
-            ))}
-          </select>
-
-          <select
-            className="tasks-select"
-            aria-label="Lọc theo trạng thái dữ liệu"
-            value={quickFilter}
-            onChange={(e) => setQuickFilter(e.target.value as QuickFilter)}
-          >
-            <option value="">Tất cả trạng thái</option>
-            <option value="has_website">Có Website (quét được)</option>
-            <option value="has_phone">Có Hotline / SĐT</option>
-            <option value="has_email">Có Email</option>
-            <option value="enriched">Đã quét Enrich thành công</option>
-            <option value="pending">Chưa quét Enrich</option>
-            <option value="not_imported">Chưa nhập CRM</option>
-            <option value="imported">Đã nhập CRM</option>
-          </select>
-
-          {hasFilters && (
-            <button
-              type="button"
-              className="btn ghost sm"
-              onClick={() => {
-                setSearch('');
-                setProvinceFilter('');
-                setQuickFilter('');
-              }}
-            >
-              <X style={{ width: 13, height: 13 }} />
-              Đặt lại
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Bulk Action Bar */}
-      {selectedIds.size > 0 && (
-        <div className="zg-bulk-bar">
-          <div className="row wrap" style={{ gap: 10 }}>
-            <strong className="small">Đã chọn {selectedIds.size} doanh nghiệp</strong>
-            {bulkProgress && (
-              <span className="badge blue">
-                Đang quét Website: {bulkProgress.done}/{bulkProgress.total}
-              </span>
-            )}
+      {/* Main Unified Workspace Card */}
+      <section className="card bd-main-card">
+        {/* Toolbar: Search + Filters + Page Size */}
+        <div className="bd-toolbar">
+          <div className="bd-search-box">
+            <Search className="bd-search-ico" />
+            <input
+              type="search"
+              className="bd-search-input"
+              placeholder="Tìm tên doanh nghiệp, SĐT, email, website, địa chỉ..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
           </div>
-          <div className="row wrap" style={{ gap: 6 }}>
-            <button
-              type="button"
-              className="btn primary sm"
-              disabled={bulkBusy}
-              onClick={() => void handleBulkEnrich()}
-              title="Quét Website để trích xuất Hotline, Email, Facebook, Zalo, Instagram, TikTok"
-            >
-              {bulkBusy ? (
-                <Loader2 className="voice-spin" style={{ width: 13, height: 13 }} />
-              ) : (
-                <Sparkles style={{ width: 13, height: 13 }} />
-              )}
-              <span>Quét Website &amp; Enrich</span>
-            </button>
-            <button
-              type="button"
-              className="btn sm"
-              disabled={bulkBusy}
-              onClick={() => void handleBulkImportCrm()}
-            >
-              <HeartHandshake style={{ width: 13, height: 13 }} />
-              <span>Nhập CRM</span>
-            </button>
-            <button
-              type="button"
-              className="btn ghost sm"
-              style={{ color: 'var(--danger)' }}
-              disabled={bulkBusy}
-              onClick={() => void handleBulkDelete()}
-            >
-              <Trash2 style={{ width: 13, height: 13 }} />
-              <span>Xóa</span>
-            </button>
-            <button
-              type="button"
-              className="btn ghost sm"
-              disabled={bulkBusy}
-              onClick={() => setSelectedIds(new Set())}
-            >
-              Bỏ chọn
-            </button>
-          </div>
-        </div>
-      )}
 
-      {/* Results Table Card */}
-      <section className="card zg-table-card">
-        <div className="zg-table-head">
-          <div>
-            <h2 style={{ fontSize: 15 }}>
-              Danh sách doanh nghiệp ({filtered.length.toLocaleString('vi-VN')})
-            </h2>
-            <span className="tiny muted">
-              Bấm biểu tượng <Sparkles style={{ width: 11, height: 11, display: 'inline' }} /> ở từng dòng hoặc tích chọn nhiều dòng để tự động truy cập Website lấy SĐT, Email, MXH.
-            </span>
-          </div>
-          <div className="row" style={{ gap: 8 }}>
-            <span className="tiny muted">Hiển thị</span>
+          <div className="bd-filter-row">
             <select
-              className="tasks-select"
-              style={{ minHeight: 30, padding: '2px 8px' }}
+              className="tasks-select bd-select"
+              aria-label="Lọc theo tỉnh thành"
+              value={provinceFilter}
+              onChange={(e) => setProvinceFilter(e.target.value)}
+            >
+              <option value="">Tất cả tỉnh / thành ({provinces.length})</option>
+              {provinces.map(([p, count]) => (
+                <option key={p} value={p}>
+                  {p} ({count})
+                </option>
+              ))}
+            </select>
+
+            <select
+              className="tasks-select bd-select"
+              aria-label="Lọc theo trạng thái dữ liệu"
+              value={quickFilter}
+              onChange={(e) => setQuickFilter(e.target.value as QuickFilter)}
+            >
+              <option value="">Tất cả trạng thái</option>
+              <option value="has_website">Có Website (quét được)</option>
+              <option value="has_phone">Có Hotline / SĐT</option>
+              <option value="has_email">Có Email</option>
+              <option value="enriched">Đã quét Enrich</option>
+              <option value="pending">Chưa quét Enrich</option>
+              <option value="not_imported">Chưa nhập CRM</option>
+              <option value="imported">Đã nhập CRM</option>
+            </select>
+
+            <select
+              className="tasks-select bd-select-sm"
               aria-label="Số dòng mỗi trang"
               value={pageSize}
               onChange={(e) => setPageSize(Number(e.target.value))}
@@ -662,232 +639,396 @@ export function BusinessDirectoryPage() {
               <option value={50}>50 / trang</option>
               <option value={100}>100 / trang</option>
             </select>
+
+            {hasFilters && (
+              <button
+                type="button"
+                className="btn ghost sm"
+                onClick={() => {
+                  setSearch('');
+                  setProvinceFilter('');
+                  setQuickFilter('');
+                }}
+              >
+                <X style={{ width: 13, height: 13 }} />
+                <span>Đặt lại</span>
+              </button>
+            )}
           </div>
         </div>
 
+        {/* Subheader Info & Select All (Mobile-friendly) */}
+        <div className="bd-list-meta">
+          <div className="row" style={{ gap: 8 }}>
+            <label className="bd-mobile-check-all">
+              <input
+                type="checkbox"
+                checked={allOnPageSelected}
+                disabled={paged.length === 0}
+                onChange={togglePageSelection}
+              />
+              <span>Chọn trang này</span>
+            </label>
+            <strong className="small">
+              {filtered.length.toLocaleString('vi-VN')} doanh nghiệp
+            </strong>
+            <span className="tiny muted bd-desktop-hint">
+              · Tích chọn hoặc bấm quét ở từng dòng để tự động truy cập Website lấy SĐT, Email, MXH
+            </span>
+          </div>
+          {!loading && filtered.length > 0 && (
+            <span className="tiny muted">
+              Trang <b>{safePage}</b>/{totalPages}
+            </span>
+          )}
+        </div>
+
+        {/* Contextual Bulk Action Bar */}
+        {selectedIds.size > 0 && (
+          <div className="bd-bulk-strip">
+            <div className="row wrap" style={{ gap: 8 }}>
+              <span className="badge blue">Đã chọn {selectedIds.size}</span>
+              {bulkProgress && (
+                <span className="tiny strong" style={{ color: 'var(--primary-text)' }}>
+                  Đang quét Website: {bulkProgress.done}/{bulkProgress.total}
+                </span>
+              )}
+            </div>
+            <div className="bd-bulk-btns">
+              <button
+                type="button"
+                className="btn primary sm"
+                disabled={bulkBusy}
+                onClick={() => void handleBulkEnrich()}
+              >
+                {bulkBusy ? (
+                  <Loader2 className="voice-spin" style={{ width: 13, height: 13 }} />
+                ) : (
+                  <Sparkles style={{ width: 13, height: 13 }} />
+                )}
+                <span>Quét Website</span>
+              </button>
+              <button
+                type="button"
+                className="btn sm"
+                disabled={bulkBusy}
+                onClick={() => void handleBulkImportCrm()}
+              >
+                <HeartHandshake style={{ width: 13, height: 13 }} />
+                <span>Nhập CRM</span>
+              </button>
+              <button
+                type="button"
+                className="btn ghost sm"
+                style={{ color: 'var(--danger)' }}
+                disabled={bulkBusy}
+                onClick={() => void handleBulkDelete()}
+              >
+                <Trash2 style={{ width: 13, height: 13 }} />
+                <span>Xóa</span>
+              </button>
+              <button
+                type="button"
+                className="btn ghost sm"
+                disabled={bulkBusy}
+                onClick={() => setSelectedIds(new Set())}
+              >
+                Bỏ chọn
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Loading / Empty / Content */}
         {loading ? (
-          <div className="empty" style={{ padding: 42 }}>
-            Đang tải kho thông tin doanh nghiệp...
+          <div className="empty" style={{ padding: 48 }}>
+            <Loader2 className="voice-spin" style={{ width: 22, height: 22, marginBottom: 8, color: 'var(--primary)' }} />
+            <div>Đang tải kho thông tin doanh nghiệp...</div>
           </div>
         ) : filtered.length === 0 ? (
-          <div className="empty" style={{ padding: 42 }}>
-            Không tìm thấy doanh nghiệp nào khớp bộ lọc.
+          <div className="empty" style={{ padding: 48 }}>
+            <Building2 style={{ width: 28, height: 28, opacity: 0.35, marginBottom: 8 }} />
+            <div className="strong small">Chưa có doanh nghiệp nào khớp bộ lọc</div>
+            <p className="tiny muted" style={{ marginTop: 4 }}>
+              Thử đổi từ khóa tìm kiếm, đặt lại bộ lọc hoặc bấm Thêm doanh nghiệp mới.
+            </p>
           </div>
         ) : (
-          <div className="tablewrap">
-            <table className="zg-table bd-table">
-              <thead>
-                <tr>
-                  <th style={{ width: 38, textAlign: 'center' }}>
-                    <input
-                      type="checkbox"
-                      aria-label="Chọn tất cả doanh nghiệp trong trang"
-                      checked={allOnPageSelected}
-                      onChange={togglePageSelection}
-                    />
-                  </th>
-                  <th>Doanh nghiệp / Website</th>
-                  <th style={{ width: 145 }}>Hotline / SĐT</th>
-                  <th style={{ width: 185 }}>Email</th>
-                  <th style={{ width: 115 }}>MXH / Map</th>
-                  <th style={{ width: 115 }}>Trạng thái</th>
-                  <th style={{ width: 132, textAlign: 'right' }}>Thao tác</th>
-                </tr>
-              </thead>
-              <tbody>
-                {paged.map((row) => {
-                  const isScanning = scanningIds.has(row.id);
-                  const flash = rowFlash[row.id];
-                  const rowCls = [
-                    selectedIds.has(row.id) ? 'zg-row-selected' : '',
-                    isScanning ? 'bd-row-scanning' : '',
-                    flash === 'enriched' ? 'bd-row-enriched' : '',
-                    flash === 'no_data' ? 'bd-row-nodata' : '',
-                    flash === 'error' ? 'bd-row-error' : '',
-                  ]
-                    .filter(Boolean)
-                    .join(' ');
+          <>
+            {/* DESKTOP TABLE VIEW (>= 960px, no horizontal scroll) */}
+            <div className="bd-desktop-table-wrap">
+              <table className="bd-table">
+                <thead>
+                  <tr>
+                    <th style={{ width: '36px', textAlign: 'center' }}>
+                      <input
+                        type="checkbox"
+                        aria-label="Chọn tất cả doanh nghiệp trong trang"
+                        checked={allOnPageSelected}
+                        onChange={togglePageSelection}
+                      />
+                    </th>
+                    <th style={{ width: '34%' }}>Doanh nghiệp &amp; Website</th>
+                    <th style={{ width: '15%' }}>Hotline / SĐT</th>
+                    <th style={{ width: '17%' }}>Email</th>
+                    <th style={{ width: '10%' }}>MXH / Map</th>
+                    <th style={{ width: '11%' }}>Trạng thái</th>
+                    <th style={{ width: '13%', textAlign: 'right' }}>Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {paged.map((row) => {
+                    const isScanning = scanningIds.has(row.id);
+                    const flash = rowFlash[row.id];
+                    const rowCls = [
+                      selectedIds.has(row.id) ? 'zg-row-selected' : '',
+                      isScanning ? 'bd-row-scanning' : '',
+                      flash === 'enriched' ? 'bd-row-enriched' : '',
+                      flash === 'no_data' ? 'bd-row-nodata' : '',
+                      flash === 'error' ? 'bd-row-error' : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ');
 
-                  return (
-                    <tr key={row.id} className={rowCls}>
-                      <td style={{ textAlign: 'center' }}>
-                        <input
-                          type="checkbox"
-                          aria-label={`Chọn ${row.business_name}`}
-                          checked={selectedIds.has(row.id)}
-                          onChange={() => toggleRow(row.id)}
-                        />
-                      </td>
-                      <td className="bd-name-cell">
-                        <div className="bd-biz-name" title={row.business_name}>
-                          {row.business_name}
-                        </div>
-                        <div className="bd-biz-sub">
-                          {row.website ? (
-                            <a
-                              href={safeHref(row.website)}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="bd-web-link"
-                              title={row.website}
+                    return (
+                      <tr key={row.id} className={rowCls}>
+                        <td style={{ textAlign: 'center' }}>
+                          <input
+                            type="checkbox"
+                            aria-label={`Chọn ${row.business_name}`}
+                            checked={selectedIds.has(row.id)}
+                            onChange={() => toggleRow(row.id)}
+                          />
+                        </td>
+                        <td>
+                          <div className="bd-biz-name" title={row.business_name}>
+                            {row.business_name}
+                          </div>
+                          <div className="bd-biz-sub">
+                            {row.website ? (
+                              <a
+                                href={safeHref(row.website)}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="bd-web-link"
+                                title={row.website}
+                              >
+                                <Globe style={{ width: 11, height: 11, flex: 'none' }} />
+                                <span className="truncate">{formatHost(row.website)}</span>
+                                <ExternalLink style={{ width: 10, height: 10, flex: 'none' }} />
+                              </a>
+                            ) : (
+                              <span className="tiny muted">Chưa có website</span>
+                            )}
+                            {row.province && <span className="bd-prov-pill">{row.province}</span>}
+                          </div>
+                          {row.address && (
+                            <div className="tiny muted bd-addr-line" title={row.address}>
+                              <MapPin style={{ width: 10, height: 10, flex: 'none' }} />
+                              <span className="truncate">{row.address}</span>
+                            </div>
+                          )}
+                        </td>
+                        <td>
+                          {row.phone ? (
+                            <span className="bd-phone-badge">{row.phone}</span>
+                          ) : row.website ? (
+                            <button
+                              type="button"
+                              className="bd-scan-inline"
+                              disabled={isScanning}
+                              onClick={() => void handleEnrichOne(row)}
                             >
-                              <Globe style={{ width: 11, height: 11 }} />
-                              <span>{formatHost(row.website)}</span>
-                              <ExternalLink style={{ width: 10, height: 10 }} />
-                            </a>
+                              {isScanning ? 'Đang quét...' : 'Quét tìm SĐT'}
+                            </button>
                           ) : (
-                            <span className="tiny muted">Chưa có website</span>
+                            <span className="tiny muted">—</span>
                           )}
+                        </td>
+                        <td>
+                          {row.email ? (
+                            <div className="bd-email-cell" title={row.email}>
+                              {row.email}
+                            </div>
+                          ) : (
+                            <span className="tiny muted">—</span>
+                          )}
+                        </td>
+                        <td>{renderSocialLinks(row)}</td>
+                        <td>{renderStatusBadges(row, isScanning)}</td>
+                        <td>
+                          <div className="zcl-actions" style={{ justifyContent: 'flex-end' }}>
+                            <button
+                              type="button"
+                              className="zcl-icon"
+                              title={row.website ? 'Quét chi tiết Website (SĐT, Email, MXH)' : 'Chưa có Website'}
+                              aria-label="Quét Website"
+                              disabled={!row.website || isScanning}
+                              onClick={() => void handleEnrichOne(row)}
+                            >
+                              {isScanning ? (
+                                <Loader2 className="voice-spin" style={{ width: 14, height: 14 }} />
+                              ) : (
+                                <RefreshCw style={{ width: 14, height: 14 }} />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              className="zcl-icon"
+                              title={row.is_imported_to_crm ? 'Đã nhập vào Khách hàng CRM' : 'Nhập vào Khách hàng CRM'}
+                              aria-label="Nhập CRM"
+                              disabled={row.is_imported_to_crm}
+                              onClick={() => void handleImportOne(row)}
+                            >
+                              {row.is_imported_to_crm ? (
+                                <Check style={{ width: 14, height: 14, color: 'var(--success)' }} />
+                              ) : (
+                                <HeartHandshake style={{ width: 14, height: 14 }} />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              className="zcl-icon"
+                              title="Sửa thông tin"
+                              aria-label="Sửa"
+                              onClick={() => openEditModal(row)}
+                            >
+                              <Pencil style={{ width: 14, height: 14 }} />
+                            </button>
+                            <button
+                              type="button"
+                              className="zcl-icon danger"
+                              title="Xóa doanh nghiệp"
+                              aria-label="Xóa"
+                              onClick={() => void handleDeleteOne(row)}
+                            >
+                              <Trash2 style={{ width: 14, height: 14 }} />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {/* MOBILE / TABLET CARD VIEW (< 960px) */}
+            <div className="bd-mobile-list">
+              {paged.map((row) => {
+                const isScanning = scanningIds.has(row.id);
+                const flash = rowFlash[row.id];
+                const cardCls = [
+                  'bd-m-card',
+                  selectedIds.has(row.id) ? 'is-selected' : '',
+                  isScanning ? 'is-scanning' : '',
+                  flash === 'enriched' ? 'is-enriched' : '',
+                  flash === 'no_data' ? 'is-nodata' : '',
+                  flash === 'error' ? 'is-error' : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ');
+
+                return (
+                  <article key={row.id} className={cardCls}>
+                    <div className="bd-m-top">
+                      <input
+                        type="checkbox"
+                        aria-label={`Chọn ${row.business_name}`}
+                        checked={selectedIds.has(row.id)}
+                        onChange={() => toggleRow(row.id)}
+                        style={{ marginTop: 3, flex: 'none' }}
+                      />
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div className="bd-biz-name">{row.business_name}</div>
+                        <div className="bd-biz-sub" style={{ marginTop: 4 }}>
                           {row.province && <span className="bd-prov-pill">{row.province}</span>}
+                          {renderStatusBadges(row, isScanning)}
                         </div>
-                        {row.address && (
-                          <div className="tiny muted bd-addr-line" title={row.address}>
-                            <MapPin style={{ width: 10, height: 10, flex: 'none' }} />
-                            <span className="truncate">{row.address}</span>
-                          </div>
-                        )}
-                      </td>
-                      <td>
-                        {row.phone ? (
-                          <span className="bd-phone-badge">{row.phone}</span>
-                        ) : row.website ? (
-                          <button
-                            type="button"
-                            className="bd-scan-inline"
-                            disabled={isScanning}
-                            onClick={() => void handleEnrichOne(row)}
-                          >
-                            {isScanning ? 'Đang quét...' : 'Quét tìm SĐT'}
-                          </button>
+                      </div>
+                    </div>
+
+                    <div className="bd-m-info">
+                      {row.website && (
+                        <a
+                          href={safeHref(row.website)}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="bd-m-info-row is-link"
+                        >
+                          <Globe style={{ width: 13, height: 13, flex: 'none' }} />
+                          <span className="truncate">{formatHost(row.website)}</span>
+                          <ExternalLink style={{ width: 11, height: 11, flex: 'none', marginLeft: 'auto' }} />
+                        </a>
+                      )}
+                      {row.phone && (
+                        <a href={`tel:${row.phone.split(',')[0]?.trim()}`} className="bd-m-info-row">
+                          <Phone style={{ width: 13, height: 13, flex: 'none', color: 'var(--success)' }} />
+                          <span className="strong">{row.phone}</span>
+                        </a>
+                      )}
+                      {row.email && (
+                        <a href={`mailto:${row.email.split(',')[0]?.trim()}`} className="bd-m-info-row">
+                          <Mail style={{ width: 13, height: 13, flex: 'none', color: '#d97706' }} />
+                          <span className="truncate">{row.email}</span>
+                        </a>
+                      )}
+                      {row.address && (
+                        <div className="bd-m-info-row muted">
+                          <MapPin style={{ width: 13, height: 13, flex: 'none' }} />
+                          <span>{row.address}</span>
+                        </div>
+                      )}
+                      {(row.facebook_url || row.zalo_url || row.instagram_url || row.tiktok_url || row.google_maps_url) && (
+                        <div style={{ marginTop: 2 }}>{renderSocialLinks(row)}</div>
+                      )}
+                    </div>
+
+                    <div className="bd-m-actions">
+                      <button
+                        type="button"
+                        className="btn ghost sm"
+                        disabled={!row.website || isScanning}
+                        onClick={() => void handleEnrichOne(row)}
+                      >
+                        {isScanning ? (
+                          <Loader2 className="voice-spin" style={{ width: 13, height: 13 }} />
                         ) : (
-                          <span className="tiny muted">—</span>
+                          <RefreshCw style={{ width: 13, height: 13 }} />
                         )}
-                      </td>
-                      <td>
-                        {row.email ? (
-                          <div className="bd-email-cell" title={row.email}>
-                            {row.email}
-                          </div>
+                        <span>Quét Web</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="btn ghost sm"
+                        disabled={row.is_imported_to_crm}
+                        onClick={() => void handleImportOne(row)}
+                      >
+                        {row.is_imported_to_crm ? (
+                          <Check style={{ width: 13, height: 13, color: 'var(--success)' }} />
                         ) : (
-                          <span className="tiny muted">—</span>
+                          <HeartHandshake style={{ width: 13, height: 13 }} />
                         )}
-                      </td>
-                      <td>
-                        <div className="bd-socials">
-                          {row.facebook_url && (
-                            <a href={safeHref(row.facebook_url)} target="_blank" rel="noreferrer" className="bd-soc fb" title="Facebook">
-                              FB
-                            </a>
-                          )}
-                          {row.zalo_url && (
-                            <a href={safeHref(row.zalo_url)} target="_blank" rel="noreferrer" className="bd-soc zalo" title="Zalo">
-                              ZL
-                            </a>
-                          )}
-                          {row.instagram_url && (
-                            <a href={safeHref(row.instagram_url)} target="_blank" rel="noreferrer" className="bd-soc ig" title="Instagram">
-                              IG
-                            </a>
-                          )}
-                          {row.tiktok_url && (
-                            <a href={safeHref(row.tiktok_url)} target="_blank" rel="noreferrer" className="bd-soc tt" title="TikTok">
-                              TT
-                            </a>
-                          )}
-                          {row.google_maps_url && (
-                            <a href={safeHref(row.google_maps_url)} target="_blank" rel="noreferrer" className="bd-soc map" title="Google Maps">
-                              Map
-                            </a>
-                          )}
-                          {!row.facebook_url &&
-                            !row.zalo_url &&
-                            !row.instagram_url &&
-                            !row.tiktok_url &&
-                            !row.google_maps_url && <span className="tiny muted">—</span>}
-                        </div>
-                      </td>
-                      <td>
-                        <div className="row wrap" style={{ gap: 4 }}>
-                          {isScanning ? (
-                            <span className="badge blue">Đang quét...</span>
-                          ) : row.enrich_status === 'enriched' ? (
-                            <span className="badge green" title={row.enrich_note}>
-                              Đã Enrich
-                            </span>
-                          ) : row.enrich_status === 'no_data' ? (
-                            <span className="badge amber" title={row.enrich_note}>
-                              Ít dữ liệu
-                            </span>
-                          ) : row.enrich_status === 'error' ? (
-                            <span className="badge red" title={row.enrich_note}>
-                              Lỗi web
-                            </span>
-                          ) : (
-                            <span className="badge neutral">Chờ quét</span>
-                          )}
-                          {row.is_imported_to_crm && (
-                            <span className="badge green" title="Đã lưu vào Khách hàng CRM">
-                              CRM
-                            </span>
-                          )}
-                        </div>
-                      </td>
-                      <td>
-                        <div className="zcl-actions" style={{ justifyContent: 'flex-end' }}>
-                          <button
-                            type="button"
-                            className="zcl-icon"
-                            title={row.website ? 'Quét chi tiết Website (SĐT, Email, MXH)' : 'Chưa có Website'}
-                            aria-label="Quét Website"
-                            disabled={!row.website || isScanning}
-                            onClick={() => void handleEnrichOne(row)}
-                          >
-                            {isScanning ? (
-                              <Loader2 className="voice-spin" style={{ width: 14, height: 14 }} />
-                            ) : (
-                              <RefreshCw style={{ width: 14, height: 14 }} />
-                            )}
-                          </button>
-                          <button
-                            type="button"
-                            className="zcl-icon"
-                            title={row.is_imported_to_crm ? 'Đã nhập vào Khách hàng CRM' : 'Nhập vào Khách hàng CRM'}
-                            aria-label="Nhập CRM"
-                            disabled={row.is_imported_to_crm}
-                            onClick={() => void handleImportOne(row)}
-                          >
-                            {row.is_imported_to_crm ? (
-                              <Check style={{ width: 14, height: 14, color: 'var(--success)' }} />
-                            ) : (
-                              <HeartHandshake style={{ width: 14, height: 14 }} />
-                            )}
-                          </button>
-                          <button
-                            type="button"
-                            className="zcl-icon"
-                            title="Sửa thông tin"
-                            aria-label="Sửa"
-                            onClick={() => openEditModal(row)}
-                          >
-                            <Pencil style={{ width: 14, height: 14 }} />
-                          </button>
-                          <button
-                            type="button"
-                            className="zcl-icon danger"
-                            title="Xóa doanh nghiệp"
-                            aria-label="Xóa"
-                            onClick={() => void handleDeleteOne(row)}
-                          >
-                            <Trash2 style={{ width: 14, height: 14 }} />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                        <span>{row.is_imported_to_crm ? 'Đã lưu' : 'Nhập CRM'}</span>
+                      </button>
+                      <button type="button" className="btn ghost sm" onClick={() => openEditModal(row)}>
+                        <Pencil style={{ width: 13, height: 13 }} />
+                        <span>Sửa</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="btn ghost sm"
+                        style={{ color: 'var(--danger)' }}
+                        onClick={() => void handleDeleteOne(row)}
+                      >
+                        <Trash2 style={{ width: 13, height: 13 }} />
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </>
         )}
 
         {/* Pagination */}
