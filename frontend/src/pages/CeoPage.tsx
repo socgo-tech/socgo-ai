@@ -264,6 +264,49 @@ export function CeoPage() {
     );
   }, [projects, projectQuery]);
 
+  const groupedProjectsByDay = useMemo(() => {
+    const toDayKey = (d: Date) =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const now = new Date();
+    const todayKey = toDayKey(now);
+    const yesterday = new Date(now);
+    yesterday.setDate(now.getDate() - 1);
+    const yesterdayKey = toDayKey(yesterday);
+
+    const map = new Map<string, { dayKey: string; label: string; items: Project[] }>();
+    filteredProjects.forEach((p) => {
+      const d = p.created_at ? new Date(p.created_at) : null;
+      const valid = d && !Number.isNaN(d.getTime());
+      const dayKey = valid ? toDayKey(d) : '0000-00-00';
+      const dateStr = valid ? formatDateVi(p.created_at) : 'Khác';
+      const label =
+        dayKey === todayKey
+          ? `Hôm nay · ${dateStr}`
+          : dayKey === yesterdayKey
+            ? `Hôm qua · ${dateStr}`
+            : dateStr;
+      let group = map.get(dayKey);
+      if (!group) {
+        group = { dayKey, label, items: [] };
+        map.set(dayKey, group);
+      }
+      group.items.push(p);
+    });
+
+    const groups = Array.from(map.values()).sort((a, b) => b.dayKey.localeCompare(a.dayKey));
+    groups.forEach((g) => {
+      g.items.sort((a, b) => {
+        const aDone = a.status === 'done' || (a.progress ?? 0) >= 100 ? 1 : 0;
+        const bDone = b.status === 'done' || (b.progress ?? 0) >= 100 ? 1 : 0;
+        if (aDone !== bDone) return aDone - bDone; // Chưa hoàn thành lên đầu tiên của ngày
+        const ta = a.created_at ? new Date(a.created_at).getTime() : 0;
+        const tb = b.created_at ? new Date(b.created_at).getTime() : 0;
+        return tb - ta;
+      });
+    });
+    return groups;
+  }, [filteredProjects]);
+
   const handleRunMonitorNow = async () => {
     setCheckingMonitor(true);
     try {
@@ -454,81 +497,90 @@ export function CeoPage() {
               {filteredProjects.length === 0 ? (
                 <div className="ceo-rail-empty tiny muted">Không tìm thấy dự án phù hợp.</div>
               ) : (
-                filteredProjects.map((p) => {
-                const pct = p.progress ?? 0;
-                const isDone = p.status === 'done' || pct >= 100;
-                const isPaused = p.status === 'paused';
-                const stateCls = isDone ? 'is-done' : isPaused ? 'is-paused' : '';
-                return (
-                  <div
-                    key={p.id}
-                    className={`ceo-thread-row ${stateCls} ${filterProjectId === p.id ? 'active' : ''}`}
-                  >
-                    <button
-                      type="button"
-                      className="ceo-thread-main"
-                      title={
-                        isDone
-                          ? `${p.name} — Hoàn thành (100% · Xong)`
-                          : isPaused
-                          ? `${p.name} — Tạm dừng (${pct}%)`
-                          : `${p.name} — Đang chạy (${pct}%)`
-                      }
-                      onClick={() => {
-                        setFilterProjectId(p.id);
-                        setComposeProjectId(p.id);
-                        setMobileListOpen(false);
-                      }}
-                    >
-                      <span className={`ceo-thread-ico project ${stateCls}`}>
-                        {isDone ? (
-                          <CheckCheck style={{ width: 15, height: 15 }} />
-                        ) : (
-                          <FolderKanban style={{ width: 15, height: 15 }} />
-                        )}
-                      </span>
-                      <div style={{ minWidth: 0, flex: 1 }}>
-                        <div className="ceo-thread-name truncate">{p.name}</div>
-                        <div className="ceo-thread-prog">
-                          <span className={`ceo-prog-bar ${stateCls}`}>
-                            <i style={{ width: `${isDone ? 100 : pct}%` }} />
-                          </span>
-                          <span className={`tiny ceo-thread-pct ${stateCls}`}>
-                            {isDone ? '100%' : `${pct}%`}
-                          </span>
-                          {isDone ? (
-                            <span className="ceo-thread-badge is-done" title="Trạng thái: Hoàn thành">
-                              Xong
-                            </span>
-                          ) : isPaused ? (
-                            <span className="ceo-thread-badge is-paused">Tạm dừng</span>
-                          ) : null}
-                        </div>
+                groupedProjectsByDay.map((group, groupIdx) => (
+                  <React.Fragment key={group.dayKey}>
+                    {groupIdx > 0 && <div className="ceo-rail-day-line" aria-hidden="true" />}
+                    <div className="ceo-rail-day-head">
+                      <span>{group.label}</span>
+                      <span className="ceo-rail-day-count">{group.items.length}</span>
+                    </div>
+                    {group.items.map((p) => {
+                      const pct = p.progress ?? 0;
+                      const isDone = p.status === 'done' || pct >= 100;
+                      const isPaused = p.status === 'paused';
+                      const stateCls = isDone ? 'is-done' : isPaused ? 'is-paused' : '';
+                      return (
                         <div
-                          className="ceo-thread-time"
-                          title={`Khởi tạo: ${formatTimeVi(p.created_at)} · ${formatDateVi(p.created_at)}${
-                            p.due_date ? ` | Hạn: ${formatDateVi(p.due_date)}` : ''
-                          }`}
+                          key={p.id}
+                          className={`ceo-thread-row ${stateCls} ${filterProjectId === p.id ? 'active' : ''}`}
                         >
-                          <Clock style={{ width: 10, height: 10, flex: 'none' }} />
-                          <span className="truncate">
-                            {formatTimeVi(p.created_at)} · {formatDateVi(p.created_at)}
-                            {p.due_date ? ` · Hạn ${formatDateVi(p.due_date)}` : ''}
-                          </span>
+                          <button
+                            type="button"
+                            className="ceo-thread-main"
+                            title={
+                              isDone
+                                ? `${p.name} — Hoàn thành (100% · Xong)`
+                                : isPaused
+                                ? `${p.name} — Tạm dừng (${pct}%)`
+                                : `${p.name} — Đang chạy (${pct}%)`
+                            }
+                            onClick={() => {
+                              setFilterProjectId(p.id);
+                              setComposeProjectId(p.id);
+                              setMobileListOpen(false);
+                            }}
+                          >
+                            <span className={`ceo-thread-ico project ${stateCls}`}>
+                              {isDone ? (
+                                <CheckCheck style={{ width: 15, height: 15 }} />
+                              ) : (
+                                <FolderKanban style={{ width: 15, height: 15 }} />
+                              )}
+                            </span>
+                            <div style={{ minWidth: 0, flex: 1 }}>
+                              <div className="ceo-thread-name truncate">{p.name}</div>
+                              <div className="ceo-thread-prog">
+                                <span className={`ceo-prog-bar ${stateCls}`}>
+                                  <i style={{ width: `${isDone ? 100 : pct}%` }} />
+                                </span>
+                                <span className={`tiny ceo-thread-pct ${stateCls}`}>
+                                  {isDone ? '100%' : `${pct}%`}
+                                </span>
+                                {isDone ? (
+                                  <span className="ceo-thread-badge is-done" title="Trạng thái: Hoàn thành">
+                                    Xong
+                                  </span>
+                                ) : isPaused ? (
+                                  <span className="ceo-thread-badge is-paused">Tạm dừng</span>
+                                ) : null}
+                              </div>
+                              <div
+                                className="ceo-thread-time"
+                                title={`Khởi tạo: ${formatTimeVi(p.created_at)} · ${formatDateVi(p.created_at)}${
+                                  p.due_date ? ` | Hạn: ${formatDateVi(p.due_date)}` : ''
+                                }`}
+                              >
+                                <Clock style={{ width: 10, height: 10, flex: 'none' }} />
+                                <span className="truncate">
+                                  {formatTimeVi(p.created_at)} · {formatDateVi(p.created_at)}
+                                  {p.due_date ? ` · Hạn ${formatDateVi(p.due_date)}` : ''}
+                                </span>
+                              </div>
+                            </div>
+                          </button>
+                          <Link
+                            to={`/projects/${p.id}`}
+                            className="ceo-thread-ext"
+                            title={`Mở trang dự án ${p.name}`}
+                            aria-label={`Mở dự án ${p.name}`}
+                          >
+                            <ExternalLink style={{ width: 13, height: 13 }} />
+                          </Link>
                         </div>
-                      </div>
-                    </button>
-                    <Link
-                      to={`/projects/${p.id}`}
-                      className="ceo-thread-ext"
-                      title={`Mở trang dự án ${p.name}`}
-                      aria-label={`Mở dự án ${p.name}`}
-                    >
-                      <ExternalLink style={{ width: 13, height: 13 }} />
-                    </Link>
-                  </div>
-                );
-              })
+                      );
+                    })}
+                  </React.Fragment>
+                ))
               )}
             </>
           )}

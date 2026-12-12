@@ -11313,3 +11313,32 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
     height: 30px;
   }
 }
+
+/* CEO Rail: Phân cách các dự án theo ngày bằng đường kẻ ngang màu vàng */
+.ceo-rail-day-line {
+  height: 2px;
+  margin: 10px 4px 6px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #f59e0b 0%, #eab308 70%, rgba(234, 179, 8, 0.35) 100%);
+}
+.ceo-rail-day-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 6px 4px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #b45309;
+  letter-spacing: 0.01em;
+}
+.ceo-rail-day-count {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 0 6px;
+  line-height: 16px;
+  border-radius: 999px;
+  background: #fef3c7;
+  color: #b45309;
+  font-variant-numeric: tabular-nums;
+}
