@@ -5,7 +5,6 @@ import {
   AlertCircle,
   ArrowRight,
   BarChart3,
-  Calendar,
   Check,
   ChevronRight,
   Clock,
@@ -27,6 +26,7 @@ import {
   type AutoApproveScope,
 } from '@/lib/autoApprove';
 import { AiAvatar } from '@/components/AiAvatar';
+import { DashboardHeroHead } from '@/components/DashboardHeroHead';
 import { AttachmentPreviewStrip } from '@/components/AttachmentPreviewStrip';
 import { useAttachments } from '@/hooks/useAttachments';
 import { useVoiceInput } from '@/hooks/useVoiceInput';
@@ -291,13 +291,6 @@ export function DashboardPage() {
     }
   };
 
-  const todayDisplay = new Date().toLocaleDateString('vi-VN', {
-    weekday: 'long',
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-  });
-
   const kpis = summary?.kpis;
   const activeProject = projects.find((p) => p.status === 'active') || projects[0] || null;
   const projectTasks = activeProject
@@ -315,17 +308,8 @@ export function DashboardPage() {
 
   return (
     <>
-      {/* Page Head V2 */}
-      <div className="between v2-page-head">
-        <div>
-          <h1>Chào anh, Giám đốc.</h1>
-          <p className="muted">AI CEO đã sẵn sàng. Hôm nay anh muốn triển khai việc gì?</p>
-        </div>
-        <div className="v2-date-line row">
-          <Calendar className="icon" style={{ width: 15, height: 15 }} />
-          <span>{todayDisplay}</span>
-        </div>
-      </div>
+      {/* Page Head V2 — Thời tiết & Bối cảnh ngày đặc biệt */}
+      <DashboardHeroHead />
 
       {/* 2-Column Asymmetric Grid V2 (60/40 desktop, prioritized 1-col mobile) */}
       <div className="v2-dashboard-grid m-bleed">

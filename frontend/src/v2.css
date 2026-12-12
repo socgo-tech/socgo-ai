@@ -13645,3 +13645,215 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
     width: 100%;
   }
 }
+
+
+/* ==========================================================================
+   Dashboard Hero Head — Live Weather & Vietnamese Festive/Seasonal Context
+   ========================================================================== */
+.v2-hero-banner {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 18px 20px;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: linear-gradient(135deg, #ffffff 0%, #f8fbff 100%);
+  box-shadow: var(--shadow-sm);
+  margin-bottom: 18px;
+}
+.v2-hero-banner.tone-tet {
+  border-color: #fecaca;
+  background: linear-gradient(135deg, #fff5f5 0%, #fffbeb 100%);
+}
+.v2-hero-banner.tone-xmas {
+  border-color: #bbf7d0;
+  background: linear-gradient(135deg, #f0fdf4 0%, #fff7ed 55%, #fef2f2 100%);
+}
+.v2-hero-banner.tone-holiday {
+  border-color: #fed7aa;
+  background: linear-gradient(135deg, #fff7ed 0%, #fffbeb 100%);
+}
+.v2-hero-banner.tone-business {
+  border-color: #bfdbfe;
+  background: linear-gradient(135deg, #eff6ff 0%, #eef2ff 100%);
+}
+.v2-hero-banner.tone-autumn {
+  border-color: #fde68a;
+  background: linear-gradient(135deg, #fffbeb 0%, #fff7ed 100%);
+}
+.v2-hero-banner.tone-weekend {
+  border-color: #ddd6fe;
+  background: linear-gradient(135deg, #f5f3ff 0%, #f0f9ff 100%);
+}
+.v2-hero-left {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.v2-hero-left h1 {
+  margin: 6px 0 4px;
+}
+.v2-hero-sub {
+  margin: 0;
+  line-height: 1.45;
+}
+.v2-hero-occasion {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--primary-text, #0056e0);
+  background: rgba(255, 255, 255, 0.85);
+  border: 1px solid rgba(0, 86, 224, 0.16);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+.v2-hero-banner.tone-tet .v2-hero-occasion {
+  color: #b91c1c;
+  border-color: rgba(220, 38, 38, 0.22);
+}
+.v2-hero-banner.tone-xmas .v2-hero-occasion {
+  color: #15803d;
+  border-color: rgba(22, 163, 74, 0.24);
+}
+.v2-hero-banner.tone-holiday .v2-hero-occasion,
+.v2-hero-banner.tone-autumn .v2-hero-occasion {
+  color: #b45309;
+  border-color: rgba(217, 119, 6, 0.24);
+}
+.v2-hero-banner.tone-weekend .v2-hero-occasion {
+  color: #6d28d9;
+  border-color: rgba(124, 58, 237, 0.22);
+}
+.v2-hero-emoji {
+  font-size: 13px;
+  line-height: 1;
+}
+.v2-hero-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+.v2-hero-right .v2-date-line {
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.85);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.v2-weather-wrap {
+  position: relative;
+}
+.v2-weather-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.92);
+  color: var(--ink);
+  font-size: 12.5px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.v2-weather-pill:hover {
+  border-color: var(--primary);
+  box-shadow: 0 2px 6px rgba(0, 86, 224, 0.1);
+}
+.v2-weather-temp {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.v2-weather-desc {
+  color: var(--muted);
+  font-size: 12px;
+}
+.v2-weather-sep {
+  color: var(--muted);
+  opacity: 0.55;
+}
+.v2-weather-city {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--primary-text, #0056e0);
+}
+.v2-weather-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  min-width: 185px;
+  padding: 6px;
+  border-radius: 12px;
+  background: var(--surface, #fff);
+  border: 1px solid var(--border);
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.14);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.v2-weather-menu-head {
+  padding: 4px 8px 6px;
+  font-weight: 600;
+}
+.v2-weather-opt {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+.v2-weather-opt:hover {
+  background: var(--surface-subtle, #f1f5f9);
+}
+.v2-weather-opt.active {
+  background: rgba(0, 86, 224, 0.08);
+  color: var(--primary-text, #0056e0);
+  font-weight: 700;
+}
+.v2-weather-menu-foot {
+  margin-top: 4px;
+  padding: 6px 8px 3px;
+  border-top: 1px solid var(--border);
+}
+
+@media (max-width: 720px) {
+  .v2-hero-banner {
+    flex-direction: column;
+    padding: 14px 15px;
+    gap: 10px;
+    border-radius: 14px;
+  }
+  .v2-hero-right {
+    width: 100%;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 6px;
+  }
+  .v2-weather-menu {
+    left: 0;
+    right: auto;
+  }
+}
