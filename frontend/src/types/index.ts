@@ -381,7 +381,7 @@ export interface ReportSummary {
 
 // ---- Phase 3: Kênh Zalo đa tài khoản ----
 export type ZaloAccountStatus = 'active' | 'disconnected' | 'restricted' | 'QR_WAITING' | 'EXPIRED';
-export type ZaloTaskType = 'friend' | 'message' | 'group' | 'post';
+export type ZaloTaskType = 'friend' | 'message' | 'group' | 'post' | 'join_group';
 export type ZaloCampaignStatus =
   | 'draft'
   | 'pending_approval'
@@ -423,6 +423,8 @@ export interface ZaloCampaignTarget {
   phone?: string;
   uid?: string;
   group_id?: string;
+  group_link?: string;
+  account_id?: string;
   name?: string;
   basis?: string;
   is_self?: boolean;

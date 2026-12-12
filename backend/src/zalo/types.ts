@@ -1,5 +1,5 @@
 export type ZaloAccountStatus = 'active' | 'disconnected' | 'restricted' | 'QR_WAITING' | 'EXPIRED';
-export type ZaloTaskType = 'friend' | 'message' | 'group' | 'post';
+export type ZaloTaskType = 'friend' | 'message' | 'group' | 'post' | 'join_group';
 export type ZaloCampaignStatus =
   | 'draft'
   | 'pending_approval'
@@ -133,6 +133,10 @@ export interface ZaloCampaignTarget {
   phone?: string;
   uid?: string;
   group_id?: string;
+  /** Liên kết mời tham gia nhóm Zalo (https://zalo.me/g/...) */
+  group_link?: string;
+  /** Khi chế độ "tất cả tài khoản cùng vào": chỉ định rõ tài khoản thực thi lượt này */
+  account_id?: string;
   name?: string;
   basis?: string;
   is_self?: boolean;

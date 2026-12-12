@@ -1586,6 +1586,311 @@ class ZaloPersonalService {
       throw err;
     }
   }
+
+  private static runWithTimeout<T>(promise: Promise<T>, ms: number, label = 'Zalo API'): Promise<T> {
+    return Promise.race([
+      promise,
+      new Promise<T>((_, reject) =>
+        setTimeout(() => reject(new Error(`Quá thời gian ${label} (${Math.round(ms / 1000)}s)`)), ms)
+      ),
+    ]);
+  }
+
+  /** Chuẩn hóa đường link tham gia nhóm Zalo (https://zalo.me/g/...) */
+  static normalizeGroupLink(raw: string): string {
+    const m = String(raw || '')
+      .trim()
+      .match(/https?:\/\/(?:www\.)?zalo\.me\/g\/[a-zA-Z0-9_-]+/i);
+    if (!m) return '';
+    return m[0].replace(/^http:\/\//i, 'https://');
+  }
+
+  /** Kiểm tra nhanh danh sách link nhóm Zalo bằng getGroupLinkInfo (trả tên nhóm, số TV, hợp lệ/lỗi). */
+  async previewGroupLinks(accountId: string | null, rawLinks: string[]) {
+    let targetAccountId = accountId || '';
+    if (!targetAccountId) {
+      const accounts = await zaloRepo.listAccounts();
+      const online = accounts.find((a) => a.status === 'active' && a.enabled) || accounts.find((a) => a.enabled);
+      targetAccountId = online?.id || '';
+    }
+    if (!targetAccountId) {
+      throw new Error('Cần ít nhất 1 tài khoản Zalo đang hoạt động để kiểm tra liên kết nhóm.');
+    }
+    let api = this.getSession(targetAccountId);
+    if (!api) {
+      await this.restoreSession(targetAccountId);
+      api = this.getSession(targetAccountId);
+    }
+    if (!api) throw new Error('Tài khoản Zalo chưa kết nối hoặc phiên đã hết hạn.');
+
+    const uniqueLinks: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of rawLinks) {
+      const clean = ZaloPersonalService.normalizeGroupLink(raw);
+      if (clean && !seen.has(clean.toLowerCase())) {
+        seen.add(clean.toLowerCase());
+        uniqueLinks.push(clean);
+      }
+      if (uniqueLinks.length >= 30) break;
+    }
+
+    const existingGroups = await zaloRepo.listGroups(targetAccountId).catch(() => []);
+    const existingIds = new Set(existingGroups.map((g) => String(g.group_id)));
+
+    const results: Array<{
+      link: string;
+      valid: boolean;
+      group_id: string | null;
+      name: string;
+      total_member: number;
+      avatar: string | null;
+      already_member: boolean;
+      error?: string;
+    }> = [];
+
+    for (const link of uniqueLinks) {
+      try {
+        if (typeof api.getGroupLinkInfo !== 'function') {
+          results.push({
+            link,
+            valid: true,
+            group_id: null,
+            name: link.replace(/^https?:\/\/(?:www\.)?zalo\.me\/g\//i, 'Nhóm '),
+            total_member: 0,
+            avatar: null,
+            already_member: false,
+          });
+          continue;
+        }
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const info: any = await ZaloPersonalService.runWithTimeout(
+          api.getGroupLinkInfo({ link, memberPage: 1 }),
+          10_000,
+          'kiểm tra link nhóm'
+        );
+        const gid = info?.groupId ? String(info.groupId) : null;
+        const name = String(info?.name || '').trim() || link.replace(/^https?:\/\/(?:www\.)?zalo\.me\/g\//i, 'Nhóm ');
+        const total = Number(info?.totalMember) || 0;
+        const avatar = info?.avt ? String(info.avt) : info?.fullAvt ? String(info.fullAvt) : null;
+        results.push({
+          link,
+          valid: true,
+          group_id: gid,
+          name,
+          total_member: total,
+          avatar,
+          already_member: Boolean(gid && existingIds.has(gid)),
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        results.push({
+          link,
+          valid: false,
+          group_id: null,
+          name: link.replace(/^https?:\/\/(?:www\.)?zalo\.me\/g\//i, 'Nhóm '),
+          total_member: 0,
+          avatar: null,
+          already_member: false,
+          error: msg.slice(0, 160),
+        });
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+
+    return results;
+  }
+
+  /** Lấy link mời nhóm (nếu đang bật) từ các nhóm mà 1 tài khoản Zalo đang tham gia. */
+  async fetchGroupInviteLinks(accountId: string, groupIds: string[]) {
+    let api = this.getSession(accountId);
+    if (!api) {
+      await this.restoreSession(accountId);
+      api = this.getSession(accountId);
+    }
+    if (!api) throw new Error('Tài khoản Zalo chưa kết nối hoặc phiên đã hết hạn.');
+    if (typeof api.getGroupLinkDetail !== 'function') {
+      throw new Error('Phiên Zalo hiện tại chưa hỗ trợ đọc link mời nhóm.');
+    }
+
+    const out: Array<{ group_id: string; link: string | null; enabled: boolean; error?: string }> = [];
+    for (const gid of groupIds.slice(0, 30)) {
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const detail: any = await ZaloPersonalService.runWithTimeout(
+          api.getGroupLinkDetail(String(gid)),
+          8_000,
+          'lấy link mời nhóm'
+        );
+        const enabled = Number(detail?.enabled) === 1;
+        const link = enabled && detail?.link ? ZaloPersonalService.normalizeGroupLink(String(detail.link)) : null;
+        out.push({ group_id: String(gid), link, enabled });
+      } catch (err) {
+        out.push({
+          group_id: String(gid),
+          link: null,
+          enabled: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    return out;
+  }
+
+  /** Tham gia nhóm Zalo qua đường link https://zalo.me/g/... */
+  async joinGroupByLink(
+    accountId: string,
+    rawLink: string,
+    fallbackName?: string
+  ): Promise<{
+    ok: boolean;
+    outcome: 'joined' | 'pending_approval' | 'already_member';
+    group_id: string | null;
+    group_name: string;
+    total_members: number;
+    avatar: string | null;
+    note: string;
+  }> {
+    const cleanLink = ZaloPersonalService.normalizeGroupLink(rawLink);
+    if (!cleanLink) {
+      throw new Error('Liên kết nhóm Zalo không hợp lệ (cần dạng https://zalo.me/g/...).');
+    }
+
+    let api = this.getSession(accountId);
+    if (!api) {
+      await this.restoreSession(accountId);
+      api = this.getSession(accountId);
+    }
+    if (!api) throw new Error('Tài khoản Zalo chưa kết nối hoặc phiên đã hết hạn.');
+    if (typeof api.joinGroupLink !== 'function') {
+      throw new Error('Phiên Zalo hiện tại chưa hỗ trợ hàm tham gia nhóm qua link.');
+    }
+
+    // 1. Soi thông tin nhóm trước (nếu được) để lấy groupId + tên + ảnh + chống tham gia trùng
+    let groupId: string | null = null;
+    let groupName = (fallbackName || '').trim() || cleanLink.replace(/^https?:\/\/(?:www\.)?zalo\.me\/g\//i, 'Nhóm ');
+    let totalMembers = 0;
+    let avatar: string | null = null;
+
+    if (typeof api.getGroupLinkInfo === 'function') {
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const info: any = await ZaloPersonalService.runWithTimeout(
+          api.getGroupLinkInfo({ link: cleanLink, memberPage: 1 }),
+          10_000,
+          'đọc thông tin nhóm'
+        );
+        if (info?.groupId) groupId = String(info.groupId);
+        if (info?.name) groupName = String(info.name).trim() || groupName;
+        totalMembers = Number(info?.totalMember) || 0;
+        avatar = info?.avt ? String(info.avt) : info?.fullAvt ? String(info.fullAvt) : null;
+      } catch {
+        // Bỏ qua lỗi soi trước; bước joinGroupLink bên dưới sẽ trả kết quả chính xác
+      }
+    }
+
+    // Kiểm tra xem tài khoản đã có trong nhóm này chưa
+    if (groupId) {
+      const existing = await zaloRepo.listGroups(accountId).catch(() => []);
+      if (existing.some((g) => String(g.group_id) === groupId)) {
+        return {
+          ok: true,
+          outcome: 'already_member',
+          group_id: groupId,
+          group_name: groupName,
+          total_members: totalMembers,
+          avatar,
+          note: 'Tài khoản đã là thành viên của nhóm này từ trước.',
+        };
+      }
+    }
+
+    // 2. Gửi lệnh tham gia nhóm qua link
+    try {
+      await ZaloPersonalService.runWithTimeout(api.joinGroupLink(cleanLink), 20_000, 'tham gia nhóm');
+      if (groupId) {
+        await zaloRepo
+          .upsertGroups(accountId, [
+            {
+              group_id: groupId,
+              group_name: groupName,
+              avatar,
+              total_members: totalMembers,
+            },
+          ])
+          .catch(() => undefined);
+      }
+      return {
+        ok: true,
+        outcome: 'joined',
+        group_id: groupId,
+        group_name: groupName,
+        total_members: totalMembers,
+        avatar,
+        note: 'Đã tham gia nhóm thành công và đồng bộ vào danh sách nhóm.',
+      };
+    } catch (err: unknown) {
+      const e = err as { code?: number; message?: string };
+      const msg = String(e?.message || err || '');
+      const msgLower = msg.toLowerCase();
+
+      // Đã là thành viên (Zalo mã 178 / 1012 hoặc message tương ứng)
+      if (
+        e?.code === 178 ||
+        msgLower.includes('already') ||
+        msgLower.includes('đã tham gia') ||
+        msgLower.includes('đã là thành viên')
+      ) {
+        if (groupId) {
+          await zaloRepo
+            .upsertGroups(accountId, [
+              {
+                group_id: groupId,
+                group_name: groupName,
+                avatar,
+                total_members: totalMembers,
+              },
+            ])
+            .catch(() => undefined);
+        }
+        return {
+          ok: true,
+          outcome: 'already_member',
+          group_id: groupId,
+          group_name: groupName,
+          total_members: totalMembers,
+          avatar,
+          note: 'Tài khoản đã ở trong nhóm này từ trước.',
+        };
+      }
+
+      // Nhóm yêu cầu trưởng/phó nhóm phê duyệt (Zalo mã 240 / 1022 / pending approval)
+      if (
+        e?.code === 240 ||
+        e?.code === 1022 ||
+        msgLower.includes('duyệt') ||
+        msgLower.includes('approval') ||
+        msgLower.includes('pending') ||
+        msgLower.includes('request')
+      ) {
+        return {
+          ok: true,
+          outcome: 'pending_approval',
+          group_id: groupId,
+          group_name: groupName,
+          total_members: totalMembers,
+          avatar,
+          note: 'Đã gửi yêu cầu tham gia — đang chờ trưởng/phó nhóm duyệt.',
+        };
+      }
+
+      await this.handlePossibleRestriction(accountId, err);
+      if (e?.code) {
+        throw new Error(`Zalo từ chối tham gia nhóm (mã ${e.code}): ${msg || 'link hết hạn hoặc nhóm đã khóa link'}`);
+      }
+      throw err;
+    }
+  }
 }
 
 export const zaloPersonalService = new ZaloPersonalService();

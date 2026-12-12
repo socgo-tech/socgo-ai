@@ -268,6 +268,8 @@ const targetSchema = z.object({
   phone: z.string().optional(),
   uid: z.string().optional(),
   group_id: z.string().optional(),
+  group_link: z.string().optional(),
+  account_id: z.string().optional(),
   name: z.string().optional(),
   basis: z.string().optional(),
   is_self: z.boolean().optional(),
@@ -276,12 +278,12 @@ const targetSchema = z.object({
 
 const createCampaignSchema = z.object({
   title: z.string().trim().min(1, 'Tên chiến dịch không được để trống.'),
-  task_type: z.enum(['friend', 'message', 'group', 'post']).default('message'),
+  task_type: z.enum(['friend', 'message', 'group', 'post', 'join_group']).default('message'),
   account_ids: z.array(z.string().uuid()).optional().default([]),
   target_source: z.string().optional().default(''),
   targets: z.array(targetSchema).optional().default([]),
   targets_text: z.string().optional(),
-  message_content: z.string().trim().min(1, 'Nội dung chiến dịch không được để trống.'),
+  message_content: z.string().trim().optional().default(''),
   variant_content: z.string().optional().default(''),
   attachments: z.array(z.string()).optional().default([]),
   start_time: z.string().optional().default('07:00'),
@@ -296,8 +298,25 @@ const createCampaignSchema = z.object({
   created_by: z.string().optional().default('director'),
 });
 
-function parseTargetsFromText(text?: string): ZaloCampaignTarget[] {
+function parseTargetsFromText(text?: string, taskType?: string): ZaloCampaignTarget[] {
   if (!text) return [];
+  if (taskType === 'join_group') {
+    const matches = text.match(/https?:\/\/(?:www\.)?zalo\.me\/g\/[a-zA-Z0-9_-]+/gi) || [];
+    const seen = new Set<string>();
+    const out: ZaloCampaignTarget[] = [];
+    for (const raw of matches) {
+      const link = raw.replace(/^http:\/\//i, 'https://');
+      const key = link.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        group_link: link,
+        name: link.replace(/^https?:\/\/(?:www\.)?zalo\.me\/g\//i, 'Nhóm '),
+        basis: 'Liên kết nhóm Zalo',
+      });
+    }
+    return out;
+  }
   const lines = text
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -306,6 +325,17 @@ function parseTargetsFromText(text?: string): ZaloCampaignTarget[] {
   for (const line of lines) {
     if (line.toLowerCase() === 'self') {
       out.push({ uid: 'self', is_self: true, name: 'Chính tài khoản Zalo của tôi', basis: 'Kiểm thử nội bộ' });
+      continue;
+    }
+    const linkMatch = /https?:\/\/(?:www\.)?zalo\.me\/g\/[a-zA-Z0-9_-]+/i.exec(line);
+    if (linkMatch) {
+      const link = linkMatch[0].replace(/^http:\/\//i, 'https://');
+      const namePart = line.replace(linkMatch[0], '').replace(/[-,|;]+/g, ' ').trim();
+      out.push({
+        group_link: link,
+        name: namePart || link.replace(/^https?:\/\/(?:www\.)?zalo\.me\/g\//i, 'Nhóm '),
+        basis: 'Liên kết nhóm Zalo',
+      });
       continue;
     }
     const phoneMatch = /(?:\+84|84|0)(?:3|5|7|8|9)\d{8}/.exec(line.replace(/[\s.-]/g, ''));
@@ -325,8 +355,27 @@ function parseTargetsFromText(text?: string): ZaloCampaignTarget[] {
 zaloRouter.post('/campaigns', async (req, res, next) => {
   try {
     const body = createCampaignSchema.parse(req.body);
-    const parsedTargets: ZaloCampaignTarget[] =
-      body.targets.length > 0 ? body.targets : parseTargetsFromText(body.targets_text);
+    if (body.task_type !== 'join_group' && !body.message_content.trim()) {
+      res.status(400).json({ error: { message: 'Nội dung chiến dịch không được để trống.' } });
+      return;
+    }
+    const effectiveMessage =
+      body.message_content.trim() ||
+      (body.task_type === 'join_group' ? 'Tham gia nhóm Zalo theo danh sách liên kết' : '');
+    let parsedTargets: ZaloCampaignTarget[] =
+      body.targets.length > 0 ? body.targets : parseTargetsFromText(body.targets_text, body.task_type);
+
+    // Chế độ "all_accounts" cho Tham gia nhóm: nhân bản danh sách link cho từng tài khoản đã chọn
+    if (body.task_type === 'join_group' && body.distribution_mode === 'all_accounts' && body.account_ids.length > 1) {
+      const expanded: ZaloCampaignTarget[] = [];
+      for (const t of parsedTargets) {
+        for (const accId of body.account_ids) {
+          expanded.push({ ...t, account_id: accId });
+        }
+      }
+      parsedTargets = expanded;
+    }
+    body.message_content = effectiveMessage;
 
     // Every outbound Zalo campaign is ALWAYS level = 'red' and starts in 'pending_approval' (unless explicit draft)
     const code = await zaloRepo.nextCampaignCode();
@@ -1349,6 +1398,40 @@ zaloRouter.patch('/groups/:id', async (req, res, next) => {
     }
     const updated = await zaloRepo.updateGroup(req.params.id, { post_permission: perm });
     res.json({ data: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+zaloRouter.post('/groups/preview-links', async (req, res, next) => {
+  try {
+    const accountId = typeof req.body?.account_id === 'string' && req.body.account_id.trim() ? req.body.account_id.trim() : null;
+    const links: string[] = Array.isArray(req.body?.links)
+      ? req.body.links.filter((x: unknown): x is string => typeof x === 'string' && x.trim().length > 0)
+      : [];
+    if (links.length === 0) {
+      res.status(400).json({ error: { message: 'Vui lòng nhập ít nhất 1 liên kết nhóm Zalo (https://zalo.me/g/...).' } });
+      return;
+    }
+    const items = await zaloPersonalService.previewGroupLinks(accountId, links);
+    res.json({ data: items });
+  } catch (err) {
+    next(err);
+  }
+});
+
+zaloRouter.post('/groups/invite-links', async (req, res, next) => {
+  try {
+    const accountId = typeof req.body?.account_id === 'string' ? req.body.account_id.trim() : '';
+    const groupIds: string[] = Array.isArray(req.body?.group_ids)
+      ? req.body.group_ids.filter((x: unknown): x is string => typeof x === 'string' && x.trim().length > 0)
+      : [];
+    if (!accountId || groupIds.length === 0) {
+      res.status(400).json({ error: { message: 'Cần chọn tài khoản nguồn và ít nhất 1 nhóm.' } });
+      return;
+    }
+    const items = await zaloPersonalService.fetchGroupInviteLinks(accountId, groupIds);
+    res.json({ data: items });
   } catch (err) {
     next(err);
   }

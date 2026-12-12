@@ -37,6 +37,9 @@ function accountHasQuota(acc: ZaloAccount, taskType: ZaloCampaign['task_type'], 
   if (taskType === 'post' || taskType === 'group') {
     return acc.posts_sent_today < Math.min(acc.daily_group_post_limit, campDailyLimit);
   }
+  if (taskType === 'join_group') {
+    return acc.sent_today < Math.min(acc.daily_stranger_limit, campDailyLimit);
+  }
   return acc.sent_today < Math.min(acc.daily_stranger_limit, campDailyLimit);
 }
 
@@ -200,9 +203,14 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
   }
 
   const slotIndex = camp.sent_count;
-  const chosenAcc = eligible[slotIndex % eligible.length];
   const target = targets[slotIndex];
   if (!target) return;
+  const pinnedAcc = target.account_id ? eligible.find((a) => a.id === target.account_id) : undefined;
+  if (target.account_id && !pinnedAcc) {
+    // Tài khoản được chỉ định cho lượt này đang offline/hết hạn mức/cooldown -> tạm chờ
+    return;
+  }
+  const chosenAcc = pinnedAcc || eligible[slotIndex % eligible.length];
 
   // 6. Giữ chỗ lượt gửi NGUYÊN TỬ trước khi gửi: nếu lượt này đã được xử lý (tick song song,
   //    backend khởi động lại giữa chừng...) thì bỏ qua -> không bao giờ gửi trùng 1 người 2 lần.
@@ -213,8 +221,15 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
   // 7. Người nhận trùng trong danh sách hoặc đã nhận thành công trước đó -> bỏ qua, không gửi lại.
   const normUid = (v?: string) => String(v || '').replace(/^(group_|friend_|peer_)/, '').trim();
   const normPhone = (v?: string) => String(v || '').replace(/[\s.-]/g, '').replace(/^(\+84|84)/, '0').trim();
-  const keyOf = (t: ZaloCampaignTarget) =>
-    t.is_self || t.uid === 'self' ? 'self' : normUid(t.uid || t.group_id) ? `u:${normUid(t.uid || t.group_id)}` : normPhone(t.phone) ? `p:${normPhone(t.phone)}` : '';
+  const keyOf = (t: ZaloCampaignTarget) => {
+    if (t.is_self || t.uid === 'self') return 'self';
+    if (t.group_link) return `l:${t.account_id || ''}:${t.group_link.trim().toLowerCase()}`;
+    return normUid(t.uid || t.group_id)
+      ? `u:${normUid(t.uid || t.group_id)}`
+      : normPhone(t.phone)
+        ? `p:${normPhone(t.phone)}`
+        : '';
+  };
   const tKey = keyOf(target);
   const duplicateInList = tKey !== '' && targets.slice(0, slotIndex).some((t) => keyOf(t) === tKey);
   const alreadySent =
@@ -241,14 +256,35 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
   const finalMsg = personalizeZaloMessage(rawTemplate, target.name || chosenAcc.name);
 
   let sendOk = false;
-  let logStatus: 'success' | 'error' | 'already_friends' = 'error';
+  let countQuota = true;
+  let logStatus: 'success' | 'error' | 'already_friends' | 'pending' = 'error';
   let errorMsg = '';
   let resolvedUid = target.uid || target.group_id || '';
-  let resolvedName = target.name || target.phone || resolvedUid || 'Đối tượng Zalo';
+  let resolvedName = target.name || target.group_link || target.phone || resolvedUid || 'Đối tượng Zalo';
+  let resolvedAvatar: string | null = null;
 
   const taskType = effectiveTaskType(camp.task_type, target);
   try {
-    if (taskType === 'friend') {
+    if (taskType === 'join_group') {
+      const link = target.group_link || '';
+      if (!link) throw new Error('Thiếu liên kết nhóm Zalo (https://zalo.me/g/...).');
+      const res = await zaloPersonalService.joinGroupByLink(chosenAcc.id, link, target.name);
+      resolvedUid = res.group_id || link;
+      resolvedName = res.group_name || resolvedName;
+      resolvedAvatar = res.avatar || null;
+      sendOk = res.ok;
+      if (res.outcome === 'pending_approval') {
+        logStatus = 'pending';
+        errorMsg = res.note;
+      } else if (res.outcome === 'already_member') {
+        logStatus = 'success';
+        countQuota = false; // Đã ở trong nhóm từ trước -> không tốn hạn mức ngày
+        errorMsg = res.note;
+      } else {
+        logStatus = 'success';
+        errorMsg = res.note;
+      }
+    } else if (taskType === 'friend') {
       const res = await zaloPersonalService.sendFriendRequest(chosenAcc.id, {
         phone: target.phone,
         userId: target.uid,
@@ -314,17 +350,19 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
     recipient_phone: target.phone || null,
     recipient_zalo_id: resolvedUid || null,
     recipient_name: resolvedName,
-    recipient_avatar: resolvedUid
-      ? (await zaloRepo.findAvatarsByUids([resolvedUid]).catch(() => new Map<string, string>())).get(resolvedUid) || null
-      : null,
+    recipient_avatar:
+      resolvedAvatar ||
+      (resolvedUid
+        ? (await zaloRepo.findAvatarsByUids([resolvedUid]).catch(() => new Map<string, string>())).get(resolvedUid) || null
+        : null),
     status: logStatus,
     error_msg: errorMsg,
     has_replied: false,
     replied_at: null,
-    message_content: finalMsg,
+    message_content: taskType === 'join_group' ? target.group_link || finalMsg : finalMsg,
   });
 
-  if (sendOk) {
+  if (sendOk && countQuota) {
     await zaloRepo.incrementAccountDailyUsage(chosenAcc.id, taskType);
   }
 

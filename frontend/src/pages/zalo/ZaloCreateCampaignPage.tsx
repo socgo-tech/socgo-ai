@@ -29,7 +29,7 @@ import type {
   ZaloTaskType,
 } from '@/types';
 
-type TargetSourceMode = 'contacts' | 'crm' | 'groups' | 'manual' | 'group_members';
+type TargetSourceMode = 'contacts' | 'crm' | 'groups' | 'manual' | 'group_members' | 'group_links' | 'from_account_groups';
 
 // Nguồn đối tượng phù hợp từng loại chiến dịch
 const SOURCES_BY_TASK: Record<ZaloTaskType, TargetSourceMode[]> = {
@@ -39,6 +39,7 @@ const SOURCES_BY_TASK: Record<ZaloTaskType, TargetSourceMode[]> = {
   // Tương tác nhóm: chọn nhóm -> chọn thành viên -> nhắn tin hoặc kết bạn
   group: ['group_members'],
   post: ['groups'],
+  join_group: ['group_links', 'from_account_groups'],
 };
 
 const SOURCE_HINT: Record<ZaloTaskType, string> = {
@@ -46,7 +47,23 @@ const SOURCE_HINT: Record<ZaloTaskType, string> = {
   message: 'Chọn từ danh bạ Zalo của bạn, Khách hàng CRM, hoặc tải tệp Excel/CSV.',
   group: 'Chọn 1 nhóm Zalo, hệ thống hiện danh sách thành viên. Tích chọn người rồi chọn Gửi tin nhắn hoặc Kết bạn.',
   post: 'Chọn các nhóm Zalo cho phép đăng bài.',
+  join_group: 'Dán danh sách link nhóm (https://zalo.me/g/...), tải tệp TXT/CSV, hoặc lấy link mời từ nhóm của tài khoản Zalo khác.',
 };
+
+function extractZaloGroupLinks(raw: string): string[] {
+  const matches = String(raw || '').match(/https?:\/\/(?:www\.)?zalo\.me\/g\/[a-zA-Z0-9_-]+/gi) || [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const m of matches) {
+    const clean = m.replace(/^http:\/\//i, 'https://');
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(clean);
+    }
+  }
+  return out;
+}
 
 const PHONE_RE = /(?:\+84|84|0)(?:3|5|7|8|9)\d{8}/;
 
@@ -189,7 +206,27 @@ export function ZaloCreateCampaignPage() {
   // Step 1
   const [title, setTitle] = useState('');
   const [taskType, setTaskType] = useState<ZaloTaskType>(initialTask);
-  const [pendingCategory, setPendingCategory] = useState<'join_group' | 'radar' | null>(null);
+  const [pendingCategory, setPendingCategory] = useState<'radar' | null>(null);
+
+  // Tham gia nhóm Zalo (join_group)
+  const [joinLinksText, setJoinLinksText] = useState('');
+  const [joinPreviews, setJoinPreviews] = useState<
+    Array<{
+      link: string;
+      valid: boolean;
+      group_id: string | null;
+      name: string;
+      total_member: number;
+      avatar: string | null;
+      already_member: boolean;
+      error?: string;
+    }>
+  >([]);
+  const [joinPreviewLoading, setJoinPreviewLoading] = useState(false);
+  const [joinSourceAccId, setJoinSourceAccId] = useState('');
+  const [joinSourceGroupIds, setJoinSourceGroupIds] = useState<string[]>([]);
+  const [joinFetchingInvite, setJoinFetchingInvite] = useState(false);
+  const [joinGroupNote, setJoinGroupNote] = useState('');
 
   // Step 2: Targets
   const [targetSourceMode, setTargetSourceMode] = useState<TargetSourceMode>(SOURCES_BY_TASK[initialTask][0]);
@@ -584,6 +621,19 @@ export function ZaloCreateCampaignPage() {
       }
       return out;
     }
+    if (taskType === 'join_group') {
+      const links = extractZaloGroupLinks(joinLinksText);
+      const previewByLink = new Map(joinPreviews.map((p) => [p.link.toLowerCase(), p]));
+      return links.map((link) => {
+        const pv = previewByLink.get(link.toLowerCase());
+        return {
+          group_link: link,
+          group_id: pv?.group_id || undefined,
+          name: pv?.name || link.replace(/^https?:\/\/(?:www\.)?zalo\.me\/g\//i, 'Nhóm '),
+          basis: joinGroupNote.trim() ? `Tham gia nhóm · ${joinGroupNote.trim()}` : 'Liên kết nhóm Zalo',
+        };
+      });
+    }
     if (targetSourceMode === 'groups' || taskType === 'post' || taskType === 'group') {
       if (selectedGroupIds.length > 0) {
         return selectedGroupIds.map((gid) => {
@@ -661,7 +711,82 @@ export function ZaloCreateCampaignPage() {
     setSelectedCrmIds([]);
   };
 
+  const handlePreviewJoinLinks = async () => {
+    const links = extractZaloGroupLinks(joinLinksText);
+    if (links.length === 0) {
+      showToast('Chưa tìm thấy liên kết nhóm hợp lệ (dạng https://zalo.me/g/...).');
+      return;
+    }
+    setJoinPreviewLoading(true);
+    try {
+      const data = await api.zaloPreviewGroupLinks(links, selectedAccountIds[0] || null);
+      setJoinPreviews(data);
+      const validCount = data.filter((d) => d.valid && !d.already_member).length;
+      showToast(`Đã kiểm tra ${data.length} liên kết: ${validCount} nhóm hợp lệ sẵn sàng tham gia.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không kiểm tra được danh sách link nhóm.');
+    } finally {
+      setJoinPreviewLoading(false);
+    }
+  };
+
+  const handlePruneInvalidJoinLinks = () => {
+    const bad = new Set(
+      joinPreviews.filter((p) => !p.valid || p.already_member).map((p) => p.link.toLowerCase())
+    );
+    const kept = extractZaloGroupLinks(joinLinksText).filter((l) => !bad.has(l.toLowerCase()));
+    setJoinLinksText(kept.join('\n'));
+    setJoinPreviews((prev) => prev.filter((p) => p.valid && !p.already_member));
+    showToast(`Đã giữ lại ${kept.length} link nhóm hợp lệ.`);
+  };
+
+  const handleJoinLinksFile = async (file: File | null) => {
+    if (!file) return;
+    try {
+      const rawText = await file.text();
+      const found = extractZaloGroupLinks(rawText);
+      if (found.length === 0) {
+        showToast('Không tìm thấy liên kết https://zalo.me/g/... nào trong tệp.');
+        return;
+      }
+      const merged = extractZaloGroupLinks(`${joinLinksText}\n${found.join('\n')}`);
+      setJoinLinksText(merged.join('\n'));
+      showToast(`Đã nạp ${found.length} liên kết nhóm từ tệp (tổng ${merged.length} link duy nhất).`);
+    } catch {
+      showToast('Không đọc được tệp danh sách nhóm.');
+    }
+  };
+
+  const handleFetchInviteLinksFromAccount = async () => {
+    const accId = joinSourceAccId || accounts.find((a) => a.status === 'active')?.id || '';
+    if (!accId || joinSourceGroupIds.length === 0) {
+      showToast('Vui lòng chọn tài khoản nguồn và ít nhất 1 nhóm để lấy link mời.');
+      return;
+    }
+    setJoinFetchingInvite(true);
+    try {
+      const res = await api.zaloFetchGroupInviteLinks(accId, joinSourceGroupIds);
+      const links = res.map((x) => x.link).filter((x): x is string => Boolean(x));
+      if (links.length === 0) {
+        showToast('Các nhóm đã chọn hiện chưa bật liên kết mời nhóm.');
+        return;
+      }
+      const merged = extractZaloGroupLinks(`${joinLinksText}\n${links.join('\n')}`);
+      setJoinLinksText(merged.join('\n'));
+      setTargetSourceMode('group_links');
+      showToast(`Đã lấy ${links.length}/${res.length} link mời nhóm đang bật và thêm vào danh sách.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không lấy được link mời nhóm.');
+    } finally {
+      setJoinFetchingInvite(false);
+    }
+  };
+
   const targetSourceLabel = (() => {
+    if (taskType === 'join_group') {
+      const cnt = extractZaloGroupLinks(joinLinksText).length;
+      return `Danh sách liên kết nhóm Zalo (${cnt} nhóm)`;
+    }
     if (targetSourceMode === 'contacts') return `Danh bạ Zalo đã đồng bộ (${selectedContactKeys.length} liên hệ)`;
     if (targetSourceMode === 'crm') return `Khách hàng CRM (${selectedCrmIds.length} khách đã chọn)`;
     if (targetSourceMode === 'groups') return `${selectedGroupIds.length} nhóm Zalo đã chọn`;
@@ -674,8 +799,7 @@ export function ZaloCreateCampaignPage() {
 
   const handleNext = () => {
     if (step === 0 && pendingCategory) {
-      const label = pendingCategory === 'join_group' ? 'Tham gia nhóm' : 'Rada đi săn';
-      showToast(`Danh mục "${label}" chưa xử lý chức năng, vui lòng chọn 1 trong 4 tác vụ đang hoạt động để tiếp tục.`);
+      showToast('Danh mục "Rada đi săn" chưa xử lý chức năng, vui lòng chọn tác vụ đang hoạt động để tiếp tục.');
       return;
     }
     if (step === 0 && !title.trim()) {
@@ -685,7 +809,11 @@ export function ZaloCreateCampaignPage() {
     if (step === 1) {
       const list = buildTargetsList();
       if (list.length === 0) {
-        showToast('Vui lòng chọn ít nhất 1 đối tượng cho chiến dịch.');
+        showToast(
+          taskType === 'join_group'
+            ? 'Vui lòng nhập hoặc tải lên ít nhất 1 liên kết nhóm Zalo (https://zalo.me/g/...).'
+            : 'Vui lòng chọn ít nhất 1 đối tượng cho chiến dịch.'
+        );
         return;
       }
       if (!consentChecked) {
@@ -693,7 +821,7 @@ export function ZaloCreateCampaignPage() {
         return;
       }
     }
-    if (step === 2 && !messageContent.trim()) {
+    if (step === 2 && taskType !== 'join_group' && !messageContent.trim()) {
       showToast('Vui lòng nhập nội dung chiến dịch.');
       return;
     }
@@ -714,17 +842,23 @@ export function ZaloCreateCampaignPage() {
         account_ids: selectedAccountIds,
         target_source: targetSourceLabel,
         targets,
-        message_content: messageContent.trim(),
-        variant_content: variantContent.trim(),
-        attachments: [...attachments, ...media.map((m) => m.ref).filter((r) => !attachments.includes(r))],
+        message_content:
+          taskType === 'join_group'
+            ? joinGroupNote.trim() || 'Tham gia nhóm Zalo theo danh sách liên kết'
+            : messageContent.trim(),
+        variant_content: taskType === 'join_group' ? '' : variantContent.trim(),
+        attachments:
+          taskType === 'join_group'
+            ? []
+            : [...attachments, ...media.map((m) => m.ref).filter((r) => !attachments.includes(r))],
         start_time: startTime,
         end_time: endTime,
-        daily_limit: Number(dailyLimit) || 30,
-        min_delay_sec: Number(minDelaySec) || 25,
-        max_delay_sec: Number(maxDelaySec) || 60,
+        daily_limit: Number(dailyLimit) || (taskType === 'join_group' ? 15 : 30),
+        min_delay_sec: Number(minDelaySec) || (taskType === 'join_group' ? 90 : 25),
+        max_delay_sec: Number(maxDelaySec) || (taskType === 'join_group' ? 180 : 60),
         distribution_mode: distributionMode,
         source_task_id: null,
-        content_task_id: selectedContentTaskId || null,
+        content_task_id: taskType === 'join_group' ? null : selectedContentTaskId || null,
         draft: false,
       });
       showToast(`Đã tạo chiến dịch ${created.code} ở trạng thái Chờ duyệt mức đỏ!`);
@@ -796,6 +930,7 @@ export function ZaloCreateCampaignPage() {
                     ['message', 'Nhắn bạn bè / Người lạ', 'Gửi tin cá nhân hóa cho liên hệ đã đồng ý (tối đa 30/ngày)'],
                     ['group', 'Tương tác nhóm', 'Chọn thành viên trong nhóm để nhắn tin riêng hoặc kết bạn'],
                     ['post', 'Đăng nhóm Zalo', 'Đăng nội dung vào nhóm cho phép đăng (tối đa 10/ngày)'],
+                    ['join_group', 'Tham gia nhóm', 'Tự động tham gia nhóm Zalo theo danh sách liên kết & đồng bộ nhóm (10–15/ngày)'],
                   ] as const
                 ).map(([val, heading, desc]) => (
                   <label
@@ -810,7 +945,13 @@ export function ZaloCreateCampaignPage() {
                         setPendingCategory(null);
                         setTaskType(val);
                         if (!SOURCES_BY_TASK[val].includes(targetSourceMode)) setTargetSourceMode(SOURCES_BY_TASK[val][0]);
-                        setDailyLimit(val === 'friend' ? 20 : val === 'post' ? 10 : 30);
+                        if (val === 'join_group') {
+                          setDailyLimit(15);
+                          setMinDelaySec(90);
+                          setMaxDelaySec(180);
+                        } else {
+                          setDailyLimit(val === 'friend' ? 20 : val === 'post' ? 10 : 30);
+                        }
                       }}
                     />
                     <div>
@@ -821,7 +962,6 @@ export function ZaloCreateCampaignPage() {
                 ))}
                 {(
                   [
-                    ['join_group', 'Tham gia nhóm', 'Tham gia nhóm Zalo theo danh sách / liên kết (Danh mục mới)'],
                     ['radar', 'Rada đi săn', 'Quét & phát hiện khách hàng tiềm năng trên Zalo (Danh mục mới)'],
                   ] as const
                 ).map(([cat, heading, desc]) => (
@@ -869,11 +1009,178 @@ export function ZaloCreateCampaignPage() {
                             ? `Chọn nhóm Zalo đã đồng bộ (${groups.length} nhóm)`
                             : m === 'group_members'
                               ? `Chọn thành viên trong nhóm Zalo (${groups.length} nhóm)`
-                              : 'Tải tệp Excel / CSV hoặc nhập SĐT, UID'}
+                              : m === 'group_links'
+                                ? `Dán danh sách link nhóm hoặc tải tệp TXT / CSV (${extractZaloGroupLinks(joinLinksText).length} link)`
+                                : m === 'from_account_groups'
+                                  ? `Lấy link mời từ nhóm của tài khoản Zalo khác (${groups.length} nhóm)`
+                                  : 'Tải tệp Excel / CSV hoặc nhập SĐT, UID'}
                     </option>
                   ))}
                 </select>
               </label>
+
+              {targetSourceMode === 'group_links' && (
+                <div className="stack" style={{ gap: 12 }}>
+                  <div className="between wrap" style={{ gap: 8 }}>
+                    <div className="small strong">
+                      Danh sách liên kết nhóm Zalo ({extractZaloGroupLinks(joinLinksText).length} link duy nhất)
+                    </div>
+                    <div className="row wrap" style={{ gap: 6 }}>
+                      <label className="btn ghost sm" style={{ cursor: 'pointer' }}>
+                        <FileSpreadsheet style={{ width: 14, height: 14 }} />
+                        <span>Tải tệp .txt / .csv</span>
+                        <input
+                          type="file"
+                          accept=".txt,.csv,text/plain,text/csv"
+                          hidden
+                          onChange={(e) => {
+                            void handleJoinLinksFile(e.target.files?.[0] || null);
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        className="btn sm"
+                        disabled={joinPreviewLoading || extractZaloGroupLinks(joinLinksText).length === 0}
+                        onClick={() => void handlePreviewJoinLinks()}
+                      >
+                        {joinPreviewLoading ? (
+                          <Loader2 className="voice-spin" style={{ width: 14, height: 14 }} />
+                        ) : (
+                          <Search style={{ width: 14, height: 14 }} />
+                        )}
+                        <span>{joinPreviewLoading ? 'Đang kiểm tra...' : 'Kiểm tra nhanh link'}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <textarea
+                    className="field"
+                    rows={6}
+                    placeholder={'Dán danh sách link nhóm Zalo (mỗi dòng 1 link hoặc dán cả đoạn text có link):\nhttps://zalo.me/g/abcdef123\nhttps://zalo.me/g/xyz789012'}
+                    value={joinLinksText}
+                    onChange={(e) => setJoinLinksText(e.target.value)}
+                  />
+
+                  {joinPreviews.length > 0 && (
+                    <div className="stack" style={{ gap: 8 }}>
+                      <div className="between wrap" style={{ gap: 8 }}>
+                        <span className="tiny muted">
+                          Kết quả kiểm tra: <b>{joinPreviews.filter((p) => p.valid && !p.already_member).length}</b> sẵn sàng ·{' '}
+                          <b>{joinPreviews.filter((p) => p.already_member).length}</b> đã tham gia ·{' '}
+                          <b>{joinPreviews.filter((p) => !p.valid).length}</b> lỗi/hết hạn
+                        </span>
+                        {joinPreviews.some((p) => !p.valid || p.already_member) && (
+                          <button type="button" className="btn ghost sm" onClick={handlePruneInvalidJoinLinks}>
+                            <X style={{ width: 13, height: 13 }} />
+                            Loại bỏ link lỗi & đã tham gia
+                          </button>
+                        )}
+                      </div>
+                      <div className="grid2" style={{ maxHeight: 240, overflowY: 'auto' }}>
+                        {joinPreviews.map((pv) => (
+                          <div
+                            key={pv.link}
+                            className="zalo-choice"
+                            style={{
+                              cursor: 'default',
+                              borderColor: !pv.valid ? '#fecaca' : pv.already_member ? '#fde68a' : '#bbf7d0',
+                              background: !pv.valid ? '#fef2f2' : pv.already_member ? '#fffbeb' : '#f0fdf4',
+                            }}
+                          >
+                            <ZaloContactAvatar src={pv.avatar} name={pv.name} />
+                            <div style={{ minWidth: 0, flex: 1 }}>
+                              <div className="strong small truncate">{pv.name}</div>
+                              <div className="tiny muted truncate">
+                                {!pv.valid
+                                  ? pv.error || 'Link không hợp lệ / đã hết hạn'
+                                  : pv.already_member
+                                    ? `Đã tham gia · ${pv.total_member} thành viên`
+                                    : `${pv.total_member} thành viên · Sẵn sàng`}
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {targetSourceMode === 'from_account_groups' && (
+                <div className="stack" style={{ gap: 10 }}>
+                  <div className="between wrap" style={{ gap: 8 }}>
+                    <label className="small strong" style={{ flex: '1 1 220px' }}>
+                      Chọn tài khoản Zalo nguồn (đang ở trong nhóm)
+                      <select
+                        className="field"
+                        value={joinSourceAccId}
+                        onChange={(e) => {
+                          setJoinSourceAccId(e.target.value);
+                          setJoinSourceGroupIds([]);
+                        }}
+                      >
+                        <option value="">— Chọn tài khoản Zalo —</option>
+                        {accounts
+                          .filter((a) => a.status === 'active')
+                          .map((a) => (
+                            <option key={a.id} value={a.id}>
+                              {a.name} ({groups.filter((g) => g.account_id === a.id).length} nhóm)
+                            </option>
+                          ))}
+                      </select>
+                    </label>
+                    <button
+                      type="button"
+                      className="btn primary sm"
+                      style={{ alignSelf: 'flex-end' }}
+                      disabled={joinFetchingInvite || !joinSourceAccId || joinSourceGroupIds.length === 0}
+                      onClick={() => void handleFetchInviteLinksFromAccount()}
+                    >
+                      {joinFetchingInvite ? (
+                        <Loader2 className="voice-spin" style={{ width: 14, height: 14 }} />
+                      ) : (
+                        <RefreshCw style={{ width: 14, height: 14 }} />
+                      )}
+                      <span>
+                        {joinFetchingInvite
+                          ? 'Đang lấy link mời...'
+                          : `Lấy link mời (${joinSourceGroupIds.length} nhóm)`}
+                      </span>
+                    </button>
+                  </div>
+
+                  {joinSourceAccId && (
+                    <div className="grid2" style={{ maxHeight: 240, overflowY: 'auto' }}>
+                      {groups
+                        .filter((g) => g.account_id === joinSourceAccId)
+                        .map((g) => {
+                          const checked = joinSourceGroupIds.includes(g.group_id);
+                          return (
+                            <label key={g.id} className={`zalo-choice ${checked ? 'selected' : ''}`}>
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() =>
+                                  setJoinSourceGroupIds((prev) =>
+                                    prev.includes(g.group_id)
+                                      ? prev.filter((x) => x !== g.group_id)
+                                      : [...prev, g.group_id]
+                                  )
+                                }
+                              />
+                              <div style={{ minWidth: 0, flex: 1 }}>
+                                <div className="strong small truncate">{g.group_name}</div>
+                                <div className="tiny muted">{g.total_members || 0} thành viên</div>
+                              </div>
+                            </label>
+                          );
+                        })}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {targetSourceMode === 'contacts' && (
                 <div className="stack" style={{ gap: 10 }}>
@@ -1657,10 +1964,38 @@ export function ZaloCreateCampaignPage() {
 
           {step === 2 && (
             <div className="stack">
-              <div>
-                <h2>03 · Nội dung chiến dịch</h2>
-                <p className="muted small">Lấy trực tiếp bài viết/ảnh từ kết quả công việc AI hoặc soạn mới; hỗ trợ cá nhân hóa theo tên.</p>
-              </div>
+              {taskType === 'join_group' ? (
+                <>
+                  <div>
+                    <h2>03 · Tùy chọn khi tham gia nhóm</h2>
+                    <p className="muted small">
+                      Hệ thống tham gia nhóm sạch (không gửi tin spam), tự động đồng bộ nhóm mới vào mục Nhóm &amp; Danh bạ.
+                    </p>
+                  </div>
+
+                  <div className="zalo-note info">
+                    <Info className="icon" />
+                    <div>
+                      Khi tham gia thành công, nhóm sẽ tự lưu vào <strong>Nhóm &amp; Danh bạ</strong>. Nếu nhóm bật chế độ duyệt thành viên, hệ thống tự ghi trạng thái <strong>Chờ duyệt</strong> và không gửi lặp.
+                    </div>
+                  </div>
+
+                  <label className="small strong">
+                    Nhãn / Ghi chú nhóm (tùy chọn)
+                    <input
+                      className="field"
+                      placeholder="VD: Tài xế miền Bắc, Hội xe ghép, Khách doanh nghiệp..."
+                      value={joinGroupNote}
+                      onChange={(e) => setJoinGroupNote(e.target.value)}
+                    />
+                  </label>
+                </>
+              ) : (
+                <>
+                  <div>
+                    <h2>03 · Nội dung chiến dịch</h2>
+                    <p className="muted small">Lấy trực tiếp bài viết/ảnh từ kết quả công việc AI hoặc soạn mới; hỗ trợ cá nhân hóa theo tên.</p>
+                  </div>
 
               <label className="small strong">
                 Nhập từ kết quả công việc AI (phiếu COMPLETED)
@@ -1713,6 +2048,8 @@ export function ZaloCreateCampaignPage() {
                   <Info className="icon" />
                   <div>Tệp đính kèm từ phiếu AI: {attachments.join(', ')}</div>
                 </div>
+              )}
+                </>
               )}
             </div>
           )}
@@ -1833,7 +2170,10 @@ export function ZaloCreateCampaignPage() {
                     value={distributionMode}
                     onChange={(e) => setDistributionMode(e.target.value)}
                   >
-                    <option value="rotate">Luân phiên đều theo tải & hạn mức</option>
+                    <option value="rotate">Luân phiên chia đều theo tải & hạn mức</option>
+                    {taskType === 'join_group' && (
+                      <option value="all_accounts">Tất cả tài khoản đã chọn cùng tham gia danh sách nhóm</option>
+                    )}
                     <option value="assigned">Theo tài khoản phụ trách</option>
                   </select>
                 </label>

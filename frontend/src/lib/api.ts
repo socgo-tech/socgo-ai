@@ -560,6 +560,33 @@ export const api = {
     });
     return res.data;
   },
+  async zaloPreviewGroupLinks(links: string[], accountId?: string | null) {
+    const res = await request<{
+      data: Array<{
+        link: string;
+        valid: boolean;
+        group_id: string | null;
+        name: string;
+        total_member: number;
+        avatar: string | null;
+        already_member: boolean;
+        error?: string;
+      }>;
+    }>('/zalo/groups/preview-links', {
+      method: 'POST',
+      body: JSON.stringify({ links, account_id: accountId || undefined }),
+    });
+    return res.data;
+  },
+  async zaloFetchGroupInviteLinks(accountId: string, groupIds: string[]) {
+    const res = await request<{
+      data: Array<{ group_id: string; link: string | null; enabled: boolean; error?: string }>;
+    }>('/zalo/groups/invite-links', {
+      method: 'POST',
+      body: JSON.stringify({ account_id: accountId, group_ids: groupIds }),
+    });
+    return res.data;
+  },
   async zaloGetCampaign(id: string) {
     const res = await request<{ data: ZaloCampaignDetail }>(`/zalo/campaigns/${encodeURIComponent(id)}`);
     return res.data;

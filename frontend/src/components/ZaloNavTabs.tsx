@@ -28,6 +28,7 @@ export const ZALO_TASK_TYPE_LABELS: Record<string, string> = {
   message: 'Nhắn tin',
   group: 'Tương tác nhóm',
   post: 'Đăng nhóm',
+  join_group: 'Tham gia nhóm',
 };
 
 export const ZALO_CAMPAIGN_STATUS_META: Record<string, { label: string; badge: string }> = {

@@ -123,7 +123,7 @@ class ZaloRepository {
 
   async incrementAccountDailyUsage(
     accountId: string,
-    kind: 'friend' | 'message' | 'group' | 'post'
+    kind: 'friend' | 'message' | 'group' | 'post' | 'join_group'
   ): Promise<void> {
     const acc = await this.getAccount(accountId);
     if (!acc) return;
