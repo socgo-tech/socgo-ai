@@ -46,7 +46,7 @@ function safeHref(url: string): string {
 
 function exportBusinessesCsv(rows: BusinessRecord[]) {
   const headers = [
-    'Tên doanh nghiệp',
+    'Tên đối tác / Đơn vị',
     'Hotline / SĐT',
     'Email',
     'Website',
@@ -56,7 +56,7 @@ function exportBusinessesCsv(rows: BusinessRecord[]) {
     'Zalo',
     'Instagram',
     'TikTok',
-    'Trạng thái Enrich',
+    'Trạng thái cập nhật',
     'Đã nhập CRM',
   ];
   const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
@@ -85,7 +85,7 @@ function exportBusinessesCsv(rows: BusinessRecord[]) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `thong-tin-doanh-nghiep-${new Date().toISOString().slice(0, 10)}.csv`;
+  a.download = `danh-ba-doi-tac-${new Date().toISOString().slice(0, 10)}.csv`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
@@ -490,8 +490,8 @@ export function BusinessDirectoryPage() {
       <div className="pagehead bd-pagehead">
         <div>
           <div className="eyebrow">KHÁCH HÀNG &amp; KÊNH</div>
-          <h1>Thông tin doanh nghiệp</h1>
-          <p>Kho dữ liệu doanh nghiệp, tự động quét Website trích xuất Hotline, Email, Mạng xã hội và đẩy sang CRM.</p>
+          <h1>Danh bạ Đối Tác</h1>
+          <p>Quản lý danh bạ đối tác B2B, tự động cập nhật thông tin liên hệ công khai từ Website và đồng bộ sang CRM.</p>
         </div>
         <div className="bd-head-actions">
           <button
@@ -505,13 +505,13 @@ export function BusinessDirectoryPage() {
           </button>
           <button type="button" className="btn primary" onClick={openCreateModal}>
             <Plus className="icon" />
-            <span>Thêm doanh nghiệp</span>
+            <span>Thêm đối tác</span>
           </button>
         </div>
       </div>
 
       {/* KPI Strip */}
-      <section className="bd-kpi-strip" aria-label="Tổng quan kho doanh nghiệp">
+      <section className="bd-kpi-strip" aria-label="Tổng quan danh bạ đối tác">
         <button
           type="button"
           className={`zg-kpi bd-kpi-card ${quickFilter === '' ? 'active' : ''}`}
@@ -521,7 +521,7 @@ export function BusinessDirectoryPage() {
             <Building2 style={{ width: 16, height: 16 }} />
           </span>
           <div className="bd-kpi-body">
-            <div className="tiny muted truncate">Tổng doanh nghiệp</div>
+            <div className="tiny muted truncate">Tổng đối tác</div>
             <div className="zg-kpi-num">{stats.total.toLocaleString('vi-VN')}</div>
           </div>
         </button>
@@ -592,7 +592,7 @@ export function BusinessDirectoryPage() {
             <input
               type="search"
               className="bd-search-input"
-              placeholder="Tìm tên doanh nghiệp, SĐT, email, website, địa chỉ..."
+              placeholder="Tìm tên đối tác, SĐT, email, website, địa chỉ..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
@@ -670,10 +670,10 @@ export function BusinessDirectoryPage() {
               <span>Chọn trang này</span>
             </label>
             <strong className="small">
-              {filtered.length.toLocaleString('vi-VN')} doanh nghiệp
+              {filtered.length.toLocaleString('vi-VN')} đối tác
             </strong>
             <span className="tiny muted bd-desktop-hint">
-              · Tích chọn hoặc bấm quét ở từng dòng để tự động truy cập Website lấy SĐT, Email, MXH
+              · Tích chọn hoặc bấm cập nhật ở từng dòng để lấy SĐT, Email, MXH công khai từ Website
             </span>
           </div>
           {!loading && filtered.length > 0 && (
@@ -748,9 +748,9 @@ export function BusinessDirectoryPage() {
         ) : filtered.length === 0 ? (
           <div className="empty" style={{ padding: 48 }}>
             <Building2 style={{ width: 28, height: 28, opacity: 0.35, marginBottom: 8 }} />
-            <div className="strong small">Chưa có doanh nghiệp nào khớp bộ lọc</div>
+            <div className="strong small">Chưa có đối tác nào khớp bộ lọc</div>
             <p className="tiny muted" style={{ marginTop: 4 }}>
-              Thử đổi từ khóa tìm kiếm, đặt lại bộ lọc hoặc bấm Thêm doanh nghiệp mới.
+              Thử đổi từ khóa tìm kiếm, đặt lại bộ lọc hoặc bấm Thêm đối tác mới.
             </p>
           </div>
         ) : (
@@ -768,7 +768,7 @@ export function BusinessDirectoryPage() {
                         onChange={togglePageSelection}
                       />
                     </th>
-                    <th style={{ width: '34%' }}>Doanh nghiệp &amp; Website</th>
+                    <th style={{ width: '34%' }}>Đối tác &amp; Website</th>
                     <th style={{ width: '15%' }}>Hotline / SĐT</th>
                     <th style={{ width: '17%' }}>Email</th>
                     <th style={{ width: '10%' }}>MXH / Map</th>
@@ -1035,7 +1035,7 @@ export function BusinessDirectoryPage() {
         {filtered.length > 0 && (
           <div className="zg-pagination">
             <span className="tiny muted">
-              Hiển thị <b>{startIdx + 1}</b>–<b>{endIdx}</b> / <b>{filtered.length.toLocaleString('vi-VN')}</b> doanh nghiệp
+              Hiển thị <b>{startIdx + 1}</b>–<b>{endIdx}</b> / <b>{filtered.length.toLocaleString('vi-VN')}</b> đối tác
             </span>
             <div className="zg-page-btns">
               <button
@@ -1064,17 +1064,17 @@ export function BusinessDirectoryPage() {
         )}
       </section>
 
-      {/* Modal Thêm / Sửa doanh nghiệp */}
+      {/* Modal Thêm / Sửa đối tác */}
       <Dialog open={modalOpen} onOpenChange={setModalOpen}>
         <DialogContent
-          title={editingId ? 'Chỉnh sửa thông tin doanh nghiệp' : 'Thêm doanh nghiệp mới'}
-          description="Nhập thông tin cơ bản hoặc Website để hệ thống tự động quét bổ sung SĐT, Email, Mạng xã hội."
+          title={editingId ? 'Chỉnh sửa hồ sơ đối tác' : 'Thêm đối tác mới'}
+          description="Nhập thông tin cơ bản hoặc Website để hệ thống tự động cập nhật SĐT, Email, Mạng xã hội công khai."
           className="modalbox v2-modal"
           style={{ maxWidth: 580 }}
         >
           <form className="stack" style={{ gap: 10 }} onSubmit={handleSaveForm}>
             <label className="zjg-field">
-              <span>Tên doanh nghiệp *</span>
+              <span>Tên đối tác / Đơn vị *</span>
               <input
                 className="field"
                 required
@@ -1163,7 +1163,7 @@ export function BusinessDirectoryPage() {
               </button>
               <button type="submit" className="btn primary" disabled={saving}>
                 <CheckCircle2 style={{ width: 14, height: 14 }} />
-                <span>{saving ? 'Đang lưu...' : editingId ? 'Lưu thay đổi' : 'Thêm doanh nghiệp'}</span>
+                <span>{saving ? 'Đang lưu...' : editingId ? 'Lưu thay đổi' : 'Thêm đối tác'}</span>
               </button>
             </div>
           </form>
