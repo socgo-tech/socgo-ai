@@ -11,6 +11,7 @@ const JUNK_EMAIL_DOMAINS = [
   'domain.com',
   'email.com',
   'yourmail.com',
+  'addresshere.com',
   'sentry.io',
   'sentry-next.wixpress.com',
   'wixpress.com',
@@ -107,7 +108,7 @@ function extractContactsFromHtml(
 
   // 2. mailto: links
   for (const m of html.matchAll(/href\s*=\s*["']mailto:([^"'?]+)/gi)) {
-    const email = m[1].trim().toLowerCase();
+    const email = decodeURIComponent(m[1]).replace(/^email:\s*/i, '').trim().toLowerCase();
     if (isValidEmail(email)) acc.emails.add(email);
   }
 

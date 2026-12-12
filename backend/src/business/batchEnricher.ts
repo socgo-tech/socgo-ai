@@ -134,7 +134,7 @@ async function processSingleRow(row: PendingRow, timeoutMs: number): Promise<voi
               tiktok_url = $7,
               youtube_url = $8,
               enrich_status = $9,
-              last_enriched_at = now(),
+              enriched_at = now(),
               updated_at = now()
         WHERE id = $1`,
       [row.id, mergedPhone, mergedEmail, nextFb, nextZalo, nextIg, nextTk, nextYt, nextStatus]
@@ -153,7 +153,7 @@ async function processSingleRow(row: PendingRow, timeoutMs: number): Promise<voi
     await getPool()
       .query(
         `UPDATE public.business_directory
-            SET enrich_status = 'error', last_enriched_at = now(), updated_at = now()
+            SET enrich_status = 'error', enriched_at = now(), updated_at = now()
           WHERE id = $1`,
         [row.id]
       )
