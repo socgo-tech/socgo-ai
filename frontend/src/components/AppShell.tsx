@@ -47,7 +47,7 @@ const PAGE_TITLES: Record<string, { section: string; title: string }> = {
   '/tasks': { section: 'Điều hành', title: 'Công việc' },
   '/recurring': { section: 'Điều hành', title: 'Việc định kỳ' },
   '/templates': { section: 'Điều hành', title: 'Mẫu việc' },
-  '/assets': { section: 'Điều hành', title: 'Kho tài sản' },
+  '/library': { section: 'Điều hành', title: 'Kho tài sản' },
   '/approvals': { section: 'Điều hành', title: 'Phê duyệt' },
   '/people': { section: 'Nguồn lực AI', title: 'Nhân sự AI' },
   '/knowledge': { section: 'Nguồn lực AI', title: 'Kho tri thức' },
@@ -81,7 +81,7 @@ const QUICK_ROUTES = [
   { to: '/tasks', label: 'Công việc', group: 'Điều hành', icon: Columns3 },
   { to: '/recurring', label: 'Việc định kỳ', group: 'Điều hành', icon: CalendarClock },
   { to: '/templates', label: 'Mẫu việc', group: 'Điều hành', icon: Layers },
-  { to: '/assets', label: 'Kho tài sản', group: 'Điều hành', icon: FolderArchive },
+  { to: '/library', label: 'Kho tài sản', group: 'Điều hành', icon: FolderArchive },
   { to: '/approvals', label: 'Phê duyệt', group: 'Điều hành', icon: ShieldCheck },
   { to: '/crm', label: 'Khách hàng CRM', group: 'Khách hàng & Kênh', icon: HeartHandshake },
   { to: '/businesses', label: 'Danh bạ Đối Tác', group: 'Khách hàng & Kênh', icon: Building2 },
@@ -345,7 +345,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <Layers className="icon" />
               <span className="v2-hide-mini grow">Mẫu việc</span>
             </NavLink>
-            <NavLink to="/assets" className={({ isActive }) => `v2-nav-item ${isActive ? 'active' : ''}`} title="Kho tài sản">
+            <NavLink to="/library" className={({ isActive }) => `v2-nav-item ${isActive ? 'active' : ''}`} title="Kho tài sản">
               <FolderArchive className="icon" />
               <span className="v2-hide-mini grow">Kho tài sản</span>
             </NavLink>

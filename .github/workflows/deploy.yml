@@ -105,7 +105,7 @@ jobs:
           # 1. Đồng bộ Frontend tĩnh lên /www/wwwroot/ceo.socgo.vn
           echo "==> Syncing Frontend dist -> $WEB_ROOT..."
           $REMOTE "mkdir -p '$WEB_ROOT'"
-          rsync -az --delete \
+          rsync -az --delay-updates --delete-after \
             --exclude=".user.ini" \
             --exclude=".htaccess" \
             --exclude=".well-known" \

@@ -122,7 +122,7 @@ export function App() {
                 }
               />
               <Route
-                path="/assets"
+                path="/library"
                 element={
                   <ProtectedShell>
                     <AssetsPage />
