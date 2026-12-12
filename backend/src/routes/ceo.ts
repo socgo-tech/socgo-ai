@@ -237,6 +237,48 @@ ceoRouter.post('/monitor/run', async (_req, res, next) => {
 // Voice input fallback: phones without Web Speech (iPhone PWA/Safari) record
 // audio and send it here; Gemini transcribes it to Vietnamese text.
 // ---------------------------------------------------------------------------
+const ASR_URL = (process.env.ASR_URL || '').trim().replace(/\/$/, '');
+let asrUpCache: { at: number; up: boolean } | null = null;
+
+async function isVietAsrUp(): Promise<boolean> {
+  if (!ASR_URL) return false;
+  if (asrUpCache && Date.now() - asrUpCache.at < 60_000) return asrUpCache.up;
+  let up = false;
+  try {
+    const r = await fetch(`${ASR_URL}/health`, { signal: AbortSignal.timeout(3000) });
+    up = r.ok;
+  } catch {
+    up = false;
+  }
+  asrUpCache = { at: Date.now(), up };
+  return up;
+}
+
+const MIME_EXT: Record<string, string> = {
+  'audio/wav': 'wav',
+  'audio/x-wav': 'wav',
+  'audio/webm': 'webm',
+  'audio/mp4': 'm4a',
+  'audio/ogg': 'ogg',
+  'audio/mpeg': 'mp3',
+};
+
+async function transcribeWithVietAsr(audio: Buffer, mime: string): Promise<string> {
+  const form = new FormData();
+  form.append('file', new Blob([new Uint8Array(audio)], { type: mime }), `voice.${MIME_EXT[mime] || 'wav'}`);
+  form.append('response_format', 'json');
+  form.append('language', 'vi');
+  const r = await fetch(`${ASR_URL}/v1/audio/transcriptions`, {
+    method: 'POST',
+    body: form,
+    signal: AbortSignal.timeout(60_000),
+  });
+  if (!r.ok) throw new Error(`viet-asr HTTP ${r.status}: ${(await r.text().catch(() => '')).slice(0, 200)}`);
+  const json = (await r.json()) as { text?: string };
+  asrUpCache = { at: Date.now(), up: true };
+  return (json.text || '').trim();
+}
+
 const transcribeSchema = z.object({
   audio: z.string().min(16).max(4_500_000),
   mimeType: z.string().trim().min(3).max(80),
@@ -245,6 +287,21 @@ const transcribeSchema = z.object({
 ceoRouter.post('/transcribe', async (req, res, next) => {
   try {
     const body = transcribeSchema.parse(req.body);
+    const mimeBase = body.mimeType.split(';')[0].trim() || 'audio/webm';
+
+    // 1) Self-hosted VietASR on the VPS (no API key, proper Vietnamese text).
+    if (ASR_URL) {
+      try {
+        const text = await transcribeWithVietAsr(Buffer.from(body.audio, 'base64'), mimeBase);
+        res.json({ data: { text, engine: 'viet-asr' } });
+        return;
+      } catch (err) {
+        // fall through to Gemini
+        console.warn('[transcribe] viet-asr failed, falling back to Gemini:', err instanceof Error ? err.message : err);
+      }
+    }
+
+    // 2) Fallback: Gemini.
     const settings = await repo.getSettings();
     const apiKey = resolveGeminiApiKey(settings);
     if (!apiKey) {
@@ -253,7 +310,7 @@ ceoRouter.post('/transcribe', async (req, res, next) => {
       });
       return;
     }
-    const mimeType = body.mimeType.split(';')[0].trim() || 'audio/webm';
+    const mimeType = mimeBase;
     const model = (process.env.GEMINI_STT_MODEL || 'gemini-2.5-flash').trim();
     const r = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
@@ -291,8 +348,12 @@ ceoRouter.post('/transcribe', async (req, res, next) => {
       .map((p) => p.text || '')
       .join(' ')
       .trim();
-    res.json({ data: { text } });
+    res.json({ data: { text, engine: 'gemini' } });
   } catch (err) {
     next(err);
   }
+});
+
+ceoRouter.get('/asr-status', async (_req, res) => {
+  res.json({ data: { available: await isVietAsrUp() } });
 });
