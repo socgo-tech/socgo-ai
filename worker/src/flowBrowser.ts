@@ -174,6 +174,72 @@ function collectMediaOutputs(dir: string): string[] {
   return found.slice(0, 5).map((x) => x.f);
 }
 
+// ---- Chống lỗi "Browser is already in use for <profile>" ----
+// Nguyên nhân: Chromium cũ (mở để đăng nhập qua noVNC, hoặc còn sót sau lần chạy trước bị timeout)
+// vẫn giữ profile, hoặc file khoá SingletonLock còn sót sau khi container khởi động lại (hostname đổi).
+const LOCK_FILES = ['SingletonLock', 'SingletonSocket', 'SingletonCookie', 'lockfile'];
+
+function profileProcessPids(): number[] {
+  if (process.platform !== 'linux') return [];
+  const pids: number[] = [];
+  const target = path.resolve(PROFILE_DIR);
+  for (const name of fs.readdirSync('/proc')) {
+    const pid = Number(name);
+    if (!Number.isInteger(pid) || pid === process.pid) continue;
+    let cmd = '';
+    try {
+      cmd = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0/g, ' ');
+    } catch {
+      continue;
+    }
+    if (cmd.includes(target) && /chrom|playwright|mcp-server/i.test(cmd)) pids.push(pid);
+  }
+  return pids;
+}
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function releaseBrowserProfile(reason: string): Promise<void> {
+  let pids = profileProcessPids();
+  if (pids.length > 0) {
+    log(`${reason}: tắt ${pids.length} tiến trình trình duyệt đang giữ profile (${pids.join(', ')}).`);
+    for (const pid of pids) {
+      try { process.kill(pid, 'SIGTERM'); } catch { /* đã tắt */ }
+    }
+    for (let i = 0; i < 20 && pids.some(isAlive); i++) await new Promise((r) => setTimeout(r, 250));
+    pids = pids.filter(isAlive);
+    for (const pid of pids) {
+      try { process.kill(pid, 'SIGKILL'); } catch { /* đã tắt */ }
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  for (const f of LOCK_FILES) {
+    const p = path.join(PROFILE_DIR, f);
+    try {
+      fs.lstatSync(p);
+    } catch {
+      continue;
+    }
+    try {
+      fs.rmSync(p, { force: true });
+      log(`Đã xoá file khoá cũ ${f} trong profile Google.`);
+    } catch {
+      /* Windows: file đang bị trình duyệt khác giữ */
+    }
+  }
+}
+
+function isProfileInUseError(text: string): boolean {
+  return /already in use|ProcessSingleton|profile appears to be in use|SingletonLock/i.test(text);
+}
+
 async function runJob(c: ClaimedGoogleTask): Promise<void> {
   const jobDir = path.join(JOBS_DIR, c.task.id);
   const outDir = path.join(jobDir, 'out');
@@ -203,12 +269,24 @@ async function runJob(c: ClaimedGoogleTask): Promise<void> {
   const mcpFile = path.join(jobDir, 'mcp.json');
   fs.writeFileSync(mcpFile, JSON.stringify(mcpConfig, null, 2), 'utf8');
 
-  const res = await runCli('claude', buildBrowserPrompt(c, outDir), jobDir, JOB_TIMEOUT_MS, {
-    model: MODEL,
-    maxTurns: 60,
-    permissionMode: 'default',
-    extraArgs: ['--mcp-config', `"${mcpFile}"`, '--strict-mcp-config', '--allowedTools', 'mcp__playwright'],
-  });
+  const runOnce = () =>
+    runCli('claude', buildBrowserPrompt(c, outDir), jobDir, JOB_TIMEOUT_MS, {
+      model: MODEL,
+      maxTurns: 60,
+      permissionMode: 'default',
+      extraArgs: ['--mcp-config', `"${mcpFile}"`, '--strict-mcp-config', '--allowedTools', 'mcp__playwright'],
+    });
+
+  // Mỗi lần chỉ 1 phiếu dùng profile: dọn trình duyệt/khoá cũ trước khi chạy
+  await releaseBrowserProfile(`Trước phiếu ${c.task.code}`);
+  let res = await runOnce();
+  if (isProfileInUseError(`${res.stdout}\n${res.stderr}`)) {
+    log(`Phiếu ${c.task.code}: profile trình duyệt đang bị khoá, dọn và chạy lại 1 lần.`);
+    await releaseBrowserProfile(`Thử lại phiếu ${c.task.code}`);
+    res = await runOnce();
+  }
+  // Dọn trình duyệt còn sót (ví dụ khi Claude bị timeout) để phiếu sau không bị khoá
+  await releaseBrowserProfile(`Sau phiếu ${c.task.code}`).catch(() => undefined);
   fs.writeFileSync(path.join(jobDir, 'claude-output.txt'), `${res.stdout}\n\n--- stderr ---\n${res.stderr}`, 'utf8');
 
   const parsed = parseResult(res.stdout);
