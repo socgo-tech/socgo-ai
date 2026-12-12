@@ -1350,4 +1350,26 @@ export const api = {
     );
     return res.data;
   },
+  async businessDeduplicatePreview() {
+    const res = await request<{
+      data: {
+        total_records: number;
+        by_layer: { place_id: number; name_province_phone: number; name_domain: number };
+        estimated_removable: number;
+      };
+    }>('/businesses/deduplicate/preview');
+    return res.data;
+  },
+  async businessDeduplicateRun() {
+    const res = await request<{
+      data: {
+        before_total: number;
+        after_total: number;
+        removed_total: number;
+        by_layer: { place_id: number; name_province_phone: number; name_domain: number };
+        duration_ms: number;
+      };
+    }>('/businesses/deduplicate/run', { method: 'POST' });
+    return res.data;
+  },
 };

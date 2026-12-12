@@ -9,6 +9,7 @@ import {
   ExternalLink,
   Globe,
   HeartHandshake,
+  Layers,
   Loader2,
   Mail,
   MapPin,
@@ -131,6 +132,23 @@ export function BusinessDirectoryPage() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
+
+  // Deduplicate Modal (Giai đoạn 1)
+  const [dedupOpen, setDedupOpen] = useState(false);
+  const [dedupLoading, setDedupLoading] = useState(false);
+  const [dedupRunning, setDedupRunning] = useState(false);
+  const [dedupPreview, setDedupPreview] = useState<{
+    total_records: number;
+    by_layer: { place_id: number; name_province_phone: number; name_domain: number };
+    estimated_removable: number;
+  } | null>(null);
+  const [dedupResult, setDedupResult] = useState<{
+    before_total: number;
+    after_total: number;
+    removed_total: number;
+    by_layer: { place_id: number; name_province_phone: number; name_domain: number };
+    duration_ms: number;
+  } | null>(null);
 
   useEffect(() => {
     const t = setTimeout(() => setDebouncedSearch(search.trim()), 320);
@@ -358,6 +376,37 @@ export function BusinessDirectoryPage() {
     setModalOpen(true);
   };
 
+  const openDedupModal = async () => {
+    setDedupOpen(true);
+    setDedupResult(null);
+    setDedupPreview(null);
+    setDedupLoading(true);
+    try {
+      const pv = await api.businessDeduplicatePreview();
+      setDedupPreview(pv);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không kiểm tra được dữ liệu trùng.');
+    } finally {
+      setDedupLoading(false);
+    }
+  };
+
+  const handleRunDedup = async () => {
+    setDedupRunning(true);
+    try {
+      const res = await api.businessDeduplicateRun();
+      setDedupResult(res);
+      showToast(
+        `Đã gộp sạch ${res.removed_total.toLocaleString('vi-VN')} bản ghi trùng trong ${(res.duration_ms / 1000).toFixed(1)}s!`
+      );
+      await loadData();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gộp dữ liệu trùng thất bại.');
+    } finally {
+      setDedupRunning(false);
+    }
+  };
+
   const openEditModal = (row: BusinessRecord) => {
     setEditingId(row.id);
     setForm({
@@ -474,6 +523,10 @@ export function BusinessDirectoryPage() {
           <p>Quản lý danh bạ đối tác B2B, tự động cập nhật thông tin liên hệ công khai từ Website và đồng bộ sang CRM.</p>
         </div>
         <div className="bd-head-actions">
+          <button type="button" className="btn" onClick={() => void openDedupModal()}>
+            <Layers className="icon" />
+            <span>Gộp trùng</span>
+          </button>
           <button
             type="button"
             className="btn"
@@ -1046,6 +1099,99 @@ export function BusinessDirectoryPage() {
           </div>
         )}
       </section>
+
+      {/* Modal Gộp dữ liệu trùng (Smart Merge 3 lớp) */}
+      <Dialog open={dedupOpen} onOpenChange={setDedupOpen}>
+        <DialogContent
+          title="Gộp dữ liệu trùng (Smart Merge)"
+          description="Tự động gộp bổ sung SĐT, Email, Website, MXH sang bản ghi chính rồi xóa bản ghi dư — không mất dữ liệu."
+          className="modalbox v2-modal"
+          style={{ maxWidth: 520 }}
+        >
+          <div className="stack" style={{ gap: 12 }}>
+            {dedupLoading ? (
+              <div className="empty" style={{ padding: 28 }}>
+                <Loader2 className="voice-spin" style={{ width: 20, height: 20, marginBottom: 6 }} />
+                <div className="small">Đang kiểm tra dữ liệu trùng trên PostgreSQL...</div>
+              </div>
+            ) : dedupResult ? (
+              <div className="stack" style={{ gap: 10 }}>
+                <div
+                  style={{
+                    padding: '12px 14px',
+                    borderRadius: 10,
+                    background: '#f0fdf4',
+                    border: '1px solid #bbf7d0',
+                    color: '#15803d',
+                  }}
+                >
+                  <div className="strong small">
+                    Hoàn tất gộp trùng trong {(dedupResult.duration_ms / 1000).toFixed(1)} giây!
+                  </div>
+                  <div className="tiny" style={{ marginTop: 4 }}>
+                    Trước gộp: <b>{dedupResult.before_total.toLocaleString('vi-VN')}</b> → Sau gộp:{' '}
+                    <b>{dedupResult.after_total.toLocaleString('vi-VN')}</b> (đã gộp sạch{' '}
+                    <b>{dedupResult.removed_total.toLocaleString('vi-VN')}</b> bản ghi trùng).
+                  </div>
+                </div>
+                <div className="tiny muted stack" style={{ gap: 4 }}>
+                  <div>• Lớp 1 (Trùng địa điểm place_id): <b>{dedupResult.by_layer.place_id.toLocaleString('vi-VN')}</b></div>
+                  <div>• Lớp 2 (Trùng Tên + Tỉnh + SĐT): <b>{dedupResult.by_layer.name_province_phone.toLocaleString('vi-VN')}</b></div>
+                  <div>• Lớp 3 (Trùng Tên + Website): <b>{dedupResult.by_layer.name_domain.toLocaleString('vi-VN')}</b></div>
+                </div>
+              </div>
+            ) : dedupPreview ? (
+              <div className="stack" style={{ gap: 10 }}>
+                <div
+                  style={{
+                    padding: '12px 14px',
+                    borderRadius: 10,
+                    background: 'var(--surface-subtle, #f8fafc)',
+                    border: '1px solid var(--border)',
+                  }}
+                >
+                  <div className="small">
+                    Tổng kho hiện tại: <b>{dedupPreview.total_records.toLocaleString('vi-VN')}</b> đối tác
+                  </div>
+                  <div className="tiny muted" style={{ marginTop: 6 }}>
+                    • Lớp 1 — Trùng địa điểm Google Maps (<code>place_id</code>):{' '}
+                    <b>{dedupPreview.by_layer.place_id.toLocaleString('vi-VN')}</b> bản ghi dư
+                  </div>
+                  <div className="tiny muted" style={{ marginTop: 3 }}>
+                    • Lớp 2 — Trùng Tên + Tỉnh/Thành + SĐT chính:{' '}
+                    <b>{dedupPreview.by_layer.name_province_phone.toLocaleString('vi-VN')}</b> bản ghi dư
+                  </div>
+                  <div className="tiny muted" style={{ marginTop: 3 }}>
+                    • Lớp 3 — Trùng Tên + Tên miền Website riêng:{' '}
+                    <b>{dedupPreview.by_layer.name_domain.toLocaleString('vi-VN')}</b> bản ghi dư
+                  </div>
+                </div>
+              </div>
+            ) : null}
+
+            <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
+              <button type="button" className="btn" onClick={() => setDedupOpen(false)} disabled={dedupRunning}>
+                Đóng
+              </button>
+              {!dedupResult && dedupPreview && (
+                <button
+                  type="button"
+                  className="btn primary"
+                  disabled={dedupRunning || dedupPreview.estimated_removable === 0}
+                  onClick={() => void handleRunDedup()}
+                >
+                  {dedupRunning ? (
+                    <Loader2 className="voice-spin" style={{ width: 14, height: 14 }} />
+                  ) : (
+                    <Layers style={{ width: 14, height: 14 }} />
+                  )}
+                  <span>{dedupRunning ? 'Đang gộp dữ liệu trùng...' : 'Bắt đầu gộp trùng'}</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       {/* Modal Thêm / Sửa đối tác */}
       <Dialog open={modalOpen} onOpenChange={setModalOpen}>

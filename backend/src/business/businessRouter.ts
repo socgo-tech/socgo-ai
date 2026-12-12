@@ -19,6 +19,24 @@ businessRouter.get('/', async (req, res, next) => {
   }
 });
 
+businessRouter.get('/deduplicate/preview', async (_req, res, next) => {
+  try {
+    const data = await businessRepo.previewDeduplicate();
+    res.json({ data });
+  } catch (err) {
+    next(err);
+  }
+});
+
+businessRouter.post('/deduplicate/run', async (_req, res, next) => {
+  try {
+    const data = await businessRepo.runDeduplicate();
+    res.json({ data });
+  } catch (err) {
+    next(err);
+  }
+});
+
 businessRouter.post('/bulk-upsert', async (req, res, next) => {
   try {
     const rows = Array.isArray(req.body?.rows) ? (req.body.rows as BulkUpsertRow[]) : [];

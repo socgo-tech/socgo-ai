@@ -54,9 +54,34 @@ export interface BulkUpsertRow {
   source?: string;
 }
 
+export interface DeduplicatePreview {
+  total_records: number;
+  by_layer: {
+    place_id: number;
+    name_province_phone: number;
+    name_domain: number;
+  };
+  estimated_removable: number;
+}
+
+export interface DeduplicateResult {
+  before_total: number;
+  after_total: number;
+  removed_total: number;
+  by_layer: {
+    place_id: number;
+    name_province_phone: number;
+    name_domain: number;
+  };
+  duration_ms: number;
+}
+
+const SHARED_DOMAINS_SQL = `'facebook.com','fb.com','m.facebook.com','shopee.vn','lazada.vn','tiki.vn','tiktok.com','instagram.com','youtube.com','youtu.be','zalo.me','oa.zalo.me','linktr.ee','sites.google.com','google.com','maps.google.com','wordpress.com','blogspot.com','wixsite.com'`;
+
 class BusinessRepository {
   private companyId = config.defaultCompanyId;
   private metaCache: { at: number; stats: BusinessStats; provinces: [string, number][] } | null = null;
+  private dedupRunning = false;
 
   private db(): PgClient {
     return pgDb;
@@ -489,6 +514,213 @@ class BusinessRepository {
       imported_crm_id: customer.id,
     });
     return { record: updated, crm_customer_id: customer.id };
+  }
+
+  async previewDeduplicate(): Promise<DeduplicatePreview> {
+    const pool = getPool();
+    const [totalRes, l1Res, l2Res, l3Res] = await Promise.all([
+      pool.query<{ cnt: number }>(
+        `SELECT COUNT(*)::int AS cnt FROM business_directory WHERE company_id = $1`,
+        [this.companyId]
+      ),
+      pool.query<{ dups: number }>(
+        `SELECT COALESCE(SUM(cnt - 1), 0)::int AS dups
+         FROM (
+           SELECT place_id, COUNT(*) AS cnt
+           FROM business_directory
+           WHERE company_id = $1 AND place_id <> ''
+           GROUP BY place_id
+           HAVING COUNT(*) > 1
+         ) t`,
+        [this.companyId]
+      ),
+      pool.query<{ dups: number }>(
+        `SELECT COALESCE(SUM(cnt - 1), 0)::int AS dups
+         FROM (
+           SELECT
+             lower(trim(business_name)) AS nm,
+             lower(trim(province)) AS pv,
+             regexp_replace(split_part(phone, ',', 1), '[^0-9]', '', 'g') AS ph,
+             COUNT(*) AS cnt
+           FROM business_directory
+           WHERE company_id = $1
+             AND business_name <> ''
+             AND length(regexp_replace(split_part(phone, ',', 1), '[^0-9]', '', 'g')) >= 8
+           GROUP BY 1, 2, 3
+           HAVING COUNT(*) > 1
+         ) t`,
+        [this.companyId]
+      ),
+      pool.query<{ dups: number }>(
+        `SELECT COALESCE(SUM(cnt - 1), 0)::int AS dups
+         FROM (
+           SELECT
+             lower(trim(business_name)) AS nm,
+             lower(regexp_replace(regexp_replace(trim(website), '^https?://(www\\.)?', '', 'i'), '[/?#].*$', '')) AS dom,
+             COUNT(*) AS cnt
+           FROM business_directory
+           WHERE company_id = $1
+             AND business_name <> ''
+             AND website <> ''
+             AND lower(regexp_replace(regexp_replace(trim(website), '^https?://(www\\.)?', '', 'i'), '[/?#].*$', '')) NOT IN (${SHARED_DOMAINS_SQL})
+             AND position('.' IN lower(regexp_replace(regexp_replace(trim(website), '^https?://(www\\.)?', '', 'i'), '[/?#].*$', ''))) > 1
+           GROUP BY 1, 2
+           HAVING COUNT(*) > 1
+         ) t`,
+        [this.companyId]
+      ),
+    ]);
+
+    const place_id = l1Res.rows[0]?.dups ?? 0;
+    const name_province_phone = l2Res.rows[0]?.dups ?? 0;
+    const name_domain = l3Res.rows[0]?.dups ?? 0;
+
+    return {
+      total_records: totalRes.rows[0]?.cnt ?? 0,
+      by_layer: { place_id, name_province_phone, name_domain },
+      // Layers can overlap slightly; actual total removed is computed sequentially on run
+      estimated_removable: Math.max(place_id, name_province_phone, name_domain) + Math.min(place_id, name_province_phone) > 0
+        ? Math.min(totalRes.rows[0]?.cnt ?? 0, place_id + name_province_phone + name_domain)
+        : 0,
+    };
+  }
+
+  private async runDeduplicateLayer(keyExpr: string, whereCond: string): Promise<number> {
+    const pool = getPool();
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(`SET LOCAL statement_timeout = '300s'`);
+      const res = await client.query(
+        `WITH ranked AS (
+           SELECT
+             id,
+             ${keyExpr} AS grp_key,
+             ROW_NUMBER() OVER (
+               PARTITION BY ${keyExpr}
+               ORDER BY
+                 is_imported_to_crm DESC,
+                 (enrich_status = 'enriched') DESC,
+                 (email <> '') DESC,
+                 (website <> '') DESC,
+                 (phone <> '') DESC,
+                 (facebook_url <> '') DESC,
+                 source_crawl_id ASC NULLS LAST,
+                 created_at ASC
+             ) AS rn
+           FROM business_directory
+           WHERE company_id = $1 AND ${whereCond}
+         ),
+         dups AS (
+           SELECT grp_key FROM ranked WHERE rn > 1 GROUP BY grp_key
+         ),
+         keepers AS (
+           SELECT r.id AS keep_id, r.grp_key
+           FROM ranked r
+           JOIN dups d ON d.grp_key = r.grp_key
+           WHERE r.rn = 1
+         ),
+         agg AS (
+           SELECT
+             k.keep_id,
+             MAX(NULLIF(b.phone, '')) FILTER (WHERE r.rn > 1) AS extra_phone,
+             MAX(NULLIF(b.email, '')) FILTER (WHERE r.rn > 1) AS extra_email,
+             MAX(NULLIF(b.website, '')) FILTER (WHERE r.rn > 1) AS extra_website,
+             MAX(NULLIF(b.facebook_url, '')) FILTER (WHERE r.rn > 1) AS extra_fb,
+             MAX(NULLIF(b.zalo_url, '')) FILTER (WHERE r.rn > 1) AS extra_zalo,
+             MAX(NULLIF(b.instagram_url, '')) FILTER (WHERE r.rn > 1) AS extra_ig,
+             MAX(NULLIF(b.tiktok_url, '')) FILTER (WHERE r.rn > 1) AS extra_tt,
+             MAX(NULLIF(b.youtube_url, '')) FILTER (WHERE r.rn > 1) AS extra_yt,
+             MAX(NULLIF(b.address, '')) FILTER (WHERE r.rn > 1) AS extra_addr,
+             MAX(NULLIF(b.province, '')) FILTER (WHERE r.rn > 1) AS extra_prov,
+             MAX(NULLIF(b.google_maps_url, '')) FILTER (WHERE r.rn > 1) AS extra_map,
+             BOOL_OR(b.is_imported_to_crm) AS any_crm
+           FROM ranked r
+           JOIN keepers k ON k.grp_key = r.grp_key
+           JOIN business_directory b ON b.id = r.id
+           GROUP BY k.keep_id
+         ),
+         merged AS (
+           UPDATE business_directory t
+           SET
+             phone = CASE WHEN t.phone = '' THEN COALESCE(a.extra_phone, '') ELSE t.phone END,
+             email = CASE WHEN t.email = '' THEN COALESCE(a.extra_email, '') ELSE t.email END,
+             website = CASE WHEN t.website = '' THEN COALESCE(a.extra_website, '') ELSE t.website END,
+             facebook_url = CASE WHEN t.facebook_url = '' THEN COALESCE(a.extra_fb, '') ELSE t.facebook_url END,
+             zalo_url = CASE WHEN t.zalo_url = '' THEN COALESCE(a.extra_zalo, '') ELSE t.zalo_url END,
+             instagram_url = CASE WHEN t.instagram_url = '' THEN COALESCE(a.extra_ig, '') ELSE t.instagram_url END,
+             tiktok_url = CASE WHEN t.tiktok_url = '' THEN COALESCE(a.extra_tt, '') ELSE t.tiktok_url END,
+             youtube_url = CASE WHEN t.youtube_url = '' THEN COALESCE(a.extra_yt, '') ELSE t.youtube_url END,
+             address = CASE WHEN t.address = '' THEN COALESCE(a.extra_addr, '') ELSE t.address END,
+             province = CASE WHEN t.province = '' THEN COALESCE(a.extra_prov, '') ELSE t.province END,
+             google_maps_url = CASE WHEN t.google_maps_url = '' THEN COALESCE(a.extra_map, '') ELSE t.google_maps_url END,
+             is_imported_to_crm = t.is_imported_to_crm OR COALESCE(a.any_crm, FALSE),
+             updated_at = NOW()
+           FROM agg a
+           WHERE t.id = a.keep_id
+           RETURNING t.id
+         )
+         DELETE FROM business_directory
+         WHERE id IN (SELECT id FROM ranked WHERE rn > 1)`,
+        [this.companyId]
+      );
+      await client.query('COMMIT');
+      return res.rowCount ?? 0;
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async runDeduplicate(): Promise<DeduplicateResult> {
+    if (this.dedupRunning) {
+      throw new AppError('Tiến trình gộp dữ liệu trùng đang chạy, vui lòng đợi hoàn tất.', 409, 'CONFLICT');
+    }
+    this.dedupRunning = true;
+    const t0 = Date.now();
+    try {
+      const pool = getPool();
+      const beforeRes = await pool.query<{ cnt: number }>(
+        `SELECT COUNT(*)::int AS cnt FROM business_directory WHERE company_id = $1`,
+        [this.companyId]
+      );
+      const before_total = beforeRes.rows[0]?.cnt ?? 0;
+
+      // Layer 1: exact place_id
+      const place_id = await this.runDeduplicateLayer(`place_id`, `place_id <> ''`);
+
+      // Layer 2: normalized (business_name + province + primary phone >= 8 digits)
+      const name_province_phone = await this.runDeduplicateLayer(
+        `lower(trim(business_name)) || '|' || lower(trim(province)) || '|' || regexp_replace(split_part(phone, ',', 1), '[^0-9]', '', 'g')`,
+        `business_name <> '' AND length(regexp_replace(split_part(phone, ',', 1), '[^0-9]', '', 'g')) >= 8`
+      );
+
+      // Layer 3: normalized (business_name + clean non-shared website domain)
+      const domainExpr = `lower(regexp_replace(regexp_replace(trim(website), '^https?://(www\\.)?', '', 'i'), '[/?#].*$', ''))`;
+      const name_domain = await this.runDeduplicateLayer(
+        `lower(trim(business_name)) || '|' || ${domainExpr}`,
+        `business_name <> '' AND website <> '' AND ${domainExpr} NOT IN (${SHARED_DOMAINS_SQL}) AND position('.' IN ${domainExpr}) > 1`
+      );
+
+      const afterRes = await pool.query<{ cnt: number }>(
+        `SELECT COUNT(*)::int AS cnt FROM business_directory WHERE company_id = $1`,
+        [this.companyId]
+      );
+      const after_total = afterRes.rows[0]?.cnt ?? 0;
+      this.invalidateMetaCache();
+
+      return {
+        before_total,
+        after_total,
+        removed_total: Math.max(0, before_total - after_total),
+        by_layer: { place_id, name_province_phone, name_domain },
+        duration_ms: Date.now() - t0,
+      };
+    } finally {
+      this.dedupRunning = false;
+    }
   }
 }
 
