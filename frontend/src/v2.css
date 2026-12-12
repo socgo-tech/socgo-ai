@@ -10703,3 +10703,43 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
   .em-chart-body .rp-grouped-bars { gap: 6px; }
   .em-chart-body .rp-bar-group { gap: 6px; }
 }
+
+/* Mobile menu drawer: larger, easier-to-tap items that use the screen */
+@media (max-width: 767px) {
+  .v2-drawer .v2-nav-group {
+    gap: 2px;
+  }
+  .v2-drawer .v2-nav-label {
+    padding: 2px 12px 4px;
+    font-size: 12px;
+    letter-spacing: 0.06em;
+  }
+  .v2-drawer .v2-nav-item {
+    gap: 14px;
+    min-height: 40px;
+    padding: 7px 12px;
+    border-radius: 12px;
+    font-size: 15.5px;
+    color: var(--text);
+  }
+  .v2-drawer .v2-nav-item.active {
+    color: var(--primary-text);
+  }
+  .v2-drawer .v2-nav-item .icon {
+    width: 22px;
+    height: 22px;
+  }
+  .v2-drawer > .stack {
+    gap: 10px !important;
+  }
+  .v2-drawer {
+    gap: 12px;
+  }
+  .v2-drawer-foot {
+    padding-top: 12px;
+  }
+  .v2-drawer-foot .btn {
+    min-height: 48px;
+    font-size: 15px;
+  }
+}
