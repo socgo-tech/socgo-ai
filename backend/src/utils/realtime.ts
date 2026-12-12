@@ -58,3 +58,15 @@ export function broadcastRealtime(channel: RealtimeChannel, action: 'INSERT' | '
     }
   }
 }
+
+/** Đóng mọi luồng SSE khi máy chủ tắt để server.close() không bị treo chờ. */
+export function closeAllSseClients() {
+  for (const client of clients) {
+    try {
+      client.end();
+    } catch {
+      /* ignore */
+    }
+  }
+  clients.clear();
+}

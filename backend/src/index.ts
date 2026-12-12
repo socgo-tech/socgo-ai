@@ -33,7 +33,7 @@ import { startBrowserJobQueue } from './social/browserJobs.js';
 import { crmRouter } from './crm/crmRouter.js';
 import { errorHandler } from './utils/errors.js';
 import { logInfo, logWarn, requestLogger } from './utils/logger.js';
-import { registerSseClient } from './utils/realtime.js';
+import { closeAllSseClients, registerSseClient } from './utils/realtime.js';
 
 const app = express();
 
@@ -164,11 +164,21 @@ app.use('/api', (_req, res) => {
 
 app.use(errorHandler);
 
+// Một lỗi lẻ (Zalo/Email/Facebook chạy nền) không được làm sập cả máy chủ → Nginx báo 502.
+process.on('unhandledRejection', (reason) => {
+  console.error('[unhandledRejection] (bỏ qua, máy chủ vẫn chạy):', reason);
+});
+process.on('uncaughtException', (err) => {
+  console.error('[uncaughtException] (bỏ qua, máy chủ vẫn chạy):', err);
+});
+
+let shuttingDown = false;
+
 async function bootstrap() {
   warnInsecureConfig(logWarn);
   await runMigrations();
 
-  app.listen(config.port, () => {
+  const server = app.listen(config.port, () => {
     logInfo(`SocGO AI Backend đang chạy tại http://localhost:${config.port}/api`, {
       mode: repo.mode,
       corsOrigin: config.corsOrigin,
@@ -180,6 +190,24 @@ async function bootstrap() {
     startBrowserJobQueue();
     startAutoApprover();
   });
+  // Giữ kết nối với Nginx lâu hơn keepalive của Nginx để tránh "upstream prematurely closed" → 502
+  server.keepAliveTimeout = 75_000;
+  server.headersTimeout = 76_000;
+  server.requestTimeout = 0;
+
+  // Tắt êm khi deploy (docker gửi SIGTERM): trả lời xong các yêu cầu đang chạy rồi mới thoát,
+  // không cắt ngang tin nhắn CEO đang gửi.
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    logInfo(`Nhận ${signal}, đang tắt êm máy chủ...`);
+    closeAllSseClients();
+    server.close(() => process.exit(0));
+    server.closeIdleConnections?.();
+    setTimeout(() => process.exit(0), 20_000).unref();
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
 bootstrap().catch((err) => {

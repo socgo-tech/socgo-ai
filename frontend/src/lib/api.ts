@@ -104,6 +104,12 @@ export function withMediaToken(url?: string | null): string {
   return `${clean}${clean.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}`;
 }
 
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+// Khi máy chủ đang khởi động lại (mỗi lần cập nhật), Nginx trả 502/503/504 vài giây.
+// Tự thử lại trong ~40 giây thay vì báo lỗi ngay cho anh.
+const RETRY_DELAYS_MS = [1000, 2000, 3000, 4000, 5000, 7000, 8000, 10000];
+const GATEWAY_STATUSES = new Set([502, 503, 504]);
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const token = getStoredToken();
   const headers: Record<string, string> = {
@@ -117,17 +123,47 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     headers.Authorization = `Bearer ${token}`;
   }
 
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers,
-  });
+  const method = (init?.method || 'GET').toUpperCase();
+  const isRead = method === 'GET' || method === 'HEAD';
 
-  const payload = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const msg = payload?.error?.message || `Yêu cầu thất bại (HTTP ${res.status})`;
-    throw new Error(msg);
+  for (let attempt = 0; ; attempt++) {
+    let res: Response;
+    try {
+      res = await fetch(`${API_BASE}${path}`, { ...init, headers });
+    } catch (err) {
+      // Mất mạng / máy chủ chưa lên: chỉ tự thử lại với yêu cầu đọc (không sợ tạo trùng)
+      if (isRead && attempt < RETRY_DELAYS_MS.length) {
+        await sleep(RETRY_DELAYS_MS[attempt]);
+        continue;
+      }
+      throw err instanceof Error && err.message && !/fetch/i.test(err.message)
+        ? err
+        : new Error('Không kết nối được máy chủ. Anh kiểm tra mạng rồi thử lại nhé.');
+    }
+
+    const payload = await res.json().catch(() => null);
+    // 502/503/504 do Nginx trả (trang HTML, không phải JSON của backend) = backend đang khởi động lại
+    const fromProxy = GATEWAY_STATUSES.has(res.status) && !payload?.error?.message;
+    if (fromProxy && attempt < RETRY_DELAYS_MS.length) {
+      await sleep(RETRY_DELAYS_MS[attempt]);
+      continue;
+    }
+    if (!res.ok) {
+      const msg = fromProxy
+        ? 'Máy chủ đang cập nhật, chưa trả lời kịp. Anh đợi 1 phút rồi thử lại nhé.'
+        : payload?.error?.message || `Yêu cầu thất bại (HTTP ${res.status})`;
+      throw new Error(msg);
+    }
+    return (payload ?? {}) as T;
   }
-  return payload as T;
+}
+
+function newClientRequestId(): string {
+  try {
+    return crypto.randomUUID();
+  } catch {
+    return `${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+  }
 }
 
 export const api = {
@@ -152,9 +188,10 @@ export const api = {
     return res.data;
   },
   async sendCeoMessage(data: { content: string; projectId?: string | null; attachments?: string[] }) {
+    // clientRequestId: nếu phải gửi lại do máy chủ khởi động lại, backend không tạo tin trùng
     const res = await request<{ data: CeoMessage }>('/ceo/messages', {
       method: 'POST',
-      body: JSON.stringify(data),
+      body: JSON.stringify({ ...data, clientRequestId: newClientRequestId() }),
     });
     return res.data;
   },

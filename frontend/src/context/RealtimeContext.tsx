@@ -59,22 +59,62 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
     const token = getStoredToken();
     if (!token) return;
 
-    const es = new EventSource(`${API_BASE}/events?token=${encodeURIComponent(token)}`);
-    es.addEventListener('connected', () => setConnected(true));
-    es.addEventListener('change', (ev) => {
-      try {
-        const parsed = JSON.parse((ev as MessageEvent).data) as { channel?: RealtimeTopic };
-        if (parsed.channel) emit(parsed.channel);
-      } catch {
-        // Bỏ qua payload không hợp lệ
-      }
-    });
-    es.onerror = () => {
-      // Trình duyệt tự động kết nối lại SSE
+    // Khi máy chủ khởi động lại, Nginx trả 502 cho luồng SSE và trình duyệt KHÔNG tự nối lại
+    // (EventSource chuyển sang CLOSED). Tự nối lại và tải lại dữ liệu để không lỡ tin CEO trả lời.
+    let es: EventSource | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let stopped = false;
+    let attempt = 0;
+    let hadConnection = false;
+
+    const connect = () => {
+      if (stopped) return;
+      es = new EventSource(`${API_BASE}/events?token=${encodeURIComponent(getStoredToken() || token)}`);
+      es.addEventListener('connected', () => {
+        setConnected(true);
+        attempt = 0;
+        if (hadConnection) {
+          // Đã mất kết nối một lúc: báo mọi màn hình tải lại
+          listenersRef.current.forEach((_set, topic) => emit(topic));
+        }
+        hadConnection = true;
+      });
+      es.addEventListener('change', (ev) => {
+        try {
+          const parsed = JSON.parse((ev as MessageEvent).data) as { channel?: RealtimeTopic };
+          if (parsed.channel) emit(parsed.channel);
+        } catch {
+          // Bỏ qua payload không hợp lệ
+        }
+      });
+      es.onerror = () => {
+        setConnected(false);
+        if (es && es.readyState === EventSource.CLOSED) {
+          es.close();
+          es = null;
+          const delay = Math.min(15000, 1000 * 2 ** Math.min(attempt, 4));
+          attempt++;
+          retryTimer = setTimeout(connect, delay);
+        }
+        // readyState CONNECTING: trình duyệt đang tự nối lại
+      };
     };
 
+    connect();
+
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && !es && !stopped) {
+        if (retryTimer) clearTimeout(retryTimer);
+        connect();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+
     return () => {
-      es.close();
+      stopped = true;
+      document.removeEventListener('visibilitychange', onVisible);
+      if (retryTimer) clearTimeout(retryTimer);
+      es?.close();
     };
   }, [user?.id, emit]);
 

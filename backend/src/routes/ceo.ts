@@ -13,7 +13,17 @@ const sendMessageSchema = z.object({
   content: z.string().trim().min(1, 'Nội dung tin nhắn không được để trống.'),
   projectId: z.string().uuid().nullable().optional(),
   attachments: z.array(z.string()).optional(),
+  clientRequestId: z.string().trim().min(8).max(80).optional(),
 });
+
+// Chống gửi trùng: trình duyệt tự gửi lại khi gặp 502/503/504 (máy chủ đang khởi động lại)
+// kèm cùng clientRequestId → trả lại đúng tin đã tạo thay vì tạo tin mới.
+const recentClientRequests = new Map<string, { at: number; message: unknown }>();
+function rememberClientRequest(id: string, message: unknown) {
+  const now = Date.now();
+  for (const [k, v] of recentClientRequests) if (now - v.at > 15 * 60_000) recentClientRequests.delete(k);
+  recentClientRequests.set(id, { at: now, message });
+}
 
 const planAllocationSchema = z.object({
   department: z.string(),
@@ -77,6 +87,11 @@ ceoRouter.get('/messages', async (req, res, next) => {
 ceoRouter.post('/messages', async (req, res, next) => {
   try {
     const body = sendMessageSchema.parse(req.body);
+    const dup = body.clientRequestId ? recentClientRequests.get(body.clientRequestId) : undefined;
+    if (dup) {
+      res.status(200).json({ data: dup.message, duplicate: true });
+      return;
+    }
     const message = await repo.createCeoMessage({
       project_id: body.projectId ?? null,
       sender: 'director',
@@ -84,6 +99,7 @@ ceoRouter.post('/messages', async (req, res, next) => {
       attachments: body.attachments ?? [],
       status: 'new',
     });
+    if (body.clientRequestId) rememberClientRequest(body.clientRequestId, message);
     broadcastRealtime('ceo_messages', 'INSERT', message.id);
     res.status(201).json({ data: message });
   } catch (err) {

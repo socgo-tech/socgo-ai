@@ -24,6 +24,8 @@ services:
       dockerfile: Dockerfile
     container_name: socgo-ai-backend
     restart: unless-stopped
+    # Cho backend tắt êm (trả lời xong yêu cầu đang chạy) khi deploy, tránh 502
+    stop_grace_period: 25s
     depends_on:
       postgres:
         condition: service_healthy
