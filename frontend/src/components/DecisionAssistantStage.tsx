@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { Sparkles } from 'lucide-react';
 
 interface DecisionAssistantStageProps {
   onAssignNewTask: () => void;
@@ -186,20 +185,9 @@ export function DecisionAssistantStage({ onAssignNewTask }: DecisionAssistantSta
         <span className="asst-shadow" aria-hidden="true" />
       </div>
 
-      {/* Subtle bottom CTA pill to jump straight into assigning a task */}
-      <div className="asst-foot">
+      {/* Subtle bottom status line */}
+      <div className="asst-foot" style={{ justifyContent: 'center' }}>
         <span className="asst-status-text">Đã xử lý hết · Sẵn sàng nhận lệnh</span>
-        <button
-          type="button"
-          className="asst-cta-btn"
-          onClick={(e) => {
-            e.stopPropagation();
-            onAssignNewTask();
-          }}
-        >
-          <Sparkles style={{ width: 12, height: 12 }} />
-          <span>Giao việc mới</span>
-        </button>
       </div>
     </div>
   );
