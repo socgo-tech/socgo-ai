@@ -109,6 +109,8 @@ services:
       dockerfile: Dockerfile.google-ai
     container_name: socgo-ai-google-browser
     restart: unless-stopped
+    # tini làm PID 1 để dọn tiến trình Chromium 'zombie' sau mỗi phiếu
+    init: true
     depends_on:
       - backend
     env_file:
