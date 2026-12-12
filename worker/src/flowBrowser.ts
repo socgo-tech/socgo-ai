@@ -12,12 +12,15 @@ import { workerConfig } from './config.js';
 import { workerApi } from './api.js';
 import { detectInstalledTools, runCli } from './cliRunner.js';
 
-const PROFILE_DIR = path.join(workerConfig.workspaceDir, 'google-ai-profile');
+const PROFILE_DIR = (process.env.FLOW_PROFILE_DIR || path.join(workerConfig.workspaceDir, 'google-ai-profile')).trim();
 const JOBS_DIR = path.join(workerConfig.workspaceDir, 'google-ai-jobs');
-const BROWSER = (process.env.FLOW_BROWSER || 'chrome').trim();
+const BROWSER = (process.env.FLOW_BROWSER || (process.platform === 'linux' ? 'chromium' : 'chrome')).trim();
+const BROWSER_EXECUTABLE = (process.env.FLOW_BROWSER_EXECUTABLE || '').trim();
+const NO_SANDBOX = ['1', 'true', 'yes'].includes(String(process.env.FLOW_NO_SANDBOX || '').toLowerCase());
+const MCP_COMMAND = (process.env.FLOW_MCP_COMMAND || '').trim();
 const JOB_TIMEOUT_MS = Number(process.env.FLOW_JOB_TIMEOUT_MS || 20 * 60_000);
 const MODEL = (process.env.FLOW_MODEL || workerConfig.execModel || 'sonnet').trim();
-const NAME = `${workerConfig.workerName}-GoogleAI`;
+const NAME = (process.env.FLOW_WORKER_NAME || `${workerConfig.workerName}-GoogleAI`).trim();
 
 function log(msg: string) {
   const t = new Date().toLocaleTimeString('vi-VN');
@@ -177,11 +180,23 @@ async function runJob(c: ClaimedGoogleTask): Promise<void> {
   fs.mkdirSync(outDir, { recursive: true });
   log(`Nhận phiếu ${c.task.code} -> ${c.provider === 'gemini' ? 'Gemini Web' : 'AI Flow'} (${c.task_kind})`);
 
+  const mcpArgs: string[] = [];
+  if (!MCP_COMMAND) {
+    mcpArgs.push('-y', '@playwright/mcp@latest');
+  }
+  mcpArgs.push('--browser', BROWSER, '--user-data-dir', PROFILE_DIR, '--output-dir', outDir);
+  if (BROWSER_EXECUTABLE) {
+    mcpArgs.push('--executable-path', BROWSER_EXECUTABLE);
+  }
+  if (NO_SANDBOX) {
+    mcpArgs.push('--no-sandbox');
+  }
+
   const mcpConfig = {
     mcpServers: {
       playwright: {
-        command: 'npx',
-        args: ['-y', '@playwright/mcp@latest', '--browser', BROWSER, '--user-data-dir', PROFILE_DIR, '--output-dir', outDir],
+        command: MCP_COMMAND || 'npx',
+        args: mcpArgs,
       },
     },
   };
@@ -242,14 +257,27 @@ async function runJob(c: ClaimedGoogleTask): Promise<void> {
 
 function openChromeForGoogleLogin() {
   fs.mkdirSync(PROFILE_DIR, { recursive: true });
-  const exe =
-    BROWSER === 'msedge'
-      ? 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'
-      : 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
   const geminiUrl = process.env.GEMINI_URL || 'https://gemini.google.com/app';
   const flowUrl = process.env.FLOW_URL || 'https://labs.google/fx/tools/flow';
-  log('Mở Chrome riêng của SocGO với 2 tab Gemini & Google Flow. Đăng nhập Email Google xong hãy đóng Chrome.');
-  spawn(exe, [`--user-data-dir=${PROFILE_DIR}`, geminiUrl, flowUrl], {
+
+  let exe = BROWSER_EXECUTABLE;
+  const args: string[] = [`--user-data-dir=${PROFILE_DIR}`];
+
+  if (process.platform === 'linux') {
+    exe = exe || '/usr/bin/chromium';
+    if (NO_SANDBOX) args.push('--no-sandbox', '--disable-dev-shm-usage');
+    args.push('--no-first-run', '--no-default-browser-check');
+  } else {
+    exe =
+      exe ||
+      (BROWSER === 'msedge'
+        ? 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'
+        : 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe');
+  }
+
+  args.push(geminiUrl, flowUrl);
+  log(`Mở trình duyệt (${exe}) với 2 tab Gemini & Google Flow (profile: ${PROFILE_DIR}). Đăng nhập Email Google xong hãy đóng trình duyệt.`);
+  spawn(exe, args, {
     detached: true,
     stdio: 'ignore',
   }).unref();

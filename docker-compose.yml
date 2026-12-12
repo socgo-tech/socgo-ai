@@ -99,3 +99,44 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+  # Google AI Browser (AI Flow tạo video + Gemini Web) chạy 24/7 trên VPS kèm noVNC đăng nhập 1 lần
+  google-ai-browser:
+    build:
+      context: ./worker
+      dockerfile: Dockerfile.google-ai
+    container_name: socgo-ai-google-browser
+    restart: unless-stopped
+    depends_on:
+      - backend
+    env_file:
+      - ./worker/.env
+    environment:
+      - API_URL=http://backend:4000/api
+      - WORKSPACE_DIR=/workspace
+      - FLOW_PROFILE_DIR=/workspace/google-ai-profile
+      - FLOW_WORKER_NAME=VPS-ceo.socgo.vn-GoogleAI
+      - FLOW_BROWSER=chromium
+      - FLOW_BROWSER_EXECUTABLE=/usr/bin/chromium
+      - FLOW_NO_SANDBOX=1
+      - FLOW_MCP_COMMAND=mcp-server-playwright
+      - DISPLAY=:99
+    ports:
+      # Chỉ bind localhost trên VPS để bảo mật — truy cập bằng SSH tunnel: ssh -L 6080:127.0.0.1:6080 root@<VPS>
+      - "127.0.0.1:6080:6080"
+    volumes:
+      - ./worker-home:/home/node
+      - ./worker-workspace:/workspace
+      - ./google-ai-profile:/workspace/google-ai-profile
+    shm_size: "1gb"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 2g
+    pids_limit: 512
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"

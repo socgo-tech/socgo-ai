@@ -169,8 +169,8 @@ jobs:
             grep '^WORKER_TOKEN=' "$APP_ROOT/backend/.env" >> "$APP_ROOT/worker/.env" || true
           fi
           grep -q '^WORKER_NAME=' "$APP_ROOT/worker/.env" || echo 'WORKER_NAME=VPS-ceo.socgo.vn' >> "$APP_ROOT/worker/.env"
-          mkdir -p "$APP_ROOT/worker-home" "$APP_ROOT/worker-workspace"
-          chown -R 1000:1000 "$APP_ROOT/worker-home" "$APP_ROOT/worker-workspace"
+          mkdir -p "$APP_ROOT/worker-home" "$APP_ROOT/worker-workspace" "$APP_ROOT/google-ai-profile"
+          chown -R 1000:1000 "$APP_ROOT/worker-home" "$APP_ROOT/worker-workspace" "$APP_ROOT/google-ai-profile"
 
           docker compose up -d --build --remove-orphans
 

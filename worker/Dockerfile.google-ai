@@ -1,0 +1,51 @@
+# SocGO Google AI Browser Worker — chạy AI Flow & Gemini Web 24/7 trên VPS (Chromium + Xvfb + noVNC)
+FROM node:22-bookworm-slim AS builder
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY tsconfig.json ./
+COPY src ./src
+RUN npm run build
+
+FROM node:22-bookworm-slim
+ENV NODE_ENV=production \
+    WORKSPACE_DIR=/workspace \
+    FLOW_PROFILE_DIR=/workspace/google-ai-profile \
+    FLOW_BROWSER=chromium \
+    FLOW_BROWSER_EXECUTABLE=/usr/bin/chromium \
+    FLOW_NO_SANDBOX=1 \
+    FLOW_MCP_COMMAND=mcp-server-playwright \
+    DISPLAY=:99 \
+    DISABLE_AUTOUPDATER=1
+
+RUN apt-get update -qq \
+ && apt-get install -y -qq --no-install-recommends \
+      chromium \
+      xvfb \
+      x11vnc \
+      novnc \
+      websockify \
+      fluxbox \
+      fonts-noto-core \
+      fonts-dejavu-core \
+      ca-certificates \
+      curl \
+      git \
+ && rm -rf /var/lib/apt/lists/* \
+ && npm install -g @anthropic-ai/claude-code @playwright/mcp \
+ && command -v mcp-server-playwright \
+ && npm cache clean --force
+
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev && npm cache clean --force
+COPY --from=builder /app/dist ./dist
+COPY docker-google-ai-entrypoint.sh /usr/local/bin/docker-google-ai-entrypoint.sh
+RUN sed -i 's/\r$//' /usr/local/bin/docker-google-ai-entrypoint.sh \
+ && chmod +x /usr/local/bin/docker-google-ai-entrypoint.sh \
+ && mkdir -p /workspace/google-ai-profile /workspace/google-ai-jobs \
+ && chown -R node:node /workspace /home/node
+
+USER node
+EXPOSE 6080
+CMD ["/usr/local/bin/docker-google-ai-entrypoint.sh"]
