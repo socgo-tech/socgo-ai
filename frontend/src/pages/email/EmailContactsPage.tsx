@@ -126,7 +126,7 @@ export function EmailContactsPage() {
   }, [contacts, query, statusFilter, dateRange]);
 
   return (
-    <div className="zo-page">
+    <div className="zo-page m-bleed">
       <header className="zo-head">
         <div>
           <h1>Danh bạ & Nhóm nhận Email</h1>

@@ -141,7 +141,7 @@ export function ZaloCampaignsPage() {
   const openEdit = (c: ZaloCampaign) => setEditing(c);
 
   return (
-    <div className="zcl">
+    <div className="zcl m-bleed">
       <div className="pagehead">
         <div>
           <div className="eyebrow">KÊNH ZALO</div>

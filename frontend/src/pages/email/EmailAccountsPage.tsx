@@ -155,7 +155,7 @@ export function EmailAccountsPage() {
   };
 
   return (
-    <div className="zo-page">
+    <div className="zo-page m-bleed">
       <header className="zo-head">
         <div>
           <h1>Tài khoản Gmail & SMTP</h1>

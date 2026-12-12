@@ -262,7 +262,7 @@ export function SocialPostsPage() {
   }, [posts, platformFilter, statusFilter, query, dateRange]);
 
   return (
-    <div className="zo-page">
+    <div className="zo-page m-bleed">
       <header className="zo-head">
         <div>
           <h1>Kho bài đăng & Lịch xuất bản</h1>

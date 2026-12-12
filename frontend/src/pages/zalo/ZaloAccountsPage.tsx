@@ -287,7 +287,7 @@ export function ZaloAccountsPage() {
   };
 
   return (
-    <div className="zo-page">
+    <div className="zo-page m-bleed">
       {/* Architectural Header */}
       <header className="zo-head">
         <div>

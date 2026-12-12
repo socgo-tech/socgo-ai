@@ -84,7 +84,7 @@ export function EmailCampaignsPage() {
   }, [campaigns, query, statusFilter, dateRange]);
 
   return (
-    <div className="zo-page">
+    <div className="zo-page m-bleed">
       <header className="zo-head">
         <div>
           <h1>Chiến dịch nhiều Email</h1>

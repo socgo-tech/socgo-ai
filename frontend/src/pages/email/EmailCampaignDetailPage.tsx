@@ -81,7 +81,7 @@ export function EmailCampaignDetailPage() {
   const replyRate = detail.sent_count > 0 ? Math.round((detail.reply_count / detail.sent_count) * 100) : 0;
 
   return (
-    <div className="zo-page">
+    <div className="zo-page m-bleed">
       <div className="agp-crumb">
         <Link to="/email/campaigns" className="agp-back-link">
           <ArrowLeft style={{ width: 14, height: 14 }} />

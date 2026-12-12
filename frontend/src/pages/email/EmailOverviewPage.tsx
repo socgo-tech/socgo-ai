@@ -80,7 +80,7 @@ export function EmailOverviewPage() {
     !summary?.tracking_base_url || summary.tracking_base_url.includes('localhost');
 
   return (
-    <div className="zo-page">
+    <div className="zo-page m-bleed">
       <header className="zo-head">
         <div>
           <div className="row wrap" style={{ gap: 10 }}>

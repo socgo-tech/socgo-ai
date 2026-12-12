@@ -255,7 +255,7 @@ export function SocialPlatformPage({ platform }: { platform: SocialPlatform }) {
   const totalViews = posts.reduce((s, p) => s + (p.views_count || 0), 0);
 
   return (
-    <div className="zo-page">
+    <div className="zo-page m-bleed">
       <header className="zo-head">
         <div>
           <div className="row" style={{ gap: 10 }}>

@@ -126,7 +126,7 @@ export function ZaloOverviewPage() {
   const accounts = data?.accounts || [];
 
   return (
-    <div className="zo-page">
+    <div className="zo-page m-bleed">
       {/* Architectural Header */}
       <header className="zo-head">
         <div>

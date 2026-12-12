@@ -1262,7 +1262,7 @@ export function CrmPage() {
   }, [summary, stages, customers]);
 
   return (
-    <div className="zo-page crm-page">
+    <div className="zo-page crm-page m-bleed">
       {/* Header */}
       <header className="zo-head crm-head">
         <div>

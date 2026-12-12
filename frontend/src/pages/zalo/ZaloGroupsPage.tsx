@@ -255,7 +255,7 @@ export function ZaloGroupsPage() {
   );
 
   return (
-    <div className="zg-page">
+    <div className="zg-page m-bleed">
       {/* Page Head */}
       <div className="pagehead">
         <div>

@@ -55,7 +55,7 @@ export function SocialOverviewPage() {
   useRealtime(['social_accounts', 'social_targets', 'social_posts'], loadData);
 
   return (
-    <div className="zo-page">
+    <div className="zo-page m-bleed">
       <header className="zo-head">
         <div>
           <div className="row wrap" style={{ gap: 10 }}>
