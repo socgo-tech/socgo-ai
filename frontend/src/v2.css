@@ -9794,3 +9794,29 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
     border-bottom: 0;
   }
 }
+
+/* Home "Giao việc cho AI CEO" composer on phones: tools wrap, submit on its
+   own full-width row so it never covers the Tự duyệt chip. */
+@media (max-width: 720px) {
+  .v2-ceo-card > .between {
+    flex-wrap: wrap;
+    gap: 8px 12px;
+  }
+  .v2-composer-footer {
+    flex-wrap: wrap;
+  }
+  .v2-composer-tools {
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+  }
+  .v2-composer-project {
+    flex: 1 1 120px;
+  }
+  .v2-composer-submit {
+    flex: 1 1 100%;
+    justify-content: center;
+  }
+  .v2-composer-delay {
+    display: inline-block;
+  }
+}
