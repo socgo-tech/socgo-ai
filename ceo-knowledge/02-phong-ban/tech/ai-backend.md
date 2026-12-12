@@ -19,6 +19,7 @@ da_xac_nhan: true
 - Bộ máy tính thuế, đối soát, nhật ký (hạn 13/12)
 
 ## Kiến thức phải nạp (đọc trước khi làm)
+- `05-kenh/zalo.md`
 - `01-cong-ty/kham-pha-va-tai-xe-chuan-gu.md`
 - `02-phong-ban/tech/README.md`
 - `03-du-an/he-thong-tinh-thue-doi-soat.md`

@@ -32,3 +32,9 @@ Khối Sales can thiệp sâu vào CRM để phân tích hành vi khách: CEO gi
 - Phân loại lead theo nhãn Hot / Warm / Cool / Đã chốt trong CRM.
 
 > CẦN ANH HẢI BỔ SUNG: kịch bản tư vấn chuẩn, câu hỏi thường gặp của khách, chính sách giá/chiết khấu, quy trình chốt đơn.
+
+## Dùng mục Zalo (cập nhật 12/12/2026)
+- **AI tìm khách**: Rada đi săn (từ khoá "cần xe", "đi Nội Bài"…) + Tương tác nhóm/Kết bạn với người chưa là bạn; lưu mục tiêu vào CRM.
+- **AI Sales**: Nhắn tin cho bạn bè/khách CRM, Đăng nhóm bài tuyển tài xế/đối tác.
+- **AI CSKH**: trả lời trong **Hộp thư Zalo** (dùng gợi ý AI, gắn Hot/Warm/Cool, pipeline).
+- Luật và nghĩa lỗi: `05-kenh/zalo.md`.

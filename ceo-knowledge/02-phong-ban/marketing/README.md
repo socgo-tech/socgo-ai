@@ -29,3 +29,6 @@ Hồ sơ từng AI: `ai-marketing.md`, `ai-content.md`, `ai-designer.md`, `ai-vi
 - Tuân thủ `01-cong-ty/thuong-hieu.md`.
 
 > CẦN ANH HẢI BỔ SUNG: kênh ưu tiên, tần suất đăng, chủ đề nội dung, các bài mẫu anh thích.
+
+## Nội dung cho Zalo (cập nhật 12/12/2026)
+Mỗi chiến dịch Zalo cần **lời nhắn chính + 1 bản biến thể** (gửi xen kẽ), ngắn, có tên người nhận, ảnh đúng logo. Lời chào kết bạn phải tự đứng được (người nhận đọc trong lời mời). Xem `05-kenh/zalo.md`.

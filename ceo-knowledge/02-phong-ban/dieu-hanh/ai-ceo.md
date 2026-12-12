@@ -21,6 +21,8 @@ da_xac_nhan: true
 - Nạp kiến thức mới vào đúng khối, đúng AI
 
 ## Kiến thức phải nạp (đọc trước khi làm)
+- `05-kenh/zalo.md`
+- `00-ceo/tinh-nang-moi-ceo-socgo.md`
 - **Luôn nạp**: `00-ceo/loi-ceo.md`
 - **Chọn thêm tối đa 2 file theo việc**: `00-ceo/ban-do-nap-kien-thuc.md`
 - Chỉ mở khi cần chi tiết: `00-ceo/bang-phan-viec.md`, `00-ceo/tom-tat-kinh-doanh.md`, `01-cong-ty/mo-hinh-socgo.md`, `01-cong-ty/kham-pha-va-tai-xe-chuan-gu.md`
