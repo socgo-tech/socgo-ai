@@ -365,14 +365,17 @@ export function DashboardHeroHead() {
 
   return (
     <div className={`v2-page-head v2-hero-banner tone-${occasion.tone} phase-${dayPhase}`}>
-      <div className="v2-hero-sky" aria-hidden="true" />
+      <div className="v2-hero-sky" aria-hidden="true">
+        <span className="v2-hero-orb" />
+        <span className="v2-hero-aurora" />
+      </div>
       <div className="v2-hero-left">
         <div className="v2-hero-occasion">
           <span className="v2-hero-emoji" aria-hidden="true">
             {occasion.emoji}
           </span>
           <span className="v2-hero-occasion-text">{occasion.badge}</span>
-          <Sparkles className="v2-hero-sparkle" style={{ width: 12, height: 12, opacity: 0.75, flex: 'none' }} />
+          <Sparkles className="v2-hero-sparkle" style={{ width: 13, height: 13, opacity: 0.85, flex: 'none' }} />
         </div>
         <p className="muted v2-hero-sub">{occasion.subtitle}</p>
       </div>
