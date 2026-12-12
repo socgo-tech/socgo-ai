@@ -65,13 +65,6 @@ function getDayPhase(hour: number): DayPhase {
   return 'night';
 }
 
-function getTimeGreeting(hour: number): string {
-  if (hour >= 5 && hour < 11) return 'Chào buổi sáng, Giám đốc.';
-  if (hour >= 11 && hour < 14) return 'Chào buổi trưa, Giám đốc.';
-  if (hour >= 14 && hour < 18) return 'Chào buổi chiều, Giám đốc.';
-  return 'Chào buổi tối, Giám đốc.';
-}
-
 /**
  * Xác định bối cảnh lễ, Tết (Dương lịch + mốc Âm lịch 2025–2028) & mùa trong năm.
  */
@@ -297,7 +290,6 @@ export function DashboardHeroHead() {
 
   const city = useMemo(() => VN_CITIES.find((c) => c.id === cityId) || VN_CITIES[0], [cityId]);
   const occasion = useMemo(() => resolveOccasion(now), [now]);
-  const greeting = useMemo(() => getTimeGreeting(now.getHours()), [now]);
   const dayPhase = useMemo(() => getDayPhase(now.getHours()), [now]);
 
   const todayDisplay = useMemo(
@@ -379,10 +371,9 @@ export function DashboardHeroHead() {
           <span className="v2-hero-emoji" aria-hidden="true">
             {occasion.emoji}
           </span>
-          <span>{occasion.badge}</span>
-          <Sparkles style={{ width: 12, height: 12, opacity: 0.75 }} />
+          <span className="v2-hero-occasion-text">{occasion.badge}</span>
+          <Sparkles className="v2-hero-sparkle" style={{ width: 12, height: 12, opacity: 0.75, flex: 'none' }} />
         </div>
-        <h1>{greeting}</h1>
         <p className="muted v2-hero-sub">{occasion.subtitle}</p>
       </div>
 

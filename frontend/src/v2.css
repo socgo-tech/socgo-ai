@@ -13653,15 +13653,15 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
 .v2-hero-banner {
   position: relative;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 18px 20px;
+  padding: 14px 18px;
   border-radius: 16px;
   border: 1px solid var(--border);
   background: linear-gradient(135deg, #ffffff 0%, #f8fbff 100%);
   box-shadow: var(--shadow-sm);
-  margin-bottom: 18px;
+  margin-bottom: 16px;
   transition: background 0.4s ease, border-color 0.4s ease, color 0.3s ease;
 }
 .v2-hero-sky {
@@ -13786,26 +13786,34 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
 .v2-hero-left {
   min-width: 0;
   flex: 1 1 auto;
-}
-.v2-hero-left h1 {
-  margin: 6px 0 4px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 7px;
 }
 .v2-hero-sub {
   margin: 0;
+  font-size: 13.5px;
   line-height: 1.45;
 }
 .v2-hero-occasion {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 10px;
+  max-width: 100%;
+  padding: 4px 11px;
   border-radius: 999px;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 700;
   color: var(--primary-text, #0056e0);
   background: rgba(255, 255, 255, 0.85);
   border: 1px solid rgba(0, 86, 224, 0.16);
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+.v2-hero-occasion-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .v2-hero-banner.tone-tet .v2-hero-occasion {
   color: #b91c1c;
@@ -13937,21 +13945,51 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
 @media (max-width: 720px) {
   .v2-hero-banner {
     flex-direction: column;
-    padding: 14px 15px;
-    gap: 10px;
+    align-items: stretch;
+    padding: 12px 14px;
+    gap: 9px;
     border-radius: 14px;
+    margin-bottom: 12px;
+  }
+  .v2-hero-left {
+    gap: 0;
+  }
+  .v2-hero-occasion {
+    font-size: 11.5px;
+    padding: 4px 10px;
+  }
+  .v2-hero-sub {
+    display: none;
   }
   .v2-hero-right {
     width: 100%;
     flex-direction: row;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     align-items: center;
-    justify-content: flex-start;
-    gap: 6px;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .v2-hero-right .v2-date-line {
+    padding: 5px 10px;
+    font-size: 11.5px;
+    gap: 5px;
+    min-width: 0;
+  }
+  .v2-weather-pill {
+    padding: 5px 10px;
+    font-size: 11.5px;
+    gap: 5px;
+  }
+  .v2-weather-desc,
+  .v2-weather-sep {
+    display: none;
+  }
+  .v2-weather-city {
+    font-size: 11.5px;
   }
   .v2-weather-menu {
-    left: 0;
-    right: auto;
+    right: 0;
+    left: auto;
   }
 }
 
