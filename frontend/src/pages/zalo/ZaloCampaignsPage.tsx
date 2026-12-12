@@ -296,7 +296,9 @@ export function ZaloCampaignsPage() {
                   return (
                     <tr key={c.id} onClick={() => navigate(`/zalo/campaigns/${c.id}`)} className="zcl-row">
                       <td>
-                        <div className="zcl-title">{c.title}</div>
+                        <div className="zcl-title" title={c.title}>
+                          {c.title}
+                        </div>
                         <div className="zcl-meta">
                           <span className="zcd-code">{c.code}</span>
                           <span>{ZALO_TASK_TYPE_LABELS[c.task_type] || c.task_type}</span>
@@ -311,7 +313,7 @@ export function ZaloCampaignsPage() {
                       <td>
                         <span className={`badge ${st.badge}`}>{st.label}</span>
                       </td>
-                      <td style={{ minWidth: 150 }}>
+                      <td className="zcl-prog-cell">
                         <div className="zcl-prog-top">
                           <b>
                             {c.sent_count}/{total}
