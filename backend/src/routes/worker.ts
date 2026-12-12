@@ -1295,9 +1295,30 @@ workerRouter.post('/ceo-review/claim', async (_req, res, next) => {
       'REWORK',
     ]);
 
+    // Phiếu đã nộp (REVIEWING) mà không có AI Reviewer nào chấm sau 10 phút (worker khởi động lại, kết quả nộp
+    // ngoài luồng…) → chuyển thẳng CEO kiểm tra để việc không nằm im (12/12: SG-051 có 2 MP4 mà kẹt ở Kiểm tra).
+    for (const t of tasks) {
+      if (t.status !== 'REVIEWING') continue;
+      const since = new Date(t.updated_at).getTime();
+      if (!Number.isFinite(since) || now - since < 10 * 60_000) continue;
+      const hasOutput = Boolean((t.output_text || '').trim()) || (t.output_files || []).length > 0;
+      if (!hasOutput) continue;
+      await repo.updateTask(t.id, { status: 'CEO_REVIEW' });
+      await repo.addTaskLog({
+        task_id: t.id,
+        actor: 'AI CEO',
+        action: 'REVIEW_STALE_TO_CEO',
+        note: 'Kết quả đã nộp hơn 10 phút mà chưa được AI Reviewer chấm → chuyển CEO kiểm tra tổng thể.',
+      });
+      t.status = 'CEO_REVIEW';
+      broadcastRealtime('tasks', 'UPDATE', t.id);
+    }
+
     const groups = new Map<string, Task[]>();
     for (const t of tasks) {
-      const key = t.plan_code ? `plan:${t.plan_code}` : `project:${t.project_id}`;
+      // Mã kế hoạch (KH-xxx) do CEO tự đặt có thể trùng giữa các dự án → luôn nhóm theo cả dự án,
+      // nếu không phiếu dự án này phải chờ phiếu kẹt của dự án khác (12/12: SG-055 chờ SG-049).
+      const key = t.plan_code ? `plan:${t.project_id}:${t.plan_code}` : `project:${t.project_id}`;
       const arr = groups.get(key) || [];
       arr.push(t);
       groups.set(key, arr);
@@ -1635,7 +1656,37 @@ workerRouter.post('/monitor/log', async (req, res, next) => {
     const body = monitorLogSubmitSchema.parse(req.body);
     const nowIso = new Date().toISOString();
 
+    // Chặn vòng lặp "Làm lại ×6": giám sát chỉ được tự chạy lại / đổi AI một phiếu tối đa 2 lần,
+    // sau đó báo Giám đốc một lần thay vì lặp mãi.
+    const MONITOR_RETRY_CAP = 2;
+    const monitorRetries = async (taskId: string) =>
+      (await repo.listTaskLogs(taskId).catch(() => [])).filter((l) =>
+        ['CEO_MONITOR_REQUEUE', 'CEO_MONITOR_SWITCH_EXECUTOR'].includes(l.action)
+      );
     for (const act of body.actions) {
+      if ((act.type === 'requeue_task' || act.type === 'switch_executor') && act.task_id) {
+        const logs = await monitorRetries(act.task_id);
+        if (logs.length >= MONITOR_RETRY_CAP) {
+          const t = await repo.getTask(act.task_id);
+          const already = (await repo.listTaskLogs(act.task_id).catch(() => [])).some((l) => l.action === 'CEO_MONITOR_CAP');
+          if (t && !already) {
+            await repo.addTaskLog({
+              task_id: t.id,
+              actor: 'AI CEO Monitor',
+              action: 'CEO_MONITOR_CAP',
+              note: `Đã tự chạy lại ${logs.length} lần không được, dừng tự lặp. ${act.note || ''}`.trim(),
+            });
+            const msg = await repo.createCeoMessage({
+              sender: 'ceo',
+              project_id: t.project_id,
+              content: `⚠️ **[Giám sát CEO]** ${t.code} đã tự chạy lại ${logs.length} lần vẫn lỗi, em dừng để không lặp vô hạn. Lý do: ${(act.note || body.summary).slice(0, 300)}`,
+              status: 'done',
+            });
+            broadcastRealtime('ceo_messages', 'INSERT', msg.id);
+          }
+          continue;
+        }
+      }
       if (act.type === 'requeue_task' && act.task_id) {
         const t = await repo.getTask(act.task_id);
         if (t && ['IN_PROGRESS', 'BLOCKED', 'FAILED'].includes(t.status)) {
@@ -1697,19 +1748,20 @@ const launchZaloCampaignSchema = z.object({
   content_task_id: z.string().uuid().optional().nullable(),
   title: z.string().min(2).max(200),
   task_type: z.enum(['message', 'friend', 'group', 'post']).default('message'),
-  account_query: z.string().optional().default(''),
+  account_query: z.string().nullish().transform((v) => v || ''),
   target_mode: z.enum(['friends', 'crm', 'explicit']).default('friends'),
   targets: z
     .array(
       z.object({
-        uid: z.string().optional(),
-        phone: z.string().optional(),
-        name: z.string().optional(),
-        basis: z.string().optional(),
+        // AI trích xuất hay trả null cho trường trống → nhận null như không có (lỗi "Expected string, received null").
+        uid: z.string().nullish().transform((v) => v || undefined),
+        phone: z.string().nullish().transform((v) => v || undefined),
+        name: z.string().nullish().transform((v) => v || undefined),
+        basis: z.string().nullish().transform((v) => v || undefined),
       })
     )
-    .optional()
-    .default([]),
+    .nullish()
+    .transform((v) => v || []),
   message_content: z.string().min(1).max(4000),
   min_delay_sec: z.coerce.number().int().min(5).max(3600).default(120),
   max_delay_sec: z.coerce.number().int().min(5).max(3600).default(120),
@@ -1773,6 +1825,17 @@ workerRouter.get('/zalo/context', async (_req, res, next) => {
     next(err);
   }
 });
+
+/** Số điện thoại VN trong văn bản (0xxx xxx xxx, +84…, có khoảng trắng/chấm/gạch) → dạng 0xxxxxxxxx. */
+function extractVnPhones(text: string): string[] {
+  const out = new Set<string>();
+  for (const m of String(text || '').matchAll(/(?<![\d])(?:\+?84|0)(?:[\s.-]?\d){9}(?![\d])/g)) {
+    let d = m[0].replace(/\D/g, '');
+    if (d.startsWith('84')) d = '0' + d.slice(2);
+    if (/^0[35789]\d{8}$/.test(d)) out.add(d);
+  }
+  return Array.from(out);
+}
 
 workerRouter.post('/zalo/launch-campaign', async (req, res, next) => {
   try {
@@ -1853,11 +1916,21 @@ workerRouter.post('/zalo/launch-campaign', async (req, res, next) => {
       });
     };
 
-    for (const t of body.targets) {
-      addTarget(t);
+    // Phiếu ghi rõ số điện thoại người nhận → CHỈ gửi đúng các số đó, tuyệt đối không gửi cả danh sách bạn bè
+    // (12/12: SG-055 "gửi tới 0397 027 450" bị gửi nhầm cho 6 bạn bè vì AI trích xuất lỗi → rơi về "friends").
+    const taskPhones = extractVnPhones(`${sourceTask.title}\n${sourceTask.goal}`).filter((ph) => !selfPhones.has(ph));
+    if (taskPhones.length > 0) {
+      for (const ph of taskPhones) {
+        const fromAi = body.targets.find((t) => (t.phone || '').replace(/\D/g, '').endsWith(ph.slice(-9)));
+        addTarget({ ...(fromAi?.uid ? { uid: fromAi.uid } : {}), phone: ph, name: fromAi?.name || ph, basis: `Số ghi trong phiếu ${sourceTask.code}` });
+      }
+    } else {
+      for (const t of body.targets) {
+        addTarget(t);
+      }
     }
 
-    if (dedupTargets.length === 0 && body.target_mode !== 'crm') {
+    if (dedupTargets.length === 0 && taskPhones.length === 0 && body.target_mode !== 'crm') {
       const friendsAll = await zaloRepo.listFriends();
       const selectedIdSet = new Set(selectedIds);
       const matchingFriends = friendsAll.filter((f) => selectedIdSet.has(f.account_id));

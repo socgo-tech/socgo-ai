@@ -1027,7 +1027,7 @@ async function runZaloCampaignTask(claimedData: ClaimedTaskPayload, taskDir: str
   const summary = [
     `Đã tự động khởi tạo và kích hoạt chiến dịch Zalo **${campaign.code}** trong hệ thống (/zalo).`,
     `- Tài khoản gửi: ${accSummary}`,
-    `- Số đối tượng nhận tin: ${campaign.target_count} bạn bè đã đồng bộ`,
+    `- Số người nhận: ${campaign.target_count}${campaign.target_count <= 5 && Array.isArray(campaign.targets) ? ` (${campaign.targets.map((t: { name?: string; phone?: string }) => t.phone || t.name).join(', ')})` : ''}`,
     `- Nhịp giãn cách: ${campaign.min_delay_sec}–${campaign.max_delay_sec} giây/lượt (khung giờ ${campaign.start_time}–${campaign.end_time} UTC+7)`,
     `- Nội dung tin nhắn: "${messageContent}"`,
     `- Trạng thái chiến dịch hiện tại: ${campaign.status}`,
