@@ -10578,3 +10578,96 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
 .ap-popup-modal .v2-modal-head { position: relative; }
 .ap-popup-modal .v2-modal-close:focus:not(:focus-visible) { outline: none; box-shadow: none; }
 .ap-popup-modal .ap-pop-pager .v2-icon-btn { width: 28px; height: 28px; }
+
+/* ==========================================================================
+   AI CEO chat polish (2026-12-12): plan card header, decided status row,
+   compact mobile header/composer, full-width AI messages on phones.
+   ========================================================================== */
+.ceo-plan-head {
+  align-items: flex-start;
+}
+.ceo-plan-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 5px;
+}
+.ceo-plan-code {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.ceo-plan-meta .tasks-auto-pill {
+  font-size: 11px;
+}
+.ceo-decided-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+.ceo-decided-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.ceo-decided-note {
+  padding-left: 21px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.ceo-mon-btn {
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  /* header: icon-only monitor button, no board link */
+  .ceo-mon-label,
+  .ceo-board-link {
+    display: none !important;
+  }
+  .ceo-mon-btn {
+    padding: 0 8px;
+  }
+  .ceo-stage-head {
+    gap: 8px;
+  }
+  /* AI messages use the full width; avatar is implied by the header */
+  .ceo-msg-ai {
+    gap: 0;
+  }
+  .ceo-msg-ai > :first-child:not(.ceo-ai-col) {
+    display: none;
+  }
+  .ceo-plan-head {
+    padding: 12px 14px;
+  }
+  .ceo-plan-goal {
+    padding: 12px 14px 0;
+  }
+  .ceo-alloc-list {
+    padding: 12px 14px;
+  }
+  .ceo-plan-foot {
+    padding: 10px 14px;
+    gap: 8px;
+  }
+  /* composer: compact auto-approve toggle so scope select has room */
+  .ceo-auto-word {
+    display: none;
+  }
+  .ceo-composer-right .v2-composer-approve-btn {
+    padding: 0 8px;
+  }
+}

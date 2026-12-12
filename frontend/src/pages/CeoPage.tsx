@@ -579,18 +579,19 @@ export function CeoPage() {
           <div className="row" style={{ gap: 6 }}>
             <button
               type="button"
-              className="btn ghost sm"
+              className="btn ghost sm ceo-mon-btn"
+              title="Nhật ký giám sát CEO"
               onClick={() => setMonitorOpen(true)}
             >
               <Activity style={{ width: 14, height: 14 }} />
-              Nhật ký giám sát CEO
+              <span className="ceo-mon-label">Nhật ký giám sát CEO</span>
               {monitorLogs[0]?.incidents_count ? (
                 <span className="badge orange" style={{ marginLeft: 2 }}>
                   {monitorLogs[0].incidents_count}
                 </span>
               ) : null}
             </button>
-            <Link to="/tasks" className="btn ghost sm">
+            <Link to="/tasks" className="btn ghost sm ceo-board-link">
               Bảng công việc
               <ArrowRight style={{ width: 13, height: 13 }} />
             </Link>
@@ -708,14 +709,16 @@ export function CeoPage() {
                                   </span>
                                   <div style={{ minWidth: 0 }}>
                                     <div className="ceo-plan-title">{plan.title}</div>
-                                    {plan.code && <div className="tiny muted">{plan.code}</div>}
+                                    <div className="ceo-plan-meta">
+                                      {plan.code && <span className="ceo-plan-code">{plan.code}</span>}
+                                      <span
+                                        className={`tasks-auto-pill ${planLevel === 'red' ? 'red' : 'yellow'}`}
+                                      >
+                                        Mức {planLevel === 'red' ? 'đỏ' : 'vàng'}
+                                      </span>
+                                    </div>
                                   </div>
                                 </div>
-                                <span
-                                  className={`tasks-auto-pill ${planLevel === 'red' ? 'red' : 'yellow'}`}
-                                >
-                                  Mức {planLevel === 'red' ? 'đỏ' : 'vàng'}
-                                </span>
                               </div>
 
                               {plan.goal && <p className="ceo-plan-goal">{plan.goal}</p>}
@@ -799,14 +802,14 @@ export function CeoPage() {
                                 </div>
                               ) : (
                                 <div className={`ceo-plan-foot decided ${approvalStatus}`}>
-                                  <div className="row" style={{ gap: 7, minWidth: 0 }}>
-                                    <ShieldCheck style={{ width: 15, height: 15, flex: 'none' }} />
-                                    <span className="small strong">{statusMeta.label}</span>
+                                  <div className="ceo-decided-main">
+                                    <span className="ceo-decided-status">
+                                      <ShieldCheck style={{ width: 15, height: 15, flex: 'none' }} />
+                                      {statusMeta.label}
+                                    </span>
                                     {approval?.director_note &&
                                       approval.director_note !== 'Giám đốc đã duyệt kế hoạch từ trang AI CEO.' && (
-                                        <span className="tiny muted truncate">
-                                          · {approval.director_note}
-                                        </span>
+                                        <span className="ceo-decided-note">{approval.director_note}</span>
                                       )}
                                   </div>
                                   <Link to="/tasks" className="ceo-plan-link">
@@ -890,10 +893,10 @@ export function CeoPage() {
                   value={composeProjectId}
                   onChange={(e) => setComposeProjectId(e.target.value)}
                 >
-                  <option value="">Phạm vi: Toàn công ty</option>
+                  <option value="">Toàn công ty</option>
                   {projects.map((p) => (
                     <option key={p.id} value={p.id}>
-                      Dự án: {p.name}
+                      {p.name}
                     </option>
                   ))}
                 </select>
@@ -918,7 +921,7 @@ export function CeoPage() {
                     onClick={() => void handleToggleAutoApprove()}
                   >
                     <ShieldCheck style={{ width: 14, height: 14 }} />
-                    <span>Tự duyệt</span>
+                    <span className="ceo-auto-word">Tự duyệt</span>
                     <span className="v2-composer-approve-state">
                       {autoApproveEnabled
                         ? autoApproveScope === 'full'
