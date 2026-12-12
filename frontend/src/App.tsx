@@ -36,6 +36,7 @@ import { SocialOverviewPage } from '@/pages/social/SocialOverviewPage';
 import { SocialPlatformPage } from '@/pages/social/SocialPlatformPage';
 import { SocialPostsPage } from '@/pages/social/SocialPostsPage';
 import { CrmPage } from '@/pages/crm/CrmPage';
+import { BusinessDirectoryPage } from '@/pages/business/BusinessDirectoryPage';
 
 function ProtectedShell({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
@@ -306,6 +307,14 @@ export function App() {
                 element={
                   <ProtectedShell>
                     <CrmPage />
+                  </ProtectedShell>
+                }
+              />
+              <Route
+                path="/businesses"
+                element={
+                  <ProtectedShell>
+                    <BusinessDirectoryPage />
                   </ProtectedShell>
                 }
               />

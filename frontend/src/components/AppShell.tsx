@@ -5,6 +5,7 @@ import {
   BarChart3,
   Bell,
   BookOpen,
+  Building2,
   Check,
   ChevronRight,
   Columns3,
@@ -62,6 +63,7 @@ const PAGE_TITLES: Record<string, { section: string; title: string }> = {
   '/social/youtube': { section: 'Khách hàng & Kênh', title: 'Mạng xã hội · YouTube' },
   '/social/posts': { section: 'Khách hàng & Kênh', title: 'Kho bài & Lịch đăng' },
   '/crm': { section: 'Khách hàng & Kênh', title: 'Khách hàng CRM' },
+  '/businesses': { section: 'Khách hàng & Kênh', title: 'Thông tin doanh nghiệp' },
   '/reports': { section: 'Hệ thống', title: 'Báo cáo' },
   '/settings': { section: 'Hệ thống', title: 'Cấu hình' },
 };
@@ -73,6 +75,7 @@ const QUICK_ROUTES = [
   { to: '/tasks', label: 'Công việc', group: 'Điều hành', icon: Columns3 },
   { to: '/approvals', label: 'Phê duyệt', group: 'Điều hành', icon: ShieldCheck },
   { to: '/crm', label: 'Khách hàng CRM', group: 'Khách hàng & Kênh', icon: HeartHandshake },
+  { to: '/businesses', label: 'Thông tin doanh nghiệp', group: 'Khách hàng & Kênh', icon: Building2 },
   { to: '/zalo', label: 'Kênh Zalo', group: 'Khách hàng & Kênh', icon: MessageCircle },
   { to: '/email', label: 'Kênh Email', group: 'Khách hàng & Kênh', icon: Mail },
   { to: '/social', label: 'Mạng xã hội', group: 'Khách hàng & Kênh', icon: Share2 },
@@ -277,6 +280,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <NavLink to="/crm" className={({ isActive }) => `v2-nav-item ${isActive ? 'active' : ''}`} title="Khách hàng CRM">
               <HeartHandshake className="icon" />
               <span className="v2-hide-mini grow">Khách hàng CRM</span>
+            </NavLink>
+            <NavLink to="/businesses" className={({ isActive }) => `v2-nav-item ${isActive ? 'active' : ''}`} title="Thông tin doanh nghiệp">
+              <Building2 className="icon" />
+              <span className="v2-hide-mini grow">Thông tin doanh nghiệp</span>
             </NavLink>
             <NavLink to="/zalo" className={() => `v2-nav-item ${isZaloSection ? 'active' : ''}`} title="Kênh Zalo">
               <MessageCircle className="icon" />

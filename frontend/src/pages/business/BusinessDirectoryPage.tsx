@@ -1,0 +1,1033 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Building2,
+  Check,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  ExternalLink,
+  Globe,
+  HeartHandshake,
+  Loader2,
+  Mail,
+  MapPin,
+  Pencil,
+  Phone,
+  Plus,
+  RefreshCw,
+  Search,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { api } from '@/lib/api';
+import { useToast } from '@/context/ToastContext';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
+import { normalizeVi } from '@/lib/utils';
+import type { BusinessRecord } from '@/types';
+
+type QuickFilter = '' | 'has_website' | 'has_phone' | 'has_email' | 'enriched' | 'pending' | 'imported' | 'not_imported';
+
+function formatHost(url: string): string {
+  try {
+    const full = /^https?:\/\//i.test(url) ? url : `https://${url}`;
+    return new URL(full).hostname.replace(/^www\./, '');
+  } catch {
+    return url;
+  }
+}
+
+function safeHref(url: string): string {
+  const s = (url || '').trim();
+  if (!s) return '';
+  return /^https?:\/\//i.test(s) ? s : `https://${s}`;
+}
+
+function exportBusinessesCsv(rows: BusinessRecord[]) {
+  const headers = [
+    'Tên doanh nghiệp',
+    'Hotline / SĐT',
+    'Email',
+    'Website',
+    'Địa chỉ',
+    'Tỉnh / Thành',
+    'Facebook',
+    'Zalo',
+    'Instagram',
+    'TikTok',
+    'Trạng thái Enrich',
+    'Đã nhập CRM',
+  ];
+  const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const lines = [
+    headers.map(esc).join(','),
+    ...rows.map((r) =>
+      [
+        r.business_name,
+        r.phone,
+        r.email,
+        r.website,
+        r.address,
+        r.province,
+        r.facebook_url,
+        r.zalo_url,
+        r.instagram_url,
+        r.tiktok_url,
+        r.enrich_status,
+        r.is_imported_to_crm ? 'Có' : 'Chưa',
+      ]
+        .map(esc)
+        .join(',')
+    ),
+  ];
+  const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `thong-tin-doanh-nghiep-${new Date().toISOString().slice(0, 10)}.csv`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+const EMPTY_FORM = {
+  business_name: '',
+  province: '',
+  address: '',
+  phone: '',
+  email: '',
+  website: '',
+  facebook_url: '',
+  zalo_url: '',
+  instagram_url: '',
+  tiktok_url: '',
+  industry: '',
+};
+
+export function BusinessDirectoryPage() {
+  const { showToast } = useToast();
+  const [items, setItems] = useState<BusinessRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  // Filters & Pagination
+  const [search, setSearch] = useState('');
+  const [provinceFilter, setProvinceFilter] = useState('');
+  const [quickFilter, setQuickFilter] = useState<QuickFilter>('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+
+  // Selection & Enrich visual states (mirrors web-scraper.tpl)
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [scanningIds, setScanningIds] = useState<Set<string>>(new Set());
+  const [rowFlash, setRowFlash] = useState<Record<string, 'enriched' | 'no_data' | 'error'>>({});
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkProgress, setBulkProgress] = useState<{ done: number; total: number } | null>(null);
+
+  // Create / Edit Modal
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [form, setForm] = useState(EMPTY_FORM);
+  const [saving, setSaving] = useState(false);
+
+  const loadData = useCallback(async () => {
+    try {
+      const list = await api.businessList();
+      setItems(list);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không tải được danh sách doanh nghiệp.');
+    } finally {
+      setLoading(false);
+    }
+  }, [showToast]);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [search, provinceFilter, quickFilter, pageSize]);
+
+  const stats = useMemo(() => {
+    const total = items.length;
+    const withWebsite = items.filter((r) => Boolean(r.website?.trim())).length;
+    const withPhone = items.filter((r) => Boolean(r.phone?.trim())).length;
+    const withEmail = items.filter((r) => Boolean(r.email?.trim())).length;
+    const imported = items.filter((r) => r.is_imported_to_crm).length;
+    return { total, withWebsite, withPhone, withEmail, imported };
+  }, [items]);
+
+  const provinces = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const r of items) {
+      const p = (r.province || '').trim();
+      if (p) map.set(p, (map.get(p) || 0) + 1);
+    }
+    return Array.from(map.entries()).sort((a, b) => b[1] - a[1]);
+  }, [items]);
+
+  const filtered = useMemo(() => {
+    const q = normalizeVi(search.trim());
+    return items.filter((r) => {
+      if (provinceFilter && r.province !== provinceFilter) return false;
+      if (quickFilter === 'has_website' && !r.website?.trim()) return false;
+      if (quickFilter === 'has_phone' && !r.phone?.trim()) return false;
+      if (quickFilter === 'has_email' && !r.email?.trim()) return false;
+      if (quickFilter === 'enriched' && r.enrich_status !== 'enriched') return false;
+      if (quickFilter === 'pending' && r.enrich_status !== 'pending') return false;
+      if (quickFilter === 'imported' && !r.is_imported_to_crm) return false;
+      if (quickFilter === 'not_imported' && r.is_imported_to_crm) return false;
+      if (q) {
+        const hay = normalizeVi(
+          `${r.business_name} ${r.phone} ${r.email} ${r.website} ${r.address} ${r.province} ${r.industry}`
+        );
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [items, search, provinceFilter, quickFilter]);
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const startIdx = (safePage - 1) * pageSize;
+  const endIdx = Math.min(startIdx + pageSize, filtered.length);
+  const paged = useMemo(() => filtered.slice(startIdx, startIdx + pageSize), [filtered, startIdx, pageSize]);
+
+  const allOnPageSelected = paged.length > 0 && paged.every((r) => selectedIds.has(r.id));
+
+  const togglePageSelection = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allOnPageSelected) {
+        for (const r of paged) next.delete(r.id);
+      } else {
+        for (const r of paged) next.add(r.id);
+      }
+      return next;
+    });
+  };
+
+  const toggleRow = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleEnrichOne = async (row: BusinessRecord) => {
+    if (!row.website?.trim()) {
+      showToast(`"${row.business_name}" chưa có Website để quét.`);
+      return;
+    }
+    setScanningIds((prev) => new Set(prev).add(row.id));
+    try {
+      const res = await api.businessEnrich(row.id);
+      setItems((prev) => prev.map((x) => (x.id === row.id ? res.record : x)));
+      const flashKey =
+        res.record.enrich_status === 'enriched'
+          ? 'enriched'
+          : res.record.enrich_status === 'error'
+            ? 'error'
+            : 'no_data';
+      setRowFlash((prev) => ({ ...prev, [row.id]: flashKey }));
+      setTimeout(() => {
+        setRowFlash((prev) => {
+          const copy = { ...prev };
+          delete copy[row.id];
+          return copy;
+        });
+      }, 3500);
+      showToast(
+        res.found_any
+          ? `Đã quét xong "${row.business_name}" (${res.pages_scanned} trang) và cập nhật liên hệ!`
+          : res.record.enrich_note || `Đã quét "${row.business_name}" nhưng chưa tìm thêm liên hệ mới.`
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Quét Website thất bại.');
+    } finally {
+      setScanningIds((prev) => {
+        const next = new Set(prev);
+        next.delete(row.id);
+        return next;
+      });
+    }
+  };
+
+  const handleBulkEnrich = async () => {
+    const targets = items.filter((r) => selectedIds.has(r.id) && r.website?.trim());
+    if (targets.length === 0) {
+      showToast('Các doanh nghiệp đã chọn chưa có Website để quét.');
+      return;
+    }
+    const capped = targets.slice(0, 25);
+    setBulkBusy(true);
+    setBulkProgress({ done: 0, total: capped.length });
+    let enrichedCount = 0;
+
+    try {
+      for (let i = 0; i < capped.length; i += 2) {
+        const batch = capped.slice(i, i + 2);
+        batch.forEach((b) => setScanningIds((prev) => new Set(prev).add(b.id)));
+        await Promise.all(
+          batch.map(async (b) => {
+            try {
+              const res = await api.businessEnrich(b.id);
+              if (res.found_any) enrichedCount++;
+              setItems((prev) => prev.map((x) => (x.id === b.id ? res.record : x)));
+              const flashKey =
+                res.record.enrich_status === 'enriched'
+                  ? 'enriched'
+                  : res.record.enrich_status === 'error'
+                    ? 'error'
+                    : 'no_data';
+              setRowFlash((prev) => ({ ...prev, [b.id]: flashKey }));
+            } catch {
+              setRowFlash((prev) => ({ ...prev, [b.id]: 'error' }));
+            } finally {
+              setScanningIds((prev) => {
+                const next = new Set(prev);
+                next.delete(b.id);
+                return next;
+              });
+              setBulkProgress((prev) => (prev ? { ...prev, done: prev.done + 1 } : null));
+            }
+          })
+        );
+      }
+      showToast(`Hoàn tất quét Website ${capped.length} doanh nghiệp — trích xuất thêm dữ liệu cho ${enrichedCount} đơn vị.`);
+    } finally {
+      setBulkBusy(false);
+      setTimeout(() => setBulkProgress(null), 1500);
+    }
+  };
+
+  const handleImportOne = async (row: BusinessRecord) => {
+    if (row.is_imported_to_crm) return;
+    try {
+      const res = await api.businessImportCrm(row.id);
+      setItems((prev) => prev.map((x) => (x.id === row.id ? res.record : x)));
+      showToast(`Đã nhập "${row.business_name}" vào Khách hàng CRM!`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Nhập CRM thất bại.');
+    }
+  };
+
+  const handleBulkImportCrm = async () => {
+    const ids = Array.from(selectedIds).filter((id) => {
+      const found = items.find((x) => x.id === id);
+      return found && !found.is_imported_to_crm;
+    });
+    if (ids.length === 0) {
+      showToast('Các doanh nghiệp đã chọn đều đã có trong CRM.');
+      return;
+    }
+    setBulkBusy(true);
+    try {
+      const res = await api.businessBulkImportCrm(ids);
+      const updatedMap = new Map(res.records.map((r) => [r.id, r]));
+      setItems((prev) => prev.map((x) => updatedMap.get(x.id) || x));
+      setSelectedIds(new Set());
+      showToast(`Đã nhập ${res.imported} doanh nghiệp vào Khách hàng CRM!`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Nhập CRM hàng loạt thất bại.');
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleDeleteOne = async (row: BusinessRecord) => {
+    if (!window.confirm(`Xóa doanh nghiệp "${row.business_name}"?`)) return;
+    try {
+      await api.businessDelete(row.id);
+      setItems((prev) => prev.filter((x) => x.id !== row.id));
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        next.delete(row.id);
+        return next;
+      });
+      showToast(`Đã xóa "${row.business_name}".`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Xóa thất bại.');
+    }
+  };
+
+  const handleBulkDelete = async () => {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0) return;
+    if (!window.confirm(`Xóa ${ids.length} doanh nghiệp đã chọn?`)) return;
+    setBulkBusy(true);
+    try {
+      await api.businessBulkDelete(ids);
+      setItems((prev) => prev.filter((x) => !selectedIds.has(x.id)));
+      setSelectedIds(new Set());
+      showToast(`Đã xóa ${ids.length} doanh nghiệp.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Xóa hàng loạt thất bại.');
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const openCreateModal = () => {
+    setEditingId(null);
+    setForm(EMPTY_FORM);
+    setModalOpen(true);
+  };
+
+  const openEditModal = (row: BusinessRecord) => {
+    setEditingId(row.id);
+    setForm({
+      business_name: row.business_name || '',
+      province: row.province || '',
+      address: row.address || '',
+      phone: row.phone || '',
+      email: row.email || '',
+      website: row.website || '',
+      facebook_url: row.facebook_url || '',
+      zalo_url: row.zalo_url || '',
+      instagram_url: row.instagram_url || '',
+      tiktok_url: row.tiktok_url || '',
+      industry: row.industry || '',
+    });
+    setModalOpen(true);
+  };
+
+  const handleSaveForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!form.business_name.trim()) {
+      showToast('Vui lòng nhập tên doanh nghiệp.');
+      return;
+    }
+    setSaving(true);
+    try {
+      if (editingId) {
+        const updated = await api.businessUpdate(editingId, form);
+        setItems((prev) => prev.map((x) => (x.id === editingId ? updated : x)));
+        showToast('Đã cập nhật thông tin doanh nghiệp.');
+      } else {
+        const created = await api.businessCreate(form);
+        setItems((prev) => [created, ...prev]);
+        showToast('Đã thêm doanh nghiệp mới.');
+      }
+      setModalOpen(false);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Lưu thất bại.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const hasFilters = Boolean(search.trim() || provinceFilter || quickFilter);
+
+  return (
+    <div className="bd-page m-bleed">
+      {/* Page Head */}
+      <div className="pagehead">
+        <div>
+          <div className="eyebrow">KHÁCH HÀNG &amp; KÊNH</div>
+          <h1>Thông tin doanh nghiệp</h1>
+          <p>Kho dữ liệu doanh nghiệp, tự động quét Website trích xuất Hotline, Email, Mạng xã hội và đẩy sang CRM.</p>
+        </div>
+        <div className="row wrap" style={{ gap: 8 }}>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => exportBusinessesCsv(filtered)}
+            disabled={filtered.length === 0}
+          >
+            <Download className="icon" />
+            Xuất Excel
+          </button>
+          <button type="button" className="btn primary" onClick={openCreateModal}>
+            <Plus className="icon" />
+            Thêm doanh nghiệp
+          </button>
+        </div>
+      </div>
+
+      {/* KPI Strip (5 compact cards) */}
+      <section className="bd-kpi-strip" aria-label="Tổng quan kho doanh nghiệp">
+        <button
+          type="button"
+          className={`zg-kpi ${quickFilter === '' ? 'active' : ''}`}
+          onClick={() => setQuickFilter('')}
+        >
+          <span className="zg-kpi-ico blue">
+            <Building2 style={{ width: 16, height: 16 }} />
+          </span>
+          <div>
+            <div className="tiny muted">Tổng doanh nghiệp</div>
+            <div className="zg-kpi-num">{stats.total.toLocaleString('vi-VN')}</div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          className={`zg-kpi ${quickFilter === 'has_website' ? 'active' : ''}`}
+          onClick={() => setQuickFilter(quickFilter === 'has_website' ? '' : 'has_website')}
+        >
+          <span className="zg-kpi-ico purple">
+            <Globe style={{ width: 16, height: 16 }} />
+          </span>
+          <div>
+            <div className="tiny muted">Có Website</div>
+            <div className="zg-kpi-num">{stats.withWebsite.toLocaleString('vi-VN')}</div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          className={`zg-kpi ${quickFilter === 'has_phone' ? 'active' : ''}`}
+          onClick={() => setQuickFilter(quickFilter === 'has_phone' ? '' : 'has_phone')}
+        >
+          <span className="zg-kpi-ico green">
+            <Phone style={{ width: 16, height: 16 }} />
+          </span>
+          <div>
+            <div className="tiny muted">Có Hotline / SĐT</div>
+            <div className="zg-kpi-num">{stats.withPhone.toLocaleString('vi-VN')}</div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          className={`zg-kpi ${quickFilter === 'has_email' ? 'active' : ''}`}
+          onClick={() => setQuickFilter(quickFilter === 'has_email' ? '' : 'has_email')}
+        >
+          <span className="zg-kpi-ico amber">
+            <Mail style={{ width: 16, height: 16 }} />
+          </span>
+          <div>
+            <div className="tiny muted">Có Email</div>
+            <div className="zg-kpi-num">{stats.withEmail.toLocaleString('vi-VN')}</div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          className={`zg-kpi ${quickFilter === 'imported' ? 'active' : ''}`}
+          onClick={() => setQuickFilter(quickFilter === 'imported' ? '' : 'imported')}
+        >
+          <span className="zg-kpi-ico slate">
+            <HeartHandshake style={{ width: 16, height: 16 }} />
+          </span>
+          <div>
+            <div className="tiny muted">Đã nhập CRM</div>
+            <div className="zg-kpi-num">{stats.imported.toLocaleString('vi-VN')}</div>
+          </div>
+        </button>
+      </section>
+
+      {/* Filter Bar */}
+      <div className="tasks-filter-bar">
+        <div className="tasks-search-wrap" style={{ flex: '1 1 260px' }}>
+          <Search className="tasks-search-ico" />
+          <input
+            type="search"
+            className="tasks-search-input"
+            placeholder="Tìm tên doanh nghiệp, SĐT, email, website, địa chỉ..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </div>
+
+        <div className="tasks-filter-selects">
+          <select
+            className="tasks-select"
+            aria-label="Lọc theo tỉnh thành"
+            value={provinceFilter}
+            onChange={(e) => setProvinceFilter(e.target.value)}
+          >
+            <option value="">Tất cả tỉnh / thành ({provinces.length})</option>
+            {provinces.map(([p, count]) => (
+              <option key={p} value={p}>
+                {p} ({count})
+              </option>
+            ))}
+          </select>
+
+          <select
+            className="tasks-select"
+            aria-label="Lọc theo trạng thái dữ liệu"
+            value={quickFilter}
+            onChange={(e) => setQuickFilter(e.target.value as QuickFilter)}
+          >
+            <option value="">Tất cả trạng thái</option>
+            <option value="has_website">Có Website (quét được)</option>
+            <option value="has_phone">Có Hotline / SĐT</option>
+            <option value="has_email">Có Email</option>
+            <option value="enriched">Đã quét Enrich thành công</option>
+            <option value="pending">Chưa quét Enrich</option>
+            <option value="not_imported">Chưa nhập CRM</option>
+            <option value="imported">Đã nhập CRM</option>
+          </select>
+
+          {hasFilters && (
+            <button
+              type="button"
+              className="btn ghost sm"
+              onClick={() => {
+                setSearch('');
+                setProvinceFilter('');
+                setQuickFilter('');
+              }}
+            >
+              <X style={{ width: 13, height: 13 }} />
+              Đặt lại
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Bulk Action Bar */}
+      {selectedIds.size > 0 && (
+        <div className="zg-bulk-bar">
+          <div className="row wrap" style={{ gap: 10 }}>
+            <strong className="small">Đã chọn {selectedIds.size} doanh nghiệp</strong>
+            {bulkProgress && (
+              <span className="badge blue">
+                Đang quét Website: {bulkProgress.done}/{bulkProgress.total}
+              </span>
+            )}
+          </div>
+          <div className="row wrap" style={{ gap: 6 }}>
+            <button
+              type="button"
+              className="btn primary sm"
+              disabled={bulkBusy}
+              onClick={() => void handleBulkEnrich()}
+              title="Quét Website để trích xuất Hotline, Email, Facebook, Zalo, Instagram, TikTok"
+            >
+              {bulkBusy ? (
+                <Loader2 className="voice-spin" style={{ width: 13, height: 13 }} />
+              ) : (
+                <Sparkles style={{ width: 13, height: 13 }} />
+              )}
+              <span>Quét Website &amp; Enrich</span>
+            </button>
+            <button
+              type="button"
+              className="btn sm"
+              disabled={bulkBusy}
+              onClick={() => void handleBulkImportCrm()}
+            >
+              <HeartHandshake style={{ width: 13, height: 13 }} />
+              <span>Nhập CRM</span>
+            </button>
+            <button
+              type="button"
+              className="btn ghost sm"
+              style={{ color: 'var(--danger)' }}
+              disabled={bulkBusy}
+              onClick={() => void handleBulkDelete()}
+            >
+              <Trash2 style={{ width: 13, height: 13 }} />
+              <span>Xóa</span>
+            </button>
+            <button
+              type="button"
+              className="btn ghost sm"
+              disabled={bulkBusy}
+              onClick={() => setSelectedIds(new Set())}
+            >
+              Bỏ chọn
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Results Table Card */}
+      <section className="card zg-table-card">
+        <div className="zg-table-head">
+          <div>
+            <h2 style={{ fontSize: 15 }}>
+              Danh sách doanh nghiệp ({filtered.length.toLocaleString('vi-VN')})
+            </h2>
+            <span className="tiny muted">
+              Bấm biểu tượng <Sparkles style={{ width: 11, height: 11, display: 'inline' }} /> ở từng dòng hoặc tích chọn nhiều dòng để tự động truy cập Website lấy SĐT, Email, MXH.
+            </span>
+          </div>
+          <div className="row" style={{ gap: 8 }}>
+            <span className="tiny muted">Hiển thị</span>
+            <select
+              className="tasks-select"
+              style={{ minHeight: 30, padding: '2px 8px' }}
+              aria-label="Số dòng mỗi trang"
+              value={pageSize}
+              onChange={(e) => setPageSize(Number(e.target.value))}
+            >
+              <option value={20}>20 / trang</option>
+              <option value={50}>50 / trang</option>
+              <option value={100}>100 / trang</option>
+            </select>
+          </div>
+        </div>
+
+        {loading ? (
+          <div className="empty" style={{ padding: 42 }}>
+            Đang tải kho thông tin doanh nghiệp...
+          </div>
+        ) : filtered.length === 0 ? (
+          <div className="empty" style={{ padding: 42 }}>
+            Không tìm thấy doanh nghiệp nào khớp bộ lọc.
+          </div>
+        ) : (
+          <div className="tablewrap">
+            <table className="zg-table bd-table">
+              <thead>
+                <tr>
+                  <th style={{ width: 38, textAlign: 'center' }}>
+                    <input
+                      type="checkbox"
+                      aria-label="Chọn tất cả doanh nghiệp trong trang"
+                      checked={allOnPageSelected}
+                      onChange={togglePageSelection}
+                    />
+                  </th>
+                  <th>Doanh nghiệp / Website</th>
+                  <th style={{ width: 145 }}>Hotline / SĐT</th>
+                  <th style={{ width: 185 }}>Email</th>
+                  <th style={{ width: 115 }}>MXH / Map</th>
+                  <th style={{ width: 115 }}>Trạng thái</th>
+                  <th style={{ width: 132, textAlign: 'right' }}>Thao tác</th>
+                </tr>
+              </thead>
+              <tbody>
+                {paged.map((row) => {
+                  const isScanning = scanningIds.has(row.id);
+                  const flash = rowFlash[row.id];
+                  const rowCls = [
+                    selectedIds.has(row.id) ? 'zg-row-selected' : '',
+                    isScanning ? 'bd-row-scanning' : '',
+                    flash === 'enriched' ? 'bd-row-enriched' : '',
+                    flash === 'no_data' ? 'bd-row-nodata' : '',
+                    flash === 'error' ? 'bd-row-error' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ');
+
+                  return (
+                    <tr key={row.id} className={rowCls}>
+                      <td style={{ textAlign: 'center' }}>
+                        <input
+                          type="checkbox"
+                          aria-label={`Chọn ${row.business_name}`}
+                          checked={selectedIds.has(row.id)}
+                          onChange={() => toggleRow(row.id)}
+                        />
+                      </td>
+                      <td className="bd-name-cell">
+                        <div className="bd-biz-name" title={row.business_name}>
+                          {row.business_name}
+                        </div>
+                        <div className="bd-biz-sub">
+                          {row.website ? (
+                            <a
+                              href={safeHref(row.website)}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="bd-web-link"
+                              title={row.website}
+                            >
+                              <Globe style={{ width: 11, height: 11 }} />
+                              <span>{formatHost(row.website)}</span>
+                              <ExternalLink style={{ width: 10, height: 10 }} />
+                            </a>
+                          ) : (
+                            <span className="tiny muted">Chưa có website</span>
+                          )}
+                          {row.province && <span className="bd-prov-pill">{row.province}</span>}
+                        </div>
+                        {row.address && (
+                          <div className="tiny muted bd-addr-line" title={row.address}>
+                            <MapPin style={{ width: 10, height: 10, flex: 'none' }} />
+                            <span className="truncate">{row.address}</span>
+                          </div>
+                        )}
+                      </td>
+                      <td>
+                        {row.phone ? (
+                          <span className="bd-phone-badge">{row.phone}</span>
+                        ) : row.website ? (
+                          <button
+                            type="button"
+                            className="bd-scan-inline"
+                            disabled={isScanning}
+                            onClick={() => void handleEnrichOne(row)}
+                          >
+                            {isScanning ? 'Đang quét...' : 'Quét tìm SĐT'}
+                          </button>
+                        ) : (
+                          <span className="tiny muted">—</span>
+                        )}
+                      </td>
+                      <td>
+                        {row.email ? (
+                          <div className="bd-email-cell" title={row.email}>
+                            {row.email}
+                          </div>
+                        ) : (
+                          <span className="tiny muted">—</span>
+                        )}
+                      </td>
+                      <td>
+                        <div className="bd-socials">
+                          {row.facebook_url && (
+                            <a href={safeHref(row.facebook_url)} target="_blank" rel="noreferrer" className="bd-soc fb" title="Facebook">
+                              FB
+                            </a>
+                          )}
+                          {row.zalo_url && (
+                            <a href={safeHref(row.zalo_url)} target="_blank" rel="noreferrer" className="bd-soc zalo" title="Zalo">
+                              ZL
+                            </a>
+                          )}
+                          {row.instagram_url && (
+                            <a href={safeHref(row.instagram_url)} target="_blank" rel="noreferrer" className="bd-soc ig" title="Instagram">
+                              IG
+                            </a>
+                          )}
+                          {row.tiktok_url && (
+                            <a href={safeHref(row.tiktok_url)} target="_blank" rel="noreferrer" className="bd-soc tt" title="TikTok">
+                              TT
+                            </a>
+                          )}
+                          {row.google_maps_url && (
+                            <a href={safeHref(row.google_maps_url)} target="_blank" rel="noreferrer" className="bd-soc map" title="Google Maps">
+                              Map
+                            </a>
+                          )}
+                          {!row.facebook_url &&
+                            !row.zalo_url &&
+                            !row.instagram_url &&
+                            !row.tiktok_url &&
+                            !row.google_maps_url && <span className="tiny muted">—</span>}
+                        </div>
+                      </td>
+                      <td>
+                        <div className="row wrap" style={{ gap: 4 }}>
+                          {isScanning ? (
+                            <span className="badge blue">Đang quét...</span>
+                          ) : row.enrich_status === 'enriched' ? (
+                            <span className="badge green" title={row.enrich_note}>
+                              Đã Enrich
+                            </span>
+                          ) : row.enrich_status === 'no_data' ? (
+                            <span className="badge amber" title={row.enrich_note}>
+                              Ít dữ liệu
+                            </span>
+                          ) : row.enrich_status === 'error' ? (
+                            <span className="badge red" title={row.enrich_note}>
+                              Lỗi web
+                            </span>
+                          ) : (
+                            <span className="badge neutral">Chờ quét</span>
+                          )}
+                          {row.is_imported_to_crm && (
+                            <span className="badge green" title="Đã lưu vào Khách hàng CRM">
+                              CRM
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td>
+                        <div className="zcl-actions" style={{ justifyContent: 'flex-end' }}>
+                          <button
+                            type="button"
+                            className="zcl-icon"
+                            title={row.website ? 'Quét chi tiết Website (SĐT, Email, MXH)' : 'Chưa có Website'}
+                            aria-label="Quét Website"
+                            disabled={!row.website || isScanning}
+                            onClick={() => void handleEnrichOne(row)}
+                          >
+                            {isScanning ? (
+                              <Loader2 className="voice-spin" style={{ width: 14, height: 14 }} />
+                            ) : (
+                              <RefreshCw style={{ width: 14, height: 14 }} />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            className="zcl-icon"
+                            title={row.is_imported_to_crm ? 'Đã nhập vào Khách hàng CRM' : 'Nhập vào Khách hàng CRM'}
+                            aria-label="Nhập CRM"
+                            disabled={row.is_imported_to_crm}
+                            onClick={() => void handleImportOne(row)}
+                          >
+                            {row.is_imported_to_crm ? (
+                              <Check style={{ width: 14, height: 14, color: 'var(--success)' }} />
+                            ) : (
+                              <HeartHandshake style={{ width: 14, height: 14 }} />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            className="zcl-icon"
+                            title="Sửa thông tin"
+                            aria-label="Sửa"
+                            onClick={() => openEditModal(row)}
+                          >
+                            <Pencil style={{ width: 14, height: 14 }} />
+                          </button>
+                          <button
+                            type="button"
+                            className="zcl-icon danger"
+                            title="Xóa doanh nghiệp"
+                            aria-label="Xóa"
+                            onClick={() => void handleDeleteOne(row)}
+                          >
+                            <Trash2 style={{ width: 14, height: 14 }} />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {/* Pagination */}
+        {filtered.length > 0 && (
+          <div className="zg-pagination">
+            <span className="tiny muted">
+              Hiển thị <b>{startIdx + 1}</b>–<b>{endIdx}</b> / <b>{filtered.length.toLocaleString('vi-VN')}</b> doanh nghiệp
+            </span>
+            <div className="zg-page-btns">
+              <button
+                type="button"
+                className="zg-page-btn"
+                disabled={safePage <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                aria-label="Trang trước"
+              >
+                <ChevronLeft style={{ width: 14, height: 14 }} />
+              </button>
+              <span className="tiny strong" style={{ padding: '0 8px' }}>
+                Trang {safePage} / {totalPages}
+              </span>
+              <button
+                type="button"
+                className="zg-page-btn"
+                disabled={safePage >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                aria-label="Trang sau"
+              >
+                <ChevronRight style={{ width: 14, height: 14 }} />
+              </button>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* Modal Thêm / Sửa doanh nghiệp */}
+      <Dialog open={modalOpen} onOpenChange={setModalOpen}>
+        <DialogContent
+          title={editingId ? 'Chỉnh sửa thông tin doanh nghiệp' : 'Thêm doanh nghiệp mới'}
+          description="Nhập thông tin cơ bản hoặc Website để hệ thống tự động quét bổ sung SĐT, Email, Mạng xã hội."
+          className="modalbox v2-modal"
+          style={{ maxWidth: 580 }}
+        >
+          <form className="stack" style={{ gap: 10 }} onSubmit={handleSaveForm}>
+            <label className="zjg-field">
+              <span>Tên doanh nghiệp *</span>
+              <input
+                className="field"
+                required
+                value={form.business_name}
+                onChange={(e) => setForm((f) => ({ ...f, business_name: e.target.value }))}
+                placeholder="VD: Công ty TNHH Thương mại SocGO"
+              />
+            </label>
+
+            <div className="grid2">
+              <label className="zjg-field">
+                <span>Hotline / SĐT</span>
+                <input
+                  className="field"
+                  value={form.phone}
+                  onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))}
+                  placeholder="0912345678"
+                />
+              </label>
+              <label className="zjg-field">
+                <span>Email</span>
+                <input
+                  className="field"
+                  value={form.email}
+                  onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))}
+                  placeholder="contact@company.vn"
+                />
+              </label>
+            </div>
+
+            <div className="grid2">
+              <label className="zjg-field">
+                <span>Website</span>
+                <input
+                  className="field"
+                  value={form.website}
+                  onChange={(e) => setForm((f) => ({ ...f, website: e.target.value }))}
+                  placeholder="https://example.vn"
+                />
+              </label>
+              <label className="zjg-field">
+                <span>Tỉnh / Thành phố</span>
+                <input
+                  className="field"
+                  value={form.province}
+                  onChange={(e) => setForm((f) => ({ ...f, province: e.target.value }))}
+                  placeholder="Hà Nội, Hồ Chí Minh..."
+                />
+              </label>
+            </div>
+
+            <label className="zjg-field">
+              <span>Địa chỉ</span>
+              <input
+                className="field"
+                value={form.address}
+                onChange={(e) => setForm((f) => ({ ...f, address: e.target.value }))}
+                placeholder="Số nhà, đường, quận/huyện..."
+              />
+            </label>
+
+            <div className="grid2">
+              <label className="zjg-field">
+                <span>Facebook URL</span>
+                <input
+                  className="field"
+                  value={form.facebook_url}
+                  onChange={(e) => setForm((f) => ({ ...f, facebook_url: e.target.value }))}
+                  placeholder="https://facebook.com/..."
+                />
+              </label>
+              <label className="zjg-field">
+                <span>Zalo URL</span>
+                <input
+                  className="field"
+                  value={form.zalo_url}
+                  onChange={(e) => setForm((f) => ({ ...f, zalo_url: e.target.value }))}
+                  placeholder="https://zalo.me/..."
+                />
+              </label>
+            </div>
+
+            <div className="row" style={{ justifyContent: 'flex-end', gap: 8, marginTop: 6 }}>
+              <button type="button" className="btn" onClick={() => setModalOpen(false)}>
+                Hủy
+              </button>
+              <button type="submit" className="btn primary" disabled={saving}>
+                <CheckCircle2 style={{ width: 14, height: 14 }} />
+                <span>{saving ? 'Đang lưu...' : editingId ? 'Lưu thay đổi' : 'Thêm doanh nghiệp'}</span>
+              </button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

@@ -13234,3 +13234,151 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
   .tasks-timeline-table { font-size: 11.5px; }
   .tasks-timeline-table th, .tasks-timeline-table td { padding: 4px 4px; }
 }
+
+
+/* ==========================================================================
+   Business Directory & Website Enrich (.bd-*)
+   ========================================================================== */
+.bd-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.bd-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+}
+.bd-name-cell {
+  min-width: 240px;
+  max-width: 360px;
+}
+.bd-biz-name {
+  font-weight: 700;
+  font-size: 13.5px;
+  color: var(--ink);
+  line-height: 1.3;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.bd-biz-sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 3px;
+}
+.bd-web-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--primary-text, #0056e0);
+  text-decoration: none;
+}
+.bd-web-link:hover {
+  text-decoration: underline;
+}
+.bd-prov-pill {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-subtle, #f1f5f9);
+  color: var(--muted);
+  border: 1px solid var(--border);
+}
+.bd-addr-line {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+  max-width: 340px;
+}
+.bd-phone-badge {
+  display: inline-block;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--surface-subtle, #f1f5f9);
+  border: 1px solid var(--border);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  word-break: break-word;
+}
+.bd-scan-inline {
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px dashed rgba(0, 86, 224, 0.35);
+  background: rgba(0, 86, 224, 0.05);
+  color: var(--primary-text, #0056e0);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.bd-scan-inline:hover {
+  background: rgba(0, 86, 224, 0.12);
+}
+.bd-email-cell {
+  font-size: 12px;
+  color: var(--ink);
+  word-break: break-word;
+  max-width: 190px;
+}
+.bd-socials {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.bd-soc {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 6px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-decoration: none;
+  border: 1px solid transparent;
+}
+.bd-soc.fb { background: #eff6ff; color: #1d4ed8; border-color: #bfdbfe; }
+.bd-soc.zalo { background: #ecfeff; color: #0284c7; border-color: #bae6fd; }
+.bd-soc.ig { background: #fdf2f8; color: #be185d; border-color: #fbcfe8; }
+.bd-soc.tt { background: #f1f5f9; color: #0f172a; border-color: #cbd5e1; }
+.bd-soc.map { background: #f0fdf4; color: #15803d; border-color: #bbf7d0; }
+
+@keyframes bdScanPulse {
+  0% { background-color: rgba(0, 86, 224, 0.04); }
+  50% { background-color: rgba(0, 86, 224, 0.14); }
+  100% { background-color: rgba(0, 86, 224, 0.04); }
+}
+.bd-table tbody tr.bd-row-scanning td {
+  animation: bdScanPulse 1s ease-in-out infinite;
+}
+.bd-table tbody tr.bd-row-enriched td {
+  background-color: rgba(22, 163, 74, 0.12) !important;
+  transition: background-color 0.4s ease;
+}
+.bd-table tbody tr.bd-row-nodata td {
+  background-color: rgba(245, 158, 11, 0.1) !important;
+  transition: background-color 0.4s ease;
+}
+.bd-table tbody tr.bd-row-error td {
+  background-color: rgba(220, 38, 38, 0.08) !important;
+  transition: background-color 0.4s ease;
+}
+
+@media (max-width: 1120px) {
+  .bd-kpi-strip {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 680px) {
+  .bd-kpi-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

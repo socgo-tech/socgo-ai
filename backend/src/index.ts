@@ -31,6 +31,7 @@ import { socialOAuthRouter, socialRouter } from './social/socialRouter.js';
 import { startVideoPublishers } from './social/videoPublishers.js';
 import { startBrowserJobQueue } from './social/browserJobs.js';
 import { crmRouter } from './crm/crmRouter.js';
+import { businessRouter } from './business/businessRouter.js';
 import { errorHandler } from './utils/errors.js';
 import { logInfo, logWarn, requestLogger } from './utils/logger.js';
 import { closeAllSseClients, registerSseClient } from './utils/realtime.js';
@@ -154,6 +155,7 @@ app.use('/api/zalo', requireAuth, zaloRouter);
 app.use('/api/email', requireAuth, emailRouter);
 app.use('/api/social', requireAuth, socialRouter);
 app.use('/api/crm', requireAuth, crmRouter);
+app.use('/api/businesses', requireAuth, businessRouter);
 
 // 404 handler for unknown /api routes
 app.use('/api', (_req, res) => {

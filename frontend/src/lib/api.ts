@@ -5,6 +5,7 @@ import type {
   ApprovalLevel,
   ApprovalStatus,
   AuthUser,
+  BusinessRecord,
   CeoMessage,
   CeoMonitorLog,
   Company,
@@ -1253,6 +1254,62 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(data),
     });
+    return res.data;
+  },
+
+  // ---- Thông tin doanh nghiệp & Quét Website Enrich ----
+  async businessList() {
+    const res = await request<{ data: BusinessRecord[] }>('/businesses');
+    return res.data;
+  },
+  async businessCreate(data: Partial<BusinessRecord>) {
+    const res = await request<{ data: BusinessRecord }>('/businesses', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+    return res.data;
+  },
+  async businessUpdate(id: string, data: Partial<BusinessRecord>) {
+    const res = await request<{ data: BusinessRecord }>(`/businesses/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    });
+    return res.data;
+  },
+  async businessDelete(id: string) {
+    return request<{ data: { ok: boolean } }>(`/businesses/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+  async businessBulkDelete(ids: string[]) {
+    const res = await request<{ data: { deleted: number } }>('/businesses/bulk-delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    });
+    return res.data;
+  },
+  async businessEnrich(id: string) {
+    const res = await request<{ data: { record: BusinessRecord; found_any: boolean; pages_scanned: number } }>(
+      `/businesses/${encodeURIComponent(id)}/enrich`,
+      { method: 'POST' }
+    );
+    return res.data;
+  },
+  async businessImportCrm(id: string) {
+    const res = await request<{ data: { record: BusinessRecord; crm_customer_id: string } }>(
+      `/businesses/${encodeURIComponent(id)}/import-crm`,
+      { method: 'POST' }
+    );
+    return res.data;
+  },
+  async businessBulkImportCrm(ids: string[]) {
+    const res = await request<{ data: { imported: number; records: BusinessRecord[] } }>(
+      '/businesses/bulk-import-crm',
+      {
+        method: 'POST',
+        body: JSON.stringify({ ids }),
+      }
+    );
     return res.data;
   },
 };
