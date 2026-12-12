@@ -119,7 +119,7 @@ services:
       - FLOW_BROWSER=chromium
       - FLOW_BROWSER_EXECUTABLE=/usr/bin/chromium
       - FLOW_NO_SANDBOX=1
-      - FLOW_MCP_COMMAND=mcp-server-playwright
+      - FLOW_MCP_COMMAND=playwright-mcp
       - DISPLAY=:99
     ports:
       # Chỉ bind localhost trên VPS để bảo mật — truy cập bằng SSH tunnel: ssh -L 6080:127.0.0.1:6080 root@<VPS>

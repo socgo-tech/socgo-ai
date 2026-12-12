@@ -14,7 +14,7 @@ ENV NODE_ENV=production \
     FLOW_BROWSER=chromium \
     FLOW_BROWSER_EXECUTABLE=/usr/bin/chromium \
     FLOW_NO_SANDBOX=1 \
-    FLOW_MCP_COMMAND=mcp-server-playwright \
+    FLOW_MCP_COMMAND=playwright-mcp \
     DISPLAY=:99 \
     DISABLE_AUTOUPDATER=1
 
@@ -31,9 +31,13 @@ RUN apt-get update -qq \
       ca-certificates \
       curl \
       git \
- && rm -rf /var/lib/apt/lists/* \
- && npm install -g @anthropic-ai/claude-code @playwright/mcp \
- && command -v mcp-server-playwright \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN npm install -g @anthropic-ai/claude-code @playwright/mcp \
+ && if ! command -v playwright-mcp >/dev/null 2>&1; then \
+      ln -sf "$(command -v mcp-server-playwright)" /usr/local/bin/playwright-mcp; \
+    fi \
+ && command -v playwright-mcp \
  && npm cache clean --force
 
 WORKDIR /app
