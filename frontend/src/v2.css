@@ -10097,3 +10097,5 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
   .install-banner { left: auto; right: 24px; bottom: 24px; width: 380px; }
 }
 @keyframes install-banner-in { from { transform: translateY(16px); opacity: 0; } to { transform: none; opacity: 1; } }
+.install-banner--ios .install-banner__text span { opacity: 0.85; line-height: 1.45; }
+.install-banner__glyph { display: inline-block; vertical-align: -2px; color: #0056e0; }
