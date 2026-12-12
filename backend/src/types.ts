@@ -171,6 +171,12 @@ export interface PlanPayload {
   content?: string;
   /** Việc nhanh: tự duyệt, kết quả đầy đủ gửi thẳng vào chat CEO */
   quick?: boolean;
+  /** Hạn chót cả kế hoạch (YYYY-MM-DD) → ghi vào ô Hạn của dự án */
+  due_date?: string | null;
+  /** Tin nhắn nối tiếp về dự án đang chạy (vd PRJ-012) → cập nhật dự án đó, không tạo mới */
+  project_code?: string | null;
+  /** CEO xác nhận đây là việc mới riêng dù tên giống dự án đang chạy */
+  separate?: boolean;
 }
 
 export interface CeoMessage {

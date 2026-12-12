@@ -328,6 +328,9 @@ const ceoReplySchema = z.object({
       goal: z.string().optional(),
       level: z.enum(['green', 'yellow', 'red']).optional(),
       quick: z.boolean().optional(),
+      due_date: z.string().nullable().optional(),
+      project_code: z.string().nullable().optional(),
+      separate: z.boolean().optional(),
       allocations: z
         .array(
           z.object({
@@ -1173,6 +1176,9 @@ workerRouter.post('/ceo/reply', async (req, res, next) => {
             }))
           : body.plan.tasks || [],
         ...(isQuick ? { quick: true } : {}),
+        ...(body.plan.due_date ? { due_date: body.plan.due_date } : {}),
+        ...(body.plan.project_code ? { project_code: body.plan.project_code } : {}),
+        ...(body.plan.separate ? { separate: true } : {}),
       };
 
       const approvalContent = [

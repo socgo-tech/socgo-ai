@@ -24,7 +24,7 @@ export function buildCeoPlanPrompt(
     company: { name: string };
     departments: { code: string; name: string }[];
     agents: { name: string; role: string; status: string }[];
-    projects: { code: string; name: string; goal: string }[];
+    projects: { code: string; name: string; goal: string; status?: string; due_date?: string | null; created_at?: string }[];
     knowledge: { layer: string; title: string; content: string }[];
     crmCategories?: {
       category: string;
@@ -46,7 +46,12 @@ export function buildCeoPlanPrompt(
     .join('\n');
 
   const projectsList = context.projects
-    .map((p) => `- ${p.code}: ${p.name} — ${p.goal}`)
+    .map(
+      (p) =>
+        `- ${p.code}: ${p.name} — ${String(p.goal || '').slice(0, 200)}` +
+        `${p.status ? ` [${p.status === 'active' ? 'ĐANG CHẠY' : p.status === 'done' ? 'xong' : p.status}]` : ''}` +
+        `${p.due_date ? ` (hạn ${String(p.due_date).slice(0, 10)})` : ''}`
+    )
     .join('\n');
 
   const knowledgeList =
@@ -128,7 +133,8 @@ export function buildCeoPlanPrompt(
     '  * Không chắc → coi là TRÒ CHUYỆN, trả lời rồi hỏi một câu ngắn "Anh có muốn em giao đội làm thành việc không?".',
     '- BƯỚC 2 – DEADLINE (anh Hải, 12/12, việc phải SMART): GIAO VIỆC mà Giám đốc CHƯA nêu hạn chót (không có ngày/giờ/"hôm nay"/"gấp"/"trong tuần"…) → CHƯA lập kế hoạch: trả "plan": null, reply_text tóm tắt 1 câu việc em hiểu + hỏi ngắn xác nhận deadline, kèm đề xuất cụ thể để anh chỉ cần đồng ý (vd "Em đề xuất xong trước 17h thứ Sáu 18/12, anh chốt giúp em nhé?"). Chỉ hỏi deadline, không hỏi thêm điều tri thức đã có. NGOẠI LỆ không hỏi: việc nhanh ("quick"), anh nói "gấp/ngay/luôn", hoặc anh đã bảo "em tự quyết deadline".',
     '  * Nếu tin nhắn hiện tại là câu TRẢ LỜI deadline (hoặc "ok/đồng ý" với đề xuất) cho câu hỏi CEO vừa hỏi trong Hội thoại gần đây → lập kế hoạch cho YÊU CẦU GỐC trong hội thoại, ghi deadline vào goal của plan, đặt "due_date" (YYYY-MM-DD) cho từng phiếu sao cho phiếu cuối ≤ deadline, phiếu trước có hạn sớm hơn theo thứ tự phụ thuộc, timeline trong allocations khớp các mốc đó.',
-    '  * Việc đã có deadline → luôn điền due_date cho từng phiếu theo cách trên.',
+    '  * Việc đã có deadline → luôn điền due_date cho từng phiếu theo cách trên, và điền "due_date" (YYYY-MM-DD) của cả plan = hạn chót anh chốt (hệ thống ghi vào ô Hạn của dự án).',
+    '- BƯỚC 3 – KHÔNG NHÂN ĐÔI DỰ ÁN (anh Hải 12/12: "a giao 1 dự án, lại nhân thành 3"): nếu tin nhắn là NỐI TIẾP về một việc đã lập kế hoạch/đang chạy (đổi deadline, "làm gấp/ngay", "gửi luôn đi", "làm đi", giục, sửa yêu cầu nhỏ) → KHÔNG tạo dự án mới. Nếu chỉ giục/xác nhận mà việc đã chạy → "plan": null, trả lời ngắn việc đang ở bước nào. Nếu cần đổi hạn hoặc thêm bước → trả plan với "project_code" = mã dự án ĐANG CHẠY đó (vd "PRJ-012"), giữ nguyên tên các phiếu cũ (hệ thống tự cập nhật hạn phiếu cũ, chỉ thêm phiếu thật sự mới). Chỉ khi anh giao một việc MỚI HẲN có tên giống dự án đang chạy (vd "làm thêm 1 video nữa") mới đặt "separate": true.',
     '- Quy tắc vai trò: AI CEO CHỈ phân tích, lập kế hoạch, điều phối các phòng ban và nghiệm thu — KHÔNG tự trực tiếp làm việc thực thi.',
     '- Chia công việc hợp lý cho các nhân sự AI trong 4 phòng (AI Tech, AI Marketing, AI Sales, AI Tài chính – Kế toán) và AI Giám đốc dự án. Bảng ai làm việc gì: ceo-knowledge/00-ceo/bang-phan-viec.md.',
     '- Mức quyền autonomy:',
@@ -166,6 +172,8 @@ export function buildCeoPlanPrompt(
     '    "goal": "Mục tiêu tổng thể",',
     '    "level": "red",',
     '    "quick": false,',
+    '    "due_date": "YYYY-MM-DD (hạn chót cả kế hoạch)",',
+    '    "project_code": null,',
     '    "allocations": [',
     '      { "department": "AI Marketing", "summary": "Tóm tắt đầu việc", "timeline": "Ngày 1-3", "color": "orange" }',
     '    ],',

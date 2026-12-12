@@ -13,6 +13,7 @@ import { triggerEmailSchedulerTick } from '../email/emailScheduler.js';
 import { socialRepo } from '../social/socialRepo.js';
 import { resolveUploadRefs } from '../utils/uploadRefs.js';
 import { classifyTaskRouting, writeAntigravityTaskFile, writeChatgptTaskFile } from '../utils/orchestration.js';
+import { findDuplicateProject, findProjectByCode, findSimilarTask, planDueDate } from '../utils/projectMerge.js';
 
 function normalizeVi(text: string): string {
   return text
@@ -266,24 +267,73 @@ export async function decideApproval(
       const fullAutoApprove =
         settings.auto_approve_all !== false && settings.auto_approve_scope === 'full';
       let targetProjectId: string | undefined = existing.project_id || linkedMsg?.project_id || undefined;
-      if (!targetProjectId) {
+      const planData = linkedMsg?.plan_data;
+      const planTitle = String(planData?.title || existing.title || 'Kế hoạch CEO');
+      const dueDate = planDueDate(planData);
+      // Gộp vào dự án đang chạy khi kế hoạch chỉ là tin nhắn nối tiếp về cùng một việc
+      // (đổi deadline, giục làm luôn…): CEO ghi project_code, hoặc tên trùng dự án mở trong 24h.
+      let mergeInto =
+        findProjectByCode(projects, planData?.project_code) ||
+        (!targetProjectId && !planData?.separate ? findDuplicateProject(projects, planTitle) : null);
+      if (mergeInto && mergeInto.status === 'done') mergeInto = null;
+      if (mergeInto) {
+        targetProjectId = mergeInto.id;
+        const patch: Record<string, unknown> = {};
+        if (dueDate && dueDate !== mergeInto.due_date) patch.due_date = dueDate;
+        if (mergeInto.status !== 'active') patch.status = 'active';
+        if (Object.keys(patch).length > 0) {
+          mergeInto = await repo.updateProject(mergeInto.id, patch as Parameters<typeof repo.updateProject>[1]);
+          broadcastRealtime('projects', 'UPDATE', mergeInto.id);
+        }
+      } else if (!targetProjectId) {
         // Kế hoạch không gắn dự án: tự tạo một dự án mới từ kế hoạch để phiếu việc có nơi ở.
-        const planTitle = linkedMsg?.plan_data?.title || existing.title || 'Kế hoạch CEO';
         const newProject = await repo.createProject({
-          name: String(planTitle).slice(0, 120),
-          goal: String(linkedMsg?.plan_data?.goal || existing.content || '').slice(0, 1000),
+          name: planTitle.slice(0, 120),
+          goal: String(planData?.goal || existing.content || '').slice(0, 1000),
           status: 'active',
           pm_agent_id: null,
-          start_date: null,
-          due_date: null,
+          start_date: new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10),
+          due_date: dueDate,
         } as Parameters<typeof repo.createProject>[0]);
         projects.push(newProject);
         targetProjectId = newProject.id;
         broadcastRealtime('projects', 'INSERT', newProject.id);
+      } else if (dueDate) {
+        const proj = projects.find((p) => p.id === targetProjectId);
+        if (proj && !proj.due_date) {
+          await repo.updateProject(proj.id, { due_date: dueDate }).catch(() => null);
+          broadcastRealtime('projects', 'UPDATE', proj.id);
+        }
       }
+      const mergeExisting = mergeInto ? await repo.listTasks({ projectId: mergeInto.id }) : [];
+      const reusedIds = new Set<string>();
+      const mergeNotes: string[] = [];
 
       if (targetProjectId) {
         for (const spec of planTasks) {
+          if (mergeInto) {
+            // Phiếu này đã có trong dự án → chỉ cập nhật hạn, không tạo phiếu trùng.
+            const same = findSimilarTask(mergeExisting, spec.title, reusedIds);
+            if (same) {
+              reusedIds.add(same.id);
+              let kept = same;
+              if (spec.due_date && spec.due_date.slice(0, 10) !== (same.due_date || '').slice(0, 10)) {
+                kept = await repo.updateTask(same.id, { due_date: spec.due_date.slice(0, 10) });
+                broadcastRealtime('tasks', 'UPDATE', same.id);
+              }
+              await repo.addTaskLog({
+                task_id: same.id,
+                actor: 'ceo',
+                action: 'PLAN_MERGED',
+                note: `Giám đốc nhắn tiếp về việc này — gộp vào phiếu ${same.code}, không tạo phiếu mới${
+                  spec.due_date ? ` (hạn mới ${spec.due_date.slice(0, 10)})` : ''
+                }.`,
+              });
+              mergeNotes.push(same.code);
+              createdTasks.push(kept);
+              continue;
+            }
+          }
           // Resolve assignee by assignee_name or department lead
           let assigneeId: string | null = null;
           if (spec.assignee_name) {
@@ -419,6 +469,25 @@ export async function decideApproval(
           }
         }
         broadcastRealtime('tasks', 'INSERT');
+        if (mergeInto && linkedMsg) {
+          const added = createdTasks.filter((t) => !reusedIds.has(t.id)).map((t) => t.code);
+          await repo
+            .createCeoMessage({
+              project_id: mergeInto.id,
+              sender: 'ceo',
+              content:
+                `Dạ, việc này đang chạy ở dự án ${mergeInto.code} nên em cập nhật luôn vào đó, không tạo dự án mới.` +
+                (dueDate ? ` Hạn chót: ${dueDate.split('-').reverse().join('/')}.` : '') +
+                (mergeNotes.length ? ` Giữ phiếu ${mergeNotes.join(', ')}.` : '') +
+                (added.length ? ` Thêm phiếu ${added.join(', ')}.` : ''),
+              attachments: [],
+              status: 'done',
+              plan_data: null,
+              approval_id: null,
+            })
+            .then((m) => broadcastRealtime('ceo_messages', 'INSERT', m.id))
+            .catch(() => {});
+        }
       }
     }
   }
