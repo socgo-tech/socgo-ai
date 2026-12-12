@@ -27,6 +27,7 @@ import {
 } from '@/lib/autoApprove';
 import { AiAvatar } from '@/components/AiAvatar';
 import { DashboardHeroHead } from '@/components/DashboardHeroHead';
+import { DecisionAssistantStage } from '@/components/DecisionAssistantStage';
 import { AttachmentPreviewStrip } from '@/components/AttachmentPreviewStrip';
 import { useAttachments } from '@/hooks/useAttachments';
 import { useVoiceInput } from '@/hooks/useVoiceInput';
@@ -619,10 +620,17 @@ export function DashboardPage() {
             </div>
 
             {approvals.length === 0 ? (
-              <div className="empty" style={{ padding: '20px 0' }}>
-                <h3>Đã xử lý hết</h3>
-                <p className="tiny muted">Không còn việc chờ anh quyết định.</p>
-              </div>
+              <DecisionAssistantStage
+                onAssignNewTask={() => {
+                  const el = quickTextareaRef.current;
+                  if (el) {
+                    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    setTimeout(() => el.focus(), 220);
+                  } else {
+                    navigate('/ceo');
+                  }
+                }}
+              />
             ) : (
               <div>
                 {approvals.slice(0, 4).map((item) => {

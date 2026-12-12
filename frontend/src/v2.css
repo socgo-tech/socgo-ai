@@ -15174,3 +15174,278 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
     flex: 0 0 auto;
   }
 }
+
+
+/* ==========================================================================
+   SocGO Virtual Assistant Mini-Stage inside "Cần anh quyết định" (0 pending)
+   ========================================================================== */
+@keyframes asstStepBob {
+  0%, 100% { transform: translateY(0) rotate(-1.2deg); }
+  50% { transform: translateY(-6px) rotate(1.4deg); }
+}
+@keyframes asstWaveBreath {
+  0%, 100% { transform: translateY(0) scale(1); }
+  50% { transform: translateY(-2.5px) scale(1.015); }
+}
+@keyframes asstShadowStep {
+  0%, 100% { transform: translateX(-50%) scaleX(1); opacity: 0.24; }
+  50% { transform: translateX(-50%) scaleX(0.82); opacity: 0.14; }
+}
+@keyframes asstBubblePop {
+  0% { opacity: 0; transform: translate(-50%, 5px) scale(0.94); }
+  100% { opacity: 1; transform: translate(-50%, 0) scale(1); }
+}
+@keyframes asstBurstUp {
+  0% { opacity: 0; transform: translate(-50%, 6px) scale(0.7); }
+  30% { opacity: 1; transform: translate(-50%, -8px) scale(1.15); }
+  100% { opacity: 0; transform: translate(-50%, -26px) scale(0.95); }
+}
+@keyframes asstCloudDrift {
+  0%, 100% { transform: translateX(0); }
+  50% { transform: translateX(10px); }
+}
+
+.asst-stage {
+  position: relative;
+  height: 226px;
+  border-radius: 16px;
+  overflow: hidden;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: linear-gradient(180deg, #f0f7ff 0%, #f8fafc 66%, #eef2f7 100%);
+  cursor: pointer;
+  user-select: none;
+  outline: none;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+.asst-stage:hover {
+  border-color: rgba(37, 99, 235, 0.35);
+  box-shadow: 0 6px 20px rgba(37, 99, 235, 0.08);
+}
+.asst-stage.phase-sunset {
+  background: linear-gradient(180deg, #fff7ed 0%, #fef2f2 62%, #f3ece7 100%);
+}
+.asst-stage.phase-night {
+  background: linear-gradient(180deg, #eef2ff 0%, #f1f5f9 65%, #e2e8f0 100%);
+}
+.asst-backdrop {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.asst-window {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 56%;
+  height: 92px;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 2px solid rgba(255, 255, 255, 0.85);
+  background: linear-gradient(180deg, #bae6fd 0%, #e0f2fe 70%, #f0f9ff 100%);
+  box-shadow: inset 0 2px 10px rgba(56, 189, 248, 0.16);
+}
+.asst-stage.phase-sunset .asst-window {
+  background: linear-gradient(180deg, #fdba74 0%, #fed7aa 55%, #fce7f3 100%);
+}
+.asst-stage.phase-night .asst-window {
+  background: linear-gradient(180deg, #1e1b4b 0%, #312e81 60%, #4338ca 100%);
+}
+.asst-win-orb {
+  position: absolute;
+  top: 14px;
+  right: 18%;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: radial-gradient(circle, #fef08a 0%, rgba(253, 224, 71, 0.25) 68%, transparent 72%);
+}
+.asst-stage.phase-night .asst-win-orb {
+  background: radial-gradient(circle, #fef9c3 0%, rgba(224, 231, 255, 0.22) 65%, transparent 72%);
+}
+.asst-win-cloud {
+  position: absolute;
+  height: 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.65);
+  animation: asstCloudDrift 11s ease-in-out infinite;
+}
+.asst-stage.phase-night .asst-win-cloud {
+  background: rgba(199, 210, 254, 0.16);
+}
+.asst-win-cloud.c1 {
+  top: 26px;
+  left: 14%;
+  width: 46px;
+}
+.asst-win-cloud.c2 {
+  top: 46px;
+  right: 22%;
+  width: 34px;
+  animation-delay: -4s;
+}
+.asst-decor {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  color: #64748b;
+}
+.asst-floor {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 62px;
+  background: linear-gradient(180deg, #e9eff7 0%, #dfe7f2 100%);
+  border-top: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+/* Speech bubble anchored above assistant's head */
+.asst-bubble-track {
+  position: absolute;
+  top: 10px;
+  z-index: 4;
+  transition: left 2.8s cubic-bezier(0.45, 0.05, 0.55, 0.95);
+  pointer-events: none;
+}
+.asst-bubble {
+  position: relative;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: min(255px, calc(100vw - 68px));
+  padding: 7px 12px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.96);
+  border: 1px solid rgba(37, 99, 235, 0.18);
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.09);
+  color: #0f172a;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: center;
+  animation: asstBubblePop 0.3s ease-out both;
+}
+.asst-bubble-tail {
+  position: absolute;
+  bottom: -5px;
+  left: 50%;
+  width: 10px;
+  height: 10px;
+  background: #ffffff;
+  border-right: 1px solid rgba(37, 99, 235, 0.18);
+  border-bottom: 1px solid rgba(37, 99, 235, 0.18);
+  transform: translateX(-50%) rotate(45deg);
+}
+
+/* Walking / Waving character */
+.asst-walker {
+  position: absolute;
+  bottom: 36px;
+  z-index: 3;
+  transform: translateX(-50%);
+  transition: left 2.8s cubic-bezier(0.45, 0.05, 0.55, 0.95);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.asst-sprite-wrap {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  transition: transform 0.25s ease;
+}
+.asst-sprite-wrap.flip-left {
+  transform: scaleX(-1);
+}
+.asst-sprite {
+  height: 126px;
+  width: auto;
+  display: block;
+  object-fit: contain;
+  filter: drop-shadow(0 4px 8px rgba(15, 23, 42, 0.14));
+  pointer-events: none;
+}
+.asst-walker.is-walking .asst-sprite {
+  animation: asstStepBob 0.56s ease-in-out infinite;
+}
+.asst-walker.is-waving .asst-sprite {
+  animation: asstWaveBreath 1.8s ease-in-out infinite;
+}
+.asst-shadow {
+  position: absolute;
+  bottom: -4px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 54px;
+  height: 10px;
+  border-radius: 50%;
+  background: radial-gradient(ellipse, rgba(15, 23, 42, 0.34) 0%, transparent 72%);
+  pointer-events: none;
+}
+.asst-walker.is-walking .asst-shadow {
+  animation: asstShadowStep 0.56s ease-in-out infinite;
+}
+.asst-burst {
+  position: absolute;
+  top: -6px;
+  left: 50%;
+  font-size: 16px;
+  pointer-events: none;
+  animation: asstBurstUp 0.9s ease-out forwards;
+}
+
+/* Bottom status + quick assign CTA bar */
+.asst-foot {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 8px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.asst-status-text {
+  font-size: 11px;
+  font-weight: 600;
+  color: #475569;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.asst-cta-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 0;
+  background: linear-gradient(135deg, #0056e0 0%, #2563eb 100%);
+  color: #ffffff;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: 0 3px 10px rgba(0, 86, 224, 0.28);
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+}
+.asst-cta-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 5px 14px rgba(0, 86, 224, 0.36);
+}
+
+@media (max-width: 767px) {
+  .asst-stage {
+    height: 204px;
+  }
+  .asst-sprite {
+    height: 112px;
+  }
+  .asst-bubble {
+    font-size: 11.5px;
+    padding: 6px 10px;
+    max-width: min(225px, calc(100vw - 56px));
+  }
+}
