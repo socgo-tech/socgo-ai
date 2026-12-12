@@ -19,7 +19,7 @@ export function normalizeViText(text: string): string {
 }
 
 export interface TaskRoutingDecision {
-  category: 'code' | 'zalo' | 'browser' | 'image' | 'video' | 'content' | 'manual' | 'general';
+  category: 'code' | 'zalo' | 'email' | 'browser' | 'image' | 'video' | 'content' | 'manual' | 'general';
   executor: string | null;
   shouldWaitAntigravity: boolean;
   shouldWaitChatgpt: boolean;
@@ -96,6 +96,16 @@ export function isZaloCampaignTask(input: {
   return titleNorm.includes('zalo') && (ZALO_OUTBOUND_RE.test(titleNorm) || ZALO_OUTBOUND_RE.test(fullNorm));
 }
 
+const EMAIL_SEND_RE = /\b(gui|phat|ban|chay chien dich|chien dich)\b.{0,30}\b(e-?mail|gmail|thu dien tu)\b|\bemail marketing\b/;
+
+/** Phiếu gửi email thật (không phải soạn nội dung) → Kênh Email tích hợp. */
+export function isEmailSendTask(input: { title?: string }): boolean {
+  const titleNorm = normalizeViText(input.title || '');
+  if (DRAFTING_PREFIXES.some((p) => titleNorm.startsWith(p))) return false;
+  if (titleNorm.includes('zalo') || titleNorm.includes('facebook')) return false;
+  return EMAIL_SEND_RE.test(titleNorm);
+}
+
 export function classifyTaskRouting(input: {
   title?: string;
   goal?: string;
@@ -109,6 +119,9 @@ export function classifyTaskRouting(input: {
   }
   if (exec === 'zalo') {
     return { category: 'zalo', executor: 'zalo', shouldWaitAntigravity: false, shouldWaitChatgpt: false };
+  }
+  if (exec === 'email' || (exec === 'browser' && isEmailSendTask(input))) {
+    return { category: 'email', executor: 'email', shouldWaitAntigravity: false, shouldWaitChatgpt: false };
   }
   if (exec === 'browser') {
     return { category: 'browser', executor: 'browser', shouldWaitAntigravity: false, shouldWaitChatgpt: false };
@@ -144,6 +157,10 @@ export function classifyTaskRouting(input: {
 
   if (isZaloCampaignTask(input)) {
     return { category: 'zalo', executor: 'zalo', shouldWaitAntigravity: false, shouldWaitChatgpt: false };
+  }
+
+  if (isEmailSendTask(input)) {
+    return { category: 'email', executor: 'email', shouldWaitAntigravity: false, shouldWaitChatgpt: false };
   }
 
   if (

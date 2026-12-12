@@ -26,6 +26,8 @@ import { isFlowRunnerOnline, resolveGeminiApiKey } from './settings.js';
 import { zaloRepo } from '../zalo/zaloRepo.js';
 import { triggerZaloSchedulerTick } from '../zalo/zaloScheduler.js';
 import type { ZaloCampaignTarget } from '../zalo/types.js';
+import { emailRepo } from '../email/emailRepo.js';
+import { triggerEmailSchedulerTick } from '../email/emailScheduler.js';
 
 export const workerRouter = Router();
 
@@ -542,6 +544,15 @@ workerRouter.post('/claim', async (req, res, next) => {
         await repo.updateTask(candidate.id, { executor: 'zalo', task_category: 'zalo' });
         candidate.executor = 'zalo';
         candidate.task_category = 'zalo';
+      }
+
+      if (
+        routing.category === 'email' &&
+        (candidate.executor !== 'email' || candidate.task_category !== 'email')
+      ) {
+        await repo.updateTask(candidate.id, { executor: 'email', task_category: 'email' });
+        candidate.executor = 'email';
+        candidate.task_category = 'email';
       }
 
       claimedTask = candidate;
@@ -1840,6 +1851,126 @@ workerRouter.post('/zalo/launch-campaign', async (req, res, next) => {
         needs_approval: initialStatus === 'pending_approval',
         approval_id: approvalId,
       },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ---- Phiếu "gửi email" → chạy bằng Kênh Email tích hợp (SMTP Gmail đã kết nối), không chặn ở bước trình duyệt ----
+const launchEmailCampaignSchema = z.object({
+  source_task_id: z.string().uuid(),
+  title: z.string().min(2).max(200),
+  recipients: z
+    .array(z.object({ email: z.string().email(), name: z.string().optional().default('') }))
+    .min(1)
+    .max(200),
+  subject: z.string().trim().min(1).max(300),
+  body_html: z.string().trim().min(1).max(50_000),
+});
+
+workerRouter.post('/email/launch-campaign', async (req, res, next) => {
+  try {
+    const body = launchEmailCampaignSchema.parse(req.body);
+    const sourceTask = await repo.getTask(body.source_task_id);
+    if (!sourceTask) throw new AppError('Không tìm thấy phiếu công việc nguồn.', 404, 'NOT_FOUND');
+
+    const prefix = `[${sourceTask.code}]`;
+    const [accounts, campaigns, taskApprovals] = await Promise.all([
+      emailRepo.listAccounts(),
+      emailRepo.listCampaigns(),
+      repo.listApprovals({ taskId: sourceTask.id }),
+    ]);
+
+    // Không gửi trùng: mỗi phiếu chỉ có 1 chiến dịch email
+    const existing = campaigns.find((c) => c.title.startsWith(prefix));
+    if (existing) {
+      if (existing.status === 'running') void triggerEmailSchedulerTick();
+      res.json({
+        data: {
+          campaign: existing,
+          account_email: accounts.find((a) => existing.account_ids.includes(a.id))?.email || '',
+          already_exists: true,
+          needs_approval: existing.status === 'pending_approval',
+          approval_id: existing.approval_id,
+        },
+      });
+      return;
+    }
+
+    const ready = accounts.filter((a) => a.enabled && a.status === 'active' && Boolean(a.encrypted_credentials));
+    const account = ready.find((a) => a.is_default) || ready[0];
+    if (!account) {
+      const broken = accounts.find((a) => a.enabled && a.last_error);
+      throw new AppError(
+        broken
+          ? `Tài khoản email ${broken.email} đang lỗi: ${broken.last_error}. Vào mục Email → Tài khoản để kết nối lại (Mật khẩu ứng dụng Gmail).`
+          : 'Chưa có tài khoản email nào đang bật trong mục Email → Tài khoản.',
+        400,
+        'NO_EMAIL_ACCOUNT'
+      );
+    }
+
+    const seen = new Set<string>();
+    const targets = body.recipients
+      .map((r) => ({ email: r.email.trim().toLowerCase(), name: (r.name || '').trim() }))
+      .filter((r) => r.email !== account.email.toLowerCase() && !seen.has(r.email) && seen.add(r.email));
+    if (targets.length === 0) throw new AppError('Không có địa chỉ nhận hợp lệ.', 400, 'NO_EMAIL_TARGETS');
+
+    let approvalId = taskApprovals.find((a) => a.status === 'approved')?.id || null;
+    let needsApproval = false;
+    if (!approvalId) {
+      const approval = await repo.createApproval({
+        project_id: sourceTask.project_id,
+        title: `[Email] ${sourceTask.code} – ${body.title}`,
+        content: [
+          `Gửi email từ ${account.email} tới ${targets.map((t) => t.email).join(', ')}`,
+          `Tiêu đề: ${body.subject}`,
+        ].join('\n'),
+        level: 'red',
+        plan_version: 1,
+      });
+      approvalId = approval.id;
+      needsApproval = !(await autoApproveIfFullMode(approval.id));
+      if (needsApproval) broadcastRealtime('approvals', 'INSERT', approval.id);
+    }
+
+    await emailRepo.upsertContacts(
+      targets.map((t) => ({ email: t.email, full_name: t.name, company_name: '', phone: '', source: 'campaign' }))
+    );
+    const campaign = await emailRepo.createCampaign({
+      title: `${prefix} ${body.title}`.slice(0, 200),
+      status: needsApproval ? 'pending_approval' : 'running',
+      approval_id: approvalId,
+      account_ids: [account.id],
+      targets,
+      stop_on_reply: true,
+      track_opens: true,
+      track_clicks: true,
+      auto_reply_enabled: false,
+      start_time: '07:00',
+      end_time: '21:00',
+      daily_limit: Math.min(100, Math.max(10, targets.length)),
+      min_delay_sec: 20,
+      max_delay_sec: 45,
+      steps: [
+        { step_order: 1, delay_days: 0, delay_hours: 0, condition: 'all', subject: body.subject, body_html: body.body_html },
+      ],
+    });
+
+    broadcastRealtime('email_campaigns', 'INSERT', campaign.id);
+    await repo.addTaskLog({
+      task_id: sourceTask.id,
+      actor: 'email-engine',
+      action: needsApproval ? 'EMAIL_CAMPAIGN_PENDING_APPROVAL' : 'EMAIL_CAMPAIGN_STARTED',
+      note: needsApproval
+        ? `Đã tạo chiến dịch email ${campaign.code}, chờ Giám đốc duyệt.`
+        : `Đã tạo và chạy chiến dịch email ${campaign.code} từ ${account.email} tới ${targets.length} địa chỉ.`,
+    });
+    if (!needsApproval) void triggerEmailSchedulerTick();
+
+    res.status(201).json({
+      data: { campaign, account_email: account.email, needs_approval: needsApproval, approval_id: approvalId },
     });
   } catch (err) {
     next(err);

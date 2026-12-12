@@ -146,6 +146,20 @@ function isZaloCampaignTask(task: {
   return titleNorm.includes('zalo') && (ZALO_OUTBOUND_RE.test(titleNorm) || ZALO_OUTBOUND_RE.test(fullNorm));
 }
 
+const EMAIL_ADDR_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+const EMAIL_SEND_RE = /\b(gui|phat|ban|chay chien dich|chien dich)\b.{0,30}\b(e-?mail|gmail|thu dien tu)\b|\bemail marketing\b/;
+
+/** Phiếu gửi email thật → chạy bằng Kênh Email tích hợp (SMTP), không chặn chờ trình duyệt. */
+function isEmailSendTask(task: { executor?: string | null; task_category?: string | null; title: string; goal: string }): boolean {
+  const exec = (task.executor || '').toLowerCase().trim();
+  const cat = (task.task_category || '').toLowerCase().trim();
+  if (exec === 'email' || cat === 'email') return true;
+  const titleNorm = normalizeVi(task.title || '');
+  if (ZALO_DRAFTING_PREFIXES.some((p) => titleNorm.startsWith(p))) return false;
+  if (titleNorm.includes('zalo') || titleNorm.includes('facebook')) return false;
+  return EMAIL_SEND_RE.test(titleNorm);
+}
+
 /**
  * Classifies tasks that Worker MUST NOT execute via CLI:
  * - 'browser': requires Facebook or external browser without API integration (tìm nhóm Facebook, đăng bài, gọi điện, executor='browser')
@@ -162,6 +176,7 @@ function classifyNonWorkerTask(task: {
   goal: string;
 }): 'browser' | 'manual' | null {
   if (isZaloCampaignTask(task)) return null;
+  if (isEmailSendTask(task)) return null;
 
   const exec = (task.executor || '').toLowerCase().trim();
   if (exec === 'browser') return 'browser';
@@ -1023,6 +1038,125 @@ async function runZaloCampaignTask(claimedData: ClaimedTaskPayload, taskDir: str
   log(`Phiếu Zalo ${task.code} -> kích hoạt ${campaign.code} (${campaign.target_count} đối tượng) -> COMPLETED/CEO_REVIEW`);
 }
 
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+/** Chuyển văn bản thuần (có thể có **đậm**) thành HTML đoạn văn đơn giản cho email. */
+function plainToEmailHtml(text: string): string {
+  return text
+    .trim()
+    .split(/\n{2,}/)
+    .map((para) =>
+      `<p>${escapeHtml(para.trim())
+        .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+        .replace(/\n/g, '<br>')}</p>`
+    )
+    .join('\n');
+}
+
+async function runEmailCampaignTask(claimedData: ClaimedTaskPayload, taskDir: string): Promise<void> {
+  const { task, run, dependency_outputs = [] } = claimedData;
+  await workerApi.updateRun(run.id, {
+    executor: 'email-campaign',
+    prompt: `Gửi email qua Kênh Email tích hợp cho phiếu ${task.code}`,
+  });
+
+  // Người nhận: chỉ lấy địa chỉ ghi trong chính phiếu (tiêu đề, mục tiêu, đầu vào) để không gửi nhầm
+  const ownText = `${task.title}\n${task.goal}\n${task.inputs || ''}`;
+  const recipients = Array.from(new Set((ownText.match(EMAIL_ADDR_RE) || []).map((e) => e.toLowerCase()))).map(
+    (email) => ({ email })
+  );
+
+  const depText = dependency_outputs
+    .map((d) => `### [${d.code}] ${d.title}\n${(d.output_text || '').slice(0, 6000)}`)
+    .join('\n\n');
+
+  let subject = '';
+  let bodyText = '';
+  const extractorCli = pickReviewer();
+  if (extractorCli && depText) {
+    const prompt = [
+      `Lấy email cuối cùng cần gửi cho phiếu ${task.code} từ bản nháp đã duyệt dưới đây.`,
+      `Tiêu đề phiếu: ${task.title}`,
+      `Mục tiêu: ${task.goal}`,
+      '',
+      depText,
+      '',
+      'Quy tắc: nếu bản nháp có nhiều phương án tiêu đề thì chọn phương án đầu tiên (A). Giữ nguyên lời văn email, bỏ mọi ghi chú nội bộ, trạng thái, phương án, giải thích, checklist. Không bịa thêm.',
+      'CHỈ trả về MỘT khối JSON hợp lệ:',
+      '```json',
+      '{ "subject": "Tiêu đề email", "body": "Nội dung email gửi khách, văn bản thuần, xuống dòng bằng \\n, đoạn cách nhau 1 dòng trống" }',
+      '```',
+    ].join('\n');
+    const res = await runCli(extractorCli, prompt, taskDir, 90_000, {
+      model: extractorCli === 'claude' ? workerConfig.reviewModel : undefined,
+      maxTurns: 1,
+    });
+    const parsed = res.ok ? extractJson<{ subject?: string; body?: string }>(res.stdout) : null;
+    subject = (parsed?.subject || '').trim();
+    bodyText = (parsed?.body || '').trim();
+  }
+
+  const fail = async (reason: string) => {
+    await workerApi.finishRun(run.id, { status: 'failed', output: '', error: reason });
+    await workerApi.blockTask(task.id, {
+      reason,
+      actor: workerConfig.workerName,
+      createApproval: false,
+      workerId,
+    });
+    log(`Phiếu email ${task.code} -> BLOCKED (${reason})`);
+  };
+
+  if (recipients.length === 0) {
+    await fail('Phiếu gửi email không ghi địa chỉ người nhận. Ghi rõ email người nhận vào phiếu rồi chạy lại.');
+    return;
+  }
+  if (!subject || !bodyText) {
+    await fail('Không lấy được tiêu đề/nội dung email từ phiếu soạn nội dung đứng trước. Kiểm tra phiếu soạn email rồi chạy lại.');
+    return;
+  }
+
+  let launch;
+  try {
+    launch = await workerApi.launchEmailCampaign({
+      source_task_id: task.id,
+      title: task.title.slice(0, 180),
+      recipients,
+      subject,
+      body_html: plainToEmailHtml(bodyText),
+    });
+  } catch (err) {
+    await fail(`Không tạo được chiến dịch email: ${err instanceof Error ? err.message : String(err)}`);
+    return;
+  }
+  const { campaign, account_email, needs_approval } = launch.data;
+
+  if (needs_approval) {
+    const note = `Đã tạo chiến dịch email ${campaign.code} (gửi từ ${account_email}), chờ Giám đốc duyệt trong mục Phê duyệt.`;
+    await workerApi.finishRun(run.id, { status: 'succeeded', output: note });
+    await workerApi.blockTask(task.id, { reason: note, actor: workerConfig.workerName, createApproval: false, workerId });
+    return;
+  }
+
+  const summary = [
+    `Đã chuyển sang Kênh Email tích hợp: chiến dịch **${campaign.code}** (mục Email → Chiến dịch).`,
+    `- Gửi từ: ${account_email}`,
+    `- Gửi tới: ${recipients.map((r) => r.email).join(', ')}`,
+    `- Tiêu đề: ${subject}`,
+    `- Trạng thái: ${campaign.status} (hệ thống gửi trong vài chục giây, xem kết quả gửi/mở thư trong chi tiết chiến dịch).`,
+  ].join('\n');
+  await workerApi.finishRun(run.id, { status: 'succeeded', output: summary });
+  await workerApi.submitTaskOutput(task.id, { text: summary, actor: task.assignee?.name || 'Email Engine', workerId });
+  await workerApi.reviewTask(task.id, {
+    pass: true,
+    note: `Đã tạo chiến dịch email ${campaign.code} gửi tới ${recipients.length} địa chỉ.`,
+    actor: 'email-engine',
+  });
+  log(`Phiếu email ${task.code} -> chiến dịch ${campaign.code}`);
+}
+
 const VIDEO_INTENT_RE =
   /\b(lam video|tao video|dung video|san xuat video|render video|video quang cao|video ngan|clip quang cao|clip ngan|video reel|video tiktok|video youtube|video ai|ai flow)\b/i;
 
@@ -1312,6 +1446,12 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
     // Direct integrated Zalo Campaign execution (replaces old browser-blocking flow)
     if (isZaloCampaignTask(task)) {
       await runZaloCampaignTask(claimedData, taskDir);
+      return;
+    }
+
+    // Gửi email thật qua Kênh Email tích hợp (tài khoản Gmail đã kết nối)
+    if (isEmailSendTask(task)) {
+      await runEmailCampaignTask(claimedData, taskDir);
       return;
     }
 

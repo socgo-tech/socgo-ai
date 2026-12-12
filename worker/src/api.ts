@@ -447,6 +447,27 @@ export const workerApi = {
     return req<{ data: AiConnectionsPayload }>('/worker/ai-connections');
   },
 
+  launchEmailCampaign(payload: {
+    source_task_id: string;
+    title: string;
+    recipients: { email: string; name?: string }[];
+    subject: string;
+    body_html: string;
+  }) {
+    return req<{
+      data: {
+        campaign: { id: string; code: string; title: string; status: string; target_count: number };
+        account_email: string;
+        already_exists?: boolean;
+        needs_approval?: boolean;
+        approval_id?: string | null;
+      };
+    }>('/worker/email/launch-campaign', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
   launchZaloCampaign(payload: {
     source_task_id: string;
     content_task_id?: string | null;
