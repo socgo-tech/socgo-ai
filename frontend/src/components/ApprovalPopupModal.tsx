@@ -220,22 +220,19 @@ export function ApprovalPopupModal({
     >
       <DialogContent
         className="ap-popup-modal"
-        title="Có việc cần Giám đốc phê duyệt"
+        title="Cần anh phê duyệt"
         description={
           visibleApprovals.length > 1
-            ? `Đang có ${visibleApprovals.length} yêu cầu chờ xử lý · Chọn Duyệt, Auto duyệt hoặc Từ chối.`
-            : 'Chọn Duyệt, Auto duyệt (không hỏi lại các bước sau) hoặc Từ chối.'
+            ? `${visibleApprovals.length} yêu cầu đang chờ anh quyết định`
+            : '1 yêu cầu đang chờ anh quyết định'
         }
       >
-        <div className="ap-pop-top">
-          <div className="row wrap" style={{ gap: 8 }}>
-            <span className="ap-pop-bell-badge" title="Thông báo phê duyệt mới">
-              <BellRing style={{ width: 14, height: 14 }} />
+        <div className="ap-pop-meta">
+          <div className="ap-pop-chips">
+            <span className={`ap-pop-level ${current.level === 'red' ? 'is-red' : 'is-amber'}`}>
+              <BellRing style={{ width: 12, height: 12 }} />
+              {current.level === 'red' ? 'Mức đỏ · Bắt buộc duyệt' : 'Mức vàng · Cần xác nhận'}
             </span>
-            <span className={`badge ${current.level === 'red' ? 'red' : 'amber'}`}>
-              {current.level === 'red' ? 'Mức đỏ · Thực thi' : 'Mức vàng · Lưu ý'}
-            </span>
-            {current.project?.name && <span className="badge neutral">{current.project.name}</span>}
             {badge && (
               <span className={`ap-auto-chip is-${badge.kind}`} title={badge.title}>
                 {badge.kind === 'locked' ? (
@@ -249,17 +246,7 @@ export function ApprovalPopupModal({
               </span>
             )}
           </div>
-
-          <div className="row" style={{ gap: 6 }}>
-            <button
-              type="button"
-              className="v2-icon-btn"
-              title="Phát lại chuông báo"
-              aria-label="Phát lại chuông báo"
-              onClick={() => playApprovalBell(true)}
-            >
-              <Volume2 style={{ width: 15, height: 15 }} />
-            </button>
+          <div className="ap-pop-tools">
             {visibleApprovals.length > 1 && (
               <div className="ap-pop-pager">
                 <button
@@ -271,7 +258,7 @@ export function ApprovalPopupModal({
                 >
                   <ChevronLeft style={{ width: 15, height: 15 }} />
                 </button>
-                <span className="tiny strong" style={{ padding: '0 4px', fontVariantNumeric: 'tabular-nums' }}>
+                <span className="ap-pop-pager-num">
                   {safeIdx + 1}/{visibleApprovals.length}
                 </span>
                 <button
@@ -285,18 +272,29 @@ export function ApprovalPopupModal({
                 </button>
               </div>
             )}
+            <button
+              type="button"
+              className="v2-icon-btn ap-pop-sound"
+              title="Phát lại chuông báo"
+              aria-label="Phát lại chuông báo"
+              onClick={() => playApprovalBell(true)}
+            >
+              <Volume2 style={{ width: 15, height: 15 }} />
+            </button>
           </div>
         </div>
 
-        <div className="ap-pop-card">
-          <div className="between" style={{ gap: 10, marginBottom: 6 }}>
-            <h3 className="ap-pop-title">{current.title}</h3>
-            <span className="tiny muted" style={{ whiteSpace: 'nowrap' }}>
-              {formatDateVi(current.created_at)}
-            </span>
-          </div>
-          <div className="ap-pop-content">{current.content || 'Không có mô tả bổ sung.'}</div>
+        <h3 className="ap-pop-title">{current.title}</h3>
+        <div className="ap-pop-sub">
+          {current.project?.name && <span>{current.project.name}</span>}
+          <span>{formatDateVi(current.created_at)}</span>
+          <Link to="/approvals" className="ap-pop-open" onClick={handleDeferAll}>
+            Xem trong mục Phê duyệt
+            <ArrowUpRight style={{ width: 13, height: 13 }} />
+          </Link>
         </div>
+
+        <div className="ap-pop-content">{current.content || 'Không có mô tả bổ sung.'}</div>
 
         {rejectMode && (
           <form className="ap-pop-reject-box" onSubmit={handleConfirmReject}>
@@ -338,41 +336,34 @@ export function ApprovalPopupModal({
         )}
 
         <div className="ap-pop-actions">
-          <Link to="/approvals" className="zo-text-link" onClick={handleDeferAll}>
-            Mở Phê duyệt
-            <ArrowUpRight style={{ width: 14, height: 14 }} />
-          </Link>
-
-          <div className="row wrap" style={{ gap: 8 }}>
-            <button
-              type="button"
-              className="btn ap-pop-reject-btn"
-              disabled={submitting}
-              onClick={() => setRejectMode((v) => !v)}
-            >
-              <X style={{ width: 15, height: 15 }} />
-              Từ chối
-            </button>
-            <button
-              type="button"
-              className="btn ap-pop-auto-btn"
-              disabled={submitting}
-              title="Duyệt ngay việc này và bật Tự duyệt toàn bộ để không hiện yêu cầu duyệt lại lần nào nữa"
-              onClick={() => void handleAutoApproveFull()}
-            >
-              <Zap style={{ width: 15, height: 15 }} />
-              Auto duyệt
-            </button>
-            <button
-              type="button"
-              className="btn primary"
-              disabled={submitting}
-              onClick={() => void handleApproveSingle()}
-            >
-              <Check style={{ width: 15, height: 15 }} />
-              Duyệt
-            </button>
-          </div>
+          <button
+            type="button"
+            className="btn ap-pop-reject-btn"
+            disabled={submitting}
+            onClick={() => setRejectMode((v) => !v)}
+          >
+            <X style={{ width: 16, height: 16 }} />
+            Từ chối
+          </button>
+          <button
+            type="button"
+            className="btn ap-pop-auto-btn"
+            disabled={submitting}
+            title="Duyệt ngay việc này và bật Tự duyệt toàn bộ để không hiện yêu cầu duyệt lại lần nào nữa"
+            onClick={() => void handleAutoApproveFull()}
+          >
+            <Zap style={{ width: 16, height: 16 }} />
+            Auto duyệt
+          </button>
+          <button
+            type="button"
+            className="btn primary ap-pop-approve-btn"
+            disabled={submitting}
+            onClick={() => void handleApproveSingle()}
+          >
+            <Check style={{ width: 17, height: 17 }} />
+            Duyệt
+          </button>
         </div>
       </DialogContent>
     </Dialog>
