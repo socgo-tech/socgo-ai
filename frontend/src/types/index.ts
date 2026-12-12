@@ -1199,3 +1199,78 @@ export interface BusinessRecord {
   created_at: string;
   updated_at: string;
 }
+
+export type AgentScoreTier = 'green' | 'yellow' | 'red' | 'unrated';
+
+export interface AgentScoreDayPoint {
+  date: string;
+  label: string;
+  score: number | null;
+  completed: number;
+}
+
+export interface AgentScoreSummary {
+  agent_id: string;
+  agent_name: string;
+  agent_role: string;
+  department_id: string | null;
+  department_name: string;
+  department_code: string;
+  status: string;
+  window_days: number;
+  completed_count: number;
+  first_pass_count: number;
+  first_pass_rate: number | null;
+  avg_duration_sec: number | null;
+  dept_avg_duration_sec: number | null;
+  speed_score: number | null;
+  avg_rework: number;
+  rework_score: number | null;
+  total_score: number | null;
+  tier: AgentScoreTier;
+  updated_at: string;
+}
+
+export interface AgentScoreDetail extends AgentScoreSummary {
+  daily_series: AgentScoreDayPoint[];
+}
+
+export type RecurringFrequency = 'daily' | 'weekly' | 'monthly';
+
+export interface RecurringTask {
+  id: string;
+  company_id: string;
+  title: string;
+  description: string;
+  department_id: string | null;
+  agent_id: string | null;
+  assignee_label: string;
+  frequency: RecurringFrequency;
+  days_of_week: number[];
+  day_of_month: number | null;
+  run_time: string;
+  start_date: string;
+  end_date: string | null;
+  enabled: boolean;
+  last_run_at: string | null;
+  last_run_period: string;
+  next_run_at: string | null;
+  runs_count?: number;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RecurringTaskRun {
+  id: string;
+  recurring_task_id: string;
+  period_key: string;
+  project_id: string | null;
+  task_id: string | null;
+  project_code?: string | null;
+  task_code?: string | null;
+  task_status?: string | null;
+  status: string;
+  note: string;
+  ran_at: string;
+}

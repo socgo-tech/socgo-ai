@@ -29,7 +29,7 @@ import {
   type DateRangeValue,
 } from '@/components/DateRangeFilter';
 import { formatDateVi, formatTimeVi, normalizeVi } from '@/lib/utils';
-import type { Agent, Department } from '@/types';
+import type { Agent, AgentScoreSummary, Department } from '@/types';
 
 type ViewMode = 'org3d' | 'directory';
 type SortKey = 'default' | 'first_pass_desc' | 'completed_desc' | 'name_asc';
@@ -136,12 +136,19 @@ export function PeoplePage() {
   const [deptDesc, setDeptDesc] = useState('');
   const [deptColorId, setDeptColorId] = useState('purple');
   const [savingDept, setSavingDept] = useState(false);
+  const [scoresByAgent, setScoresByAgent] = useState<Record<string, AgentScoreSummary>>({});
 
   const loadData = useCallback(async () => {
     try {
-      const res = await api.listAgents();
+      const [res, scores] = await Promise.all([
+        api.listAgents(),
+        api.getAgentScores().catch(() => [] as AgentScoreSummary[]),
+      ]);
       setAgents(res.data);
       setDepartments(res.departments);
+      const map: Record<string, AgentScoreSummary> = {};
+      for (const s of scores) map[s.agent_id] = s;
+      setScoresByAgent(map);
       setSelectedDeptId((prev) => {
         if (prev && res.departments.some((d) => d.id === prev)) return prev;
         const tech = res.departments.find((d) => d.code === 'tech');
@@ -153,6 +160,20 @@ export function PeoplePage() {
       setLoading(false);
     }
   }, [showToast]);
+
+  const renderScoreBadge = (agentId: string) => {
+    const sc = scoresByAgent[agentId];
+    if (!sc || sc.total_score === null) return null;
+    const cls = sc.tier === 'green' ? 'green' : sc.tier === 'yellow' ? 'yellow' : 'red';
+    return (
+      <span
+        className={`badge ${cls} as-score-badge`}
+        title={`Điểm 30 ngày: ${sc.total_score}/100 · Đạt lần đầu ${sc.first_pass_rate ?? 0}% · Tốc độ ${sc.speed_score ?? 0} · Làm lại TB ${sc.avg_rework}`}
+      >
+        {sc.total_score} đ
+      </span>
+    );
+  };
 
   useEffect(() => {
     loadData();
@@ -954,6 +975,7 @@ export function PeoplePage() {
                                       )}
                                     </div>
                                     <div className="pp-member-metrics">
+                                      {renderScoreBadge(head.id)}
                                       <span>{head.completed_count ?? 0} xong</span>
                                       {(head.active_count ?? 0) > 0 && (
                                         <span className="is-live">{head.active_count} chạy</span>
@@ -1022,6 +1044,7 @@ export function PeoplePage() {
                                           )}
                                         </div>
                                         <div className="pp-member-metrics">
+                                          {renderScoreBadge(m.id)}
                                           <span>{doneCount} xong</span>
                                           {activeTasks > 0 && (
                                             <span className="is-live">{activeTasks} chạy</span>
@@ -1063,6 +1086,7 @@ export function PeoplePage() {
                   <th>Phòng ban</th>
                   <th>Kỹ năng chính</th>
                   <th>Sản lượng</th>
+                  <th>Điểm 30 ngày</th>
                   <th>Đạt lần đầu</th>
                   <th>Ngày tham gia</th>
                   <th>Trạng thái</th>
@@ -1072,7 +1096,7 @@ export function PeoplePage() {
               <tbody>
                 {filteredDirectory.length === 0 ? (
                   <tr>
-                    <td colSpan={8} style={{ textAlign: 'center', padding: 36 }} className="muted">
+                    <td colSpan={9} style={{ textAlign: 'center', padding: 36 }} className="muted">
                       Không có nhân sự AI nào phù hợp với bộ lọc.
                     </td>
                   </tr>
@@ -1135,6 +1159,9 @@ export function PeoplePage() {
                               · {a.active_count} chạy
                             </span>
                           )}
+                        </td>
+                        <td>
+                          {renderScoreBadge(a.id) || <span className="tiny muted">Chưa có</span>}
                         </td>
                         <td style={{ minWidth: 120 }}>
                           {fpr !== null && fpr !== undefined ? (

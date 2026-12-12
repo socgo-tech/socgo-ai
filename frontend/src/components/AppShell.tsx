@@ -6,6 +6,7 @@ import {
   Bell,
   BookOpen,
   Building2,
+  CalendarClock,
   Check,
   ChevronRight,
   Columns3,
@@ -42,6 +43,7 @@ const PAGE_TITLES: Record<string, { section: string; title: string }> = {
   '/ceo': { section: 'Điều hành', title: 'AI CEO' },
   '/projects': { section: 'Điều hành', title: 'Dự án' },
   '/tasks': { section: 'Điều hành', title: 'Công việc' },
+  '/recurring': { section: 'Điều hành', title: 'Việc định kỳ' },
   '/approvals': { section: 'Điều hành', title: 'Phê duyệt' },
   '/people': { section: 'Nguồn lực AI', title: 'Nhân sự AI' },
   '/knowledge': { section: 'Nguồn lực AI', title: 'Kho tri thức' },
@@ -73,6 +75,7 @@ const QUICK_ROUTES = [
   { to: '/ceo', label: 'AI CEO', group: 'Điều hành', icon: Sparkles },
   { to: '/projects', label: 'Dự án', group: 'Điều hành', icon: FolderKanban },
   { to: '/tasks', label: 'Công việc', group: 'Điều hành', icon: Columns3 },
+  { to: '/recurring', label: 'Việc định kỳ', group: 'Điều hành', icon: CalendarClock },
   { to: '/approvals', label: 'Phê duyệt', group: 'Điều hành', icon: ShieldCheck },
   { to: '/crm', label: 'Khách hàng CRM', group: 'Khách hàng & Kênh', icon: HeartHandshake },
   { to: '/businesses', label: 'Danh bạ Đối Tác', group: 'Khách hàng & Kênh', icon: Building2 },
@@ -266,6 +269,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <NavLink to="/tasks" className={({ isActive }) => `v2-nav-item ${isActive ? 'active' : ''}`} title="Công việc">
               <Columns3 className="icon" />
               <span className="v2-hide-mini grow">Công việc</span>
+            </NavLink>
+            <NavLink to="/recurring" className={({ isActive }) => `v2-nav-item ${isActive ? 'active' : ''}`} title="Việc định kỳ">
+              <CalendarClock className="icon" />
+              <span className="v2-hide-mini grow">Việc định kỳ</span>
             </NavLink>
             <NavLink to="/approvals" className={({ isActive }) => `v2-nav-item ${isActive ? 'active' : ''}`} title="Phê duyệt">
               <ShieldCheck className="icon" />

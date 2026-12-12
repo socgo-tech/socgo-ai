@@ -37,6 +37,7 @@ import { SocialPlatformPage } from '@/pages/social/SocialPlatformPage';
 import { SocialPostsPage } from '@/pages/social/SocialPostsPage';
 import { CrmPage } from '@/pages/crm/CrmPage';
 import { BusinessDirectoryPage } from '@/pages/business/BusinessDirectoryPage';
+import { RecurringTasksPage } from '@/pages/RecurringTasksPage';
 
 function ProtectedShell({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
@@ -99,6 +100,14 @@ export function App() {
                 element={
                   <ProtectedShell>
                     <TasksPage />
+                  </ProtectedShell>
+                }
+              />
+              <Route
+                path="/recurring"
+                element={
+                  <ProtectedShell>
+                    <RecurringTasksPage />
                   </ProtectedShell>
                 }
               />

@@ -24,6 +24,27 @@ export function buildCeoPlanPrompt(
     company: { name: string };
     departments: { code: string; name: string }[];
     agents: { name: string; role: string; status: string }[];
+    agentScores?: {
+      agent_name: string;
+      department_name: string;
+      total_score: number | null;
+      tier: string;
+      first_pass_rate: number | null;
+      speed_score: number | null;
+      avg_rework: number;
+      completed_count: number;
+    }[];
+    recurringTasks?: {
+      id: string;
+      title: string;
+      assignee_label: string;
+      frequency: string;
+      days_of_week: number[];
+      day_of_month: number | null;
+      run_time: string;
+      enabled: boolean;
+      next_run_at: string | null;
+    }[];
     projects: { code: string; name: string; goal: string; status?: string; due_date?: string | null; created_at?: string }[];
     knowledge: { layer: string; title: string; content: string }[];
     crmCategories?: {
@@ -44,6 +65,26 @@ export function buildCeoPlanPrompt(
     .filter((a) => a.status === 'active')
     .map((a) => `- ${a.name} (${a.role})`)
     .join('\n');
+
+  const agentScoresList =
+    context.agentScores && context.agentScores.length > 0
+      ? context.agentScores
+          .map((s) => {
+            const tierLabel = s.tier === 'green' ? 'Xanh' : s.tier === 'yellow' ? 'Vàng' : s.tier === 'red' ? 'Đỏ (<60)' : 'Chưa chấm';
+            return `- ${s.agent_name} [${s.department_name}]: ${s.total_score !== null ? `${s.total_score}/100 (${tierLabel})` : 'Chưa có điểm'} · Đạt lần đầu=${s.first_pass_rate ?? '—'}% · Tốc độ=${s.speed_score ?? '—'} · Làm lại TB=${s.avg_rework} (${s.completed_count} phiếu/30 ngày)`;
+          })
+          .join('\n')
+      : '';
+
+  const recurringList =
+    context.recurringTasks && context.recurringTasks.length > 0
+      ? context.recurringTasks
+          .map(
+            (r) =>
+              `- [${r.enabled ? 'ĐANG BẬT' : 'TẠM DỪNG'}] "${r.title}" (id=${r.id}) · Phụ trách=${r.assignee_label} · Lịch=${r.frequency} ${r.frequency === 'weekly' ? `thứ [${(r.days_of_week || []).join(',')}]` : r.frequency === 'monthly' ? `ngày ${r.day_of_month}` : ''} lúc ${r.run_time} giờ VN`
+          )
+          .join('\n')
+      : '';
 
   const projectsList = context.projects
     .map(
@@ -86,6 +127,8 @@ export function buildCeoPlanPrompt(
     '',
     '## Nhân sự AI hiện có:',
     agentsList,
+    agentScoresList ? '\n## Bảng chấm điểm nhân sự AI (30 ngày gần nhất):\n' + agentScoresList : '',
+    recurringList ? '\n## Danh sách Việc định kỳ hiện có:\n' + recurringList : '',
     '',
     '## Dự án hiện có:',
     projectsList,
@@ -135,6 +178,14 @@ export function buildCeoPlanPrompt(
     '  * Nếu tin nhắn hiện tại là câu TRẢ LỜI deadline (hoặc "ok/đồng ý" với đề xuất) cho câu hỏi CEO vừa hỏi trong Hội thoại gần đây → lập kế hoạch cho YÊU CẦU GỐC trong hội thoại, ghi deadline vào goal của plan, đặt "due_date" (YYYY-MM-DD) cho từng phiếu sao cho phiếu cuối ≤ deadline, phiếu trước có hạn sớm hơn theo thứ tự phụ thuộc, timeline trong allocations khớp các mốc đó.',
     '  * Việc đã có deadline → luôn điền due_date cho từng phiếu theo cách trên, và điền "due_date" (YYYY-MM-DD) của cả plan = hạn chót anh chốt (hệ thống ghi vào ô Hạn của dự án).',
     '- BƯỚC 3 – KHÔNG NHÂN ĐÔI DỰ ÁN (anh Hải 12/12: "a giao 1 dự án, lại nhân thành 3"): nếu tin nhắn là NỐI TIẾP về một việc đã lập kế hoạch/đang chạy (đổi deadline, "làm gấp/ngay", "gửi luôn đi", "làm đi", giục, sửa yêu cầu nhỏ) → KHÔNG tạo dự án mới. Nếu chỉ giục/xác nhận mà việc đã chạy → "plan": null, trả lời ngắn việc đang ở bước nào. Nếu cần đổi hạn hoặc thêm bước → trả plan với "project_code" = mã dự án ĐANG CHẠY đó (vd "PRJ-012"), giữ nguyên tên các phiếu cũ (hệ thống tự cập nhật hạn phiếu cũ, chỉ thêm phiếu thật sự mới). Chỉ khi anh giao một việc MỚI HẲN có tên giống dự án đang chạy (vd "làm thêm 1 video nữa") mới đặt "separate": true.',
+    '- BƯỚC 4 – VIỆC ĐỊNH KỲ: khi Giám đốc nhắn yêu cầu lặp lại theo lịch (vd "mỗi sáng thứ 2 đăng 3 bài Fanpage", "hằng ngày 8h tổng hợp báo cáo", "ngày 1 hàng tháng..."):',
+    '  * Nếu Giám đốc CHƯA xác nhận lịch/giờ cụ thể (lần đầu nêu yêu cầu định kỳ) → trả "plan": null, "recurring_action": null, hỏi lại 1 câu ngắn xác nhận lịch (tần suất, thứ/ngày, giờ Việt Nam, ngày bắt đầu) để anh chốt.',
+    '  * Nếu Giám đốc đã chốt/đồng ý lịch định kỳ (hoặc trả lời xác nhận cho câu hỏi lịch ngay trước đó) → KHÔNG tạo phiếu một lần ("plan": null), mà trả "recurring_action": { "action": "create", "title": "...", "description": "...", "department": "...", "assignee_name": "...", "frequency": "daily|weekly|monthly", "days_of_week": [1], "day_of_month": null, "run_time": "08:00", "start_date": "YYYY-MM-DD", "end_date": null }. Lưu ý days_of_week: 1=Thứ 2, 2=Thứ 3, 3=Thứ 4, 4=Thứ 5, 5=Thứ 6, 6=Thứ 7, 7=Chủ Nhật.',
+    '  * Lệnh "dừng việc định kỳ ..." / "tắt việc định kỳ ..." → trả "plan": null và "recurring_action": { "action": "pause", "match_title": "..." } (hoặc "id" từ danh sách Việc định kỳ hiện có).',
+    '  * Lệnh "đổi lịch ... sang thứ 3" / "đổi giờ ... sang 9h" → trả "plan": null và "recurring_action": { "action": "reschedule", "match_title": "...", "frequency": "weekly", "days_of_week": [2], "run_time": "08:00" }.',
+    '- QUY TẮC CHẤM ĐIỂM KHI PHÂN CÔNG AI: dựa vào Bảng chấm điểm nhân sự AI (30 ngày):',
+    '  * Trong cùng một phòng ban, luôn ƯU TIÊN giao việc quan trọng cho nhân sự AI có điểm cao hơn (Xanh ≥ 80 ưu tiên hàng đầu).',
+    '  * Nhân sự AI có điểm DƯỚI 60 (Đỏ): CHỈ giao việc nhỏ/rủi ro thấp để rèn luyện, KHÔNG giao việc lớn hoặc nhạy cảm; đồng thời điền thêm "improvement_lesson": { "agent_name": "Tên AI", "title": "Bài học cải thiện ngắn gọn", "content": "Chỉ rõ điểm yếu cần khắc phục" } để hệ thống lưu vào Kho tri thức.',
     '- Quy tắc vai trò: AI CEO CHỈ phân tích, lập kế hoạch, điều phối các phòng ban và nghiệm thu — KHÔNG tự trực tiếp làm việc thực thi.',
     '- Chia công việc hợp lý cho các nhân sự AI trong 4 phòng (AI Tech, AI Marketing, AI Sales, AI Tài chính – Kế toán) và AI Giám đốc dự án. Bảng ai làm việc gì: ceo-knowledge/00-ceo/bang-phan-viec.md.',
     '- Mức quyền autonomy:',
@@ -165,7 +216,9 @@ export function buildCeoPlanPrompt(
     '```json',
     '{',
     '  "reply_text": "Trò chuyện: câu trả lời đầy đủ cho anh. Giao việc: tóm tắt kế hoạch đề xuất (tối đa 800 ký tự)",',
-    '  "plan": { ... } hoặc null nếu là TRÒ CHUYỆN. Cấu trúc plan khi giao việc:',
+    '  "recurring_action": null hoặc { "action": "create|pause|resume|reschedule|delete", "id": "...", "match_title": "...", "title": "...", "description": "...", "department": "...", "assignee_name": "...", "frequency": "daily|weekly|monthly", "days_of_week": [1], "day_of_month": 1, "run_time": "08:00", "start_date": "YYYY-MM-DD", "end_date": null },',
+    '  "improvement_lesson": null hoặc { "agent_name": "Tên AI < 60 điểm", "title": "...", "content": "..." },',
+    '  "plan": { ... } hoặc null nếu là TRÒ CHUYỆN hoặc VIỆC ĐỊNH KỲ. Cấu trúc plan khi giao việc:',
     '  "plan": {',
     '    "code": "KH-001",',
     '    "title": "Tên kế hoạch ngắn gọn",',

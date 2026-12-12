@@ -1,6 +1,8 @@
 import type {
   AiGatewayData,
   Agent,
+  AgentScoreDetail,
+  AgentScoreSummary,
   Approval,
   ApprovalLevel,
   ApprovalStatus,
@@ -17,6 +19,8 @@ import type {
   ProcessUpgradeStatus,
   Project,
   ProjectDetail,
+  RecurringTask,
+  RecurringTaskRun,
   ReportSummary,
   SkillItem,
   Task,
@@ -288,6 +292,16 @@ export const api = {
   },
   async getAgent(id: string) {
     const res = await request<{ data: Agent }>(`/agents/${encodeURIComponent(id)}`);
+    return res.data;
+  },
+  async getAgentScores(refresh = false) {
+    const res = await request<{ data: AgentScoreSummary[] }>(`/agents/scores${refresh ? '?refresh=1' : ''}`);
+    return res.data;
+  },
+  async getAgentScore(id: string, refresh = false) {
+    const res = await request<{ data: AgentScoreDetail }>(
+      `/agents/${encodeURIComponent(id)}/score${refresh ? '?refresh=1' : ''}`
+    );
     return res.data;
   },
   async createAgent(data: Record<string, unknown>) {
@@ -1386,6 +1400,42 @@ export const api = {
         stage: string;
       };
     }>('/businesses/deduplicate/run', { method: 'POST' });
+    return res.data;
+  },
+
+  // ---- Việc định kỳ ----
+  async listRecurringTasks() {
+    const res = await request<{ data: RecurringTask[] }>('/recurring-tasks');
+    return res.data;
+  },
+  async createRecurringTask(data: Partial<RecurringTask>) {
+    const res = await request<{ data: RecurringTask }>('/recurring-tasks', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+    return res.data;
+  },
+  async updateRecurringTask(id: string, data: Partial<RecurringTask>) {
+    const res = await request<{ data: RecurringTask }>(`/recurring-tasks/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    });
+    return res.data;
+  },
+  async deleteRecurringTask(id: string) {
+    return request<{ data: { ok: boolean } }>(`/recurring-tasks/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+  async getRecurringTaskRuns(id: string) {
+    const res = await request<{ data: RecurringTaskRun[] }>(`/recurring-tasks/${encodeURIComponent(id)}/runs`);
+    return res.data;
+  },
+  async runRecurringTaskNow(id: string) {
+    const res = await request<{ data: { ok: boolean; project_id: string | null; task_id: string | null; note: string } }>(
+      `/recurring-tasks/${encodeURIComponent(id)}/run-now`,
+      { method: 'POST' }
+    );
     return res.data;
   },
 };

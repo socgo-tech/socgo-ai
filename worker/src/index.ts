@@ -512,6 +512,8 @@ async function handleAutoCeo(): Promise<void> {
     const parsed = extractJson<{
       reply_text?: string;
       plan?: Record<string, unknown>;
+      recurring_action?: Record<string, unknown> | null;
+      improvement_lesson?: { agent_name: string; title: string; content: string } | null;
     }>(res.stdout);
 
     if (parsed?.plan) {
@@ -521,15 +523,19 @@ async function handleAutoCeo(): Promise<void> {
           'Em đã lập xong kế hoạch triển khai chi tiết. Mời anh duyệt để đội ngũ AI tự động thực thi.',
         projectId: message.project_id,
         plan: parsed.plan,
+        recurring_action: parsed.recurring_action ?? null,
+        improvement_lesson: parsed.improvement_lesson ?? null,
         messageId: message.id,
       });
       log('Auto-CEO đã gửi thẻ kế hoạch & tạo phê duyệt mức đỏ thành công');
-    } else if (parsed?.reply_text?.trim()) {
-      // Trò chuyện / trao đổi thông tin: CEO trả lời thẳng, không lập kế hoạch
+    } else if (parsed?.reply_text?.trim() || parsed?.recurring_action) {
+      // Trò chuyện / trao đổi thông tin / hành động việc định kỳ: CEO trả lời thẳng, không lập kế hoạch một lần
       await workerApi.replyCeo({
-        text: parsed.reply_text.trim().slice(0, 4000),
+        text: (parsed?.reply_text || 'Em đã cập nhật lịch việc định kỳ theo yêu cầu của anh.').trim().slice(0, 4000),
         projectId: message.project_id,
         plan: null,
+        recurring_action: parsed?.recurring_action ?? null,
+        improvement_lesson: parsed?.improvement_lesson ?? null,
         messageId: message.id,
       });
       log('Auto-CEO trò chuyện (không lập kế hoạch)');

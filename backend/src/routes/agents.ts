@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { repo } from '../db/index.js';
 import { AppError } from '../utils/errors.js';
 import { broadcastRealtime } from '../utils/realtime.js';
+import { getAgentScoreById, getAllAgentScores } from '../utils/agentScoring.js';
 
 export const agentsRouter = Router();
 
@@ -135,6 +136,27 @@ agentsRouter.get('/', async (_req, res, next) => {
     });
 
     res.json({ data: enriched, departments });
+  } catch (err) {
+    next(err);
+  }
+});
+
+agentsRouter.get('/scores', async (req, res, next) => {
+  try {
+    const refresh = req.query.refresh === '1';
+    const scores = await getAllAgentScores(refresh);
+    res.json({ data: scores });
+  } catch (err) {
+    next(err);
+  }
+});
+
+agentsRouter.get('/:id/score', async (req, res, next) => {
+  try {
+    const refresh = req.query.refresh === '1';
+    const score = await getAgentScoreById(req.params.id, refresh);
+    if (!score) throw new AppError('Không tìm thấy bảng điểm nhân sự AI.', 404, 'NOT_FOUND');
+    res.json({ data: score });
   } catch (err) {
     next(err);
   }

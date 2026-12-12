@@ -251,6 +251,27 @@ export const workerApi = {
           company: { name: string };
           departments: { code: string; name: string }[];
           agents: { name: string; role: string; department_id: string | null; status: string }[];
+          agentScores?: {
+            agent_name: string;
+            department_name: string;
+            total_score: number | null;
+            tier: string;
+            first_pass_rate: number | null;
+            speed_score: number | null;
+            avg_rework: number;
+            completed_count: number;
+          }[];
+          recurringTasks?: {
+            id: string;
+            title: string;
+            assignee_label: string;
+            frequency: string;
+            days_of_week: number[];
+            day_of_month: number | null;
+            run_time: string;
+            enabled: boolean;
+            next_run_at: string | null;
+          }[];
           projects: { id: string; code: string; name: string; goal: string }[];
           knowledge: { layer: string; title: string; content: string }[];
           crmCategories?: {
@@ -285,6 +306,8 @@ export const workerApi = {
     text: string;
     projectId?: string | null;
     plan?: Record<string, unknown> | null;
+    recurring_action?: Record<string, unknown> | null;
+    improvement_lesson?: { agent_name: string; title: string; content: string } | null;
     /** Tin nhắn Giám đốc được trả lời -> đánh dấu đã xong */
     messageId?: string;
   }) {

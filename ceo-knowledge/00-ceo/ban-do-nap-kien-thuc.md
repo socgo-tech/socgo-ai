@@ -28,6 +28,8 @@ Nguyên tắc: **luôn có `00-ceo/loi-ceo.md`**. Rồi chỉ thêm **tối đa 
 | Tìm đối tác B2B, Danh bạ Đối Tác, quét website, nhập CRM doanh nghiệp | `05-kenh/danh-ba-doi-tac.md` (+ `04-ky-nang/tu-van-taxi-htx.md` nếu nhắm taxi/HTX) | Quy trình 6 bước + tiêu chí lọc |
 | Email / MXH | `05-kenh/<kênh>.md` | Giới hạn an toàn |
 | Anh hỏi về tính năng app, cài app điện thoại, giọng nói, AI Gateway | `00-ceo/tinh-nang-moi-ceo-socgo.md` | Dòng liên quan |
+| Chấm điểm nhân sự AI, ưu tiên giao việc theo điểm, AI < 60 điểm | `00-ceo/bang-cham-diem-ai.md` | Quy tắc xếp hạng & bài học cải thiện |
+| Việc định kỳ (hằng ngày/tuần/tháng), dừng/đổi lịch định kỳ | `00-ceo/viec-dinh-ky.md` | Quy tắc xác nhận lịch & `recurring_action` |
 | Câu hỏi về công ty, mô hình | `01-cong-ty/mo-hinh-socgo.md` | Mục liên quan |
 
 Chỉ mở thêm file khi: tóm tắt không đủ để quyết định, việc mức đỏ cần số liệu chính xác, hoặc nhân viên làm sai vì thiếu ngữ cảnh.

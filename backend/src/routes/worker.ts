@@ -24,6 +24,8 @@ import { autoApproveIfFullMode, isFullAutoApproveEnabled } from '../utils/autoAp
 import { decideApproval } from './approvals.js';
 import { claimBrowserJob, finishBrowserJob } from '../social/browserJobs.js';
 import { isFlowRunnerOnline, resolveGeminiApiKey } from './settings.js';
+import { getAllAgentScores, invalidateAgentScoreCache } from '../utils/agentScoring.js';
+import { recurringRepo } from '../recurring/recurringRepo.js';
 import { zaloRepo } from '../zalo/zaloRepo.js';
 import { triggerZaloSchedulerTick } from '../zalo/zaloScheduler.js';
 import type { ZaloCampaignTarget } from '../zalo/types.js';
@@ -343,6 +345,32 @@ const ceoReplySchema = z.object({
         .optional()
         .default([]),
       tasks: z.array(planTaskSchema).optional().default([]),
+    })
+    .nullable()
+    .optional(),
+  recurring_action: z
+    .object({
+      action: z.enum(['create', 'pause', 'resume', 'reschedule', 'delete']),
+      id: z.string().uuid().optional(),
+      match_title: z.string().optional(),
+      title: z.string().optional(),
+      description: z.string().optional(),
+      department: z.string().optional(),
+      assignee_name: z.string().optional(),
+      frequency: z.enum(['daily', 'weekly', 'monthly']).optional(),
+      days_of_week: z.array(z.number().int().min(1).max(7)).optional(),
+      day_of_month: z.number().int().min(1).max(31).optional(),
+      run_time: z.string().optional(),
+      start_date: z.string().optional(),
+      end_date: z.string().nullable().optional(),
+    })
+    .nullable()
+    .optional(),
+  improvement_lesson: z
+    .object({
+      agent_name: z.string(),
+      title: z.string(),
+      content: z.string(),
     })
     .nullable()
     .optional(),
@@ -1125,6 +1153,10 @@ workerRouter.post('/ceo/claim', async (_req, res, next) => {
     const attachment_files = resolveUploadRefs(message.company_id, attSource.attachments, attSource.created_at).map(
       (f) => ({ name: f.name, url: f.url, size: f.size })
     );
+    const [agentScores, recurringTasks] = await Promise.all([
+      getAllAgentScores().catch(() => []),
+      recurringRepo.list().catch(() => []),
+    ]);
     res.json({
       data: {
         message: { ...message, attachment_files },
@@ -1132,6 +1164,27 @@ workerRouter.post('/ceo/claim', async (_req, res, next) => {
           company,
           departments,
           agents,
+          agentScores: agentScores.map((s) => ({
+            agent_name: s.agent_name,
+            department_name: s.department_name,
+            total_score: s.total_score,
+            tier: s.tier,
+            first_pass_rate: s.first_pass_rate,
+            speed_score: s.speed_score,
+            avg_rework: s.avg_rework,
+            completed_count: s.completed_count,
+          })),
+          recurringTasks: recurringTasks.map((rt) => ({
+            id: rt.id,
+            title: rt.title,
+            assignee_label: rt.assignee_label,
+            frequency: rt.frequency,
+            days_of_week: rt.days_of_week,
+            day_of_month: rt.day_of_month,
+            run_time: rt.run_time,
+            enabled: rt.enabled,
+            next_run_at: rt.next_run_at,
+          })),
           projects,
           knowledge: rankedKnowledge,
           crmCategories: crmSummary?.by_category || [],
@@ -1207,6 +1260,97 @@ workerRouter.post('/ceo/reply', async (req, res, next) => {
         plan_version: 1,
         level: 'red',
       });
+    }
+
+    // Handle recurring task action from CEO (create / pause / resume / reschedule / delete)
+    if (body.recurring_action) {
+      const ra = body.recurring_action;
+      try {
+        const [allAgents, allDepts, allRec] = await Promise.all([
+          repo.listAgents(),
+          repo.listDepartments(),
+          recurringRepo.list(),
+        ]);
+        const normText = (v: string) =>
+          (v || '')
+            .toLowerCase()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/đ/g, 'd')
+            .trim();
+
+        const matchedDept = ra.department
+          ? allDepts.find((d) => normText(d.name).includes(normText(ra.department!)) || normText(d.code) === normText(ra.department!))
+          : undefined;
+        const matchedAgent = ra.assignee_name
+          ? allAgents.find((a) => normText(a.name).includes(normText(ra.assignee_name!)))
+          : undefined;
+        const findTargetRec = () => {
+          if (ra.id) return allRec.find((x) => x.id === ra.id);
+          const q = normText(ra.match_title || ra.title || '');
+          if (!q) return undefined;
+          return allRec.find((x) => normText(x.title).includes(q) || q.includes(normText(x.title)));
+        };
+
+        if (ra.action === 'create' && ra.title?.trim()) {
+          await recurringRepo.create({
+            title: ra.title.trim(),
+            description: ra.description || '',
+            department_id: matchedDept?.id || matchedAgent?.department_id || null,
+            agent_id: matchedAgent?.id || null,
+            frequency: ra.frequency || 'weekly',
+            days_of_week: ra.days_of_week || [1],
+            day_of_month: ra.day_of_month ?? null,
+            run_time: ra.run_time || '08:00',
+            start_date: ra.start_date,
+            end_date: ra.end_date ?? null,
+            enabled: true,
+            created_by: 'ceo',
+          });
+        } else {
+          const target = findTargetRec();
+          if (target) {
+            if (ra.action === 'pause') await recurringRepo.update(target.id, { enabled: false });
+            else if (ra.action === 'resume') await recurringRepo.update(target.id, { enabled: true });
+            else if (ra.action === 'delete') await recurringRepo.delete(target.id);
+            else if (ra.action === 'reschedule') {
+              await recurringRepo.update(target.id, {
+                ...(ra.title ? { title: ra.title } : {}),
+                ...(ra.description ? { description: ra.description } : {}),
+                ...(ra.frequency ? { frequency: ra.frequency } : {}),
+                ...(ra.days_of_week ? { days_of_week: ra.days_of_week } : {}),
+                ...(ra.day_of_month !== undefined ? { day_of_month: ra.day_of_month } : {}),
+                ...(ra.run_time ? { run_time: ra.run_time } : {}),
+                ...(ra.start_date ? { start_date: ra.start_date } : {}),
+                ...(ra.end_date !== undefined ? { end_date: ra.end_date } : {}),
+                enabled: true,
+              });
+            }
+          }
+        }
+      } catch (recErr) {
+        console.warn('[worker/ceo/reply] Không thực thi được recurring_action từ CEO:', recErr instanceof Error ? recErr.message : String(recErr));
+      }
+    }
+
+    // Record improvement lesson if CEO flagged an AI scoring < 60
+    if (body.improvement_lesson?.title && body.improvement_lesson?.content) {
+      try {
+        await repo.createKnowledge({
+          project_id: null,
+          layer: 'agent',
+          title: body.improvement_lesson.title.slice(0, 180),
+          content: `[Bài học cải thiện cho ${body.improvement_lesson.agent_name}] ${body.improvement_lesson.content}`,
+          tags: ['cham-diem-ai', 'cai-thien', body.improvement_lesson.agent_name],
+          version: 1,
+          verified: true,
+          department_code: null,
+          task_category: null,
+          usage_score: 2,
+        });
+      } catch {
+        // non-blocking
+      }
     }
 
     const message = await repo.createCeoMessage({
@@ -1438,6 +1582,32 @@ const ceoBatchSubmitSchema = z.object({
     })
     .nullable()
     .optional(),
+  recurring_action: z
+    .object({
+      action: z.enum(['create', 'pause', 'resume', 'reschedule', 'delete']),
+      id: z.string().uuid().optional(),
+      match_title: z.string().optional(),
+      title: z.string().optional(),
+      description: z.string().optional(),
+      department: z.string().optional(),
+      assignee_name: z.string().optional(),
+      frequency: z.enum(['daily', 'weekly', 'monthly']).optional(),
+      days_of_week: z.array(z.number().int().min(1).max(7)).optional(),
+      day_of_month: z.number().int().min(1).max(31).optional(),
+      run_time: z.string().optional(),
+      start_date: z.string().optional(),
+      end_date: z.string().nullable().optional(),
+    })
+    .nullable()
+    .optional(),
+  improvement_lesson: z
+    .object({
+      agent_name: z.string(),
+      title: z.string(),
+      content: z.string(),
+    })
+    .nullable()
+    .optional(),
 });
 
 // 13. CEO Batch Review Submit (approve -> COMPLETED, rework -> REWORK/QUEUED max 1 CEO round, report to Director, save retrospective)
@@ -1486,6 +1656,7 @@ workerRouter.post('/ceo-review/submit', async (req, res, next) => {
           status: 'COMPLETED',
           ceo_review_note: note,
         });
+        invalidateAgentScoreCache();
         await repo.addTaskLog({
           task_id: task.id,
           actor: 'AI CEO',

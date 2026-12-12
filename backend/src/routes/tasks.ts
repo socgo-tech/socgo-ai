@@ -6,6 +6,7 @@ import { AppError } from '../utils/errors.js';
 import { classifyTaskRouting, writeAntigravityTaskFile, writeChatgptTaskFile } from '../utils/orchestration.js';
 import { isFullAutoApproveEnabled } from '../utils/autoApprove.js';
 import { broadcastRealtime } from '../utils/realtime.js';
+import { invalidateAgentScoreCache } from '../utils/agentScoring.js';
 
 export const tasksRouter = Router();
 
@@ -363,6 +364,9 @@ tasksRouter.post('/:id/status', async (req, res, next) => {
       status: body.status,
       ...(docPath ? { antigravity_doc_path: docPath } : {}),
     });
+    if (body.status === 'COMPLETED' || current.status === 'COMPLETED') {
+      invalidateAgentScoreCache();
+    }
     const log = await repo.addTaskLog({
       task_id: current.id,
       actor: body.actor || 'ceo',
@@ -459,6 +463,7 @@ tasksRouter.post('/:id/review', async (req, res, next) => {
       status: nextStatus,
       rework_count: nextReworkCount,
     });
+    invalidateAgentScoreCache();
 
     const log = await repo.addTaskLog({
       task_id: current.id,

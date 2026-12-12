@@ -23,7 +23,7 @@ import {
   normalizeVi,
   TASK_STATUS_META,
 } from '@/lib/utils';
-import type { Agent, DepartmentCode } from '@/types';
+import type { Agent, AgentScoreDetail, DepartmentCode } from '@/types';
 
 type TaskTab = 'active' | 'completed' | 'all';
 
@@ -43,6 +43,7 @@ export function AgentProfilePage() {
   const { id } = useParams<{ id: string }>();
   const { showToast } = useToast();
   const [agent, setAgent] = useState<Agent | null>(null);
+  const [score, setScore] = useState<AgentScoreDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [toggling, setToggling] = useState(false);
 
@@ -53,8 +54,12 @@ export function AgentProfilePage() {
   const loadData = useCallback(async () => {
     if (!id) return;
     try {
-      const data = await api.getAgent(id);
+      const [data, scoreData] = await Promise.all([
+        api.getAgent(id),
+        api.getAgentScore(id).catch(() => null),
+      ]);
       setAgent(data);
+      setScore(scoreData);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Không thể tải hồ sơ AI.');
     } finally {
@@ -252,6 +257,101 @@ export function AgentProfilePage() {
           </div>
         </div>
       </section>
+
+      {/* Bảng chấm điểm AI 30 ngày + 3 chỉ số + Biểu đồ */}
+      {score && (
+        <section className="zo-panel as-score-panel" aria-label="Bảng chấm điểm AI 30 ngày">
+          <div className="as-score-head">
+            <div>
+              <h2 style={{ margin: 0, fontSize: 15 }}>Bảng chấm điểm hiệu suất (30 ngày gần nhất)</h2>
+              <p className="tiny muted" style={{ margin: '3px 0 0' }}>
+                Công thức: 50% Tỉ lệ đạt lần đầu + 30% Tốc độ so với TB phòng + 20% Ít làm lại
+              </p>
+            </div>
+            <div className="row" style={{ gap: 8 }}>
+              {score.total_score !== null ? (
+                <span
+                  className={`badge ${
+                    score.tier === 'green' ? 'green' : score.tier === 'yellow' ? 'yellow' : 'red'
+                  } as-total-pill`}
+                >
+                  {score.total_score} / 100 điểm ·{' '}
+                  {score.tier === 'green' ? 'Tốt' : score.tier === 'yellow' ? 'Khá' : 'Cần cải thiện'}
+                </span>
+              ) : (
+                <span className="badge neutral">Chưa có phiếu hoàn thành 30 ngày qua</span>
+              )}
+            </div>
+          </div>
+
+          <div className="as-metrics-grid">
+            <div className="as-metric-card">
+              <div className="tiny muted">1. Tỉ lệ đạt ngay lần đầu (50%)</div>
+              <div className="as-metric-val">
+                {score.first_pass_rate !== null ? `${score.first_pass_rate}%` : '—'}
+              </div>
+              <div className="tiny muted">
+                {score.first_pass_count}/{score.completed_count} phiếu đạt không cần làm lại
+              </div>
+            </div>
+
+            <div className="as-metric-card">
+              <div className="tiny muted">2. Tốc độ xử lý vs TB phòng (30%)</div>
+              <div className="as-metric-val">
+                {score.speed_score !== null ? `${score.speed_score}/100` : '—'}
+              </div>
+              <div className="tiny muted">
+                {score.avg_duration_sec !== null
+                  ? `TB: ${score.avg_duration_sec < 60 ? `${score.avg_duration_sec}s` : `${Math.round(score.avg_duration_sec / 60)}p`}` +
+                    (score.dept_avg_duration_sec
+                      ? ` · Phòng: ${score.dept_avg_duration_sec < 60 ? `${score.dept_avg_duration_sec}s` : `${Math.round(score.dept_avg_duration_sec / 60)}p`}`
+                      : '')
+                  : 'Chưa đủ dữ liệu tốc độ'}
+              </div>
+            </div>
+
+            <div className="as-metric-card">
+              <div className="tiny muted">3. Làm lại trung bình (20%)</div>
+              <div className="as-metric-val">
+                {score.completed_count > 0 ? `${score.avg_rework} lần/phiếu` : '—'}
+              </div>
+              <div className="tiny muted">
+                {score.rework_score !== null ? `Điểm ít làm lại: ${score.rework_score}/100` : 'Chưa có dữ liệu'}
+              </div>
+            </div>
+          </div>
+
+          <div className="as-chart-wrap">
+            <div className="between" style={{ marginBottom: 8 }}>
+              <span className="tiny strong">Biểu đồ điểm 30 ngày</span>
+              <span className="tiny muted">Xanh ≥ 80 · Vàng 60–79 · Đỏ &lt; 60</span>
+            </div>
+            <div className="as-bars" role="img" aria-label="Biểu đồ điểm AI 30 ngày gần nhất">
+              {score.daily_series.map((pt, idx) => {
+                const val = pt.score ?? 0;
+                const barTone =
+                  pt.score === null ? 'empty' : pt.score >= 80 ? 'green' : pt.score >= 60 ? 'yellow' : 'red';
+                const showTick = idx === 0 || idx === 9 || idx === 19 || idx === 29;
+                return (
+                  <div
+                    key={pt.date}
+                    className="as-bar-col"
+                    title={`${pt.label}: ${pt.score !== null ? `${pt.score} điểm` : 'Chưa có điểm'}${pt.completed > 0 ? ` (${pt.completed} phiếu xong)` : ''}`}
+                  >
+                    <div className="as-bar-track">
+                      <div
+                        className={`as-bar-fill ${barTone}`}
+                        style={{ height: `${pt.score !== null ? Math.max(8, val) : 4}%` }}
+                      />
+                    </div>
+                    <span className="as-bar-tick">{showTick ? pt.label : ''}</span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* Asymmetric 2-Column Workspace: Left Capabilities Rail (36%) + Right Tasks Ledger (64%) */}
       <div className="agp-grid">
