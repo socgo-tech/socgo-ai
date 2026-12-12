@@ -515,17 +515,29 @@ export function DashboardPage() {
             {activeProject ? (
               <>
                 <div className="between" style={{ alignItems: 'flex-start', marginBottom: 14 }}>
-                  <div className="row" style={{ alignItems: 'flex-start' }}>
+                  <Link
+                    to={`/tasks?projectId=${encodeURIComponent(activeProject.id)}`}
+                    className="row"
+                    title={`Xem danh sách công việc của ${activeProject.name}`}
+                    style={{
+                      alignItems: 'flex-start',
+                      textDecoration: 'none',
+                      color: 'inherit',
+                      cursor: 'pointer',
+                      minWidth: 0,
+                      flex: 1,
+                    }}
+                  >
                     <span className="avatar gray">
                       <FolderKanban className="icon" />
                     </span>
-                    <div>
+                    <div style={{ minWidth: 0 }}>
                       <h3 style={{ fontSize: 16 }}>{activeProject.name}</h3>
                       <p className="tiny muted" style={{ marginTop: 4 }}>
                         {activeProject.code} · {activeProject.goal || 'AI CEO điều phối'}
                       </p>
                     </div>
-                  </div>
+                  </Link>
                   <span className="badge blue">
                     {activeProject.status === 'active'
                       ? 'Đang làm'
