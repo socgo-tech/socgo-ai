@@ -111,8 +111,7 @@ export function DecisionAssistantStage({ onAssignNewTask }: DecisionAssistantSta
   }, [isWavingNow]);
 
   const activeSprite = isWavingNow ? '/brand/assistant-wave.png' : WALK_FRAMES[walkFrame];
-  // Clamp speech bubble anchor between 26% and 74% so it never clips off the card edges
-  const bubbleLeft = Math.max(26, Math.min(74, posX));
+  const tailLeft = Math.max(18, Math.min(82, posX));
 
   return (
     <div
@@ -133,13 +132,9 @@ export function DecisionAssistantStage({ onAssignNewTask }: DecisionAssistantSta
         }
       }}
     >
-      {/* Cozy pastel office backdrop */}
+      {/* Soft airy pastel studio backdrop — no jarring dark box */}
       <div className="asst-backdrop" aria-hidden="true">
-        <div className="asst-window">
-          <span className="asst-win-orb" />
-          <span className="asst-win-cloud c1" />
-          <span className="asst-win-cloud c2" />
-        </div>
+        <span className="asst-glow-orb" />
         <svg className="asst-decor" viewBox="0 0 420 170" preserveAspectRatio="none">
           {/* Soft potted plant on left */}
           <g opacity="0.55">
@@ -149,18 +144,18 @@ export function DecisionAssistantStage({ onAssignNewTask }: DecisionAssistantSta
             <rect x="25" y="130" width="22" height="16" rx="4" fill="#cbd5e1" />
           </g>
           {/* Minimal floating shelf / accent frame on right */}
-          <rect x="315" y="42" width="58" height="36" rx="6" fill="currentColor" opacity="0.06" />
-          <rect x="323" y="50" width="26" height="4" rx="2" fill="currentColor" opacity="0.14" />
-          <rect x="323" y="59" width="40" height="3" rx="1.5" fill="currentColor" opacity="0.1" />
+          <rect x="332" y="56" width="56" height="34" rx="8" fill="currentColor" opacity="0.06" />
+          <rect x="340" y="64" width="24" height="4" rx="2" fill="currentColor" opacity="0.14" />
+          <rect x="340" y="73" width="38" height="3" rx="1.5" fill="currentColor" opacity="0.1" />
         </svg>
         <div className="asst-floor" />
       </div>
 
-      {/* Speech bubble floating right above her head — always upright */}
-      <div className="asst-bubble-track" style={{ left: `${bubbleLeft}%` }}>
+      {/* Speech bubble centered cleanly so text NEVER clips; tail tracks her smoothly */}
+      <div className="asst-bubble-track">
         <div className="asst-bubble" key={lineIdx}>
           <span>{BUBBLE_LINES[lineIdx]}</span>
-          <i className="asst-bubble-tail" aria-hidden="true" />
+          <i className="asst-bubble-tail" style={{ left: `${tailLeft}%` }} aria-hidden="true" />
         </div>
       </div>
 
