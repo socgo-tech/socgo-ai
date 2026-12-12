@@ -47,6 +47,15 @@ export function AiGatewayPanel() {
     capabilities?: { text: boolean; image: boolean; video: boolean };
   } | null>(null);
 
+  // OpenAI (Codex / ChatGPT) connection form
+  const [openaiEnabled, setOpenaiEnabled] = useState(false);
+  const [openaiApiKey, setOpenaiApiKey] = useState('');
+  const [openaiModel, setOpenaiModel] = useState('gpt-4o-mini');
+  const [openaiBaseUrl, setOpenaiBaseUrl] = useState('https://api.openai.com/v1');
+  const [savingOpenai, setSavingOpenai] = useState(false);
+  const [testingOpenai, setTestingOpenai] = useState(false);
+  const [openaiTestInfo, setOpenaiTestInfo] = useState<{ ok: boolean; text: string } | null>(null);
+
   // AI Flow connection form
   const [flowEnabled, setFlowEnabled] = useState(false);
   const [flowUrl, setFlowUrl] = useState('https://labs.google/fx/tools/flow');
@@ -72,6 +81,9 @@ export function AiGatewayPanel() {
         setGeminiTextModel(d.connections.gemini_text_model || 'gemini-2.5-flash');
         setGeminiImageModel(d.connections.gemini_image_model || 'gemini-2.5-flash-image');
         setGeminiVideoModel(d.connections.gemini_video_model || 'veo-2.0-generate-001');
+        setOpenaiEnabled(Boolean(d.connections.openai_enabled));
+        setOpenaiModel(d.connections.openai_model || 'gpt-4o-mini');
+        setOpenaiBaseUrl(d.connections.openai_base_url || 'https://api.openai.com/v1');
         setFlowEnabled(d.connections.flow_enabled);
         setFlowUrl(d.connections.flow_url || 'https://labs.google/fx/tools/flow');
         setFlowMode(d.connections.flow_mode || 'auto');
@@ -146,6 +158,58 @@ export function AiGatewayPanel() {
     }
   };
 
+  const saveOpenAi = async (clearKey = false) => {
+    setSavingOpenai(true);
+    try {
+      const patch: Record<string, unknown> = {
+        openai_enabled: clearKey ? false : openaiEnabled || Boolean(openaiApiKey.trim()),
+        openai_model: openaiModel.trim() || 'gpt-4o-mini',
+        openai_base_url: openaiBaseUrl.trim() || 'https://api.openai.com/v1',
+      };
+      if (clearKey) {
+        patch.clear_openai_key = true;
+      } else if (openaiApiKey.trim()) {
+        patch.openai_api_key = openaiApiKey.trim();
+        patch.openai_enabled = true;
+      }
+      await api.updateSettings(patch);
+      if (clearKey) {
+        setOpenaiApiKey('');
+        setOpenaiEnabled(false);
+        setOpenaiTestInfo(null);
+        showToast('Đã xóa OpenAI API Key.');
+      } else {
+        if (openaiApiKey.trim()) setOpenaiEnabled(true);
+        setOpenaiApiKey('');
+        showToast('Đã lưu cấu hình Codex / ChatGPT (OpenAI API).');
+      }
+      await load();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không lưu được cấu hình OpenAI.');
+    } finally {
+      setSavingOpenai(false);
+    }
+  };
+
+  const testOpenAi = async () => {
+    setTestingOpenai(true);
+    setOpenaiTestInfo(null);
+    try {
+      const res = await api.testOpenAiGateway(openaiApiKey.trim() || undefined, openaiBaseUrl.trim() || undefined);
+      setOpenaiTestInfo({
+        ok: true,
+        text: `Kết nối thành công (${res.model_count} model${res.sample_models.length ? ` · Có sẵn: ${res.sample_models.slice(0, 4).join(', ')}` : ''}).`,
+      });
+      showToast('Kiểm tra OpenAI API Key thành công!');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Kiểm tra OpenAI API thất bại.';
+      setOpenaiTestInfo({ ok: false, text: msg });
+      showToast(msg);
+    } finally {
+      setTestingOpenai(false);
+    }
+  };
+
   const saveFlow = async () => {
     setSavingFlow(true);
     try {
@@ -203,6 +267,146 @@ export function AiGatewayPanel() {
 
   return (
     <>
+      <section className="st-panel">
+        <header className="st-panel-head">
+          <div>
+            <div className="row wrap" style={{ gap: 8 }}>
+              <KeyRound style={{ width: 17, height: 17, color: '#10a37f' }} />
+              <h2>Kết nối Codex / ChatGPT (OpenAI API)</h2>
+              <span className={`badge ${conn?.openai_configured && conn?.openai_enabled ? 'green' : conn?.openai_configured ? 'blue' : 'neutral'}`}>
+                {conn?.openai_configured && conn?.openai_enabled
+                  ? `API Key Online (${conn.openai_key_hint})`
+                  : conn?.openai_configured
+                  ? `Đã lưu Key (${conn.openai_key_hint}) · Đang tắt`
+                  : 'Chưa cấu hình API Key'}
+              </span>
+            </div>
+            <p className="tiny muted">
+              Nhập OpenAI API Key để kết nối <b>Codex / ChatGPT (OpenAI)</b> chạy 24/7 trên VPS (mã hóa AES-256 trong PostgreSQL).
+            </p>
+          </div>
+          <label className="row" style={{ gap: 8, cursor: 'pointer' }}>
+            <span className="tiny strong">{openaiEnabled ? 'Đang bật' : 'Đang tắt'}</span>
+            <input
+              type="checkbox"
+              className="switch"
+              aria-label="Bật tắt OpenAI API"
+              checked={openaiEnabled}
+              onChange={(e) => setOpenaiEnabled(e.target.checked)}
+            />
+          </label>
+        </header>
+
+        <div className="st-panel-body stack" style={{ gap: 12 }}>
+          <div className="st-form-grid2">
+            <label className="st-field">
+              <span>
+                OpenAI API Key{' '}
+                {conn?.openai_configured && (
+                  <small className="muted">(đang lưu: {conn.openai_key_hint})</small>
+                )}
+              </span>
+              <div className="row" style={{ gap: 6 }}>
+                <input
+                  type="password"
+                  className="field"
+                  value={openaiApiKey}
+                  onChange={(e) => setOpenaiApiKey(e.target.value)}
+                  placeholder={conn?.openai_configured ? 'Để trống nếu giữ Key hiện tại, hoặc dán Key mới (sk-...)' : 'Dán OpenAI API Key (sk-...)'}
+                  autoComplete="off"
+                />
+                {conn?.openai_configured && conn.openai_key_source === 'settings' && (
+                  <button
+                    type="button"
+                    className="btn ghost sm"
+                    title="Xóa OpenAI API Key đã lưu"
+                    onClick={() => void saveOpenAi(true)}
+                    disabled={savingOpenai}
+                  >
+                    <Trash2 style={{ width: 14, height: 14 }} />
+                  </button>
+                )}
+              </div>
+            </label>
+
+            <label className="st-field">
+              <span>Model mặc định</span>
+              <select
+                className="field"
+                value={openaiModel}
+                onChange={(e) => setOpenaiModel(e.target.value)}
+              >
+                <option value="gpt-4o-mini">gpt-4o-mini (Nhanh · Tiết kiệm)</option>
+                <option value="gpt-4o">gpt-4o (Đa năng · Chất lượng cao)</option>
+                <option value="gpt-4.1-mini">gpt-4.1-mini (Nhanh · Chính xác)</option>
+                <option value="gpt-4.1">gpt-4.1 (Suy luận &amp; Code mạnh)</option>
+                <option value="o4-mini">o4-mini (Tư duy logic)</option>
+              </select>
+            </label>
+          </div>
+
+          <label className="st-field">
+            <span>API Base URL (mặc định OpenAI hoặc proxy tương thích OpenAI)</span>
+            <input
+              type="url"
+              className="field"
+              value={openaiBaseUrl}
+              onChange={(e) => setOpenaiBaseUrl(e.target.value)}
+              placeholder="https://api.openai.com/v1"
+            />
+          </label>
+
+          {openaiTestInfo && (
+            <div
+              className="tiny"
+              style={{
+                padding: '8px 10px',
+                borderRadius: 8,
+                background: openaiTestInfo.ok ? '#f0fdf4' : '#fef2f2',
+                color: openaiTestInfo.ok ? '#15803d' : '#b91c1c',
+                border: `1px solid ${openaiTestInfo.ok ? '#bbf7d0' : '#fecaca'}`,
+              }}
+            >
+              {openaiTestInfo.text}
+            </div>
+          )}
+
+          <div className="row wrap" style={{ justifyContent: 'space-between', gap: 10 }}>
+            <a
+              href="https://platform.openai.com/api-keys"
+              target="_blank"
+              rel="noreferrer"
+              className="zo-text-link"
+            >
+              Lấy API Key tại OpenAI Platform
+              <ExternalLink style={{ width: 13, height: 13 }} />
+            </a>
+            <div className="row wrap" style={{ gap: 8 }}>
+              {(openaiApiKey.trim() || conn?.openai_configured) && (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void testOpenAi()}
+                  disabled={testingOpenai || savingOpenai}
+                >
+                  <RefreshCw style={{ width: 14, height: 14 }} />
+                  {testingOpenai ? 'Đang kiểm tra…' : 'Kiểm tra API Key'}
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn primary"
+                onClick={() => void saveOpenAi(false)}
+                disabled={savingOpenai}
+              >
+                <Check style={{ width: 14, height: 14 }} />
+                {savingOpenai ? 'Đang lưu…' : 'Lưu OpenAI'}
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <section className="st-panel">
         <header className="st-panel-head">
           <div>

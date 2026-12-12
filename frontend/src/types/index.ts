@@ -1095,6 +1095,12 @@ export interface AiGatewayConnections {
   gemini_text_model: string;
   gemini_image_model: string;
   gemini_video_model: string;
+  openai_configured?: boolean;
+  openai_key_source?: 'settings' | 'env' | 'none';
+  openai_key_hint?: string;
+  openai_enabled?: boolean;
+  openai_model?: string;
+  openai_base_url?: string;
   flow_enabled: boolean;
   flow_url: string;
   flow_mode: 'auto' | 'browser' | 'veo_fallback';

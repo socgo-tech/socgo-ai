@@ -23,6 +23,12 @@ export function resolveGeminiApiKey(s: CompanySettings): string {
   return (process.env.GEMINI_API_KEY || '').trim();
 }
 
+export function resolveOpenAiApiKey(s: CompanySettings): string {
+  const fromDb = decryptSessionData(s.openai_api_key_enc || '') || '';
+  if (fromDb.trim()) return fromDb.trim();
+  return (process.env.OPENAI_API_KEY || '').trim();
+}
+
 export function maskApiKey(raw: string): string {
   const k = raw.trim();
   if (!k) return '';
@@ -31,10 +37,15 @@ export function maskApiKey(raw: string): string {
 }
 
 export function sanitizeCompanySettings(s: CompanySettings) {
-  const { gemini_api_key_enc: _enc, ...rest } = s;
+  const { gemini_api_key_enc: _enc, openai_api_key_enc: _oaiEnc, ...rest } = s;
   const dbKey = (decryptSessionData(s.gemini_api_key_enc || '') || '').trim();
   const envKey = (process.env.GEMINI_API_KEY || '').trim();
   const effectiveKey = dbKey || envKey;
+
+  const oaiDbKey = (decryptSessionData(s.openai_api_key_enc || '') || '').trim();
+  const oaiEnvKey = (process.env.OPENAI_API_KEY || '').trim();
+  const oaiEffectiveKey = oaiDbKey || oaiEnvKey;
+
   return {
     ...rest,
     gemini_configured: Boolean(effectiveKey),
@@ -46,6 +57,12 @@ export function sanitizeCompanySettings(s: CompanySettings) {
     gemini_text_model: s.gemini_text_model || 'gemini-2.5-flash',
     gemini_image_model: s.gemini_image_model || 'gemini-2.5-flash-image',
     gemini_video_model: s.gemini_video_model || 'veo-2.0-generate-001',
+    openai_configured: Boolean(oaiEffectiveKey),
+    openai_key_source: oaiDbKey ? ('settings' as const) : oaiEnvKey ? ('env' as const) : ('none' as const),
+    openai_key_hint: oaiEffectiveKey ? maskApiKey(oaiEffectiveKey) : '',
+    openai_enabled: Boolean(s.openai_enabled ?? false),
+    openai_model: s.openai_model || 'gpt-4o-mini',
+    openai_base_url: s.openai_base_url || 'https://api.openai.com/v1',
     flow_enabled: Boolean(s.flow_enabled ?? true),
     flow_url: s.flow_url || 'https://labs.google/fx/tools/flow',
     flow_mode: s.flow_mode || 'auto',
@@ -91,6 +108,11 @@ const updateSettingsSchema = z.object({
   gemini_text_model: z.string().trim().min(1).max(120).optional(),
   gemini_image_model: z.string().trim().min(1).max(120).optional(),
   gemini_video_model: z.string().trim().min(1).max(120).optional(),
+  openai_api_key: z.string().trim().max(300).optional(),
+  clear_openai_key: z.boolean().optional(),
+  openai_enabled: z.boolean().optional(),
+  openai_model: z.string().trim().min(1).max(120).optional(),
+  openai_base_url: z.string().trim().url('URL OpenAI API không hợp lệ.').max(300).optional(),
   flow_enabled: z.boolean().optional(),
   flow_url: z.string().trim().url('URL AI Flow không hợp lệ.').max(300).optional(),
   flow_mode: z.enum(['auto', 'browser', 'veo_fallback']).optional(),
@@ -130,7 +152,7 @@ settingsRouter.patch('/', async (req, res, next) => {
       company = await repo.updateCompany(body.company_name);
     }
 
-    const { company_name: _cn, gemini_api_key, clear_gemini_key, ...restPatch } = body;
+    const { company_name: _cn, gemini_api_key, clear_gemini_key, openai_api_key, clear_openai_key, ...restPatch } = body;
     const settingsPatch: Partial<CompanySettings> = { ...restPatch };
     if (clear_gemini_key) {
       settingsPatch.gemini_api_key_enc = '';
@@ -138,6 +160,13 @@ settingsRouter.patch('/', async (req, res, next) => {
     } else if (typeof gemini_api_key === 'string' && gemini_api_key.length > 0) {
       settingsPatch.gemini_api_key_enc = encryptSessionData(gemini_api_key);
       if (body.gemini_enabled === undefined) settingsPatch.gemini_enabled = true;
+    }
+    if (clear_openai_key) {
+      settingsPatch.openai_api_key_enc = '';
+      if (body.openai_enabled === undefined) settingsPatch.openai_enabled = false;
+    } else if (typeof openai_api_key === 'string' && openai_api_key.length > 0) {
+      settingsPatch.openai_api_key_enc = encryptSessionData(openai_api_key);
+      if (body.openai_enabled === undefined) settingsPatch.openai_enabled = true;
     }
 
     const settings = await repo.updateSettings(settingsPatch);
@@ -278,6 +307,14 @@ settingsRouter.get('/gateway', async (_req, res, next) => {
         )
         .map((m) => ({ name: m.name, online: m.online }));
 
+      if (u.ai === 'codex') {
+        if (safeSettings.openai_configured && safeSettings.openai_enabled) {
+          connected.unshift({
+            name: `OpenAI API (${safeSettings.openai_model})`,
+            online: true,
+          });
+        }
+      }
       if (u.ai === 'gemini') {
         if (safeSettings.gemini_enabled || flowOnline) {
           connected.unshift({
@@ -327,6 +364,12 @@ settingsRouter.get('/gateway', async (_req, res, next) => {
           gemini_text_model: safeSettings.gemini_text_model,
           gemini_image_model: safeSettings.gemini_image_model,
           gemini_video_model: safeSettings.gemini_video_model,
+          openai_configured: safeSettings.openai_configured,
+          openai_key_source: safeSettings.openai_key_source,
+          openai_key_hint: safeSettings.openai_key_hint,
+          openai_enabled: safeSettings.openai_enabled,
+          openai_model: safeSettings.openai_model,
+          openai_base_url: safeSettings.openai_base_url,
           flow_enabled: safeSettings.flow_enabled,
           flow_url: safeSettings.flow_url,
           flow_mode: safeSettings.flow_mode,
@@ -388,6 +431,58 @@ settingsRouter.post('/gateway/test-gemini', async (req, res, next) => {
         model_count: names.length,
         capabilities: { text: hasText, image: hasImage, video: hasVideo },
         sample_models: names.filter((n) => n.includes('gemini-2.5') || n.includes('imagen') || n.includes('veo')).slice(0, 12),
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+settingsRouter.post('/gateway/test-openai', async (req, res, next) => {
+  try {
+    const rawKey = typeof req.body?.api_key === 'string' ? req.body.api_key.trim() : '';
+    const rawBaseUrl = typeof req.body?.base_url === 'string' ? req.body.base_url.trim() : '';
+    const settings = await repo.getSettings();
+    const apiKey = rawKey || resolveOpenAiApiKey(settings);
+    if (!apiKey) {
+      res.status(400).json({
+        error: {
+          code: 'OPENAI_KEY_MISSING',
+          message: 'Chưa có OpenAI API Key. Anh vui lòng dán API Key từ platform.openai.com rồi kiểm tra lại.',
+        },
+      });
+      return;
+    }
+
+    const baseUrl = (rawBaseUrl || settings.openai_base_url || 'https://api.openai.com/v1').replace(/\/+$/, '');
+    const r = await fetch(`${baseUrl}/models`, {
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(15_000),
+    });
+    const json = (await r.json().catch(() => ({}))) as {
+      data?: { id?: string }[];
+      error?: { message?: string };
+    };
+    if (!r.ok) {
+      res.status(400).json({
+        error: {
+          code: 'OPENAI_AUTH_FAILED',
+          message: json?.error?.message || `OpenAI API trả lỗi HTTP ${r.status}.`,
+        },
+      });
+      return;
+    }
+
+    const ids = (json.data || []).map((m) => String(m.id || '')).filter(Boolean);
+    const sample = ids
+      .filter((id) => /^(gpt-4o|gpt-4\.1|gpt-5|o3|o4|codex)/i.test(id))
+      .slice(0, 10);
+
+    res.json({
+      data: {
+        ok: true,
+        model_count: ids.length,
+        sample_models: sample,
       },
     });
   } catch (err) {

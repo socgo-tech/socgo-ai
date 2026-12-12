@@ -256,6 +256,10 @@ export interface CompanySettings {
   gemini_text_model?: string;
   gemini_image_model?: string;
   gemini_video_model?: string;
+  openai_api_key_enc?: string;
+  openai_enabled?: boolean;
+  openai_model?: string;
+  openai_base_url?: string;
   flow_enabled?: boolean;
   flow_url?: string;
   flow_mode?: 'auto' | 'browser' | 'veo_fallback';
