@@ -551,7 +551,8 @@ export function BusinessDirectoryPage() {
           </button>
           <button type="button" className="btn primary" onClick={openCreateModal}>
             <Plus className="icon" />
-            <span>Thêm đối tác</span>
+            <span className="bd-add-full">Thêm đối tác</span>
+            <span className="bd-add-short">Thêm</span>
           </button>
         </div>
       </div>

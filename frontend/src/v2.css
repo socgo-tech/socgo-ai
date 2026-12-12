@@ -14689,19 +14689,60 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
   }
   .tpl-kpi-card {
     padding: 10px 10px;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 6px;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    align-items: center;
+    column-gap: 8px;
+    row-gap: 5px;
   }
   .rt-kpi {
+    margin-left: 0 !important;
+    margin-right: 0 !important;
+    border-radius: 12px !important;
+    border: 1px solid var(--border) !important;
     padding: 10px 10px !important;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 6px;
+    display: grid !important;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    align-items: center;
+    column-gap: 8px;
+    row-gap: 5px;
+  }
+  .tpl-kpi-card .zg-kpi-ico,
+  .rt-kpi .zg-kpi-ico {
+    grid-column: 1;
+    grid-row: 1;
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+  }
+  .tpl-kpi-card .zg-kpi-ico svg,
+  .rt-kpi .zg-kpi-ico svg {
+    width: 15px !important;
+    height: 15px !important;
+  }
+  .tpl-kpi-body,
+  .rt-kpi-body {
+    display: contents;
   }
   .tpl-kpi-val,
   .rt-kpi strong {
-    font-size: 20px;
+    grid-column: 2;
+    grid-row: 1;
+    font-size: 19px;
+    line-height: 1.1;
+    margin: 0;
+  }
+  .tpl-kpi-card .tiny.muted,
+  .rt-kpi .tiny.muted {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    font-size: 11px;
+    line-height: 1.25;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .tpl-grid {
     grid-template-columns: 1fr;
@@ -15086,5 +15127,38 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
   .al-select {
     flex: 1 1 calc(50% - 4px);
     min-width: 0;
+  }
+}
+
+.bd-add-short {
+  display: none;
+}
+
+@media (max-width: 767px) {
+  .bd-add-full {
+    display: none;
+  }
+  .bd-add-short {
+    display: inline;
+  }
+  .bd-head-actions {
+    display: grid !important;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+    width: 100%;
+  }
+  .bd-head-actions .btn {
+    width: 100%;
+    justify-content: center;
+    padding: 8px 6px;
+    font-size: 12px;
+    gap: 4px;
+    white-space: nowrap;
+    min-width: 0;
+  }
+  .bd-head-actions .btn .icon {
+    width: 14px;
+    height: 14px;
+    flex: 0 0 auto;
   }
 }
