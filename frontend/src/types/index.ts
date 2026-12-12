@@ -1274,3 +1274,36 @@ export interface RecurringTaskRun {
   note: string;
   ran_at: string;
 }
+
+export type TemplateCategory = 'video' | 'bai_fanpage' | 'zalo_campaign' | 'email' | 'khac';
+
+export interface TaskTemplateStep {
+  title: string;
+  department?: string;
+  assignee_name?: string;
+  executor?: string;
+  tools?: string[];
+  autonomy?: 'green' | 'yellow' | 'red';
+  prompt_template: string;
+  expected_output?: string;
+  acceptance_criteria?: string;
+  depends_on_index?: number[];
+}
+
+export interface TaskTemplate {
+  id: string;
+  company_id: string;
+  code: string;
+  name: string;
+  description: string;
+  category: TemplateCategory;
+  steps: TaskTemplateStep[];
+  estimated_minutes: number;
+  required_vars: string[];
+  enabled: boolean;
+  usage_count: number;
+  last_used_at: string | null;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}

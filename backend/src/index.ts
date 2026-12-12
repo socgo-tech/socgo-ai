@@ -34,6 +34,7 @@ import { crmRouter } from './crm/crmRouter.js';
 import { businessRouter } from './business/businessRouter.js';
 import { recurringRouter } from './recurring/recurringRouter.js';
 import { startRecurringTaskScheduler } from './recurring/recurringScheduler.js';
+import { templateRouter } from './templates/templateRouter.js';
 import { errorHandler } from './utils/errors.js';
 import { logInfo, logWarn, requestLogger } from './utils/logger.js';
 import { closeAllSseClients, registerSseClient } from './utils/realtime.js';
@@ -159,6 +160,7 @@ app.use('/api/social', requireAuth, socialRouter);
 app.use('/api/crm', requireAuth, crmRouter);
 app.use('/api/businesses', requireAuth, businessRouter);
 app.use('/api/recurring-tasks', requireAuth, recurringRouter);
+app.use('/api/templates', requireAuth, templateRouter);
 
 // 404 handler for unknown /api routes
 app.use('/api', (_req, res) => {

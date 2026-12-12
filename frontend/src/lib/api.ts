@@ -25,6 +25,7 @@ import type {
   SkillItem,
   Task,
   TaskStatus,
+  TaskTemplate,
   WorkerMetrics,
   WorkerRecord,
   ZaloAccount,
@@ -1435,6 +1436,48 @@ export const api = {
     const res = await request<{ data: { ok: boolean; project_id: string | null; task_id: string | null; note: string } }>(
       `/recurring-tasks/${encodeURIComponent(id)}/run-now`,
       { method: 'POST' }
+    );
+    return res.data;
+  },
+
+  // ---- Mẫu việc sẵn (Task Templates) ----
+  async listTemplates(enabledOnly = false) {
+    const qs = enabledOnly ? '?enabled=true' : '';
+    const res = await request<{ data: TaskTemplate[] }>(`/templates${qs}`);
+    return res.data;
+  },
+  async createTemplate(data: Partial<TaskTemplate>) {
+    const res = await request<{ data: TaskTemplate }>('/templates', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+    return res.data;
+  },
+  async updateTemplate(id: string, data: Partial<TaskTemplate>) {
+    const res = await request<{ data: TaskTemplate }>(`/templates/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+    return res.data;
+  },
+  async duplicateTemplate(id: string) {
+    const res = await request<{ data: TaskTemplate }>(`/templates/${encodeURIComponent(id)}/duplicate`, {
+      method: 'POST',
+    });
+    return res.data;
+  },
+  async deleteTemplate(id: string) {
+    return request<{ data: { ok: boolean } }>(`/templates/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+  async runTemplate(id: string, payload: { bien: Record<string, string>; han_chot?: string | null }) {
+    const res = await request<{ data: { template: TaskTemplate; project: Project; tasks: Task[] } }>(
+      `/templates/${encodeURIComponent(id)}/run`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
     );
     return res.data;
   },

@@ -272,6 +272,13 @@ export const workerApi = {
             enabled: boolean;
             next_run_at: string | null;
           }[];
+          templates?: {
+            id: string;
+            code: string;
+            name: string;
+            category: string;
+            required_vars: string[];
+          }[];
           projects: { id: string; code: string; name: string; goal: string }[];
           knowledge: { layer: string; title: string; content: string }[];
           crmCategories?: {
@@ -308,6 +315,7 @@ export const workerApi = {
     plan?: Record<string, unknown> | null;
     recurring_action?: Record<string, unknown> | null;
     improvement_lesson?: { agent_name: string; title: string; content: string } | null;
+    template_action?: Record<string, unknown> | null;
     /** Tin nhắn Giám đốc được trả lời -> đánh dấu đã xong */
     messageId?: string;
   }) {

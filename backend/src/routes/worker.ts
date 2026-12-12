@@ -26,6 +26,7 @@ import { claimBrowserJob, finishBrowserJob } from '../social/browserJobs.js';
 import { isFlowRunnerOnline, resolveGeminiApiKey } from './settings.js';
 import { getAllAgentScores, invalidateAgentScoreCache } from '../utils/agentScoring.js';
 import { recurringRepo } from '../recurring/recurringRepo.js';
+import { templateRepo } from '../templates/templateRepo.js';
 import { zaloRepo } from '../zalo/zaloRepo.js';
 import { triggerZaloSchedulerTick } from '../zalo/zaloScheduler.js';
 import type { ZaloCampaignTarget } from '../zalo/types.js';
@@ -371,6 +372,23 @@ const ceoReplySchema = z.object({
       agent_name: z.string(),
       title: z.string(),
       content: z.string(),
+    })
+    .nullable()
+    .optional(),
+  template_action: z
+    .object({
+      action: z.enum(['run', 'save']),
+      template_id: z.string().uuid().optional(),
+      code: z.string().optional(),
+      variables: z.record(z.string(), z.union([z.string(), z.number()])).optional(),
+      due_date: z.string().nullable().optional(),
+      // For action = 'save'
+      name: z.string().optional(),
+      description: z.string().optional(),
+      category: z.enum(['video', 'bai_fanpage', 'zalo_campaign', 'email', 'khac']).optional(),
+      estimated_minutes: z.number().int().min(1).max(14400).optional(),
+      required_vars: z.array(z.string()).optional(),
+      steps: z.array(z.record(z.string(), z.unknown())).optional(),
     })
     .nullable()
     .optional(),
@@ -1153,9 +1171,10 @@ workerRouter.post('/ceo/claim', async (_req, res, next) => {
     const attachment_files = resolveUploadRefs(message.company_id, attSource.attachments, attSource.created_at).map(
       (f) => ({ name: f.name, url: f.url, size: f.size })
     );
-    const [agentScores, recurringTasks] = await Promise.all([
+    const [agentScores, recurringTasks, enabledTemplates] = await Promise.all([
       getAllAgentScores().catch(() => []),
       recurringRepo.list().catch(() => []),
+      templateRepo.list(true).catch(() => []),
     ]);
     res.json({
       data: {
@@ -1184,6 +1203,13 @@ workerRouter.post('/ceo/claim', async (_req, res, next) => {
             run_time: rt.run_time,
             enabled: rt.enabled,
             next_run_at: rt.next_run_at,
+          })),
+          templates: enabledTemplates.map((tpl) => ({
+            id: tpl.id,
+            code: tpl.code,
+            name: tpl.name,
+            category: tpl.category,
+            required_vars: tpl.required_vars,
           })),
           projects,
           knowledge: rankedKnowledge,
@@ -1353,10 +1379,72 @@ workerRouter.post('/ceo/reply', async (req, res, next) => {
       }
     }
 
+    let finalText = body.text;
+    let templateProjectId: string | null = null;
+    if (body.template_action) {
+      const ta = body.template_action;
+      try {
+        if (ta.action === 'run') {
+          const tpl = ta.template_id
+            ? await templateRepo.getById(ta.template_id)
+            : ta.code
+              ? await templateRepo.getByCode(ta.code)
+              : null;
+          if (!tpl) {
+            finalText = `${finalText}\n\n_(Không tìm thấy mẫu việc "${ta.code || ta.template_id || ''}".)_`;
+          } else {
+            const vars: Record<string, string> = {};
+            for (const [k, v] of Object.entries(ta.variables || {})) {
+              if (v !== undefined && v !== null) vars[k] = String(v);
+            }
+            const ran = await templateRepo.runTemplate(tpl.id, {
+              bien: vars,
+              han_chot: ta.due_date || null,
+            });
+            templateProjectId = ran.project.id;
+            const summaryLine = `Đã tự tạo dự án **${ran.project.code} — ${ran.project.name}** theo mẫu **${tpl.code}** (${ran.tasks.length} phiếu, đã tự duyệt & đưa vào hàng đợi).`;
+            if (!finalText.includes(ran.project.code)) {
+              finalText = `${finalText}\n\n${summaryLine}`;
+            }
+          }
+        } else if (ta.action === 'save' && ta.name) {
+          const code = (ta.code || ta.name.replace(/[^A-Za-z0-9]+/g, '_').toUpperCase().slice(0, 24) || 'MAU_MOI');
+          const created = await templateRepo.create({
+            code,
+            name: ta.name,
+            description: ta.description || '',
+            category: ta.category || 'khac',
+            estimated_minutes: ta.estimated_minutes || 30,
+            required_vars: ta.required_vars || ['chu_de'],
+            steps: Array.isArray(ta.steps) && ta.steps.length > 0
+              ? ta.steps.map((s: Record<string, unknown>) => ({
+                  title: String(s.title || 'Thực hiện công việc'),
+                  department: s.department ? String(s.department) : undefined,
+                  assignee_name: s.assignee_name ? String(s.assignee_name) : undefined,
+                  executor: s.executor ? String(s.executor) : undefined,
+                  prompt_template: String(s.prompt_template || s.goal || 'Thực hiện theo {chu_de}'),
+                  depends_on_index: Array.isArray(s.depends_on_index) ? s.depends_on_index.map(Number) : [],
+                }))
+              : [
+                  {
+                    title: ta.name,
+                    prompt_template: ta.description || 'Thực hiện theo {chu_de}',
+                    depends_on_index: [],
+                  },
+                ],
+          });
+          finalText = `${finalText}\n\nĐã lưu mẫu việc **${created.code} — ${created.name}** vào mục Mẫu việc.`;
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Lỗi khi chạy mẫu việc.';
+        finalText = `${finalText}\n\n⚠️ ${msg}`;
+      }
+    }
+
     const message = await repo.createCeoMessage({
-      project_id: body.projectId ?? null,
+      project_id: templateProjectId ?? body.projectId ?? null,
       sender: 'ceo',
-      content: body.text,
+      content: finalText,
       attachments: [],
       status: 'done',
       plan_data: planData,
@@ -1608,6 +1696,23 @@ const ceoBatchSubmitSchema = z.object({
     })
     .nullable()
     .optional(),
+  template_action: z
+    .object({
+      action: z.enum(['run', 'save']),
+      template_id: z.string().uuid().optional(),
+      code: z.string().optional(),
+      variables: z.record(z.string(), z.union([z.string(), z.number()])).optional(),
+      due_date: z.string().nullable().optional(),
+      // For action = 'save'
+      name: z.string().optional(),
+      description: z.string().optional(),
+      category: z.enum(['video', 'bai_fanpage', 'zalo_campaign', 'email', 'khac']).optional(),
+      estimated_minutes: z.number().int().min(1).max(14400).optional(),
+      required_vars: z.array(z.string()).optional(),
+      steps: z.array(z.record(z.string(), z.unknown())).optional(),
+    })
+    .nullable()
+    .optional(),
 });
 
 // 13. CEO Batch Review Submit (approve -> COMPLETED, rework -> REWORK/QUEUED max 1 CEO round, report to Director, save retrospective)
@@ -1691,10 +1796,64 @@ workerRouter.post('/ceo-review/submit', async (req, res, next) => {
           quickOutputs.push(t.output_text.trim());
         }
       }
-      const reportContent =
+      let reportContent =
         quickOutputs.length > 0
           ? `${quickOutputs.join('\n\n---\n\n')}\n\n_(AI Content viết, AI CEO đã nghiệm thu. Anh bấm nút loa để nghe đọc.)_`
           : body.director_report;
+
+      // Tự gợi ý lưu Mẫu việc khi cùng kiểu việc đã hoàn thành Đạt (không làm lại) >= 2 lần
+      if (approvedCount > 0 && quickOutputs.length === 0) {
+        try {
+          const sampleTask = body.decisions.length > 0 ? await repo.getTask(body.decisions[0].task_id) : null;
+          const proj = sampleTask?.project_id ? await repo.getProject(sampleTask.project_id) : null;
+          const alreadyFromTemplate = Boolean(proj?.goal && /Chạy từ mẫu\s+[A-Z0-9_-]+/i.test(proj.goal));
+          if (sampleTask && !alreadyFromTemplate && (sampleTask.rework_count ?? 0) === 0 && (sampleTask.ceo_rework_count ?? 0) === 0) {
+            const rawLabel = (proj?.name || sampleTask.title || '').trim();
+            const prefixWords = rawLabel
+              .toLowerCase()
+              .normalize('NFD')
+              .replace(/[\u0300-\u036f]/g, '')
+              .replace(/đ/g, 'd')
+              .replace(/[^a-z0-9\s]/g, ' ')
+              .split(/\s+/)
+              .filter((w) => w.length >= 2)
+              .slice(0, 3)
+              .join(' ');
+            if (prefixWords.length >= 6) {
+              const allTasks = await repo.listTasks();
+              const similarPassed = allTasks.filter((t) => {
+                if (t.status !== 'COMPLETED') return false;
+                if ((t.rework_count ?? 0) > 0 || (t.ceo_rework_count ?? 0) > 0) return false;
+                const norm = (t.title || '')
+                  .toLowerCase()
+                  .normalize('NFD')
+                  .replace(/[\u0300-\u036f]/g, '')
+                  .replace(/đ/g, 'd')
+                  .replace(/[^a-z0-9\s]/g, ' ');
+                const tokens = prefixWords.split(' ');
+                return tokens.every((tk) => norm.includes(tk));
+              });
+              const distinctProjects = new Set(similarPassed.map((t) => t.project_id || t.id));
+              if (distinctProjects.size >= 2) {
+                const existingTpls = await templateRepo.list(false).catch(() => []);
+                const alreadyTpl = existingTpls.some((tpl) => {
+                  const tn = tpl.name
+                    .toLowerCase()
+                    .normalize('NFD')
+                    .replace(/[\u0300-\u036f]/g, '')
+                    .replace(/đ/g, 'd');
+                  return prefixWords.split(' ').every((tk) => tn.includes(tk));
+                });
+                if (!alreadyTpl) {
+                  reportContent += `\n\n💡 **Gợi ý lưu Mẫu việc:** Kiểu việc *"${rawLabel.slice(0, 70)}"* đã hoàn thành Đạt **${distinctProjects.size} lần** liên tiếp. Anh có muốn em **lưu thành Mẫu việc** để lần sau chỉ cần nhắn 1 câu là chạy ngay không?`;
+                }
+              }
+            }
+          }
+        } catch {
+          // non-blocking
+        }
+      }
 
       // Video/ảnh/tệp nhân sự AI đã nộp đi kèm báo cáo để Giám đốc bấm xem ngay trong chat CEO.
       const reportFiles: string[] = [];

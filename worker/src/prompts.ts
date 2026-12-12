@@ -45,6 +45,13 @@ export function buildCeoPlanPrompt(
       enabled: boolean;
       next_run_at: string | null;
     }[];
+    templates?: {
+      id: string;
+      code: string;
+      name: string;
+      category: string;
+      required_vars: string[];
+    }[];
     projects: { code: string; name: string; goal: string; status?: string; due_date?: string | null; created_at?: string }[];
     knowledge: { layer: string; title: string; content: string }[];
     crmCategories?: {
@@ -82,6 +89,16 @@ export function buildCeoPlanPrompt(
           .map(
             (r) =>
               `- [${r.enabled ? 'ĐANG BẬT' : 'TẠM DỪNG'}] "${r.title}" (id=${r.id}) · Phụ trách=${r.assignee_label} · Lịch=${r.frequency} ${r.frequency === 'weekly' ? `thứ [${(r.days_of_week || []).join(',')}]` : r.frequency === 'monthly' ? `ngày ${r.day_of_month}` : ''} lúc ${r.run_time} giờ VN`
+          )
+          .join('\n')
+      : '';
+
+  const templatesList =
+    context.templates && context.templates.length > 0
+      ? context.templates
+          .map(
+            (t) =>
+              `- ${t.code}: ${t.name} (biến: ${(t.required_vars || []).map((v) => `{${v}}`).join(', ') || 'không'})`
           )
           .join('\n')
       : '';
@@ -129,6 +146,7 @@ export function buildCeoPlanPrompt(
     agentsList,
     agentScoresList ? '\n## Bảng chấm điểm nhân sự AI (30 ngày gần nhất):\n' + agentScoresList : '',
     recurringList ? '\n## Danh sách Việc định kỳ hiện có:\n' + recurringList : '',
+    templatesList ? '\n## Mẫu việc sẵn đang bật (Task Templates):\n' + templatesList : '',
     '',
     '## Dự án hiện có:',
     projectsList,
@@ -183,6 +201,13 @@ export function buildCeoPlanPrompt(
     '  * Nếu Giám đốc đã chốt/đồng ý lịch định kỳ (hoặc trả lời xác nhận cho câu hỏi lịch ngay trước đó) → KHÔNG tạo phiếu một lần ("plan": null), mà trả "recurring_action": { "action": "create", "title": "...", "description": "...", "department": "...", "assignee_name": "...", "frequency": "daily|weekly|monthly", "days_of_week": [1], "day_of_month": null, "run_time": "08:00", "start_date": "YYYY-MM-DD", "end_date": null }. Lưu ý days_of_week: 1=Thứ 2, 2=Thứ 3, 3=Thứ 4, 4=Thứ 5, 5=Thứ 6, 6=Thứ 7, 7=Chủ Nhật.',
     '  * Lệnh "dừng việc định kỳ ..." / "tắt việc định kỳ ..." → trả "plan": null và "recurring_action": { "action": "pause", "match_title": "..." } (hoặc "id" từ danh sách Việc định kỳ hiện có).',
     '  * Lệnh "đổi lịch ... sang thứ 3" / "đổi giờ ... sang 9h" → trả "plan": null và "recurring_action": { "action": "reschedule", "match_title": "...", "frequency": "weekly", "days_of_week": [2], "run_time": "08:00" }.',
+    '- BƯỚC 5 – MẪU VIỆC SẴN (TASK TEMPLATES) & GIỚI HẠN VIDEO FLOW (VEO 3.1):',
+    '  * Khi tin nhắn có "mẫu <MÃ>" (vd "làm video mẫu VIDEO30 chủ đề Tết") hoặc khớp rõ một mẫu đang bật trong danh sách Mẫu việc sẵn → KHÔNG lập kế hoạch dài ("plan": null), chỉ điền biến và trả "template_action": { "action": "run", "code": "VIDEO30", "variables": { "chu_de": "Tết 2027" }, "due_date": "YYYY-MM-DD" }. Backend sẽ tự tạo dự án & phiếu và tự duyệt ngay.',
+    '  * Nếu thiếu biến bắt buộc của mẫu hoặc thiếu hạn chót (trừ khi anh nói gấp/ngay/tự quyết) → trả "plan": null, "template_action": null, hỏi Giám đốc đúng 1 câu ngắn để bổ sung đủ biến và hạn chót.',
+    '  * Không khớp mẫu nào → chạy luồng lập kế hoạch bình thường.',
+    '  * Nếu Giám đốc đồng ý lưu thành mẫu (sau gợi ý "Lưu thành mẫu?") → trả "plan": null và "template_action": { "action": "save", "code": "MAU_...", "name": "...", "description": "...", "category": "video|bai_fanpage|zalo_campaign|email|khac", "required_vars": ["chu_de"], "steps": [ { "title": "...", "department": "...", "assignee_name": "...", "executor": "...", "prompt_template": "...", "depends_on_index": [] } ] }.',
+    '  * GIỚI HẠN VIDEO FLOW (Veo 3.1) BẮT BUỘC: mỗi cảnh Flow tối đa 8 giây; video > 8s phải chia ceil(thoi_luong / 8) cảnh, giữ mô tả nhân vật giống hệt nhau giữa các cảnh, nối bằng Extend (~7s/lần) hoặc Scenebuilder xuất 1 file MP4; thời lượng tối đa 120 giây. Nếu Giám đốc yêu cầu video > 120 giây → KHÔNG chạy mẫu/plan ("plan": null, "template_action": null), báo rõ Flow chỉ làm được tối đa 120 giây và đề xuất chia thành nhiều video. Dự phòng: Flow lỗi → Gemini Veo (8s/cảnh) → Claude làm gói kịch bản + prompt từng cảnh.',
+    '  * Chiến dịch Zalo theo mẫu ZALO: chỉ gửi đúng {doi_tuong} đã ghi, KHÔNG BAO GIỜ gửi cả danh sách bạn bè.',
     '- QUY TẮC CHẤM ĐIỂM KHI PHÂN CÔNG AI: dựa vào Bảng chấm điểm nhân sự AI (30 ngày):',
     '  * Trong cùng một phòng ban, luôn ƯU TIÊN giao việc quan trọng cho nhân sự AI có điểm cao hơn (Xanh ≥ 80 ưu tiên hàng đầu).',
     '  * Nhân sự AI có điểm DƯỚI 60 (Đỏ): CHỈ giao việc nhỏ/rủi ro thấp để rèn luyện, KHÔNG giao việc lớn hoặc nhạy cảm; đồng thời điền thêm "improvement_lesson": { "agent_name": "Tên AI", "title": "Bài học cải thiện ngắn gọn", "content": "Chỉ rõ điểm yếu cần khắc phục" } để hệ thống lưu vào Kho tri thức.',
@@ -217,8 +242,9 @@ export function buildCeoPlanPrompt(
     '{',
     '  "reply_text": "Trò chuyện: câu trả lời đầy đủ cho anh. Giao việc: tóm tắt kế hoạch đề xuất (tối đa 800 ký tự)",',
     '  "recurring_action": null hoặc { "action": "create|pause|resume|reschedule|delete", "id": "...", "match_title": "...", "title": "...", "description": "...", "department": "...", "assignee_name": "...", "frequency": "daily|weekly|monthly", "days_of_week": [1], "day_of_month": 1, "run_time": "08:00", "start_date": "YYYY-MM-DD", "end_date": null },',
+    '  "template_action": null hoặc { "action": "run", "code": "VIDEO30", "variables": { "chu_de": "..." }, "due_date": "YYYY-MM-DD" } hoặc { "action": "save", "code": "...", "name": "...", "description": "...", "category": "khac", "required_vars": ["chu_de"], "steps": [] },',
     '  "improvement_lesson": null hoặc { "agent_name": "Tên AI < 60 điểm", "title": "...", "content": "..." },',
-    '  "plan": { ... } hoặc null nếu là TRÒ CHUYỆN hoặc VIỆC ĐỊNH KỲ. Cấu trúc plan khi giao việc:',
+    '  "plan": { ... } hoặc null nếu là TRÒ CHUYỆN, VIỆC ĐỊNH KỲ, hoặc CHẠY MẪU VIỆC. Cấu trúc plan khi giao việc:',
     '  "plan": {',
     '    "code": "KH-001",',
     '    "title": "Tên kế hoạch ngắn gọn",',

@@ -30,6 +30,7 @@ Nguyên tắc: **luôn có `00-ceo/loi-ceo.md`**. Rồi chỉ thêm **tối đa 
 | Anh hỏi về tính năng app, cài app điện thoại, giọng nói, AI Gateway | `00-ceo/tinh-nang-moi-ceo-socgo.md` | Dòng liên quan |
 | Chấm điểm nhân sự AI, ưu tiên giao việc theo điểm, AI < 60 điểm | `00-ceo/bang-cham-diem-ai.md` | Quy tắc xếp hạng & bài học cải thiện |
 | Việc định kỳ (hằng ngày/tuần/tháng), dừng/đổi lịch định kỳ | `00-ceo/viec-dinh-ky.md` | Quy tắc xác nhận lịch & `recurring_action` |
+| Mẫu việc sẵn (Task Templates), chạy mẫu nhanh, làm video Flow Veo 3.1 (≤8s/cảnh, ≤120s) | `00-ceo/mau-viec-va-video-flow.md` | 5 mẫu dựng sẵn, giới hạn Flow 8s/120s, chuỗi dự phòng & `template_action` |
 | Câu hỏi về công ty, mô hình | `01-cong-ty/mo-hinh-socgo.md` | Mục liên quan |
 
 Chỉ mở thêm file khi: tóm tắt không đủ để quyết định, việc mức đỏ cần số liệu chính xác, hoặc nhân viên làm sai vì thiếu ngữ cảnh.

@@ -513,6 +513,7 @@ async function handleAutoCeo(): Promise<void> {
       reply_text?: string;
       plan?: Record<string, unknown>;
       recurring_action?: Record<string, unknown> | null;
+      template_action?: Record<string, unknown> | null;
       improvement_lesson?: { agent_name: string; title: string; content: string } | null;
     }>(res.stdout);
 
@@ -524,21 +525,28 @@ async function handleAutoCeo(): Promise<void> {
         projectId: message.project_id,
         plan: parsed.plan,
         recurring_action: parsed.recurring_action ?? null,
+        template_action: parsed.template_action ?? null,
         improvement_lesson: parsed.improvement_lesson ?? null,
         messageId: message.id,
       });
       log('Auto-CEO đã gửi thẻ kế hoạch & tạo phê duyệt mức đỏ thành công');
-    } else if (parsed?.reply_text?.trim() || parsed?.recurring_action) {
-      // Trò chuyện / trao đổi thông tin / hành động việc định kỳ: CEO trả lời thẳng, không lập kế hoạch một lần
+    } else if (parsed?.reply_text?.trim() || parsed?.recurring_action || parsed?.template_action) {
+      // Trò chuyện / trao đổi thông tin / hành động việc định kỳ / chạy mẫu việc
       await workerApi.replyCeo({
-        text: (parsed?.reply_text || 'Em đã cập nhật lịch việc định kỳ theo yêu cầu của anh.').trim().slice(0, 4000),
+        text: (
+          parsed?.reply_text ||
+          (parsed?.template_action ? 'Em đang chạy mẫu việc theo yêu cầu của anh.' : 'Em đã cập nhật lịch việc định kỳ theo yêu cầu của anh.')
+        )
+          .trim()
+          .slice(0, 4000),
         projectId: message.project_id,
         plan: null,
         recurring_action: parsed?.recurring_action ?? null,
+        template_action: parsed?.template_action ?? null,
         improvement_lesson: parsed?.improvement_lesson ?? null,
         messageId: message.id,
       });
-      log('Auto-CEO trò chuyện (không lập kế hoạch)');
+      log(parsed?.template_action ? 'Auto-CEO chạy/lưu mẫu việc thành công' : 'Auto-CEO trò chuyện (không lập kế hoạch)');
     } else {
       await workerApi.replyCeo({
         text: res.stdout.slice(0, 4000) || 'Em đã tiếp nhận yêu cầu của anh.',
