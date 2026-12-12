@@ -291,19 +291,6 @@ export function ZaloJoinGroupStudio({
 
   return (
     <form className="card zjg-studio" onSubmit={handleSubmit}>
-      {/* Studio Header */}
-      <div className="zjg-head">
-        <div className="zjg-head-left">
-          <span className="zjg-head-ico">
-            <Rocket style={{ width: 18, height: 18 }} />
-          </span>
-          <div>
-            <h2>Tham gia nhóm Zalo</h2>
-            <p className="tiny muted">Dán link nhóm, chọn nick rồi gửi duyệt.</p>
-          </div>
-        </div>
-      </div>
-
       {/* 3-Column Studio Body */}
       <div className="zjg-grid">
         {/* CỘT 1: Cấu hình kịch bản */}

@@ -317,19 +317,6 @@ export function ZaloRadarHunterStudio({
 
   return (
     <div className="zrh-wrap">
-      {/* Header + System Status */}
-      <div className="card zrh-head">
-        <div className="zjg-head-left">
-          <span className="zrh-head-ico">
-            <Radio style={{ width: 19, height: 19 }} />
-          </span>
-          <div>
-            <h2>Rada đi săn</h2>
-            <p className="tiny muted">Quét tin nhắn nhóm theo từ khóa, bắt khách tiềm năng rồi kết bạn, nhắn tin hoặc lưu CRM.</p>
-          </div>
-        </div>
-      </div>
-
       {/* 3 Stats Cards */}
       <div className="zrh-stats">
         <div className="card zrh-stat-card">
