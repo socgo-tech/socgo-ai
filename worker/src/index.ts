@@ -773,7 +773,8 @@ function verifyBuild(repoDir: string): { ok: boolean; note: string } {
   const notes: string[] = [];
   for (const part of parts) {
     const dir = path.join(repoDir, part);
-    const install = sh('npm', ['ci', '--no-audit', '--no-fund'], dir);
+    // NODE_ENV=production trên VPS làm npm bỏ devDependencies (tsc, vite) -> luôn cài cả dev
+    const install = sh('npm', ['ci', '--include=dev', '--no-audit', '--no-fund'], dir);
     if (!install.ok) return { ok: false, note: `npm ci ${part} lỗi:\n${install.out.slice(-1500)}` };
     const build = sh('npm', ['run', 'build'], dir);
     if (!build.ok) return { ok: false, note: `npm run build ${part} lỗi:\n${build.out.slice(-1500)}` };
@@ -803,11 +804,15 @@ function commitAndPushMain(repoDir: string, code: string, title: string, actor =
   const branch = repoBranch(code);
   try {
     git(['add', '-A'], repoDir);
-    if (!git(['status', '--porcelain'], repoDir)) return `${actor} không thay đổi tệp mã nguồn nào.`;
-    git(
-      ['-c', `user.name=SocGO AI ${actor}`, '-c', 'user.email=worker@socgo.vn', 'commit', '-q', '-m', `${code}: ${title}`],
-      repoDir
-    );
+    if (git(['status', '--porcelain'], repoDir)) {
+      git(
+        ['-c', `user.name=SocGO AI ${actor}`, '-c', 'user.email=worker@socgo.vn', 'commit', '-q', '-m', `${code}: ${title}`],
+        repoDir
+      );
+    } else if (git(['rev-list', '--count', `origin/${workerConfig.gitBaseBranch}..HEAD`], repoDir) === '0') {
+      return `${actor} không thay đổi tệp mã nguồn nào.`;
+    }
+    // (Lần làm lại: code đã nằm sẵn ở nhánh ai/<mã> từ lần trước thì vẫn build lại và đẩy main)
     const stat = git(['diff', '--stat', `origin/${workerConfig.gitBaseBranch}`, 'HEAD'], repoDir);
     const build = verifyBuild(repoDir);
     if (build.ok && workerConfig.pushToMain) {
