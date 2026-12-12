@@ -19,9 +19,9 @@ const ALL_SPRITES = [
 
 const BUBBLE_LINES = [
   'Sếp ơi, em chờ việc mới ạ! ✨',
-  'Sẵn sàng rồi, giao việc nhé sếp! 🚀',
-  'Làm video, bài hay Zalo ạ sếp?',
-  'Đội AI 100% sẵn sàng ạ! 💪',
+  'Giao việc mới nhé sếp ơi! 🚀',
+  'Làm video hay bài đăng ạ?',
+  'Đội AI sẵn sàng 100% ạ! 💪',
 ];
 
 function getPhase(): 'day' | 'sunset' | 'night' {
@@ -49,11 +49,11 @@ export function DecisionAssistantStage({ onAssignNewTask }: DecisionAssistantSta
     }
   }, []);
 
-  // Rotate encouraging speech lines every 6.5s
+  // Rotate encouraging speech lines every 4.5s
   useEffect(() => {
     const id = window.setInterval(() => {
       setLineIdx((i) => (i + 1) % BUBBLE_LINES.length);
-    }, 6500);
+    }, 4500);
     return () => window.clearInterval(id);
   }, []);
 
@@ -111,7 +111,9 @@ export function DecisionAssistantStage({ onAssignNewTask }: DecisionAssistantSta
   }, [isWavingNow]);
 
   const activeSprite = isWavingNow ? '/brand/assistant-wave.png' : WALK_FRAMES[walkFrame];
-  const tailLeft = Math.max(18, Math.min(82, posX));
+  // Bubble smoothly follows her head while staying safely inside the card bounds
+  const bubbleLeft = Math.max(32, Math.min(68, posX));
+  const tailOffsetPct = Math.max(20, Math.min(80, 50 + (posX - bubbleLeft) * 1.6));
 
   return (
     <div
@@ -157,11 +159,11 @@ export function DecisionAssistantStage({ onAssignNewTask }: DecisionAssistantSta
         <div className="asst-floor" />
       </div>
 
-      {/* Compact 1-line speech bubble positioned below the wall logo — never hides logo or clips */}
-      <div className="asst-bubble-track">
+      {/* Compact 1-line speech bubble gliding right above her head below the wall logo */}
+      <div className="asst-bubble-track" style={{ left: `${bubbleLeft}%` }}>
         <div className="asst-bubble" key={lineIdx}>
           <span>{BUBBLE_LINES[lineIdx]}</span>
-          <i className="asst-bubble-tail" style={{ left: `${tailLeft}%` }} aria-hidden="true" />
+          <i className="asst-bubble-tail" style={{ left: `${tailOffsetPct}%` }} aria-hidden="true" />
         </div>
       </div>
 
