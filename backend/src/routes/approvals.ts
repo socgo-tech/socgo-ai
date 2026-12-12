@@ -238,9 +238,20 @@ export async function decideApproval(
       if (linkedMsg) {
         const msgs = await repo.listCeoMessages(linkedMsg.project_id || undefined).catch(() => []);
         const planAt = new Date(linkedMsg.created_at).getTime();
-        const director = msgs
-          .filter((m) => m.sender === 'director' && new Date(m.created_at).getTime() <= planAt)
-          .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())[0];
+        // Tin Giám đốc gần nhất có đính kèm, trong 24h trước kế hoạch và sau kế hoạch trước đó
+        // (vd: anh gửi việc kèm ảnh → CEO hỏi deadline → anh trả lời → ảnh vẫn đi theo phiếu).
+        const prior = msgs
+          .filter((m) => new Date(m.created_at).getTime() <= planAt && m.id !== linkedMsg.id)
+          .filter((m) => planAt - new Date(m.created_at).getTime() <= 24 * 3600_000)
+          .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+        let director: (typeof prior)[number] | undefined;
+        for (const m of prior) {
+          if (m.sender === 'ceo' && m.plan_data) break;
+          if (m.sender === 'director' && Array.isArray(m.attachments) && m.attachments.length > 0) {
+            director = m;
+            break;
+          }
+        }
         if (director && Array.isArray(director.attachments) && director.attachments.length > 0) {
           sourceAttachments = [...director.attachments, ...sourceAttachments];
           sourceAt = director.created_at;

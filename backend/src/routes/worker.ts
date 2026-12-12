@@ -1053,8 +1053,8 @@ workerRouter.post('/ceo/claim', async (_req, res, next) => {
 
     // Hội thoại gần đây (24h) để CEO hiểu câu trả lời nối tiếp, vd Giám đốc trả lời câu hỏi deadline.
     const recentMessages = await getPool()
-      .query<{ sender: string; content: string; created_at: string }>(
-        `SELECT sender, LEFT(content, 500) AS content, created_at
+      .query<{ sender: string; content: string; created_at: string; attachments: string[] | null; has_plan: boolean }>(
+        `SELECT sender, LEFT(content, 500) AS content, created_at, attachments, (plan_data IS NOT NULL) AS has_plan
            FROM public.ceo_messages
           WHERE company_id = $1 AND id <> $2
             AND created_at <= $3 AND created_at > $3::timestamptz - interval '24 hours'
@@ -1067,7 +1067,18 @@ workerRouter.post('/ceo/claim', async (_req, res, next) => {
 
     broadcastRealtime('ceo_messages', 'UPDATE', message.id);
     // SG-023: đường dẫn tệp đính kèm thật để Worker CEO tải về và xem.
-    const attachment_files = resolveUploadRefs(message.company_id, message.attachments, message.created_at).map(
+    // Tin hiện tại không có tệp (vd anh chỉ trả lời deadline) → lấy tệp của tin giao việc gốc ngay trước đó.
+    let attSource: { attachments: string[]; created_at: string } = message;
+    if (!message.attachments || message.attachments.length === 0) {
+      for (const m of [...recentMessages].reverse()) {
+        if (m.sender === 'ceo' && m.has_plan) break;
+        if (m.sender === 'director' && Array.isArray(m.attachments) && m.attachments.length > 0) {
+          attSource = { attachments: m.attachments, created_at: m.created_at };
+          break;
+        }
+      }
+    }
+    const attachment_files = resolveUploadRefs(message.company_id, attSource.attachments, attSource.created_at).map(
       (f) => ({ name: f.name, url: f.url, size: f.size })
     );
     res.json({
@@ -1082,7 +1093,7 @@ workerRouter.post('/ceo/claim', async (_req, res, next) => {
           crmCategories: crmSummary?.by_category || [],
           zaloAccounts,
           aiConnections,
-          recentMessages,
+          recentMessages: recentMessages.map((m) => ({ sender: m.sender, content: m.content, created_at: m.created_at })),
           today: new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10),
         },
       },
