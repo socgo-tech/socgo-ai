@@ -18,6 +18,9 @@ const BROWSER = (process.env.FLOW_BROWSER || (process.platform === 'linux' ? 'ch
 const BROWSER_EXECUTABLE = (process.env.FLOW_BROWSER_EXECUTABLE || '').trim();
 const NO_SANDBOX = ['1', 'true', 'yes'].includes(String(process.env.FLOW_NO_SANDBOX || '').toLowerCase());
 const MCP_COMMAND = (process.env.FLOW_MCP_COMMAND || '').trim();
+// Dùng thẳng Chrome đang mở của anh Hải (đã đăng nhập Flow/Gemini) qua tiện ích "Playwright MCP Bridge".
+// Mặc định bật trên Windows; tắt bằng FLOW_USE_EXTENSION=0.
+const USE_EXTENSION = !['0', 'false', 'no'].includes(String(process.env.FLOW_USE_EXTENSION ?? (process.platform === 'win32' ? '1' : '0')).toLowerCase());
 const JOB_TIMEOUT_MS = Number(process.env.FLOW_JOB_TIMEOUT_MS || 20 * 60_000);
 const MODEL = (process.env.FLOW_MODEL || workerConfig.execModel || 'sonnet').trim();
 const NAME = (process.env.FLOW_WORKER_NAME || `${workerConfig.workerName}-GoogleAI`).trim();
@@ -259,11 +262,15 @@ async function runJob(c: ClaimedGoogleTask): Promise<void> {
   if (!MCP_COMMAND) {
     mcpArgs.push('-y', '@playwright/mcp@latest');
   }
-  mcpArgs.push('--browser', BROWSER, '--user-data-dir', PROFILE_DIR, '--output-dir', outDir);
-  if (BROWSER_EXECUTABLE) {
+  if (USE_EXTENSION) {
+    mcpArgs.push('--extension', '--output-dir', outDir);
+  } else {
+    mcpArgs.push('--browser', BROWSER, '--user-data-dir', PROFILE_DIR, '--output-dir', outDir);
+  }
+  if (!USE_EXTENSION && BROWSER_EXECUTABLE) {
     mcpArgs.push('--executable-path', BROWSER_EXECUTABLE);
   }
-  if (NO_SANDBOX) {
+  if (!USE_EXTENSION && NO_SANDBOX) {
     mcpArgs.push('--no-sandbox');
   }
 
@@ -287,7 +294,7 @@ async function runJob(c: ClaimedGoogleTask): Promise<void> {
     });
 
   // Mỗi lần chỉ 1 phiếu dùng profile: dọn trình duyệt/khoá cũ trước khi chạy
-  await releaseBrowserProfile(`Trước phiếu ${c.task.code}`);
+  if (!USE_EXTENSION) await releaseBrowserProfile(`Trước phiếu ${c.task.code}`);
   let res = await runOnce();
   if (isProfileInUseError(`${res.stdout}\n${res.stderr}`)) {
     log(`Phiếu ${c.task.code}: profile trình duyệt đang bị khoá, dọn và chạy lại 1 lần.`);
@@ -295,7 +302,7 @@ async function runJob(c: ClaimedGoogleTask): Promise<void> {
     res = await runOnce();
   }
   // Dọn trình duyệt còn sót (ví dụ khi Claude bị timeout) để phiếu sau không bị khoá
-  await releaseBrowserProfile(`Sau phiếu ${c.task.code}`).catch(() => undefined);
+  if (!USE_EXTENSION) await releaseBrowserProfile(`Sau phiếu ${c.task.code}`).catch(() => undefined);
   fs.writeFileSync(path.join(jobDir, 'claude-output.txt'), `${res.stdout}\n\n--- stderr ---\n${res.stderr}`, 'utf8');
 
   const parsed = parseResult(res.stdout);
