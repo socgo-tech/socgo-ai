@@ -173,6 +173,8 @@ jobs:
           chown -R 1000:1000 "$APP_ROOT/worker-home" "$APP_ROOT/worker-workspace" "$APP_ROOT/google-ai-profile"
 
           docker compose up -d --build --remove-orphans
+          # Trình duyệt Google AI ẩn trên VPS đã tắt (dùng Chrome máy anh Hải)
+          docker rm -f socgo-ai-google-browser >/dev/null 2>&1 || true
 
           # Chờ Backend khỏe mạnh trên cổng 4000
           for i in $(seq 1 30); do

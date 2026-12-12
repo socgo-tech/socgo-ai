@@ -108,6 +108,8 @@ services:
       context: ./worker
       dockerfile: Dockerfile.google-ai
     container_name: socgo-ai-google-browser
+    # TẮT trên VPS (anh Hải 12/12): video/Flow/Gemini chạy bằng Chrome trên máy anh. Bật lại: docker compose --profile google-ai-vps up -d
+    profiles: ["google-ai-vps"]
     restart: unless-stopped
     # tini làm PID 1 để dọn tiến trình Chromium 'zombie' sau mỗi phiếu
     init: true
