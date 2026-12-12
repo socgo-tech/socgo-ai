@@ -18,10 +18,10 @@ const ALL_SPRITES = [
 ];
 
 const BUBBLE_LINES = [
-  'Sếp ơi, em đang chờ anh giao việc mới ạ! ✨',
-  'Hết việc chờ duyệt rồi — mình chạy chiến dịch mới nhé sếp? 🚀',
-  'Hôm nay sếp muốn làm video, bài Fanpage hay nhắn Zalo ạ?',
-  'Đội AI đang sung sức 100%, chỉ chờ lệnh sếp thôi ạ! 💪',
+  'Sếp ơi, em chờ việc mới ạ! ✨',
+  'Sẵn sàng rồi, giao việc nhé sếp! 🚀',
+  'Làm video, bài hay Zalo ạ sếp?',
+  'Đội AI 100% sẵn sàng ạ! 💪',
 ];
 
 function getPhase(): 'day' | 'sunset' | 'night' {
@@ -132,26 +132,32 @@ export function DecisionAssistantStage({ onAssignNewTask }: DecisionAssistantSta
         }
       }}
     >
-      {/* Soft airy pastel studio backdrop — no jarring dark box */}
+      {/* Scenic sky + branded SocGO lobby wall */}
       <div className="asst-backdrop" aria-hidden="true">
         <span className="asst-glow-orb" />
+        <span className="asst-cloud c1" />
+        <span className="asst-cloud c2" />
+        <div className="asst-wall-brand">
+          <img
+            src="/brand/socgo-wall-logo.png"
+            alt="SOCGO — Hẹn giờ đi - Chọn giá tốt"
+            className="asst-wall-logo"
+            draggable={false}
+          />
+        </div>
         <svg className="asst-decor" viewBox="0 0 420 170" preserveAspectRatio="none">
           {/* Soft potted plant on left */}
-          <g opacity="0.55">
-            <path d="M32 132 C22 110 14 102 22 92 C30 98 34 114 36 132 Z" fill="#34d399" />
-            <path d="M38 132 C46 106 58 98 54 88 C44 92 39 112 36 132 Z" fill="#10b981" />
-            <path d="M35 132 C34 108 32 90 38 82 C44 92 40 112 37 132 Z" fill="#059669" />
-            <rect x="25" y="130" width="22" height="16" rx="4" fill="#cbd5e1" />
+          <g opacity="0.6">
+            <path d="M28 142 C18 120 10 112 18 102 C26 108 30 124 32 142 Z" fill="#34d399" />
+            <path d="M34 142 C42 116 54 108 50 98 C40 102 35 122 32 142 Z" fill="#10b981" />
+            <path d="M31 142 C30 118 28 100 34 92 C40 102 36 122 33 142 Z" fill="#059669" />
+            <rect x="21" y="140" width="22" height="16" rx="4" fill="#cbd5e1" />
           </g>
-          {/* Minimal floating shelf / accent frame on right */}
-          <rect x="332" y="56" width="56" height="34" rx="8" fill="currentColor" opacity="0.06" />
-          <rect x="340" y="64" width="24" height="4" rx="2" fill="currentColor" opacity="0.14" />
-          <rect x="340" y="73" width="38" height="3" rx="1.5" fill="currentColor" opacity="0.1" />
         </svg>
         <div className="asst-floor" />
       </div>
 
-      {/* Speech bubble centered cleanly so text NEVER clips; tail tracks her smoothly */}
+      {/* Compact 1-line speech bubble positioned below the wall logo — never hides logo or clips */}
       <div className="asst-bubble-track">
         <div className="asst-bubble" key={lineIdx}>
           <span>{BUBBLE_LINES[lineIdx]}</span>
