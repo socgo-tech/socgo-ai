@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   ArrowUpRight,
   Calendar,
@@ -54,6 +54,11 @@ function getPaginationRange(current: number, total: number): Array<number | 'ell
 
 export function ProjectsPage() {
   const { showToast } = useToast();
+  const [searchParams] = useSearchParams();
+  const initialStatus = (() => {
+    const raw = searchParams.get('status') || '';
+    return raw === 'active' || raw === 'paused' || raw === 'done' ? raw : '';
+  })();
   const [projects, setProjects] = useState<Project[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [loading, setLoading] = useState(true);
@@ -61,7 +66,7 @@ export function ProjectsPage() {
   // Filters, View & Sort
   const [viewMode, setViewMode] = useState<ViewMode>('grid');
   const [query, setQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<ProjectStatusTab>('');
+  const [statusFilter, setStatusFilter] = useState<ProjectStatusTab>(initialStatus);
   const [pmFilter, setPmFilter] = useState('');
   const [sortBy, setSortBy] = useState<ProjectSort>('newest');
   const [dateRange, setDateRange] = useState<DateRangeValue>(INITIAL_DATE_RANGE);

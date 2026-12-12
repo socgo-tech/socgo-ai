@@ -705,7 +705,7 @@ export function DashboardPage() {
               </Link>
             </div>
             <div className="v2-stats-grid">
-              <div className="v2-stat-cell">
+              <Link to="/projects?status=active" className="v2-stat-cell v2-stat-link" title="Xem các dự án đang chạy">
                 <div className="between">
                   <div className="v2-stat-num">{loading ? '—' : kpis?.active_projects ?? 0}</div>
                   <FolderKanban className="icon muted" style={{ width: 16, height: 16 }} />
@@ -713,8 +713,8 @@ export function DashboardPage() {
                 <div className="tiny muted" style={{ marginTop: 4 }}>
                   Dự án đang chạy
                 </div>
-              </div>
-              <div className="v2-stat-cell">
+              </Link>
+              <Link to="/people" className="v2-stat-cell v2-stat-link" title="Xem danh sách nhân sự AI">
                 <div className="between">
                   <div className="v2-stat-num">{loading ? '—' : kpis?.total_agents ?? 0}</div>
                   <Users className="icon muted" style={{ width: 16, height: 16 }} />
@@ -722,8 +722,8 @@ export function DashboardPage() {
                 <div className="tiny muted" style={{ marginTop: 4 }}>
                   Nhân sự AI
                 </div>
-              </div>
-              <div className="v2-stat-cell">
+              </Link>
+              <Link to="/tasks?focus=doing" className="v2-stat-cell v2-stat-link" title="Xem các công việc đang xử lý">
                 <div className="between">
                   <div className="v2-stat-num">{loading ? '—' : kpis?.in_progress_tasks ?? 0}</div>
                   <Activity className="icon muted" style={{ width: 16, height: 16 }} />
@@ -731,8 +731,8 @@ export function DashboardPage() {
                 <div className="tiny muted" style={{ marginTop: 4 }}>
                   Việc đang xử lý
                 </div>
-              </div>
-              <div className="v2-stat-cell">
+              </Link>
+              <Link to="/tasks?focus=done" className="v2-stat-cell v2-stat-link" title="Xem các công việc đã hoàn thành">
                 <div className="between">
                   <div className="v2-stat-num">{loading ? '—' : kpis?.completed_tasks ?? 0}</div>
                   <Check className="icon muted" style={{ width: 16, height: 16 }} />
@@ -740,7 +740,7 @@ export function DashboardPage() {
                 <div className="tiny muted" style={{ marginTop: 4 }}>
                   Việc hoàn thành
                 </div>
-              </div>
+              </Link>
             </div>
 
             {summary?.zalo && (

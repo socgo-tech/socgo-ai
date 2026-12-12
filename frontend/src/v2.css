@@ -11342,3 +11342,14 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
   color: #b45309;
   font-variant-numeric: tabular-nums;
 }
+
+.v2-stat-link {
+  display: block;
+  text-decoration: none;
+  color: inherit;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+.v2-stat-link:hover {
+  background: var(--surface-subtle, #f8fafc);
+}

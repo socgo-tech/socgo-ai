@@ -112,7 +112,12 @@ export function TasksPage() {
 
   // View & Filters
   const [viewMode, setViewMode] = useState<ViewMode>('board');
-  const [quickFocus, setQuickFocus] = useState<QuickFocus>('all');
+  const [quickFocus, setQuickFocus] = useState<QuickFocus>(() => {
+    const raw = searchParams.get('focus') || '';
+    return raw === 'todo' || raw === 'doing' || raw === 'review' || raw === 'rework' || raw === 'done' || raw === 'attention'
+      ? raw
+      : 'all';
+  });
   const [query, setQuery] = useState('');
   const [projectId, setProjectId] = useState(searchParams.get('projectId') || '');
   const [departmentId, setDepartmentId] = useState('');
