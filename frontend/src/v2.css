@@ -10743,3 +10743,36 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
     font-size: 15px;
   }
 }
+
+/* Header worker indicator: full label on desktop, "● Live" pill on phones */
+.v2-worker-short {
+  display: none;
+}
+@media (max-width: 767px) {
+  .v2-worker-pill .v2-worker-full {
+    display: none !important;
+  }
+  .v2-worker-pill .v2-worker-short {
+    display: inline !important;
+  }
+  .v2-worker-pill {
+    gap: 6px;
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    background: color-mix(in srgb, currentColor 12%, transparent);
+  }
+  .v2-worker-pill:not(.offline):not(.paused) .v2-dot {
+    animation: v2LivePulse 1.8s ease-in-out infinite;
+  }
+  .v2-worker-pill.offline {
+    color: #dc2626;
+  }
+}
+@keyframes v2LivePulse {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 45%, transparent); }
+  50% { box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 0%, transparent); }
+}

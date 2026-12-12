@@ -443,7 +443,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               onClick={() => setActiveDrawer('worker')}
             >
               <span className="v2-dot" />
-              <span>{workerLabel}</span>
+              <span className="v2-worker-full">{workerLabel}</span>
+              <span className="v2-worker-short">
+                {workerStatusClass === 'paused' ? 'Tạm dừng' : workerStatusClass === 'offline' ? 'Offline' : 'Live'}
+              </span>
             </button>
 
             <button
