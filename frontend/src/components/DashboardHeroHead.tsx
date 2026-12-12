@@ -56,6 +56,15 @@ function toYmd(d: Date): string {
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 }
 
+type DayPhase = 'morning' | 'day' | 'sunset' | 'night';
+
+function getDayPhase(hour: number): DayPhase {
+  if (hour >= 5 && hour < 11) return 'morning';
+  if (hour >= 11 && hour < 17) return 'day';
+  if (hour >= 17 && hour < 19) return 'sunset';
+  return 'night';
+}
+
 function getTimeGreeting(hour: number): string {
   if (hour >= 5 && hour < 11) return 'Chào buổi sáng, Giám đốc.';
   if (hour >= 11 && hour < 14) return 'Chào buổi trưa, Giám đốc.';
@@ -275,15 +284,21 @@ function WeatherGlyph({ kind }: { kind: ReturnType<typeof describeWeather>['kind
 }
 
 export function DashboardHeroHead() {
-  const [now] = useState(() => new Date());
+  const [now, setNow] = useState(() => new Date());
   const [cityId, setCityId] = useState<string>(() => localStorage.getItem(WEATHER_CITY_KEY) || 'hanoi');
   const [weather, setWeather] = useState<WeatherState | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
   const city = useMemo(() => VN_CITIES.find((c) => c.id === cityId) || VN_CITIES[0], [cityId]);
   const occasion = useMemo(() => resolveOccasion(now), [now]);
   const greeting = useMemo(() => getTimeGreeting(now.getHours()), [now]);
+  const dayPhase = useMemo(() => getDayPhase(now.getHours()), [now]);
 
   const todayDisplay = useMemo(
     () =>
@@ -357,7 +372,8 @@ export function DashboardHeroHead() {
   const weatherMeta = weather ? describeWeather(weather.code, weather.isDay) : null;
 
   return (
-    <div className={`v2-page-head v2-hero-banner tone-${occasion.tone}`}>
+    <div className={`v2-page-head v2-hero-banner tone-${occasion.tone} phase-${dayPhase}`}>
+      <div className="v2-hero-sky" aria-hidden="true" />
       <div className="v2-hero-left">
         <div className="v2-hero-occasion">
           <span className="v2-hero-emoji" aria-hidden="true">

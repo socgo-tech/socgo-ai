@@ -13651,6 +13651,7 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
    Dashboard Hero Head — Live Weather & Vietnamese Festive/Seasonal Context
    ========================================================================== */
 .v2-hero-banner {
+  position: relative;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -13661,28 +13662,124 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
   background: linear-gradient(135deg, #ffffff 0%, #f8fbff 100%);
   box-shadow: var(--shadow-sm);
   margin-bottom: 18px;
+  transition: background 0.4s ease, border-color 0.4s ease, color 0.3s ease;
 }
-.v2-hero-banner.tone-tet {
+.v2-hero-sky {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 0;
+}
+.v2-hero-left,
+.v2-hero-right {
+  position: relative;
+  z-index: 1;
+}
+
+/* Time-of-day atmospheric themes */
+.v2-hero-banner.phase-morning {
+  border-color: #fde68a;
+  background: linear-gradient(135deg, #fffbeb 0%, #f0f9ff 58%, #eff6ff 100%);
+}
+.v2-hero-banner.phase-morning .v2-hero-sky {
+  background: radial-gradient(circle at 88% 18%, rgba(251, 191, 36, 0.22) 0%, transparent 48%);
+}
+.v2-hero-banner.phase-day {
+  border-color: #dbeafe;
+  background: linear-gradient(135deg, #f8fbff 0%, #ffffff 55%, #eff6ff 100%);
+}
+.v2-hero-banner.phase-day .v2-hero-sky {
+  background: radial-gradient(circle at 90% 12%, rgba(56, 189, 248, 0.16) 0%, transparent 45%);
+}
+.v2-hero-banner.phase-sunset {
+  border-color: #fed7aa;
+  background: linear-gradient(135deg, #fff7ed 0%, #ffedd5 50%, #fdf2f8 100%);
+}
+.v2-hero-banner.phase-sunset .v2-hero-sky {
+  background: radial-gradient(circle at 86% 24%, rgba(249, 115, 22, 0.22) 0%, transparent 50%);
+}
+
+/* Night mode executive sky (19:00 – 04:59) */
+.v2-hero-banner.phase-night {
+  border-color: #334155;
+  background: linear-gradient(135deg, #0f172a 0%, #1e293b 52%, #1e1b4b 100%) !important;
+  color: #f8fafc;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.22);
+}
+.v2-hero-banner.phase-night .v2-hero-sky {
+  background:
+    radial-gradient(1.5px 1.5px at 14% 28%, rgba(255, 255, 255, 0.7), transparent),
+    radial-gradient(1.5px 1.5px at 32% 18%, rgba(255, 255, 255, 0.55), transparent),
+    radial-gradient(2px 2px at 56% 24%, rgba(224, 231, 255, 0.65), transparent),
+    radial-gradient(1.5px 1.5px at 72% 36%, rgba(255, 255, 255, 0.5), transparent),
+    radial-gradient(1.5px 1.5px at 82% 16%, rgba(255, 255, 255, 0.75), transparent),
+    radial-gradient(1.5px 1.5px at 92% 42%, rgba(255, 255, 255, 0.45), transparent),
+    radial-gradient(circle at 90% 16%, rgba(99, 102, 241, 0.28) 0%, transparent 45%);
+}
+.v2-hero-banner.phase-night h1 {
+  color: #ffffff;
+}
+.v2-hero-banner.phase-night .v2-hero-sub {
+  color: #cbd5e1;
+}
+.v2-hero-banner.phase-night .v2-hero-occasion {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.2);
+  color: #e0e7ff;
+  backdrop-filter: blur(8px);
+}
+.v2-hero-banner.phase-night.tone-xmas .v2-hero-occasion {
+  background: rgba(22, 163, 74, 0.22);
+  border-color: rgba(134, 239, 172, 0.35);
+  color: #bbf7d0;
+}
+.v2-hero-banner.phase-night.tone-tet .v2-hero-occasion {
+  background: rgba(220, 38, 38, 0.26);
+  border-color: rgba(252, 165, 165, 0.38);
+  color: #fecaca;
+}
+.v2-hero-banner.phase-night .v2-date-line,
+.v2-hero-banner.phase-night .v2-weather-pill {
+  background: rgba(255, 255, 255, 0.11);
+  border-color: rgba(255, 255, 255, 0.2);
+  color: #f8fafc;
+  backdrop-filter: blur(8px);
+}
+.v2-hero-banner.phase-night .v2-weather-pill:hover {
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(191, 219, 254, 0.5);
+}
+.v2-hero-banner.phase-night .v2-weather-desc,
+.v2-hero-banner.phase-night .v2-weather-sep {
+  color: #cbd5e1;
+}
+.v2-hero-banner.phase-night .v2-weather-city {
+  color: #93c5fd;
+}
+
+.v2-hero-banner.tone-tet:not(.phase-night) {
   border-color: #fecaca;
   background: linear-gradient(135deg, #fff5f5 0%, #fffbeb 100%);
 }
-.v2-hero-banner.tone-xmas {
+.v2-hero-banner.tone-xmas:not(.phase-night) {
   border-color: #bbf7d0;
   background: linear-gradient(135deg, #f0fdf4 0%, #fff7ed 55%, #fef2f2 100%);
 }
-.v2-hero-banner.tone-holiday {
+.v2-hero-banner.tone-holiday:not(.phase-night) {
   border-color: #fed7aa;
   background: linear-gradient(135deg, #fff7ed 0%, #fffbeb 100%);
 }
-.v2-hero-banner.tone-business {
+.v2-hero-banner.tone-business:not(.phase-night) {
   border-color: #bfdbfe;
   background: linear-gradient(135deg, #eff6ff 0%, #eef2ff 100%);
 }
-.v2-hero-banner.tone-autumn {
+.v2-hero-banner.tone-autumn:not(.phase-night) {
   border-color: #fde68a;
   background: linear-gradient(135deg, #fffbeb 0%, #fff7ed 100%);
 }
-.v2-hero-banner.tone-weekend {
+.v2-hero-banner.tone-weekend:not(.phase-night) {
   border-color: #ddd6fe;
   background: linear-gradient(135deg, #f5f3ff 0%, #f0f9ff 100%);
 }
