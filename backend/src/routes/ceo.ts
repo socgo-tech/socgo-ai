@@ -242,7 +242,8 @@ let asrUpCache: { at: number; up: boolean } | null = null;
 
 async function isVietAsrUp(): Promise<boolean> {
   if (!ASR_URL) return false;
-  if (asrUpCache && Date.now() - asrUpCache.at < 60_000) return asrUpCache.up;
+  const ttl = asrUpCache?.up ? 30_000 : 15_000;
+  if (asrUpCache && Date.now() - asrUpCache.at < ttl) return asrUpCache.up;
   let up = false;
   try {
     const r = await fetch(`${ASR_URL}/health`, { signal: AbortSignal.timeout(3000) });
@@ -257,21 +258,27 @@ async function isVietAsrUp(): Promise<boolean> {
 const MIME_EXT: Record<string, string> = {
   'audio/wav': 'wav',
   'audio/x-wav': 'wav',
+  'audio/wave': 'wav',
   'audio/webm': 'webm',
   'audio/mp4': 'm4a',
+  'audio/x-m4a': 'm4a',
+  'audio/aac': 'aac',
   'audio/ogg': 'ogg',
   'audio/mpeg': 'mp3',
+  'audio/flac': 'flac',
 };
 
 async function transcribeWithVietAsr(audio: Buffer, mime: string): Promise<string> {
   const form = new FormData();
   form.append('file', new Blob([new Uint8Array(audio)], { type: mime }), `voice.${MIME_EXT[mime] || 'wav'}`);
+  form.append('model', 'vietasr');
   form.append('response_format', 'json');
   form.append('language', 'vi');
   const r = await fetch(`${ASR_URL}/v1/audio/transcriptions`, {
     method: 'POST',
     body: form,
-    signal: AbortSignal.timeout(60_000),
+    // Keep VietASR + Gemini combined well under Nginx's 60s default proxy_read_timeout
+    signal: AbortSignal.timeout(22_000),
   });
   if (!r.ok) throw new Error(`viet-asr HTTP ${r.status}: ${(await r.text().catch(() => '')).slice(0, 200)}`);
   const json = (await r.json()) as { text?: string };
@@ -287,7 +294,8 @@ const transcribeSchema = z.object({
 ceoRouter.post('/transcribe', async (req, res, next) => {
   try {
     const body = transcribeSchema.parse(req.body);
-    const mimeBase = body.mimeType.split(';')[0].trim() || 'audio/webm';
+    const mimeBase = body.mimeType.split(';')[0].trim().toLowerCase() || 'audio/webm';
+    let vietAsrErr = '';
 
     // 1) Self-hosted VietASR on the VPS (no API key, proper Vietnamese text).
     if (ASR_URL) {
@@ -296,8 +304,10 @@ ceoRouter.post('/transcribe', async (req, res, next) => {
         res.json({ data: { text, engine: 'viet-asr' } });
         return;
       } catch (err) {
-        // fall through to Gemini
-        console.warn('[transcribe] viet-asr failed, falling back to Gemini:', err instanceof Error ? err.message : err);
+        vietAsrErr = err instanceof Error ? err.message : String(err);
+        // Immediately mark VietASR down so /asr-status stops routing devices into failures
+        asrUpCache = { at: Date.now(), up: false };
+        console.warn('[transcribe] viet-asr failed, falling back to Gemini:', vietAsrErr);
       }
     }
 
@@ -306,49 +316,70 @@ ceoRouter.post('/transcribe', async (req, res, next) => {
     const apiKey = resolveGeminiApiKey(settings);
     if (!apiKey) {
       res.status(503).json({
-        error: { message: 'Chưa cấu hình Gemini API key nên chưa đổi giọng nói thành chữ được. Anh dùng nút micro trên bàn phím nhé.' },
+        error: {
+          message: vietAsrErr
+            ? 'Máy chủ nhận giọng nói đang tạm bận và chưa có Gemini API key dự phòng. Anh thử lại hoặc dùng micro bàn phím nhé.'
+            : 'Chưa cấu hình Gemini API key nên chưa đổi giọng nói thành chữ được. Anh dùng nút micro trên bàn phím nhé.',
+        },
       });
       return;
     }
+
     const mimeType = mimeBase;
     const model = (process.env.GEMINI_STT_MODEL || 'gemini-2.5-flash').trim();
-    const r = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [
-            {
-              role: 'user',
-              parts: [
-                {
-                  text:
-                    'Chép lại chính xác lời nói trong đoạn ghi âm này thành văn bản tiếng Việt có dấu, có dấu câu. ' +
-                    'Chỉ trả về đúng nội dung lời nói, không thêm giải thích. Nếu không nghe rõ lời nào, trả về chuỗi rỗng.',
-                },
-                { inline_data: { mime_type: mimeType, data: body.audio } },
-              ],
-            },
-          ],
-          generationConfig: { temperature: 0 },
-        }),
-        signal: AbortSignal.timeout(60_000),
+    try {
+      const r = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  {
+                    text:
+                      'Chép lại chính xác lời nói trong đoạn ghi âm này thành văn bản tiếng Việt có dấu, có dấu câu. ' +
+                      'Chỉ trả về đúng nội dung lời nói, không thêm giải thích. Nếu không nghe rõ lời nào, trả về chuỗi rỗng.',
+                  },
+                  { inline_data: { mime_type: mimeType, data: body.audio } },
+                ],
+              },
+            ],
+            generationConfig: { temperature: 0 },
+          }),
+          signal: AbortSignal.timeout(22_000),
+        }
+      );
+      const json = (await r.json().catch(() => ({}))) as {
+        candidates?: { content?: { parts?: { text?: string }[] } }[];
+        error?: { message?: string };
+      };
+      if (!r.ok) {
+        const geminiMsg = json?.error?.message || `HTTP ${r.status}`;
+        console.warn('[transcribe] Gemini STT failed:', geminiMsg);
+        res.status(502).json({
+          error: {
+            message: `Không đổi được giọng nói thành chữ (${vietAsrErr ? 'VietASR lỗi & ' : ''}Gemini: ${geminiMsg})`,
+          },
+        });
+        return;
       }
-    );
-    const json = (await r.json().catch(() => ({}))) as {
-      candidates?: { content?: { parts?: { text?: string }[] } }[];
-      error?: { message?: string };
-    };
-    if (!r.ok) {
-      res.status(502).json({ error: { message: `Không đổi được giọng nói thành chữ: ${json?.error?.message || `HTTP ${r.status}`}` } });
-      return;
+      const text = (json.candidates?.[0]?.content?.parts || [])
+        .map((p) => p.text || '')
+        .join(' ')
+        .trim();
+      res.json({ data: { text, engine: 'gemini' } });
+    } catch (geminiErr) {
+      const geminiMsg = geminiErr instanceof Error ? geminiErr.message : String(geminiErr);
+      console.warn('[transcribe] Gemini STT exception:', geminiMsg);
+      res.status(502).json({
+        error: {
+          message: `Không đổi được giọng nói thành chữ (${vietAsrErr ? 'VietASR lỗi & ' : ''}Gemini: ${geminiMsg})`,
+        },
+      });
     }
-    const text = (json.candidates?.[0]?.content?.parts || [])
-      .map((p) => p.text || '')
-      .join(' ')
-      .trim();
-    res.json({ data: { text, engine: 'gemini' } });
   } catch (err) {
     next(err);
   }

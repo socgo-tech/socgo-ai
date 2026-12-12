@@ -201,6 +201,10 @@ export function useVoiceInput(opts: {
           blob = raw;
         }
         const b64 = await blobToBase64(blob);
+        if (b64.length > 4_400_000) {
+          fail('Đoạn ghi âm hơi dài, anh nói ngắn hơn (dưới 45 giây) giúp em nhé.');
+          return;
+        }
         const text = await api.transcribeAudio(b64, blob.type || 'audio/webm');
         if (text.trim()) {
           optsRef.current.setText(joinText(optsRef.current.getText(), text));
@@ -208,7 +212,14 @@ export function useVoiceInput(opts: {
           fail('Chưa nghe rõ, anh nói lại giúp em nhé.');
         }
       } catch (err) {
-        fail(err instanceof Error ? err.message : 'Không đổi được giọng nói thành chữ.');
+        // Clear cached ASR availability so subsequent attempts don't stay pinned to a failing endpoint
+        asrStatusPromise = null;
+        if (!isIOS() && getRecognitionCtor()) {
+          useRecorderRef.current = false;
+          fail('Máy chủ nhận giọng nói đang bận, đã tự chuyển sang nhận giọng nói trực tiếp — anh bấm micro nói lại nhé.');
+        } else {
+          fail(err instanceof Error ? err.message : 'Không đổi được giọng nói thành chữ.');
+        }
       } finally {
         setState('idle');
       }
