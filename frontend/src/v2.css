@@ -15449,3 +15449,6 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
     max-width: min(225px, calc(100vw - 56px));
   }
 }
+
+/* cache-bust v3: ensure brand-new CSS hash after SW cache purge */
+.v2-shell { min-height: 100dvh; }

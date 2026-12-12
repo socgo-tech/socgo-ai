@@ -1,7 +1,7 @@
 /* SocGO AI service worker (v2):
    - Always fetches fresh HTML (cache: 'no-store') so mobile PWA never loads stale index.html with deleted CSS/JS hashes.
    - Never caches API, realtime (SSE), uploaded files, or non-200/HTML-fallback responses for JS/CSS. */
-const VERSION = 'socgo-v2';
+const VERSION = 'socgo-v3';
 const SHELL = ['/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png', '/brand/socgo-icon.png'];
 
 self.addEventListener('install', (event) => {
