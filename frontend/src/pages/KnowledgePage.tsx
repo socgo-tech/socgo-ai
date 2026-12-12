@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { BookOpen, Check, Code2, Edit3, Megaphone, Plus, Search, ShieldCheck, Sparkles, Target, X } from 'lucide-react';
+import { BookOpen, Check, Code2, Edit3, Megaphone, Plus, Search, ShieldCheck, SlidersHorizontal, Sparkles, Target, X } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useRealtime } from '@/context/RealtimeContext';
 import { useToast } from '@/context/ToastContext';
@@ -36,6 +36,7 @@ export function KnowledgePage() {
   const [projectFilter, setProjectFilter] = useState('');
   const [skillDeptFilter, setSkillDeptFilter] = useState<'' | DepartmentCode>('');
   const [dateRange, setDateRange] = useState<DateRangeValue>(INITIAL_DATE_RANGE);
+  const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
 
   // Add/Edit Knowledge modal
   const [kModalOpen, setKModalOpen] = useState(false);
@@ -211,14 +212,13 @@ export function KnowledgePage() {
   const pendingVerifyCount = knowledge.length - verifiedCount;
   const qNorm = normalizeVi(query);
 
-  const hasFilters = Boolean(
-    query.trim() ||
-      selectedLayer ||
-      verifiedFilter ||
-      projectFilter ||
-      skillDeptFilter ||
-      isDateRangeActive(dateRange)
-  );
+  const activeFilterCount =
+    (tab === 'memory'
+      ? (selectedLayer ? 1 : 0) + (verifiedFilter ? 1 : 0) + (projectFilter ? 1 : 0)
+      : skillDeptFilter
+        ? 1
+        : 0) + (isDateRangeActive(dateRange) ? 1 : 0);
+  const hasFilters = Boolean(query.trim() || activeFilterCount > 0);
 
   const filteredKnowledge = knowledge.filter((k) => {
     const matchLayer = !selectedLayer || k.layer === selectedLayer;
@@ -245,31 +245,40 @@ export function KnowledgePage() {
     return matchDept && matchDate && matchQ;
   });
 
+  const pendingUpgradesCount = upgrades.filter((u) => u.status === 'pending').length;
+
   return (
-    <>
-      <div className="pagehead">
-        <div>
+    <div className="kb-page">
+      <div className="pagehead kb-head">
+        <div className="kb-head-text">
           <h1>Kho tri thức</h1>
           <p>Bộ nhớ phân 7 tầng (bao gồm Quy trình & Rút kinh nghiệm), kho kỹ năng và đề xuất nâng cấp.</p>
         </div>
-        <div className="row wrap">
+        <div className="kb-head-cta">
           {tab === 'memory' ? (
-            <button type="button" className="btn primary" onClick={openNewKnowledge}>
+            <button type="button" className="btn primary kb-add-btn" onClick={openNewKnowledge}>
               <Plus className="icon" />
-              Thêm tri thức
+              <span>Thêm tri thức</span>
             </button>
           ) : (
-            <button type="button" className="btn primary" onClick={openNewSkill}>
+            <button type="button" className="btn primary kb-add-btn" onClick={openNewSkill}>
               <Plus className="icon" />
-              Thêm kỹ năng
+              <span>Thêm kỹ năng</span>
             </button>
           )}
         </div>
       </div>
 
-      <div className="grid3">
-        <section className="card stat">
-          <div className="between">
+      <div className="grid3 kb-stats">
+        <button
+          type="button"
+          className="card stat kb-stat-card"
+          onClick={() => {
+            setTab('memory');
+            setVerifiedFilter('');
+          }}
+        >
+          <div className="between kb-stat-top">
             <span className="label">Mục tri thức</span>
             <span className="tileicon">
               <BookOpen className="icon" />
@@ -277,82 +286,112 @@ export function KnowledgePage() {
           </div>
           <div className="num">{pad2(knowledge.length)}</div>
           <div className="delta">{verifiedCount} đã xác minh</div>
-        </section>
+        </button>
 
-        <section className="card stat">
-          <div className="between">
+        <button
+          type="button"
+          className="card stat kb-stat-card"
+          onClick={() => setTab('skills')}
+        >
+          <div className="between kb-stat-top">
             <span className="label">Kỹ năng dùng lại</span>
             <span className="tileicon purple">
               <Sparkles className="icon" />
             </span>
           </div>
           <div className="num">{pad2(skills.length)}</div>
-          <div className="delta">Áp dụng cho 3 phòng chuyên môn</div>
-        </section>
+          <div className="delta">3 phòng chuyên môn</div>
+        </button>
 
-        <section className="card stat">
-          <div className="between">
+        <button
+          type="button"
+          className="card stat kb-stat-card"
+          onClick={() => {
+            setTab('memory');
+            setVerifiedFilter('pending');
+          }}
+        >
+          <div className="between kb-stat-top">
             <span className="label">Chờ xác minh</span>
             <span className="tileicon orange">
               <ShieldCheck className="icon" />
             </span>
           </div>
           <div className="num">{pad2(pendingVerifyCount)}</div>
-          <div className="delta">Chưa dùng làm chuẩn công ty</div>
-        </section>
+          <div className="delta">Chưa chuẩn công ty</div>
+        </button>
       </div>
 
-      <div className="tabs" role="tablist">
+      <div className="tabs kb-tabs" role="tablist">
         <button
           type="button"
           role="tab"
           aria-selected={tab === 'memory'}
-          className={`tab ${tab === 'memory' ? 'active' : ''}`}
+          className={`tab kb-tab ${tab === 'memory' ? 'active' : ''}`}
           onClick={() => setTab('memory')}
         >
-          Bộ nhớ phân tầng ({knowledge.length})
+          <span className="kb-tab-full">Bộ nhớ phân tầng</span>
+          <span className="kb-tab-short">Phân tầng</span>
+          <span className="kb-tab-count">{knowledge.length}</span>
         </button>
         <button
           type="button"
           role="tab"
           aria-selected={tab === 'skills'}
-          className={`tab ${tab === 'skills' ? 'active' : ''}`}
+          className={`tab kb-tab ${tab === 'skills' ? 'active' : ''}`}
           onClick={() => setTab('skills')}
         >
-          Kho kỹ năng ({skills.length})
+          <span className="kb-tab-full">Kho kỹ năng</span>
+          <span className="kb-tab-short">Kỹ năng</span>
+          <span className="kb-tab-count">{skills.length}</span>
         </button>
         <button
           type="button"
           role="tab"
           aria-selected={tab === 'upgrades'}
-          className={`tab ${tab === 'upgrades' ? 'active' : ''}`}
+          className={`tab kb-tab ${tab === 'upgrades' ? 'active' : ''}`}
           onClick={() => setTab('upgrades')}
         >
-          Nâng cấp quy trình ({upgrades.filter((u) => u.status === 'pending').length})
+          <span className="kb-tab-full">Nâng cấp quy trình</span>
+          <span className="kb-tab-short">Nâng cấp</span>
+          <span className="kb-tab-count">{pendingUpgradesCount}</span>
         </button>
       </div>
 
-      <div className="tasks-toolbar">
-        <div className="tasks-search-box">
-          <Search className="tasks-search-ico" />
-          <input
-            type="search"
-            placeholder={
-              tab === 'memory'
-                ? 'Tìm tri thức theo tiêu đề, nội dung, thẻ...'
-                : 'Tìm tên kỹ năng, mô tả, công cụ...'
-            }
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-          {query && (
-            <button type="button" className="tasks-clear-x" aria-label="Xóa tìm kiếm" onClick={() => setQuery('')}>
-              <X style={{ width: 13, height: 13 }} />
-            </button>
-          )}
+      <div className={`tasks-toolbar kb-toolbar${mobileFilterOpen ? ' is-filters-open' : ''}`}>
+        <div className="kb-search-row">
+          <div className="tasks-search-box">
+            <Search className="tasks-search-ico" />
+            <input
+              type="search"
+              placeholder={
+                tab === 'memory'
+                  ? 'Tìm tri thức theo tiêu đề, nội dung, thẻ...'
+                  : 'Tìm tên kỹ năng, mô tả, công cụ...'
+              }
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            {query && (
+              <button type="button" className="tasks-clear-x" aria-label="Xóa tìm kiếm" onClick={() => setQuery('')}>
+                <X style={{ width: 13, height: 13 }} />
+              </button>
+            )}
+          </div>
+
+          <button
+            type="button"
+            className={`kb-filter-toggle${mobileFilterOpen || activeFilterCount > 0 ? ' is-active' : ''}`}
+            aria-expanded={mobileFilterOpen}
+            onClick={() => setMobileFilterOpen((v) => !v)}
+          >
+            <SlidersHorizontal style={{ width: 15, height: 15 }} />
+            <span>Lọc</span>
+            {activeFilterCount > 0 && <span className="kb-filter-badge">{activeFilterCount}</span>}
+          </button>
         </div>
 
-        <div className="tasks-filter-selects">
+        <div className="tasks-filter-selects kb-filter-selects">
           {tab === 'memory' ? (
             <>
               <select
@@ -434,7 +473,7 @@ export function KnowledgePage() {
 
       {tab === 'memory' ? (
         <>
-          <div className="grid3">
+          <div className="grid3 kb-layers">
             {LAYERS.map((layer) => {
               const meta = KNOWLEDGE_LAYER_META[layer];
               const count = knowledge.filter((k) => k.layer === layer).length;
@@ -443,7 +482,7 @@ export function KnowledgePage() {
                 <button
                   key={layer}
                   type="button"
-                  className="card stack"
+                  className={`card stack kb-layer-card${isSelected ? ' is-selected' : ''}`}
                   style={{
                     textAlign: 'left',
                     borderColor: isSelected ? '#2563eb' : undefined,
@@ -451,13 +490,13 @@ export function KnowledgePage() {
                   }}
                   onClick={() => setSelectedLayer(isSelected ? '' : layer)}
                 >
-                  <div className="between">
+                  <div className="between kb-layer-top">
                     <span className="avatar">{meta.code}</span>
                     <span className={`badge ${meta.badge}`}>{count} mục</span>
                   </div>
-                  <div>
+                  <div className="kb-layer-body">
                     <h2>{meta.label}</h2>
-                    <p className="muted small" style={{ marginTop: 4 }}>
+                    <p className="muted small kb-layer-desc" style={{ marginTop: 4 }}>
                       {meta.desc}
                     </p>
                   </div>
@@ -466,8 +505,8 @@ export function KnowledgePage() {
             })}
           </div>
 
-          <section className="card">
-            <div className="between" style={{ marginBottom: 15 }}>
+          <section className="card kb-list-card">
+            <div className="between kb-list-head" style={{ marginBottom: 15 }}>
               <div>
                 <h2>
                   Danh sách tri thức
@@ -476,7 +515,7 @@ export function KnowledgePage() {
                 <p className="muted small">{filteredKnowledge.length} mục tri thức hiển thị</p>
               </div>
               {selectedLayer && (
-                <button type="button" className="btn ghost" onClick={() => setSelectedLayer('')}>
+                <button type="button" className="btn ghost sm" onClick={() => setSelectedLayer('')}>
                   Xem tất cả tầng
                 </button>
               )}
@@ -488,14 +527,19 @@ export function KnowledgePage() {
               filteredKnowledge.map((item) => {
                 const layerMeta = KNOWLEDGE_LAYER_META[item.layer];
                 return (
-                  <div key={item.id} className="listrow">
-                    <span className="avatar">{layerMeta.code}</span>
-                    <div className="grow">
-                      <div className="strong small">{item.title}</div>
-                      <div className="muted tiny" style={{ marginTop: 2 }}>
+                  <div key={item.id} className="listrow kb-item">
+                    <span className="avatar kb-item-av">{layerMeta.code}</span>
+                    <div className="grow kb-item-main">
+                      <div className="kb-item-top">
+                        <div className="strong small kb-item-title">{item.title}</div>
+                        <span className={`badge kb-item-status-m ${item.verified ? 'green' : 'yellow'}`}>
+                          {item.verified ? 'Đã xác minh' : 'Chờ xác minh'}
+                        </span>
+                      </div>
+                      <div className="muted tiny kb-item-content" style={{ marginTop: 2 }}>
                         {item.content}
                       </div>
-                      <div className="row wrap" style={{ marginTop: 6, gap: 6 }}>
+                      <div className="row wrap kb-item-meta" style={{ marginTop: 6, gap: 6 }}>
                         <span className={`badge ${layerMeta.badge}`}>{layerMeta.label}</span>
                         <span className="tiny muted">
                           v{item.version} · {formatShortDateVi(item.updated_at)}
@@ -507,17 +551,19 @@ export function KnowledgePage() {
                         ))}
                       </div>
                     </div>
-                    <span className={`badge ${item.verified ? 'green' : 'yellow'}`}>
-                      {item.verified ? 'Đã xác minh' : 'Chờ xác minh'}
-                    </span>
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={() => openEditKnowledge(item)}
-                    >
-                      <Edit3 className="icon" />
-                      Sửa
-                    </button>
+                    <div className="kb-item-actions">
+                      <span className={`badge kb-item-status-d ${item.verified ? 'green' : 'yellow'}`}>
+                        {item.verified ? 'Đã xác minh' : 'Chờ xác minh'}
+                      </span>
+                      <button
+                        type="button"
+                        className="btn kb-edit-btn"
+                        onClick={() => openEditKnowledge(item)}
+                      >
+                        <Edit3 className="icon" />
+                        Sửa
+                      </button>
+                    </div>
                   </div>
                 );
               })
@@ -832,6 +878,6 @@ export function KnowledgePage() {
           </form>
         </DialogContent>
       </Dialog>
-    </>
+    </div>
   );
 }

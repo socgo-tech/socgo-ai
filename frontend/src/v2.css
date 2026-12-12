@@ -10957,3 +10957,359 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
   0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 45%, transparent); }
   50% { box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 0%, transparent); }
 }
+
+/* ==========================================================================
+   Knowledge Page (.kb-*) — Executive Desktop + Clean Compact Mobile UX
+   ========================================================================== */
+.kb-page {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+.kb-page .pagehead,
+.kb-page .grid3,
+.kb-page .tabs,
+.kb-page .tasks-toolbar {
+  margin-bottom: 0;
+}
+.kb-stat-card {
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.12s ease;
+}
+.kb-stat-card:hover {
+  border-color: rgba(0, 86, 224, 0.35);
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
+}
+.kb-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.kb-tab-short {
+  display: none;
+}
+.kb-tab-count {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-subtle, #f1f5f9);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.kb-tab.active .kb-tab-count {
+  background: rgba(0, 86, 224, 0.12);
+  color: var(--primary-text, #0056e0);
+}
+.kb-search-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.kb-search-row .tasks-search-box {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.kb-filter-toggle {
+  display: none;
+}
+.kb-item-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.kb-item-status-m {
+  display: none;
+}
+.kb-item-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex: 0 0 auto;
+}
+
+@media (max-width: 767px) {
+  .kb-page {
+    gap: 10px;
+  }
+
+  /* Header: tiêu đề + nút thêm cùng hàng gọn gàng */
+  .kb-head {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 4px 10px;
+  }
+  .kb-head-text {
+    display: contents;
+  }
+  .kb-head-text h1 {
+    grid-column: 1;
+    grid-row: 1;
+    font-size: 20px;
+    line-height: 1.2;
+    margin: 0;
+  }
+  .kb-head-cta {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .kb-head-text p {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    margin: 2px 0 0;
+    font-size: 12.5px;
+    line-height: 1.4;
+  }
+  .kb-add-btn {
+    padding: 7px 11px;
+    font-size: 12.5px;
+    gap: 5px;
+    white-space: nowrap;
+    border-radius: 10px;
+  }
+  .kb-add-btn .icon {
+    width: 14px;
+    height: 14px;
+  }
+
+  /* 3 KPI xếp 1 hàng 3 cột sắc nét — không còn chiếm 60% màn hình */
+  .kb-stats {
+    display: grid !important;
+    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+    gap: 8px !important;
+  }
+  .kb-stat-card {
+    padding: 10px !important;
+    border-radius: 12px !important;
+    gap: 4px;
+    min-width: 0;
+  }
+  .kb-stat-top {
+    gap: 4px;
+    align-items: center;
+  }
+  .kb-stat-card .label {
+    font-size: 11px !important;
+    line-height: 1.2;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .kb-stat-card .tileicon {
+    width: 24px !important;
+    height: 24px !important;
+    border-radius: 7px !important;
+    flex: 0 0 auto;
+  }
+  .kb-stat-card .tileicon .icon {
+    width: 13px !important;
+    height: 13px !important;
+  }
+  .kb-stat-card .num {
+    font-size: 20px !important;
+    line-height: 1.15 !important;
+    margin: 2px 0 0 !important;
+  }
+  .kb-stat-card .delta {
+    font-size: 10.5px !important;
+    line-height: 1.25;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Thanh 3 Tab dạng Segmented Control — vừa khít 100%, không cắt chữ */
+  .kb-tabs {
+    display: grid !important;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 4px !important;
+    padding: 4px;
+    border: 1px solid var(--border) !important;
+    border-radius: 12px;
+    background: var(--surface-subtle, #f1f5f9);
+    overflow: visible !important;
+  }
+  .kb-tab {
+    justify-content: center;
+    padding: 7px 6px !important;
+    border-radius: 9px !important;
+    border-bottom: 0 !important;
+    margin-bottom: 0 !important;
+    font-size: 12px !important;
+    font-weight: 600;
+    white-space: nowrap;
+    min-width: 0;
+    gap: 4px;
+  }
+  .kb-tab.active {
+    background: var(--surface, #fff) !important;
+    color: var(--primary-text, #0056e0) !important;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+  }
+  .kb-tab-full {
+    display: none;
+  }
+  .kb-tab-short {
+    display: inline;
+  }
+  .kb-tab-count {
+    font-size: 10.5px;
+    padding: 0 5px;
+    line-height: 16px;
+  }
+
+  /* Search + nút Lọc thu gọn trên 1 hàng */
+  .kb-toolbar {
+    padding: 8px !important;
+    gap: 8px !important;
+    border-radius: 12px !important;
+  }
+  .kb-search-row {
+    width: 100%;
+    flex-basis: 100%;
+  }
+  .kb-filter-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    height: 36px;
+    padding: 0 11px;
+    border-radius: 9px;
+    border: 1px solid var(--border);
+    background: var(--surface, #fff);
+    color: var(--ink);
+    font-size: 12.5px;
+    font-weight: 600;
+    flex: 0 0 auto;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .kb-filter-toggle.is-active {
+    border-color: var(--primary, #0056e0);
+    background: rgba(0, 86, 224, 0.07);
+    color: var(--primary-text, #0056e0);
+  }
+  .kb-filter-badge {
+    min-width: 17px;
+    height: 17px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--primary, #0056e0);
+    color: #fff;
+    font-size: 10.5px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .kb-toolbar:not(.is-filters-open) .kb-filter-selects {
+    display: none;
+  }
+  .kb-toolbar.is-filters-open .kb-filter-selects {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+    width: 100%;
+  }
+
+  /* 7 tầng bộ nhớ dạng thanh chip trượt ngang — không đẩy danh sách xuống đáy */
+  .kb-layers {
+    display: flex !important;
+    flex-direction: row !important;
+    flex-wrap: nowrap !important;
+    overflow-x: auto;
+    gap: 8px !important;
+    padding: 2px 1px 4px;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .kb-layers::-webkit-scrollbar {
+    display: none;
+  }
+  .kb-layer-card {
+    flex: 0 0 auto;
+    min-width: 148px;
+    max-width: 176px;
+    padding: 9px 11px !important;
+    border-radius: 11px !important;
+    gap: 6px !important;
+  }
+  .kb-layer-top .avatar {
+    width: 24px !important;
+    height: 24px !important;
+    font-size: 10px !important;
+  }
+  .kb-layer-body h2 {
+    font-size: 12.5px !important;
+    line-height: 1.3;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .kb-layer-desc {
+    display: none;
+  }
+
+  /* Danh sách tri thức: bố cục thẻ gọn, dễ quét bằng mắt */
+  .kb-list-card {
+    padding: 12px !important;
+    border-radius: 12px !important;
+  }
+  .kb-list-head {
+    margin-bottom: 10px !important;
+    gap: 8px;
+  }
+  .kb-list-head h2 {
+    font-size: 15px !important;
+  }
+  .kb-item {
+    flex-direction: column;
+    align-items: stretch !important;
+    gap: 8px !important;
+    padding: 12px 0 !important;
+  }
+  .kb-item-av {
+    display: none !important;
+  }
+  .kb-item-top {
+    align-items: center;
+  }
+  .kb-item-title {
+    font-size: 13.5px !important;
+    line-height: 1.35;
+    color: var(--ink);
+  }
+  .kb-item-status-m {
+    display: inline-flex;
+    flex: 0 0 auto;
+    font-size: 10.5px;
+    white-space: nowrap;
+  }
+  .kb-item-status-d {
+    display: none !important;
+  }
+  .kb-item-content {
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    font-size: 12.5px !important;
+    line-height: 1.45;
+  }
+  .kb-item-actions {
+    justify-content: flex-end;
+  }
+  .kb-edit-btn {
+    padding: 5px 11px !important;
+    font-size: 12px !important;
+    height: 30px;
+  }
+}
