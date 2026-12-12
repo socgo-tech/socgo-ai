@@ -17,7 +17,7 @@ import {
 import { api } from '@/lib/api';
 import { useToast } from '@/context/ToastContext';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
-import { getInitials } from '@/lib/utils';
+import { getInitials, normalizeVi } from '@/lib/utils';
 import type { ZaloAccount, ZaloCampaignTarget, ZaloGroup } from '@/types';
 
 export function extractZaloGroupLinks(raw: string): string[] {
@@ -121,8 +121,33 @@ export function ZaloJoinGroupStudio({
   const [warehouseOpen, setWarehouseOpen] = useState(false);
   const [sourceAccId, setSourceAccId] = useState('');
   const [sourceGroupIds, setSourceGroupIds] = useState<string[]>([]);
+  const [warehouseSearch, setWarehouseSearch] = useState('');
   const [fetchingInvite, setFetchingInvite] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  const sourceAccountGroups = useMemo(
+    () => (sourceAccId ? groups.filter((g) => g.account_id === sourceAccId) : []),
+    [groups, sourceAccId]
+  );
+
+  const filteredSourceGroups = useMemo(() => {
+    const q = normalizeVi(warehouseSearch.trim());
+    if (!q) return sourceAccountGroups;
+    return sourceAccountGroups.filter((g) => normalizeVi(g.group_name).includes(q));
+  }, [sourceAccountGroups, warehouseSearch]);
+
+  const allFilteredWarehouseSelected =
+    filteredSourceGroups.length > 0 && filteredSourceGroups.every((g) => sourceGroupIds.includes(g.group_id));
+
+  const toggleAllFilteredWarehouse = () => {
+    const filteredIds = filteredSourceGroups.map((g) => g.group_id);
+    if (allFilteredWarehouseSelected) {
+      const drop = new Set(filteredIds);
+      setSourceGroupIds((prev) => prev.filter((id) => !drop.has(id)));
+    } else {
+      setSourceGroupIds((prev) => Array.from(new Set([...prev, ...filteredIds])));
+    }
+  };
 
   const uniqueLinks = useMemo(() => extractZaloGroupLinks(linksText), [linksText]);
   const allActiveSelected =
@@ -687,13 +712,6 @@ export function ZaloJoinGroupStudio({
           className="modalbox v2-modal"
           style={{ maxWidth: 640 }}
         >
-          <div style={{ marginBottom: 12 }}>
-            <h3 style={{ margin: 0, fontSize: 16 }}>Lấy link mời từ kho nhóm Zalo</h3>
-            <p className="tiny muted" style={{ marginTop: 2 }}>
-              Chọn tài khoản đang ở trong nhóm và tích chọn các nhóm muốn lấy link mời.
-            </p>
-          </div>
-
           <div className="stack" style={{ gap: 10 }}>
             <label className="zjg-field">
               <span>Tài khoản nguồn</span>
@@ -703,6 +721,7 @@ export function ZaloJoinGroupStudio({
                 onChange={(e) => {
                   setSourceAccId(e.target.value);
                   setSourceGroupIds([]);
+                  setWarehouseSearch('');
                 }}
               >
                 <option value="">— Chọn tài khoản Zalo Online —</option>
@@ -715,32 +734,86 @@ export function ZaloJoinGroupStudio({
             </label>
 
             {sourceAccId && (
-              <div className="grid2" style={{ maxHeight: 280, overflowY: 'auto' }}>
-                {groups
-                  .filter((g) => g.account_id === sourceAccId)
-                  .map((g) => {
-                    const checked = sourceGroupIds.includes(g.group_id);
-                    return (
-                      <label key={g.id} className={`zalo-choice ${checked ? 'selected' : ''}`}>
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() =>
-                            setSourceGroupIds((prev) =>
-                              prev.includes(g.group_id)
-                                ? prev.filter((x) => x !== g.group_id)
-                                : [...prev, g.group_id]
-                            )
-                          }
-                        />
-                        <div style={{ minWidth: 0, flex: 1 }}>
-                          <div className="strong small truncate">{g.group_name}</div>
-                          <div className="tiny muted">{g.total_members || 0} thành viên</div>
-                        </div>
-                      </label>
-                    );
-                  })}
-              </div>
+              <>
+                <div className="row wrap between" style={{ gap: 8 }}>
+                  <label className="row" style={{ gap: 6, cursor: 'pointer', fontSize: 13, fontWeight: 600 }}>
+                    <input
+                      type="checkbox"
+                      checked={allFilteredWarehouseSelected}
+                      disabled={filteredSourceGroups.length === 0}
+                      onChange={toggleAllFilteredWarehouse}
+                      style={{ width: 15, height: 15 }}
+                    />
+                    <span>
+                      Chọn tất cả ({filteredSourceGroups.length} nhóm)
+                    </span>
+                  </label>
+                  <div className="row" style={{ gap: 6, flex: '1 1 200px', justifyContent: 'flex-end' }}>
+                    <div style={{ position: 'relative', flex: '1 1 180px', maxWidth: 240 }}>
+                      <Search
+                        style={{
+                          width: 13,
+                          height: 13,
+                          position: 'absolute',
+                          left: 9,
+                          top: '50%',
+                          transform: 'translateY(-50%)',
+                          color: 'var(--muted)',
+                          pointerEvents: 'none',
+                        }}
+                      />
+                      <input
+                        type="search"
+                        className="field"
+                        placeholder="Tìm tên nhóm..."
+                        value={warehouseSearch}
+                        onChange={(e) => setWarehouseSearch(e.target.value)}
+                        style={{ paddingLeft: 28, minHeight: 32, fontSize: 12.5 }}
+                      />
+                    </div>
+                    {sourceGroupIds.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn ghost sm"
+                        onClick={() => setSourceGroupIds([])}
+                      >
+                        Bỏ chọn
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {filteredSourceGroups.length === 0 ? (
+                  <div className="tiny muted" style={{ textAlign: 'center', padding: '18px 8px' }}>
+                    Không tìm thấy nhóm phù hợp.
+                  </div>
+                ) : (
+                  <div className="grid2" style={{ maxHeight: 280, overflowY: 'auto' }}>
+                    {filteredSourceGroups.map((g) => {
+                      const checked = sourceGroupIds.includes(g.group_id);
+                      return (
+                        <label key={g.id} className={`zalo-choice ${checked ? 'selected' : ''}`}>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              setSourceGroupIds((prev) =>
+                                prev.includes(g.group_id)
+                                  ? prev.filter((x) => x !== g.group_id)
+                                  : [...prev, g.group_id]
+                              )
+                            }
+                          />
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div className="strong small truncate">{g.group_name}</div>
+                            <div className="tiny muted">{g.total_members || 0} thành viên</div>
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
             )}
           </div>
 
