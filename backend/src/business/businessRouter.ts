@@ -28,13 +28,13 @@ businessRouter.get('/deduplicate/preview', async (_req, res, next) => {
   }
 });
 
-businessRouter.post('/deduplicate/run', async (_req, res, next) => {
-  try {
-    const data = await businessRepo.runDeduplicate();
-    res.json({ data });
-  } catch (err) {
-    next(err);
-  }
+businessRouter.get('/deduplicate/status', (_req, res) => {
+  res.json({ data: businessRepo.getDeduplicateStatus() });
+});
+
+businessRouter.post('/deduplicate/run', (_req, res) => {
+  const status = businessRepo.startDeduplicateAsync();
+  res.status(202).json({ data: status });
 });
 
 businessRouter.post('/bulk-upsert', async (req, res, next) => {

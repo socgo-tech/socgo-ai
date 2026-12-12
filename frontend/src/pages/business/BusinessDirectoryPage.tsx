@@ -137,6 +137,7 @@ export function BusinessDirectoryPage() {
   const [dedupOpen, setDedupOpen] = useState(false);
   const [dedupLoading, setDedupLoading] = useState(false);
   const [dedupRunning, setDedupRunning] = useState(false);
+  const [dedupStage, setDedupStage] = useState('');
   const [dedupPreview, setDedupPreview] = useState<{
     total_records: number;
     by_layer: { place_id: number; name_province_phone: number; name_domain: number };
@@ -393,13 +394,25 @@ export function BusinessDirectoryPage() {
 
   const handleRunDedup = async () => {
     setDedupRunning(true);
+    setDedupStage('Đang khởi động tiến trình gộp trùng trên PostgreSQL...');
     try {
-      const res = await api.businessDeduplicateRun();
-      setDedupResult(res);
-      showToast(
-        `Đã gộp sạch ${res.removed_total.toLocaleString('vi-VN')} bản ghi trùng trong ${(res.duration_ms / 1000).toFixed(1)}s!`
-      );
-      await loadData();
+      await api.businessDeduplicateRun();
+      while (true) {
+        await new Promise((r) => setTimeout(r, 2000));
+        const st = await api.businessDeduplicateStatus();
+        setDedupStage(st.stage || 'Đang xử lý...');
+        if (!st.running) {
+          if (st.error) throw new Error(st.error);
+          if (st.result) {
+            setDedupResult(st.result);
+            showToast(
+              `Đã gộp sạch ${st.result.removed_total.toLocaleString('vi-VN')} bản ghi trùng trong ${(st.result.duration_ms / 1000).toFixed(1)}s!`
+            );
+            await loadData();
+          }
+          break;
+        }
+      }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Gộp dữ liệu trùng thất bại.');
     } finally {
@@ -1165,6 +1178,11 @@ export function BusinessDirectoryPage() {
                     • Lớp 3 — Trùng Tên + Tên miền Website riêng:{' '}
                     <b>{dedupPreview.by_layer.name_domain.toLocaleString('vi-VN')}</b> bản ghi dư
                   </div>
+                  {dedupRunning && dedupStage && (
+                    <div className="tiny strong" style={{ marginTop: 8, color: 'var(--primary-text)' }}>
+                      {dedupStage}
+                    </div>
+                  )}
                 </div>
               </div>
             ) : null}

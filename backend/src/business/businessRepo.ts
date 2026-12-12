@@ -76,12 +76,28 @@ export interface DeduplicateResult {
   duration_ms: number;
 }
 
+export interface DeduplicateStatus {
+  running: boolean;
+  stage: string;
+  started_at: string | null;
+  finished_at: string | null;
+  error: string | null;
+  result: DeduplicateResult | null;
+}
+
 const SHARED_DOMAINS_SQL = `'facebook.com','fb.com','m.facebook.com','shopee.vn','lazada.vn','tiki.vn','tiktok.com','instagram.com','youtube.com','youtu.be','zalo.me','oa.zalo.me','linktr.ee','sites.google.com','google.com','maps.google.com','wordpress.com','blogspot.com','wixsite.com'`;
 
 class BusinessRepository {
   private companyId = config.defaultCompanyId;
   private metaCache: { at: number; stats: BusinessStats; provinces: [string, number][] } | null = null;
-  private dedupRunning = false;
+  private dedupStatus: DeduplicateStatus = {
+    running: false,
+    stage: 'idle',
+    started_at: null,
+    finished_at: null,
+    error: null,
+    result: null,
+  };
 
   private db(): PgClient {
     return pgDb;
@@ -674,53 +690,110 @@ class BusinessRepository {
     }
   }
 
-  async runDeduplicate(): Promise<DeduplicateResult> {
-    if (this.dedupRunning) {
-      throw new AppError('Tiến trình gộp dữ liệu trùng đang chạy, vui lòng đợi hoàn tất.', 409, 'CONFLICT');
-    }
-    this.dedupRunning = true;
-    const t0 = Date.now();
-    try {
-      const pool = getPool();
-      const beforeRes = await pool.query<{ cnt: number }>(
-        `SELECT COUNT(*)::int AS cnt FROM business_directory WHERE company_id = $1`,
-        [this.companyId]
-      );
-      const before_total = beforeRes.rows[0]?.cnt ?? 0;
+  getDeduplicateStatus(): DeduplicateStatus {
+    return { ...this.dedupStatus };
+  }
 
+  startDeduplicateAsync(): DeduplicateStatus {
+    if (this.dedupStatus.running) {
+      return this.getDeduplicateStatus();
+    }
+    this.dedupStatus = {
+      running: true,
+      stage: 'Đang chuẩn bị tối ưu index PostgreSQL...',
+      started_at: new Date().toISOString(),
+      finished_at: null,
+      error: null,
+      result: null,
+    };
+    void this.runDeduplicate()
+      .then((res) => {
+        this.dedupStatus = {
+          running: false,
+          stage: 'Hoàn tất',
+          started_at: this.dedupStatus.started_at,
+          finished_at: new Date().toISOString(),
+          error: null,
+          result: res,
+        };
+      })
+      .catch((err) => {
+        this.dedupStatus = {
+          running: false,
+          stage: 'Lỗi',
+          started_at: this.dedupStatus.started_at,
+          finished_at: new Date().toISOString(),
+          error: err instanceof Error ? err.message : String(err),
+          result: null,
+        };
+      });
+    return this.getDeduplicateStatus();
+  }
+
+  async runDeduplicate(): Promise<DeduplicateResult> {
+    const t0 = Date.now();
+    const pool = getPool();
+    const beforeRes = await pool.query<{ cnt: number }>(
+      `SELECT COUNT(*)::int AS cnt FROM business_directory WHERE company_id = $1`,
+      [this.companyId]
+    );
+    const before_total = beforeRes.rows[0]?.cnt ?? 0;
+
+    // Temporarily drop heavy GIN trigram indexes so 1M+ DELETE runs in seconds instead of minutes
+    this.dedupStatus.stage = 'Tạm gỡ index tìm kiếm để tăng tốc gộp 10x...';
+    await pool.query(`
+      DROP INDEX IF EXISTS idx_biz_dir_name_trgm;
+      DROP INDEX IF EXISTS idx_biz_dir_phone_trgm;
+      DROP INDEX IF EXISTS idx_biz_dir_addr_trgm;
+    `);
+
+    let place_id = 0;
+    let name_province_phone = 0;
+    let name_domain = 0;
+
+    try {
       // Layer 1: exact place_id
-      const place_id = await this.runDeduplicateLayer(`place_id`, `place_id <> ''`);
+      this.dedupStatus.stage = 'Lớp 1/3: Đang gộp trùng địa điểm Google Maps (place_id)...';
+      place_id = await this.runDeduplicateLayer(`place_id`, `place_id <> ''`);
 
       // Layer 2: normalized (business_name + province + primary phone >= 8 digits)
-      const name_province_phone = await this.runDeduplicateLayer(
+      this.dedupStatus.stage = 'Lớp 2/3: Đang gộp trùng Tên + Tỉnh/Thành + SĐT...';
+      name_province_phone = await this.runDeduplicateLayer(
         `lower(trim(business_name)) || '|' || lower(trim(province)) || '|' || regexp_replace(split_part(phone, ',', 1), '[^0-9]', '', 'g')`,
         `business_name <> '' AND length(regexp_replace(split_part(phone, ',', 1), '[^0-9]', '', 'g')) >= 8`
       );
 
       // Layer 3: normalized (business_name + clean non-shared website domain)
+      this.dedupStatus.stage = 'Lớp 3/3: Đang gộp trùng Tên + Tên miền Website...';
       const domainExpr = `lower(regexp_replace(regexp_replace(trim(website), '^https?://(www\\.)?', '', 'i'), '[/?#].*$', ''))`;
-      const name_domain = await this.runDeduplicateLayer(
+      name_domain = await this.runDeduplicateLayer(
         `lower(trim(business_name)) || '|' || ${domainExpr}`,
         `business_name <> '' AND website <> '' AND ${domainExpr} NOT IN (${SHARED_DOMAINS_SQL}) AND position('.' IN ${domainExpr}) > 1`
       );
-
-      const afterRes = await pool.query<{ cnt: number }>(
-        `SELECT COUNT(*)::int AS cnt FROM business_directory WHERE company_id = $1`,
-        [this.companyId]
-      );
-      const after_total = afterRes.rows[0]?.cnt ?? 0;
-      this.invalidateMetaCache();
-
-      return {
-        before_total,
-        after_total,
-        removed_total: Math.max(0, before_total - after_total),
-        by_layer: { place_id, name_province_phone, name_domain },
-        duration_ms: Date.now() - t0,
-      };
     } finally {
-      this.dedupRunning = false;
+      // Always rebuild GIN trigram indexes on the cleaned table
+      this.dedupStatus.stage = 'Đang tạo lại index tìm kiếm trên dữ liệu sạch...';
+      await pool.query(`
+        CREATE INDEX IF NOT EXISTS idx_biz_dir_name_trgm ON business_directory USING GIN (business_name gin_trgm_ops);
+        CREATE INDEX IF NOT EXISTS idx_biz_dir_phone_trgm ON business_directory USING GIN (phone gin_trgm_ops);
+        CREATE INDEX IF NOT EXISTS idx_biz_dir_addr_trgm ON business_directory USING GIN (address gin_trgm_ops);
+      `);
     }
+
+    const afterRes = await pool.query<{ cnt: number }>(
+      `SELECT COUNT(*)::int AS cnt FROM business_directory WHERE company_id = $1`,
+      [this.companyId]
+    );
+    const after_total = afterRes.rows[0]?.cnt ?? 0;
+    this.invalidateMetaCache();
+
+    return {
+      before_total,
+      after_total,
+      removed_total: Math.max(0, before_total - after_total),
+      by_layer: { place_id, name_province_phone, name_domain },
+      duration_ms: Date.now() - t0,
+    };
   }
 }
 

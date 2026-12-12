@@ -1360,14 +1360,30 @@ export const api = {
     }>('/businesses/deduplicate/preview');
     return res.data;
   },
+  async businessDeduplicateStatus() {
+    const res = await request<{
+      data: {
+        running: boolean;
+        stage: string;
+        started_at: string | null;
+        finished_at: string | null;
+        error: string | null;
+        result: {
+          before_total: number;
+          after_total: number;
+          removed_total: number;
+          by_layer: { place_id: number; name_province_phone: number; name_domain: number };
+          duration_ms: number;
+        } | null;
+      };
+    }>('/businesses/deduplicate/status');
+    return res.data;
+  },
   async businessDeduplicateRun() {
     const res = await request<{
       data: {
-        before_total: number;
-        after_total: number;
-        removed_total: number;
-        by_layer: { place_id: number; name_province_phone: number; name_domain: number };
-        duration_ms: number;
+        running: boolean;
+        stage: string;
       };
     }>('/businesses/deduplicate/run', { method: 'POST' });
     return res.data;
