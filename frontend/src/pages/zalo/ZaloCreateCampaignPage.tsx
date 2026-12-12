@@ -192,8 +192,9 @@ export function ZaloCreateCampaignPage() {
   const [searchParams] = useSearchParams();
   const { showToast } = useToast();
 
-  const initialTask = (['friend', 'message', 'group', 'post'].includes(searchParams.get('task') || '')
-    ? searchParams.get('task')
+  const rawTaskParam = searchParams.get('task') || '';
+  const initialTask = (['friend', 'message', 'group', 'post', 'join_group'].includes(rawTaskParam)
+    ? rawTaskParam
     : 'message') as ZaloTaskType;
 
   const [step, setStep] = useState(0);
@@ -208,7 +209,9 @@ export function ZaloCreateCampaignPage() {
   // Step 1
   const [title, setTitle] = useState('');
   const [taskType, setTaskType] = useState<ZaloTaskType>(initialTask);
-  const [pendingCategory, setPendingCategory] = useState<'radar' | null>(null);
+  const [pendingCategory, setPendingCategory] = useState<'radar' | null>(() =>
+    rawTaskParam === 'radar' ? 'radar' : null
+  );
 
   // Tham gia nhóm Zalo (join_group)
   const [joinLinksText, setJoinLinksText] = useState('');

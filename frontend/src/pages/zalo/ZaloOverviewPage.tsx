@@ -9,9 +9,11 @@ import {
   Pause,
   Play,
   Plus,
+  Radio,
   Send,
   ShieldAlert,
   UserPlus,
+  Users,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useRealtime } from '@/context/RealtimeContext';
@@ -69,6 +71,20 @@ const QUICK_LAUNCH = [
     desc: 'Phân phối bài vào nhóm đã duyệt',
     to: '/zalo/campaigns/new?task=post',
     icon: Send,
+  },
+  {
+    key: 'join_group',
+    title: 'Tham gia nhóm',
+    desc: 'Tự động vào nhóm theo link / Excel',
+    to: '/zalo/campaigns/new?task=join_group',
+    icon: Users,
+  },
+  {
+    key: 'radar',
+    title: 'Rada đi săn',
+    desc: 'Quét từ khóa nhóm & bắt khách tiềm năng',
+    to: '/zalo/campaigns/new?task=radar',
+    icon: Radio,
   },
 ] as const;
 
