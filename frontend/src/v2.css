@@ -10387,3 +10387,32 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
     padding: 0 16px;
   }
 }
+
+/* Zalo campaign detail on phones: smaller title, all actions on one row */
+@media (max-width: 720px) {
+  .zcd-title-row h1 {
+    font-size: 18px;
+    line-height: 1.35;
+  }
+  .zcd-actions {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    gap: 6px;
+    width: 100%;
+  }
+  .zcd-actions .btn {
+    flex-direction: column;
+    gap: 3px;
+    min-height: 54px;
+    padding: 6px 4px;
+    font-size: 12px;
+    line-height: 1.2;
+    border-radius: 10px;
+    white-space: nowrap;
+  }
+  .zcd-actions .btn .icon {
+    width: 17px;
+    height: 17px;
+  }
+}
