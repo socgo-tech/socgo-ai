@@ -897,6 +897,24 @@ class ZaloPersonalService {
             linkedCampaignId = await zaloRepo.markCampaignReplyByPeer(threadId).catch(() => null);
           }
 
+          // Rada đi săn (Auto Hunter): phát hiện tin nhắn nhóm khớp từ khóa theo thời gian thực
+          if (isGroup && !isSelf && contentText && senderId && senderId !== '0') {
+            void import('./zaloRadarService.js')
+              .then(({ zaloRadarService }) =>
+                zaloRadarService.handleIncomingGroupMessage({
+                  accountId,
+                  groupId: threadId,
+                  groupName: peerName || `Nhóm ${threadId}`,
+                  senderUid: senderId,
+                  senderName: senderDisplayName,
+                  senderAvatar,
+                  contentText,
+                  timestampIso: new Date().toISOString(),
+                })
+              )
+              .catch(() => undefined);
+          }
+
           const suggested = !isSelf ? buildAiCskhDraftReply(isGroup ? senderDisplayName : peerName, contentText) : undefined;
           const conv = await zaloRepo.upsertConversation({
             account_id: accountId,

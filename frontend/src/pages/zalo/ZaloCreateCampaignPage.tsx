@@ -14,6 +14,7 @@ import {
 import { getInitials, normalizeVi } from '@/lib/utils';
 import { ZaloMediaPicker } from '@/components/ZaloMediaPicker';
 import { ZaloJoinGroupStudio } from '@/components/ZaloJoinGroupStudio';
+import { ZaloRadarHunterStudio } from '@/components/ZaloRadarHunterStudio';
 import type {
   CrmCustomer,
   CrmCustomerType,
@@ -891,7 +892,18 @@ export function ZaloCreateCampaignPage() {
 
       <ZaloNavTabs />
 
-      {!pendingCategory && taskType === 'join_group' ? (
+      {pendingCategory === 'radar' ? (
+        <ZaloRadarHunterStudio
+          accounts={accounts}
+          groups={groups}
+          onChangeType={() => {
+            setPendingCategory(null);
+            setTaskType('message');
+            setTargetSourceMode('contacts');
+            setStep(0);
+          }}
+        />
+      ) : !pendingCategory && taskType === 'join_group' ? (
         <ZaloJoinGroupStudio
           accounts={accounts}
           groups={groups}
@@ -977,7 +989,7 @@ export function ZaloCreateCampaignPage() {
                 ))}
                 {(
                   [
-                    ['radar', 'Rada đi săn', 'Quét & phát hiện khách hàng tiềm năng trên Zalo (Danh mục mới)'],
+                    ['radar', 'Rada đi săn', 'Quét từ khóa nhóm Zalo & bắt khách hàng tiềm năng (Realtime / Lịch sử)'],
                   ] as const
                 ).map(([cat, heading, desc]) => (
                   <label

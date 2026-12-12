@@ -382,6 +382,46 @@ export interface ReportSummary {
 // ---- Phase 3: Kênh Zalo đa tài khoản ----
 export type ZaloAccountStatus = 'active' | 'disconnected' | 'restricted' | 'QR_WAITING' | 'EXPIRED';
 export type ZaloTaskType = 'friend' | 'message' | 'group' | 'post' | 'join_group';
+
+export interface ZaloRadarSession {
+  id: string;
+  company_id: string;
+  account_id: string | null;
+  group_ids: string[];
+  keywords: string[];
+  time_search: string;
+  auto_connect: boolean;
+  auto_message: boolean;
+  auto_reply: boolean;
+  script_connect: string;
+  script_message: string;
+  script_reply: string;
+  status: 'running' | 'stopped';
+  leads_count: number;
+  started_at: string;
+  stopped_at: string | null;
+  created_at: string;
+}
+
+export interface ZaloRadarLead {
+  id: string;
+  company_id: string;
+  session_id: string;
+  account_id: string | null;
+  group_id: string;
+  group_name: string;
+  sender_uid: string;
+  sender_name: string;
+  sender_avatar: string | null;
+  message_text: string;
+  matched_keywords: string[];
+  msg_timestamp: string;
+  friend_sent: boolean;
+  message_sent: boolean;
+  saved_crm: boolean;
+  action_note: string;
+  created_at: string;
+}
 export type ZaloCampaignStatus =
   | 'draft'
   | 'pending_approval'

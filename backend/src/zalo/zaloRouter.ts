@@ -15,6 +15,7 @@ import { sanitizeAccount } from './crypto.js';
 import { buildAiCskhDraftReply } from './personalize.js';
 import type { ZaloCampaign, ZaloCampaignTarget } from './types.js';
 import { zaloPersonalService } from './zaloPersonalService.js';
+import { zaloRadarService } from './zaloRadarService.js';
 import { zaloRepo } from './zaloRepo.js';
 import { extractSentMsgId, triggerZaloSchedulerTick } from './zaloScheduler.js';
 import { describeMedia, mediaKindOf, writeMediaMeta } from './campaignMedia.js';
@@ -1532,6 +1533,89 @@ zaloRouter.get('/leads', async (req, res, next) => {
     }
 
     res.json({ data: Array.from(leadsMap.values()) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 7. Rada đi săn (Auto Hunter) — quét nhóm theo từ khóa & bắt khách tiềm năng
+// ---------------------------------------------------------------------------
+zaloRouter.get('/radar/summary', async (req, res, next) => {
+  try {
+    const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId : null;
+    const data = await zaloRadarService.getSummary(sessionId);
+    res.json({ data });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const startRadarSchema = z.object({
+  account_id: z.string().uuid('Vui lòng chọn tài khoản Zalo hợp lệ.'),
+  group_ids: z.array(z.string().min(1)).min(1, 'Vui lòng chọn ít nhất 1 nhóm Zalo.'),
+  keywords: z.array(z.string().min(1)).min(1, 'Vui lòng nhập ít nhất 1 từ khóa.'),
+  time_search: z.string().optional().default('0'),
+  auto_connect: z.boolean().optional().default(false),
+  auto_message: z.boolean().optional().default(false),
+  auto_reply: z.boolean().optional().default(false),
+  script_connect: z.string().optional().default(''),
+  script_message: z.string().optional().default(''),
+  script_reply: z.string().optional().default(''),
+});
+
+zaloRouter.post('/radar/start', async (req, res, next) => {
+  try {
+    const body = startRadarSchema.parse(req.body);
+    const data = await zaloRadarService.startSession(body);
+    res.status(201).json({ data });
+  } catch (err) {
+    next(err);
+  }
+});
+
+zaloRouter.post('/radar/:id/stop', async (req, res, next) => {
+  try {
+    const session = await zaloRadarService.stopSession(req.params.id);
+    res.json({ data: session });
+  } catch (err) {
+    next(err);
+  }
+});
+
+zaloRouter.delete('/radar/:id/leads', async (req, res, next) => {
+  try {
+    await zaloRadarService.clearSessionLeads(req.params.id);
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+zaloRouter.post('/radar/leads/:id/friend', async (req, res, next) => {
+  try {
+    const message = typeof req.body?.message === 'string' ? req.body.message : '';
+    const lead = await zaloRadarService.sendFriendToLead(req.params.id, message);
+    res.json({ data: lead });
+  } catch (err) {
+    next(err);
+  }
+});
+
+zaloRouter.post('/radar/leads/:id/message', async (req, res, next) => {
+  try {
+    const message = typeof req.body?.message === 'string' ? req.body.message : '';
+    const lead = await zaloRadarService.sendMessageToLead(req.params.id, message);
+    res.json({ data: lead });
+  } catch (err) {
+    next(err);
+  }
+});
+
+zaloRouter.post('/radar/leads/:id/save-crm', async (req, res, next) => {
+  try {
+    const data = await zaloRadarService.saveLeadToCrm(req.params.id);
+    res.json({ data });
   } catch (err) {
     next(err);
   }

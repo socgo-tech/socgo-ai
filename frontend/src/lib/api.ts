@@ -34,6 +34,8 @@ import type {
   ZaloGroup,
   ZaloGroupPermission,
   ZaloLead,
+  ZaloRadarLead,
+  ZaloRadarSession,
   ZaloSummary,
   EmailAccount,
   EmailCampaign,
@@ -585,6 +587,71 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ account_id: accountId, group_ids: groupIds }),
     });
+    return res.data;
+  },
+  async zaloRadarSummary(sessionId?: string | null) {
+    const qs = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : '';
+    const res = await request<{
+      data: {
+        total_sessions: number;
+        total_leads: number;
+        running_count: number;
+        active_session: ZaloRadarSession | null;
+        sessions: ZaloRadarSession[];
+        leads: ZaloRadarLead[];
+      };
+    }>(`/zalo/radar/summary${qs}`);
+    return res.data;
+  },
+  async zaloRadarStart(payload: {
+    account_id: string;
+    group_ids: string[];
+    keywords: string[];
+    time_search: string;
+    auto_connect: boolean;
+    auto_message: boolean;
+    auto_reply: boolean;
+    script_connect: string;
+    script_message: string;
+    script_reply: string;
+  }) {
+    const res = await request<{
+      data: { session: ZaloRadarSession; leads: ZaloRadarLead[]; scanned_initial: number };
+    }>('/zalo/radar/start', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return res.data;
+  },
+  async zaloRadarStop(sessionId: string) {
+    const res = await request<{ data: ZaloRadarSession | null }>(
+      `/zalo/radar/${encodeURIComponent(sessionId)}/stop`,
+      { method: 'POST' }
+    );
+    return res.data;
+  },
+  async zaloRadarClearLeads(sessionId: string) {
+    await request(`/zalo/radar/${encodeURIComponent(sessionId)}/leads`, { method: 'DELETE' });
+  },
+  async zaloRadarLeadFriend(leadId: string, message: string) {
+    const res = await request<{ data: ZaloRadarLead }>(
+      `/zalo/radar/leads/${encodeURIComponent(leadId)}/friend`,
+      { method: 'POST', body: JSON.stringify({ message }) }
+    );
+    return res.data;
+  },
+  async zaloRadarLeadMessage(leadId: string, message: string) {
+    const res = await request<{ data: ZaloRadarLead }>(
+      `/zalo/radar/leads/${encodeURIComponent(leadId)}/message`,
+      { method: 'POST', body: JSON.stringify({ message }) }
+    );
+    return res.data;
+  },
+  async zaloRadarLeadSaveCrm(leadId: string) {
+    const res = await request<{ data: { lead: ZaloRadarLead } }>(
+      `/zalo/radar/leads/${encodeURIComponent(leadId)}/save-crm`,
+      { method: 'POST' }
+    );
     return res.data;
   },
   async zaloGetCampaign(id: string) {
