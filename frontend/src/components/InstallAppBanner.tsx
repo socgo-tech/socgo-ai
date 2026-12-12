@@ -83,7 +83,7 @@ export function InstallAppBanner() {
         <div className="install-banner__text">
           <strong>Cài app SocGO AI lên iPhone</strong>
           <span>
-            Bấm nút Chia sẻ <Share size={14} className="install-banner__glyph" /> bên dưới, rồi chọn{' '}
+            Bấm nút Chia sẻ <Share size={14} className="install-banner__glyph" />, rồi chọn{' '}
             <b>
               Thêm vào MH chính <PlusSquare size={14} className="install-banner__glyph" />
             </b>
