@@ -618,6 +618,9 @@ export function BusinessDirectoryPage() {
               <option value={20}>20 / trang</option>
               <option value={50}>50 / trang</option>
               <option value={100}>100 / trang</option>
+              <option value={500}>500 / trang</option>
+              <option value={1000}>1.000 / trang</option>
+              <option value={5000}>5.000 / trang</option>
             </select>
 
             {hasFilters && (

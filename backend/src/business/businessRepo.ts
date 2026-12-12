@@ -122,7 +122,7 @@ class BusinessRepository {
 
   async listPaginated(query: BusinessListQuery = {}): Promise<BusinessListResponse> {
     const page = Math.max(1, Number(query.page) || 1);
-    const pageSize = Math.min(100, Math.max(10, Number(query.pageSize) || 20));
+    const pageSize = Math.min(5000, Math.max(10, Number(query.pageSize) || 20));
     const offset = (page - 1) * pageSize;
     const search = (query.search || '').trim();
     const province = (query.province || '').trim();
