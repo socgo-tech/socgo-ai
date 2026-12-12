@@ -6,6 +6,7 @@ import {
   Clock,
   History,
   Loader2,
+  PauseCircle,
   Pencil,
   Play,
   Plus,
@@ -248,16 +249,31 @@ export function RecurringTasksPage() {
       {/* Compact Summary Strip */}
       <div className="rt-kpi-row">
         <div className="card rt-kpi">
-          <span className="tiny muted">Tổng lịch định kỳ</span>
-          <strong>{items.length}</strong>
+          <span className="zg-kpi-ico blue" aria-hidden="true">
+            <CalendarClock style={{ width: 17, height: 17 }} />
+          </span>
+          <div className="rt-kpi-body">
+            <span className="tiny muted">Tổng lịch định kỳ</span>
+            <strong>{items.length}</strong>
+          </div>
         </div>
         <div className="card rt-kpi">
-          <span className="tiny muted">Đang bật</span>
-          <strong style={{ color: 'var(--success)' }}>{activeCount}</strong>
+          <span className="zg-kpi-ico green" aria-hidden="true">
+            <CheckCircle2 style={{ width: 17, height: 17 }} />
+          </span>
+          <div className="rt-kpi-body">
+            <span className="tiny muted">Đang bật</span>
+            <strong style={{ color: 'var(--success)' }}>{activeCount}</strong>
+          </div>
         </div>
         <div className="card rt-kpi">
-          <span className="tiny muted">Đang tạm dừng</span>
-          <strong style={{ color: 'var(--muted)' }}>{items.length - activeCount}</strong>
+          <span className="zg-kpi-ico slate" aria-hidden="true">
+            <PauseCircle style={{ width: 17, height: 17 }} />
+          </span>
+          <div className="rt-kpi-body">
+            <span className="tiny muted">Đang tạm dừng</span>
+            <strong style={{ color: 'var(--muted)' }}>{items.length - activeCount}</strong>
+          </div>
         </div>
       </div>
 

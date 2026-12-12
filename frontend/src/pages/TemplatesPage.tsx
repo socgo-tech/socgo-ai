@@ -15,6 +15,7 @@ import {
   Share2,
   Sparkles,
   Trash2,
+  Zap,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useToast } from '@/context/ToastContext';
@@ -334,16 +335,31 @@ export function TemplatesPage() {
       {/* KPI Strip */}
       <div className="tpl-kpi-strip">
         <div className="tpl-kpi-card">
-          <div className="tiny muted">Tổng mẫu việc</div>
-          <div className="tpl-kpi-val">{stats.total}</div>
+          <span className="zg-kpi-ico blue" aria-hidden="true">
+            <Layers style={{ width: 17, height: 17 }} />
+          </span>
+          <div className="tpl-kpi-body">
+            <div className="tiny muted">Tổng mẫu việc</div>
+            <div className="tpl-kpi-val">{stats.total}</div>
+          </div>
         </div>
         <div className="tpl-kpi-card">
-          <div className="tiny muted">Đang bật cho CEO</div>
-          <div className="tpl-kpi-val is-green">{stats.enabled}</div>
+          <span className="zg-kpi-ico green" aria-hidden="true">
+            <Sparkles style={{ width: 17, height: 17 }} />
+          </span>
+          <div className="tpl-kpi-body">
+            <div className="tiny muted">Đang bật cho CEO</div>
+            <div className="tpl-kpi-val is-green">{stats.enabled}</div>
+          </div>
         </div>
         <div className="tpl-kpi-card">
-          <div className="tiny muted">Tổng lượt đã chạy</div>
-          <div className="tpl-kpi-val is-blue">{stats.usage}</div>
+          <span className="zg-kpi-ico purple" aria-hidden="true">
+            <Zap style={{ width: 17, height: 17 }} />
+          </span>
+          <div className="tpl-kpi-body">
+            <div className="tiny muted">Tổng lượt đã chạy</div>
+            <div className="tpl-kpi-val is-blue">{stats.usage}</div>
+          </div>
         </div>
       </div>
 
