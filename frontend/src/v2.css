@@ -4314,6 +4314,70 @@ table td {
   border-bottom: 0;
 }
 
+.zo-table-wrap {
+  overflow-x: visible !important;
+}
+.zo-recent-table {
+  width: 100%;
+  table-layout: fixed;
+}
+.zo-recent-table th,
+.zo-recent-table td {
+  padding: 10px 7px;
+  vertical-align: middle;
+}
+.zo-recent-table th:nth-child(1), .zo-recent-table td:nth-child(1) { width: 38%; }
+.zo-recent-table th:nth-child(2), .zo-recent-table td:nth-child(2) { width: 12%; }
+.zo-recent-table th:nth-child(3), .zo-recent-table td:nth-child(3) { width: 15%; }
+.zo-recent-table th:nth-child(4), .zo-recent-table td:nth-child(4) { width: 13%; }
+.zo-recent-table th:nth-child(5), .zo-recent-table td:nth-child(5) { width: 12%; }
+.zo-recent-table th:nth-child(6), .zo-recent-table td:nth-child(6) { width: 10%; }
+.zo-recent-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.38;
+  word-break: break-word;
+}
+.zo-recent-date,
+.zo-recent-act {
+  white-space: nowrap;
+}
+@media (max-width: 767px) {
+  .zo-recent-table thead {
+    display: none;
+  }
+  .zo-recent-table,
+  .zo-recent-table tbody {
+    display: block;
+    width: 100% !important;
+  }
+  .zo-recent-table tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px 10px;
+    padding: 11px 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .zo-recent-table tbody tr:last-child {
+    border-bottom: 0;
+  }
+  .zo-recent-table td {
+    display: block;
+    width: auto !important;
+    padding: 0 !important;
+    border: 0 !important;
+    min-width: 0;
+  }
+  .zo-recent-table td:nth-child(1) { grid-column: 1 / -1; }
+  .zo-recent-table td:nth-child(2) { grid-column: 1; align-self: center; }
+  .zo-recent-table td:nth-child(3) { grid-column: 2; justify-self: end; align-self: center; }
+  .zo-recent-table td:nth-child(4) { grid-column: 1 / -1; }
+  .zo-recent-table td:nth-child(5) { grid-column: 1; align-self: center; }
+  .zo-recent-table td:nth-child(6) { grid-column: 2; justify-self: end; align-self: center; }
+}
+
 /* Live Fleet Account List */
 .zo-acc-list {
   display: flex;

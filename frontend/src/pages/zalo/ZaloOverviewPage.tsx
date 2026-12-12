@@ -317,8 +317,8 @@ export function ZaloOverviewPage() {
                 </Link>
               </div>
             ) : (
-              <div className="tablewrap">
-                <table className="zo-table">
+              <div className="tablewrap zo-table-wrap">
+                <table className="zo-table zo-recent-table">
                   <thead>
                     <tr>
                       <th>Chiến dịch</th>
@@ -336,7 +336,12 @@ export function ZaloOverviewPage() {
                       return (
                         <tr key={c.id}>
                           <td>
-                            <Link className="strong" style={{ color: 'var(--ink)' }} to={`/zalo/campaigns/${c.id}`}>
+                            <Link
+                              className="strong zo-recent-title"
+                              style={{ color: 'var(--ink)' }}
+                              title={c.title}
+                              to={`/zalo/campaigns/${c.id}`}
+                            >
                               {c.title}
                             </Link>
                             <div className="tiny muted">
@@ -347,7 +352,7 @@ export function ZaloOverviewPage() {
                           <td>
                             <span className={`badge ${st.badge}`}>{st.label}</span>
                           </td>
-                          <td style={{ minWidth: 110 }}>
+                          <td className="zo-recent-prog">
                             <div className="tiny strong" style={{ fontVariantNumeric: 'tabular-nums' }}>
                               {c.sent_count}/{c.target_count}
                             </div>
@@ -355,8 +360,8 @@ export function ZaloOverviewPage() {
                               <i style={{ width: `${pct}%` }} />
                             </div>
                           </td>
-                          <td className="tiny muted">{formatDateVi(c.updated_at)}</td>
-                          <td style={{ textAlign: 'right' }}>
+                          <td className="tiny muted zo-recent-date">{formatDateVi(c.updated_at)}</td>
+                          <td className="zo-recent-act" style={{ textAlign: 'right' }}>
                             <Link className="zo-text-link" to={`/zalo/campaigns/${c.id}`}>
                               Chi tiết
                             </Link>
