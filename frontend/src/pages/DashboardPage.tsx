@@ -328,7 +328,7 @@ export function DashboardPage() {
       </div>
 
       {/* 2-Column Asymmetric Grid V2 (60/40 desktop, prioritized 1-col mobile) */}
-      <div className="v2-dashboard-grid">
+      <div className="v2-dashboard-grid m-bleed">
         {/* PRIMARY COLUMN */}
         <div className="v2-primary-col">
           {/* 1. Giao việc cho AI CEO */}

@@ -296,7 +296,7 @@ export function ProjectsPage() {
       : { text: 'Xong', cls: 'blue' };
 
   return (
-    <div className="zo-page">
+    <div className="zo-page m-bleed">
       {/* Clean Executive Header */}
       <header className="zo-head">
         <div>

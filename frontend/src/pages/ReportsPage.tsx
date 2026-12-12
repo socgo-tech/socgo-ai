@@ -461,7 +461,7 @@ export function ReportsPage() {
     .join(' ');
 
   return (
-    <div className="zo-page">
+    <div className="zo-page m-bleed">
       {/* Executive Header */}
       <header className="zo-head">
         <div>

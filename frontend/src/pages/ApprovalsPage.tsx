@@ -280,7 +280,7 @@ export function ApprovalsPage() {
   };
 
   return (
-    <div className="ap-page">
+    <div className="ap-page m-bleed">
       {/* Clean, Airy Executive Header (no 3 textbook cards!) */}
       <header className="ap-head">
         <div className="row" style={{ gap: 10 }}>
