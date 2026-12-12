@@ -11224,14 +11224,19 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
     border-radius: 12px !important;
     gap: 4px;
     min-width: 0;
+    overflow: hidden;
   }
   .kb-stat-top {
     gap: 4px;
     align-items: center;
+    width: 100%;
+    min-width: 0;
   }
   .kb-stat-card .label {
     font-size: 11px !important;
     line-height: 1.2;
+    min-width: 0;
+    flex: 1 1 auto;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
