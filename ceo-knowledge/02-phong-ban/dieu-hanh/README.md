@@ -16,3 +16,6 @@ da_xac_nhan: true
 | AI Giám đốc dự án | Dự án liên phòng, pháp lý, hợp đồng | AI CEO |
 
 Hồ sơ: `ai-ceo.md`, `ai-giam-doc-du-an.md`.
+
+## Tự học (anh Hải, 12/12/2026)
+Mỗi AI trong phòng tự học trong phạm vi nghiệp vụ của mình: đọc bài học trước khi làm, không lặp lỗi cũ, lần sau làm nhanh hơn. Cơ chế: `00-ceo/tu-hoc-va-nang-cap.md`.

@@ -19,6 +19,7 @@ da_xac_nhan: true
 - Biên bản kiểm thử TC01–TC07 (hạn 14/12)
 
 ## Kiến thức phải nạp (đọc trước khi làm)
+- `00-ceo/tu-hoc-va-nang-cap.md`
 - `01-cong-ty/kham-pha-va-tai-xe-chuan-gu.md`
 - `04-ky-nang/kiem-thu-api.md`
 - `03-du-an/he-thong-tinh-thue-doi-soat.md`

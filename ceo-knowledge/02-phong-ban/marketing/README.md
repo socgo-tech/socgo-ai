@@ -35,3 +35,6 @@ Mỗi chiến dịch Zalo cần **lời nhắn chính + 1 bản biến thể** (
 
 ## Công cụ và dự phòng (anh Hải, 12/12/2026)
 Content, ảnh, video dùng **ChatGPT / Gemini / AI Flow**. AI nào lỗi/ngắt → tự chuyển AI khác; tất cả lỗi → **Claude** làm (video: gói sản xuất kịch bản + prompt; ảnh: bản thiết kế + prompt). Thứ tự chi tiết: `00-ceo/chon-cong-cu-thuc-thi.md`.
+
+## Tự học (anh Hải, 12/12/2026)
+Mỗi AI trong phòng tự học trong phạm vi nghiệp vụ của mình: đọc bài học trước khi làm, không lặp lỗi cũ, lần sau làm nhanh hơn. Cơ chế: `00-ceo/tu-hoc-va-nang-cap.md`.

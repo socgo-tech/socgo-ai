@@ -18,6 +18,7 @@ da_xac_nhan: true
 - Dựng giao diện theo thiết kế đã duyệt
 
 ## Kiến thức phải nạp (đọc trước khi làm)
+- `00-ceo/tu-hoc-va-nang-cap.md`
 - `01-cong-ty/thuong-hieu.md (mục Logo)`
 - `01-cong-ty/kham-pha-va-tai-xe-chuan-gu.md`
 - `02-phong-ban/tech/README.md`

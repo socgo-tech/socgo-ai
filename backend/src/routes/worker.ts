@@ -235,9 +235,59 @@ const reviewSchema = z.object({
       title: z.string().min(1),
       content: z.string().min(1),
       tags: z.array(z.string()).optional(),
+      kind: z.enum(['success', 'error', 'speed']).optional(),
     })
     .optional(),
 });
+
+/**
+ * Tự học (anh Hải 12/12): mỗi lỗi / mỗi lần chậm / mỗi kinh nghiệm tốt thành bài học của đúng AI + phòng + loại việc,
+ * được nạp lại vào prompt các phiếu sau (xếp hạng theo phòng, loại việc, usage_score). Bài học trùng tiêu đề thì
+ * cập nhật (tăng version, usage) thay vì tạo thêm → kho không phình.
+ */
+async function saveTaskLesson(
+  task: Task,
+  lesson: { title: string; content: string; tags?: string[]; kind?: 'success' | 'error' | 'speed' },
+  kind: 'success' | 'error' | 'speed'
+) {
+  const [agents, departments] = await Promise.all([repo.listAgents(), repo.listDepartments()]);
+  const assignee = task.assignee_agent_id ? agents.find((a) => a.id === task.assignee_agent_id) || null : null;
+  const dept = assignee?.department_id ? departments.find((d) => d.id === assignee.department_id) || null : null;
+  const prefix = kind === 'error' ? '[Bài học – tránh lỗi]' : kind === 'speed' ? '[Bài học – làm nhanh hơn]' : '[Kinh nghiệm]';
+  const who = assignee?.name ? `${assignee.name}: ` : '';
+  const title = `${prefix} ${who}${lesson.title}`.slice(0, 200);
+  const content = lesson.content.slice(0, 600);
+  const tags = Array.from(
+    new Set(['bai-hoc', `bai-hoc-${kind}`, ...(assignee?.name ? [assignee.name] : []), ...(lesson.tags || [])])
+  ).slice(0, 10);
+  const usage = kind === 'error' ? 4 : kind === 'speed' ? 3 : 1;
+  const key = normalizeViText(title).replace(/\s+/g, ' ').trim();
+  const existing = (await repo.listKnowledge({ layer: 'agent' }).catch(() => [])).find(
+    (k) => normalizeViText(k.title).replace(/\s+/g, ' ').trim() === key
+  );
+  const saved = existing
+    ? await repo.updateKnowledge(existing.id, {
+        content,
+        tags,
+        version: existing.version + 1,
+        usage_score: Math.min(10, (existing.usage_score || 0) + usage),
+      })
+    : await repo.createKnowledge({
+        project_id: null,
+        layer: 'agent',
+        title,
+        content,
+        tags,
+        version: 1,
+        verified: kind !== 'success',
+        department_code: dept?.code ?? null,
+        task_category: task.task_category ?? null,
+        usage_score: usage,
+        source_plan_code: task.plan_code ?? null,
+      });
+  broadcastRealtime('knowledge', existing ? 'UPDATE' : 'INSERT', saved.id);
+  return saved;
+}
 
 const blockSchema = z.object({
   reason: z.string().trim().min(1),
@@ -797,27 +847,9 @@ workerRouter.post('/tasks/:id/review', async (req, res, next) => {
 
       let createdLesson = null;
       if (body.lesson && (settings.auto_learning ?? true)) {
-        const [agents, departments] = await Promise.all([repo.listAgents(), repo.listDepartments()]);
-        const assignee = task.assignee_agent_id
-          ? agents.find((a) => a.id === task.assignee_agent_id) || null
-          : null;
-        const dept = assignee?.department_id
-          ? departments.find((d) => d.id === assignee.department_id) || null
-          : null;
-        createdLesson = await repo.createKnowledge({
-          project_id: task.project_id,
-          layer: 'task',
-          title: body.lesson.title,
-          content: body.lesson.content,
-          tags: body.lesson.tags || ['worker', task.code.toLowerCase()],
-          version: 1,
-          verified: false,
-          department_code: dept?.code ?? null,
-          task_category: task.task_category ?? null,
-          usage_score: 0,
-          source_plan_code: task.plan_code ?? null,
-        });
-        broadcastRealtime('knowledge', 'INSERT', createdLesson.id);
+        createdLesson = await saveTaskLesson(task, body.lesson, body.lesson.kind === 'speed' ? 'speed' : 'success').catch(
+          () => null
+        );
       }
 
       broadcastRealtime('tasks', 'UPDATE', task.id);
@@ -826,7 +858,16 @@ workerRouter.post('/tasks/:id/review', async (req, res, next) => {
       return;
     }
 
-    // Fail review
+    // Fail review → luôn rút bài học tránh lỗi cho đúng AI/phòng/loại việc (tự học)
+    if (settings.auto_learning ?? true) {
+      const failLesson =
+        body.lesson && body.lesson.kind !== 'success'
+          ? body.lesson
+          : body.note
+          ? { title: `lỗi khi làm "${task.title.slice(0, 70)}"`, content: `Lần trước bị trả về vì: ${body.note.slice(0, 400)}. Lần sau kiểm tra kỹ điểm này trước khi nộp.` }
+          : null;
+      if (failLesson) await saveTaskLesson(task, failLesson, 'error').catch(() => null);
+    }
     const nextReworkCount = task.rework_count + 1;
     let nextStatus: TaskStatus = 'REWORK';
     let createdApproval = null;

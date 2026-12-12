@@ -20,6 +20,7 @@ da_xac_nhan: true
 - Đối chiếu kết quả TC01–TC04 với bảng tính tay
 
 ## Kiến thức phải nạp (đọc trước khi làm)
+- `00-ceo/tu-hoc-va-nang-cap.md`
 - `01-cong-ty/mo-hinh-socgo.md`
 - `02-phong-ban/tai-chinh-ke-toan/thue-hoa-don-doi-soat.md`
 - `01-cong-ty/chinh-sach-hop-tac.md`

@@ -83,6 +83,7 @@ Các thư mục khớp với 6 tầng tri thức (`layer`) của bảng `knowled
 - [04-ky-nang/tu-van-partner.md](04-ky-nang/tu-van-partner.md)
 - [04-ky-nang/tu-van-taxi-htx.md](04-ky-nang/tu-van-taxi-htx.md)
 - [04-ky-nang/noi-dung-tuyen-tai-xe-doi-tac.md](04-ky-nang/noi-dung-tuyen-tai-xe-doi-tac.md)
+- [00-ceo/tu-hoc-va-nang-cap.md](00-ceo/tu-hoc-va-nang-cap.md) – tự học, tự nâng cấp
 - [05-kenh/zalo.md](05-kenh/zalo.md) – hướng dẫn đầy đủ mục Zalo
 - [05-kenh/danh-ba-doi-tac.md](05-kenh/danh-ba-doi-tac.md) – Danh bạ Đối Tác (nguồn khách B2B)
 - [00-ceo/tinh-nang-moi-ceo-socgo.md](00-ceo/tinh-nang-moi-ceo-socgo.md) – tính năng mới app 11–12/12

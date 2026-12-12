@@ -19,6 +19,7 @@ da_xac_nhan: true
 - Checklist mobile 390px
 
 ## Kiến thức phải nạp (đọc trước khi làm)
+- `00-ceo/tu-hoc-va-nang-cap.md`
 - `01-cong-ty/thuong-hieu.md (mục Logo)`
 - `01-cong-ty/kham-pha-va-tai-xe-chuan-gu.md`
 - `01-cong-ty/mo-hinh-socgo.md`

@@ -20,6 +20,7 @@ da_xac_nhan: true
 - Cập nhật tham số khi có văn bản mới
 
 ## Kiến thức phải nạp (đọc trước khi làm)
+- `00-ceo/tu-hoc-va-nang-cap.md`
 - `01-cong-ty/mo-hinh-socgo.md`
 - `02-phong-ban/tai-chinh-ke-toan/thue-hoa-don-doi-soat.md`
 

@@ -22,6 +22,7 @@ da_xac_nhan: true
 - Quản lý pipeline CRM
 
 ## Kiến thức phải nạp (đọc trước khi làm)
+- `00-ceo/tu-hoc-va-nang-cap.md`
 - `05-kenh/danh-ba-doi-tac.md`
 - `05-kenh/zalo.md`
 - `01-cong-ty/thuong-hieu.md (mục Logo)`

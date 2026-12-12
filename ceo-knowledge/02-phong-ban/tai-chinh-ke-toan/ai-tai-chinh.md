@@ -20,6 +20,7 @@ da_xac_nhan: true
 - Chia việc cho AI Kế toán thuế, AI Đối soát
 
 ## Kiến thức phải nạp (đọc trước khi làm)
+- `00-ceo/tu-hoc-va-nang-cap.md`
 - `01-cong-ty/mo-hinh-socgo.md`
 - `02-phong-ban/tai-chinh-ke-toan/README.md`
 - `02-phong-ban/tai-chinh-ke-toan/thue-hoa-don-doi-soat.md`

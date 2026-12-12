@@ -1892,6 +1892,7 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
       });
       const reviewPrompt = buildReviewPrompt(task, execResult.stdout, uploadedNames, {
         isCodeTask: Boolean(repoDir),
+        execSec,
       });
       const revRes = await runCli(reviewerCli, reviewPrompt, taskDir, workerConfig.reviewTimeoutMs, {
         model: reviewModel,
@@ -1901,7 +1902,7 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
       const parsedRev = extractJson<{
         pass?: boolean;
         note?: string;
-        lesson?: { title?: string; content?: string; tags?: string[] };
+        lesson?: { title?: string; content?: string; tags?: string[]; kind?: string };
       }>(revRes.stdout);
 
       const pass = typeof parsedRev?.pass === 'boolean' ? parsedRev.pass : revRes.ok;
@@ -1918,12 +1919,18 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
         note,
         actor: `AI Reviewer (${reviewerCli}${reviewModel ? `/${reviewModel}` : ''})`,
         requeueOnRework: true,
+        // Tự học: gửi bài học cả khi đạt lẫn khi trượt (lỗi / chậm / kinh nghiệm)
         lesson:
-          pass && parsedRev?.lesson?.title && parsedRev?.lesson?.content
+          parsedRev?.lesson?.title && parsedRev?.lesson?.content
             ? {
                 title: parsedRev.lesson.title,
                 content: parsedRev.lesson.content,
-                tags: parsedRev.lesson.tags || ['worker', task.code.toLowerCase()],
+                tags: parsedRev.lesson.tags || ['worker'],
+                kind: !pass
+                  ? 'error'
+                  : parsedRev.lesson.kind === 'speed'
+                  ? 'speed'
+                  : 'success',
               }
             : undefined,
       });

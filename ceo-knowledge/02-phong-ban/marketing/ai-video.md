@@ -18,6 +18,7 @@ da_xac_nhan: true
 - Kịch bản và dựng video TikTok/Reels, video giới thiệu app
 
 ## Kiến thức phải nạp (đọc trước khi làm)
+- `00-ceo/tu-hoc-va-nang-cap.md`
 - `00-ceo/chon-cong-cu-thuc-thi.md`
 - `01-cong-ty/thuong-hieu.md (mục Logo)`
 - `01-cong-ty/kham-pha-va-tai-xe-chuan-gu.md`

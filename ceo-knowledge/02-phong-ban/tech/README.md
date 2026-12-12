@@ -34,3 +34,6 @@ Hồ sơ từng AI: `ai-tech.md`, `ai-ba.md`, `ai-ui-ux.md`, `ai-frontend.md`, `
 - Thanh menu dưới cùng không che nội dung, không tràn ngang.
 - Nút bấm tối thiểu 38–44px.
 - Không có lỗi đỏ trong console.
+
+## Tự học (anh Hải, 12/12/2026)
+Mỗi AI trong phòng tự học trong phạm vi nghiệp vụ của mình: đọc bài học trước khi làm, không lặp lỗi cũ, lần sau làm nhanh hơn. Cơ chế: `00-ceo/tu-hoc-va-nang-cap.md`.

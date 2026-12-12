@@ -299,6 +299,7 @@ export function buildTaskExecutionPrompt(
     '- KHÔNG đăng bài công khai, KHÔNG gửi tin nhắn/email ra ngoài, KHÔNG chi tiền, KHÔNG deploy.',
     '- Làm gọn, dứt điểm trong ít lượt nhất (tối ưu 1–6 lượt): với phiếu viết nội dung/kịch bản/mẫu/tài liệu, trả thẳng nội dung đầy đủ bằng Markdown ngay trong câu trả lời (không cần tạo nhiều tệp thừa hay chạy shell). Với phiếu kỹ thuật/code, chỉ tạo đúng tệp đầu ra cần thiết, KHÔNG mở Chrome/trình duyệt hay cài đặt package nặng gây quá lượt.',
     '- Trả lời toàn bộ bằng tiếng Việt rõ ràng, có cấu trúc, đáp ứng đầy đủ mọi tiêu chí nghiệm thu.',
+    '- TỰ HỌC (anh Hải): mục tri thức có "[Bài học – tránh lỗi]" / "[Bài học – làm nhanh hơn]" là kinh nghiệm từ các lần trước của bạn và đồng đội. BẮT BUỘC áp dụng: không lặp lỗi cũ, dùng cách làm nhanh hơn đã ghi. Bạn là chuyên gia trong lĩnh vực của mình.',
   ]
     .filter(Boolean)
     .join('\n');
@@ -315,7 +316,7 @@ export function buildReviewPrompt(
   },
   outputText: string,
   outputFiles: string[],
-  options?: { isCodeTask?: boolean }
+  options?: { isCodeTask?: boolean; execSec?: number }
 ): string {
   const codeTaskGuidance = options?.isCodeTask
     ? [
@@ -336,9 +337,14 @@ export function buildReviewPrompt(
     '--- BÀI NỘP ---',
     outputText.slice(0, 14000),
     '--- HẾT ---',
-    'Trả đúng JSON sau (pass=true nếu đạt các tiêu chí chính; note tối đa 2 câu ngắn gọn; lesson ngắn gọn khi pass=true):',
+    options?.execSec ? `Thời gian làm: ${Math.round(options.execSec / 60)} phút.` : '',
+    'TỰ HỌC (anh Hải): luôn kèm "lesson" để AI làm việc này giỏi hơn lần sau, viết chung cho loại việc (không nhắc mã phiếu):',
+    '- pass=false → kind "error": lỗi gốc là gì + lần sau làm gì để không lặp lại.',
+    '- pass=true nhưng làm lâu (>10 phút) hoặc làm lại nhiều lần → kind "speed": cách làm nhanh/gọn hơn.',
+    '- pass=true bình thường → kind "success": 1 kinh nghiệm đáng giữ (bỏ lesson nếu không có gì mới).',
+    'Trả đúng JSON sau (note tối đa 2 câu; lesson.title ≤ 80 ký tự, lesson.content ≤ 2 câu):',
     '```json',
-    '{"pass":true,"note":"Ngắn gọn theo tiêu chí","lesson":{"title":"Bài học ngắn","content":"1 câu kinh nghiệm","tags":["worker"]}}',
+    '{"pass":true,"note":"Ngắn gọn theo tiêu chí","lesson":{"kind":"success","title":"Bài học ngắn","content":"Lần sau làm gì","tags":["worker"]}}',
     '```',
   ]
     .filter(Boolean)

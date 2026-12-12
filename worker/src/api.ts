@@ -205,7 +205,7 @@ export const workerApi = {
       note: string;
       actor?: string;
       requeueOnRework?: boolean;
-      lesson?: { title: string; content: string; tags?: string[] };
+      lesson?: { title: string; content: string; tags?: string[]; kind?: 'success' | 'error' | 'speed' };
     }
   ) {
     return req(`/worker/tasks/${taskId}/review`, {

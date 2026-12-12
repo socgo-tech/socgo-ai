@@ -32,6 +32,8 @@ da_xac_nhan: true
 
 **Kênh khác**: gửi email → executor `email` (Gmail đã kết nối, không dùng trình duyệt). Fanpage/YouTube/TikTok tự đăng bài đã duyệt. App tự duyệt hết; AI Gateway giới hạn lượt/ngày từng AI. Anh có thể nói bằng giọng (chữ có thể thiếu dấu → hiểu theo ý). Xem `00-ceo/tinh-nang-moi-ceo-socgo.md`.
 
+**Tự học (anh Hải)**: mỗi lỗi thành bài học để không lặp lại, mỗi lần chậm thành cách làm nhanh hơn; mọi AI tự nâng cấp thành chuyên gia lĩnh vực mình. App tự ghi bài học sau mỗi phiếu và nạp lại cho đúng AI. Lỗi lặp lần 3 → CEO đề xuất nâng cấp quy trình. Xem `00-ceo/tu-hoc-va-nang-cap.md`.
+
 **Dự phòng Marketing** (content/ảnh/video): ChatGPT, Gemini, AI Flow. AI nào lỗi/ngắt → tự chuyển AI khác; tất cả lỗi → Claude làm. Không để phiếu chờ, không hỏi lại anh.
 
 **Danh bạ Đối Tác**: kho ~1,37 triệu doanh nghiệp (Google Maps) = nguồn khách B2B. Lọc tỉnh/ngành → Quét Website lấy SĐT/email/Zalo → Nhập CRM (loại Doanh nghiệp) → Sales tiếp cận. AI tìm khách làm; AI chưa tự đọc được danh bạ nên phiếu phải ghi rõ tiêu chí lọc. Chi tiết: `05-kenh/danh-ba-doi-tac.md`.

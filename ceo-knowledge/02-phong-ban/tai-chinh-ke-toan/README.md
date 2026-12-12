@@ -39,3 +39,6 @@ Hồ sơ từng AI: `ai-tai-chinh.md`, `ai-ke-toan-thue.md`, `ai-doi-soat.md`.
 - Công cụ: **Claude**: CEO giao Claude phân tích nghiệp vụ, lập báo cáo, đưa phương án tài chính. Việc sửa code tính thuế giao phòng Tech (Antigravity).
 
 > CẦN ANH HẢI BỔ SUNG: kỳ đối soát với đối tác, phần mềm kế toán/hóa đơn điện tử đang dùng.
+
+## Tự học (anh Hải, 12/12/2026)
+Mỗi AI trong phòng tự học trong phạm vi nghiệp vụ của mình: đọc bài học trước khi làm, không lặp lỗi cũ, lần sau làm nhanh hơn. Cơ chế: `00-ceo/tu-hoc-va-nang-cap.md`.
