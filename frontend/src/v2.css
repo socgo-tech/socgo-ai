@@ -12668,6 +12668,7 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 8px;
+  margin-top: 10px;
   margin-bottom: 14px;
 }
 .zcs-type-pill {
