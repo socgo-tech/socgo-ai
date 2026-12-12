@@ -36,5 +36,6 @@ Khối Sales can thiệp sâu vào CRM để phân tích hành vi khách: CEO gi
 ## Dùng mục Zalo (cập nhật 12/12/2026)
 - **AI tìm khách**: Rada đi săn (từ khoá "cần xe", "đi Nội Bài"…) + Tương tác nhóm/Kết bạn với người chưa là bạn; lưu mục tiêu vào CRM.
 - **AI Sales**: Nhắn tin cho bạn bè/khách CRM, Đăng nhóm bài tuyển tài xế/đối tác.
+- **AI tìm khách** cũng phụ trách **Danh bạ Đối Tác** (B2B): lọc tỉnh/ngành, quét website, nhập CRM. Xem `05-kenh/danh-ba-doi-tac.md`.
 - **AI CSKH**: trả lời trong **Hộp thư Zalo** (dùng gợi ý AI, gắn Hot/Warm/Cool, pipeline).
 - Luật và nghĩa lỗi: `05-kenh/zalo.md`.

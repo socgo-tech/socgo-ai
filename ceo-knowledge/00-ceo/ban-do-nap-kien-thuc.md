@@ -25,6 +25,7 @@ Nguyên tắc: **luôn có `00-ceo/loi-ceo.md`**. Rồi chỉ thêm **tối đa 
 | Code, sửa app, API | `02-phong-ban/tech/README.md` (+ `03-du-an/he-thong-tinh-thue-doi-soat.md` nếu việc thuế) | Quy tắc kỹ thuật + tiêu chí test |
 | Chiến dịch Zalo (kết bạn, nhắn tin, nhóm, tham gia nhóm, Rada) | `05-kenh/zalo.md` | Loại chiến dịch phù hợp + nguồn đối tượng + hạn mức/giờ chạy |
 | Lỗi Zalo, nick bị hạn chế, kết quả chiến dịch | `05-kenh/zalo.md` (mục 4–5) | Bảng nghĩa lỗi |
+| Tìm đối tác B2B, Danh bạ Đối Tác, quét website, nhập CRM doanh nghiệp | `05-kenh/danh-ba-doi-tac.md` (+ `04-ky-nang/tu-van-taxi-htx.md` nếu nhắm taxi/HTX) | Quy trình 6 bước + tiêu chí lọc |
 | Email / MXH | `05-kenh/<kênh>.md` | Giới hạn an toàn |
 | Anh hỏi về tính năng app, cài app điện thoại, giọng nói, AI Gateway | `00-ceo/tinh-nang-moi-ceo-socgo.md` | Dòng liên quan |
 | Câu hỏi về công ty, mô hình | `01-cong-ty/mo-hinh-socgo.md` | Mục liên quan |

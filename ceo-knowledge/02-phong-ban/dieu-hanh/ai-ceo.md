@@ -21,6 +21,7 @@ da_xac_nhan: true
 - Nạp kiến thức mới vào đúng khối, đúng AI
 
 ## Kiến thức phải nạp (đọc trước khi làm)
+- `05-kenh/danh-ba-doi-tac.md`
 - `05-kenh/zalo.md`
 - `00-ceo/tinh-nang-moi-ceo-socgo.md`
 - **Luôn nạp**: `00-ceo/loi-ceo.md`
