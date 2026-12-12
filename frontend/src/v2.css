@@ -12660,3 +12660,115 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
     grid-template-columns: 1fr;
   }
 }
+
+/* ==========================================================================
+   Zalo Create Campaign — 1-Screen Studio (.zcs-*) for all 6 Zalo task types
+   ========================================================================== */
+.zcs-type-bar {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.zcs-type-pill {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: var(--surface, #fff);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+}
+.zcs-type-pill strong {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+.zcs-type-pill span {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.25;
+}
+.zcs-type-pill:hover {
+  border-color: rgba(0, 86, 224, 0.4);
+  background: #f8fbff;
+}
+.zcs-type-pill.active {
+  border-color: var(--primary, #0056e0);
+  background: linear-gradient(135deg, rgba(0, 86, 224, 0.08) 0%, rgba(79, 70, 229, 0.06) 100%);
+  box-shadow: 0 2px 8px rgba(0, 86, 224, 0.12);
+}
+.zcs-type-pill.active strong {
+  color: var(--primary-text, #0056e0);
+}
+.zcs-type-radar.active {
+  border-color: #4f46e5;
+  background: linear-gradient(135deg, rgba(79, 70, 229, 0.1) 0%, rgba(14, 165, 233, 0.08) 100%);
+}
+.zcs-studio-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+.zcs-main-col,
+.zcs-side-col {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+.zcs-card {
+  padding: 16px 18px !important;
+}
+.zcs-card h2 {
+  font-size: 15px;
+  margin: 0;
+}
+.zcs-sec-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.zcs-summary-card {
+  position: sticky;
+  top: 72px;
+  border-color: rgba(0, 86, 224, 0.25) !important;
+  background: linear-gradient(180deg, #fafcff 0%, #ffffff 100%) !important;
+}
+
+@media (max-width: 1120px) {
+  .zcs-type-bar {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .zcs-studio-grid {
+    grid-template-columns: 1fr;
+  }
+  .zcs-summary-card {
+    position: static;
+  }
+}
+@media (max-width: 640px) {
+  .zcs-type-bar {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .zcs-type-pill {
+    padding: 8px 10px;
+  }
+  .zcs-type-pill strong {
+    font-size: 12px;
+  }
+  .zcs-type-pill span {
+    font-size: 10.5px;
+  }
+  .zcs-card {
+    padding: 12px !important;
+  }
+}
