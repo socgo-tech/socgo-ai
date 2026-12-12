@@ -1735,9 +1735,7 @@ export function ZaloCreateCampaignPage() {
                                   </div>
                                 </div>
                                 {disabled ? (
-                                  <span className="badge neutral">Không được đăng</span>
-                                ) : g.post_permission === 'confirm' ? (
-                                  <span className="badge amber">Cần duyệt bài</span>
+                                  <span className="badge neutral">Chặn đăng</span>
                                 ) : null}
                               </label>
                             );

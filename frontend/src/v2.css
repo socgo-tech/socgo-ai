@@ -2747,7 +2747,7 @@ table td {
 
 .zg-kpi-strip {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
 }
 .zg-kpi {
@@ -2888,30 +2888,58 @@ table td {
   font-weight: 600;
 }
 
-.zg-perm-select {
-  min-height: 32px;
-  padding: 4px 10px;
-  border-radius: 8px;
+.zg-perm-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px 5px 6px;
+  border-radius: 999px;
   border: 1px solid var(--border);
-  font-size: 12px;
-  font-weight: 600;
-  outline: none;
-  cursor: pointer;
-}
-.zg-perm-select.perm-allowed {
-  background: var(--success-soft);
-  color: var(--success);
-  border-color: #22c55e44;
-}
-.zg-perm-select.perm-confirm {
-  background: var(--warning-soft);
-  color: var(--warning);
-  border-color: #f59e0b44;
-}
-.zg-perm-select.perm-readonly {
   background: var(--surface-subtle);
   color: var(--muted);
-  border-color: var(--border);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+.zg-perm-toggle.is-on {
+  background: var(--success-soft);
+  border-color: #22c55e44;
+  color: var(--success);
+}
+.zg-perm-toggle.is-off:hover {
+  border-color: var(--border-strong, #cbd5e1);
+  color: var(--ink);
+}
+.zg-perm-track {
+  position: relative;
+  width: 30px;
+  height: 17px;
+  border-radius: 999px;
+  background: #cbd5e1;
+  transition: background 0.16s ease;
+  flex: 0 0 auto;
+}
+.zg-perm-toggle.is-on .zg-perm-track {
+  background: #16a34a;
+}
+.zg-perm-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.25);
+  transition: transform 0.16s ease;
+}
+.zg-perm-toggle.is-on .zg-perm-thumb {
+  transform: translateX(13px);
+}
+.zg-perm-label {
+  line-height: 1;
 }
 
 .zg-pagination {
@@ -2962,12 +2990,7 @@ table td {
   font-size: 12px;
 }
 
-@media (max-width: 1080px) {
-  .zg-kpi-strip {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
-@media (max-width: 680px) {
+@media (max-width: 900px) {
   .zg-kpi-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

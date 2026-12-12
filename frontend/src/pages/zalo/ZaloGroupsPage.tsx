@@ -9,7 +9,6 @@ import {
   Info,
   RefreshCw,
   Search,
-  ShieldAlert,
   Users,
   X,
 } from 'lucide-react';
@@ -131,18 +130,18 @@ export function ZaloGroupsPage() {
   }, [groups, leads]);
 
   const groupStats = useMemo(() => {
-    const allowed = groups.filter((g) => g.post_permission === 'allowed').length;
-    const confirm = groups.filter((g) => g.post_permission === 'confirm').length;
-    const readonly = groups.filter((g) => g.post_permission === 'readonly').length;
+    const allowed = groups.filter((g) => g.post_permission !== 'readonly').length;
+    const blocked = groups.filter((g) => g.post_permission === 'readonly').length;
     const totalMembers = groups.reduce((sum, g) => sum + (g.total_members || 0), 0);
-    return { total: groups.length, allowed, confirm, readonly, totalMembers };
+    return { total: groups.length, allowed, blocked, totalMembers };
   }, [groups]);
 
   const filteredGroups = useMemo(() => {
     const q = normalizeVi(search);
     const list = groups.filter((g) => {
       if (accountFilter && g.account_id !== accountFilter) return false;
-      if (permFilter && g.post_permission !== permFilter) return false;
+      if (permFilter === 'allowed' && g.post_permission === 'readonly') return false;
+      if (permFilter === 'readonly' && g.post_permission !== 'readonly') return false;
       if (memberSizeFilter === '100+' && g.total_members < 100) return false;
       if (memberSizeFilter === '50-99' && (g.total_members < 50 || g.total_members >= 100)) return false;
       if (memberSizeFilter === '<50' && g.total_members >= 50) return false;
@@ -202,10 +201,14 @@ export function ZaloGroupsPage() {
     setGroups((prev) => prev.map((x) => (x.id === g.id ? { ...x, post_permission: next } : x)));
     try {
       await api.zaloUpdateGroup(g.id, next);
-      showToast(`Đã cập nhật quyền đăng cho "${g.group_name}".`);
+      showToast(
+        next === 'readonly'
+          ? `Đã chặn đăng bài vào nhóm "${g.group_name}".`
+          : `Đã bật Cho đăng cho nhóm "${g.group_name}".`
+      );
     } catch (err) {
       await loadData();
-      showToast(err instanceof Error ? err.message : 'Cập nhật quyền đăng thất bại.');
+      showToast(err instanceof Error ? err.message : 'Cập nhật trạng thái đăng thất bại.');
     }
   };
 
@@ -217,7 +220,7 @@ export function ZaloGroupsPage() {
       await api.zaloBulkUpdateGroups(ids, next);
       setGroups((prev) => prev.map((x) => (selectedIds.has(x.id) ? { ...x, post_permission: next } : x)));
       setSelectedIds(new Set());
-      const label = next === 'allowed' ? 'Cho phép đăng' : next === 'confirm' ? 'Cần xác nhận' : 'Chỉ đọc';
+      const label = next === 'readonly' ? 'Chặn đăng' : 'Cho đăng';
       showToast(`Đã chuyển ${ids.length} nhóm sang "${label}".`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Cập nhật hàng loạt thất bại.');
@@ -314,25 +317,8 @@ export function ZaloGroupsPage() {
             <CheckCircle2 style={{ width: 16, height: 16 }} />
           </span>
           <div>
-            <div className="tiny muted">Cho phép đăng</div>
+            <div className="tiny muted">Cho đăng</div>
             <div className="zg-kpi-num">{groupStats.allowed.toLocaleString('vi-VN')}</div>
-          </div>
-        </button>
-
-        <button
-          type="button"
-          className={`zg-kpi ${tab === 'groups' && permFilter === 'confirm' ? 'active' : ''}`}
-          onClick={() => {
-            setTab('groups');
-            setPermFilter(permFilter === 'confirm' ? '' : 'confirm');
-          }}
-        >
-          <span className="zg-kpi-ico amber">
-            <ShieldAlert style={{ width: 16, height: 16 }} />
-          </span>
-          <div>
-            <div className="tiny muted">Cần xác nhận</div>
-            <div className="zg-kpi-num">{groupStats.confirm.toLocaleString('vi-VN')}</div>
           </div>
         </button>
 
@@ -348,8 +334,8 @@ export function ZaloGroupsPage() {
             <EyeOff style={{ width: 16, height: 16 }} />
           </span>
           <div>
-            <div className="tiny muted">Chỉ đọc</div>
-            <div className="zg-kpi-num">{groupStats.readonly.toLocaleString('vi-VN')}</div>
+            <div className="tiny muted">Chặn đăng</div>
+            <div className="zg-kpi-num">{groupStats.blocked.toLocaleString('vi-VN')}</div>
           </div>
         </button>
 
@@ -438,14 +424,13 @@ export function ZaloGroupsPage() {
             <>
               <select
                 className="tasks-select"
-                aria-label="Lọc theo quyền đăng"
+                aria-label="Lọc theo trạng thái đăng"
                 value={permFilter}
                 onChange={(e) => setPermFilter(e.target.value as '' | ZaloGroupPermission)}
               >
-                <option value="">Tất cả quyền đăng</option>
-                <option value="allowed">Cho phép đăng</option>
-                <option value="confirm">Cần xác nhận</option>
-                <option value="readonly">Chỉ đọc</option>
+                <option value="">Tất cả trạng thái đăng</option>
+                <option value="allowed">Cho đăng</option>
+                <option value="readonly">Chặn đăng</option>
               </select>
 
               <select
@@ -531,15 +516,7 @@ export function ZaloGroupsPage() {
               disabled={bulkSaving}
               onClick={() => void handleBulkPermission('allowed')}
             >
-              Cho phép đăng
-            </button>
-            <button
-              type="button"
-              className="btn sm"
-              disabled={bulkSaving}
-              onClick={() => void handleBulkPermission('confirm')}
-            >
-              Cần xác nhận
+              Cho đăng
             </button>
             <button
               type="button"
@@ -547,7 +524,7 @@ export function ZaloGroupsPage() {
               disabled={bulkSaving}
               onClick={() => void handleBulkPermission('readonly')}
             >
-              Đặt Chỉ đọc
+              Chặn đăng
             </button>
             <button
               type="button"
@@ -653,18 +630,29 @@ export function ZaloGroupsPage() {
                       {g.last_posted_at ? formatDateVi(g.last_posted_at) : 'Chưa đăng'}
                     </td>
                     <td>
-                      <select
-                        className={`zg-perm-select perm-${g.post_permission}`}
-                        aria-label={`Quyền đăng ${g.group_name}`}
-                        value={g.post_permission}
-                        onChange={(e) =>
-                          handlePermissionChange(g, e.target.value as ZaloGroupPermission)
-                        }
-                      >
-                        <option value="allowed">Cho phép đăng</option>
-                        <option value="confirm">Cần xác nhận</option>
-                        <option value="readonly">Chỉ đọc</option>
-                      </select>
+                      {(() => {
+                        const isAllowed = g.post_permission !== 'readonly';
+                        return (
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={isAllowed}
+                            aria-label={`${isAllowed ? 'Cho đăng' : 'Chặn đăng'} — ${g.group_name}`}
+                            title={
+                              isAllowed
+                                ? 'Đang bật Cho đăng — bấm để Chặn đăng bài vào nhóm này'
+                                : 'Đang Chặn đăng — bấm để bật Cho đăng bài vào nhóm này'
+                            }
+                            className={`zg-perm-toggle ${isAllowed ? 'is-on' : 'is-off'}`}
+                            onClick={() => handlePermissionChange(g, isAllowed ? 'readonly' : 'allowed')}
+                          >
+                            <span className="zg-perm-track" aria-hidden="true">
+                              <span className="zg-perm-thumb" />
+                            </span>
+                            <span className="zg-perm-label">{isAllowed ? 'Cho đăng' : 'Chặn đăng'}</span>
+                          </button>
+                        );
+                      })()}
                     </td>
                   </tr>
                 ))}
