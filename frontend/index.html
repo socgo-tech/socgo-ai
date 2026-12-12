@@ -24,6 +24,30 @@
         var t = localStorage.getItem('socgo-theme');
         if (t === 'dark' || t === 'light') document.documentElement.dataset.theme = t;
       } catch (e) {}
+      // Tự phục hồi nếu PWA mobile giữ cache index.html cũ khiến file CSS/JS hash mới bị 404
+      window.addEventListener(
+        'error',
+        function (ev) {
+          var el = ev && ev.target;
+          if (!el || (el.tagName !== 'LINK' && el.tagName !== 'SCRIPT')) return;
+          var src = el.href || el.src || '';
+          if (src.indexOf('/assets/') === -1) return;
+          try {
+            var key = 'socgo_asset_reload_at';
+            var last = Number(sessionStorage.getItem(key) || '0');
+            if (Date.now() - last < 15000) return;
+            sessionStorage.setItem(key, String(Date.now()));
+          } catch (e) {}
+          if ('caches' in window) {
+            caches.keys().then(function (ks) {
+              return Promise.all(ks.map(function (k) { return caches.delete(k); }));
+            }).finally(function () { window.location.reload(); });
+          } else {
+            window.location.reload();
+          }
+        },
+        true
+      );
     </script>
   </head>
   <body class="antialiased">
