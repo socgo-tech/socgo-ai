@@ -5,6 +5,19 @@ interface DecisionAssistantStageProps {
   onAssignNewTask: () => void;
 }
 
+const WALK_FRAMES = [
+  '/brand/assistant-walk.png',
+  '/brand/assistant-walk-2.png',
+  '/brand/assistant-walk-3.png',
+  '/brand/assistant-walk-2.png',
+];
+const ALL_SPRITES = [
+  '/brand/assistant-walk.png',
+  '/brand/assistant-walk-2.png',
+  '/brand/assistant-walk-3.png',
+  '/brand/assistant-wave.png',
+];
+
 const BUBBLE_LINES = [
   'Sếp ơi, em đang chờ anh giao việc mới ạ! ✨',
   'Hết việc chờ duyệt rồi — mình chạy chiến dịch mới nhé sếp? 🚀',
@@ -25,8 +38,17 @@ export function DecisionAssistantStage({ onAssignNewTask }: DecisionAssistantSta
   const [posX, setPosX] = useState(26); // percentage 16..84
   const [facing, setFacing] = useState<'right' | 'left'>('right');
   const [waving, setWaving] = useState(false);
+  const [walkFrame, setWalkFrame] = useState(0);
   const [burstKey, setBurstKey] = useState(0);
   const [phase] = useState<'day' | 'sunset' | 'night'>(() => getPhase());
+
+  // Preload all sprites for zero-flicker frame animation
+  useEffect(() => {
+    for (const src of ALL_SPRITES) {
+      const img = new Image();
+      img.src = src;
+    }
+  }, []);
 
   // Rotate encouraging speech lines every 6.5s
   useEffect(() => {
@@ -79,6 +101,17 @@ export function DecisionAssistantStage({ onAssignNewTask }: DecisionAssistantSta
   }, [hovered]);
 
   const isWavingNow = hovered || waving;
+
+  // Cycle real footstep frames while walking (175ms/frame)
+  useEffect(() => {
+    if (isWavingNow) return;
+    const id = window.setInterval(() => {
+      setWalkFrame((f) => (f + 1) % WALK_FRAMES.length);
+    }, 175);
+    return () => window.clearInterval(id);
+  }, [isWavingNow]);
+
+  const activeSprite = isWavingNow ? '/brand/assistant-wave.png' : WALK_FRAMES[walkFrame];
   // Clamp speech bubble anchor between 26% and 74% so it never clips off the card edges
   const bubbleLeft = Math.max(26, Math.min(74, posX));
 
@@ -144,7 +177,7 @@ export function DecisionAssistantStage({ onAssignNewTask }: DecisionAssistantSta
         )}
         <div className={`asst-sprite-wrap ${!isWavingNow && facing === 'left' ? 'flip-left' : ''}`}>
           <img
-            src={isWavingNow ? '/brand/assistant-wave.png' : '/brand/assistant-walk.png'}
+            src={activeSprite}
             alt="Trợ lý SocGO"
             className="asst-sprite"
             draggable={false}
