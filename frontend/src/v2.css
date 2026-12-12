@@ -11353,3 +11353,337 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
 .v2-stat-link:hover {
   background: var(--surface-subtle, #f8fafc);
 }
+
+/* ==========================================================================
+   People / Org Chart Page (.pp-page, .org3d-*) — Polished Mobile UI/UX
+   ========================================================================== */
+.pp-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.pp-head-btns {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.org3d-room-collapse {
+  display: none;
+}
+
+@media (max-width: 767px) {
+  .pp-page {
+    gap: 10px !important;
+  }
+
+  /* Header: switch 1 hàng + 2 nút hành động 2 cột cân đối */
+  .pp-head {
+    gap: 10px !important;
+  }
+  .pp-head h1 {
+    font-size: 20px !important;
+  }
+  .pp-head-actions {
+    width: 100%;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .pp-view-switch {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+  }
+  .pp-view-switch .tasks-view-btn {
+    justify-content: center;
+    padding: 7px 8px;
+    font-size: 12.5px;
+  }
+  .pp-head-btns {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    width: 100%;
+  }
+  .pp-head-btns .btn {
+    justify-content: center;
+    padding: 8px 10px;
+    font-size: 12.5px;
+    white-space: nowrap;
+    gap: 5px;
+  }
+  .pp-head-btns .btn .icon {
+    width: 14px;
+    height: 14px;
+    flex: 0 0 auto;
+  }
+
+  /* 4 ô KPI xếp gọn lưới 2x2 */
+  .pp-page .zo-ledger {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    border-radius: 12px !important;
+    overflow: hidden;
+  }
+  .pp-page .zo-ledger-cell {
+    padding: 11px 12px !important;
+    border-right: 1px solid var(--border) !important;
+    border-bottom: 1px solid var(--border) !important;
+  }
+  .pp-page .zo-ledger-cell:nth-child(2n) {
+    border-right: 0 !important;
+  }
+  .pp-page .zo-ledger-cell:nth-last-child(-n + 2) {
+    border-bottom: 0 !important;
+  }
+  .pp-page .zo-ledger-label {
+    font-size: 11px !important;
+  }
+  .pp-page .zo-ledger-val {
+    font-size: 21px !important;
+    margin: 2px 0 !important;
+  }
+  .pp-page .zo-ledger-sub {
+    font-size: 10.5px !important;
+    line-height: 1.3;
+  }
+
+  /* Toolbar: chip phòng ban cuộn ngang 1 dòng + Search & nút Lọc gọn 1 dòng */
+  .pp-toolbar {
+    padding: 8px !important;
+    gap: 8px !important;
+    border-radius: 12px !important;
+  }
+  .pp-toolbar .pp-seg-tabs {
+    display: flex;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    width: 100%;
+    gap: 6px;
+    padding-bottom: 2px;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .pp-toolbar .pp-seg-tabs::-webkit-scrollbar {
+    display: none;
+  }
+  .pp-toolbar .pp-seg-tabs .zg-tab {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    padding: 6px 10px;
+    font-size: 12px;
+  }
+  .pp-toolbar:not(.is-filters-open) .pp-filter-selects {
+    display: none;
+  }
+  .pp-toolbar.is-filters-open .pp-filter-selects {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+    width: 100%;
+  }
+
+  /* Sơ đồ tổ chức trên mobile: gọn, mạch lạc phân cấp cây dọc */
+  .org3d-stage {
+    padding: 12px !important;
+    border-radius: 14px !important;
+  }
+  .org3d-topbar {
+    flex-direction: column;
+    align-items: stretch !important;
+    gap: 8px !important;
+    margin-bottom: 14px !important;
+    padding-bottom: 10px !important;
+  }
+  .org3d-tier-legend {
+    display: flex;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    gap: 10px !important;
+    font-size: 11.5px !important;
+    scrollbar-width: none;
+  }
+  .org3d-tier-legend::-webkit-scrollbar {
+    display: none;
+  }
+  .org3d-tier-legend > span {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+  .org3d-topbar > .row.wrap {
+    justify-content: flex-end;
+    gap: 6px !important;
+  }
+  .org3d-depth-toggle {
+    padding: 5px 9px !important;
+    font-size: 11.5px !important;
+  }
+
+  /* Tầng 1 Giám đốc & Tầng 2 AI CEO: full-width tinh gọn */
+  .org3d-tier-wrap {
+    width: 100%;
+  }
+  .org3d-director-slab,
+  .org3d-ceo-deck {
+    width: 100% !important;
+    max-width: none !important;
+    min-width: 0 !important;
+  }
+  .org3d-director-face,
+  .org3d-ceo-face {
+    padding: 12px 13px !important;
+    gap: 11px !important;
+    border-radius: 13px !important;
+  }
+  .org3d-director-logo {
+    width: 40px !important;
+    height: 40px !important;
+  }
+  .org3d-director-meta strong {
+    font-size: 15px !important;
+  }
+  .org3d-director-meta span:last-child {
+    font-size: 12px !important;
+  }
+  .org3d-ceo-body {
+    min-width: 0;
+  }
+  .org3d-ceo-body > .row {
+    flex-wrap: wrap;
+    gap: 5px !important;
+  }
+  .org3d-ceo-title {
+    font-size: 16px !important;
+    margin-top: 2px;
+  }
+  .org3d-ceo-desc {
+    font-size: 12px !important;
+    line-height: 1.4;
+  }
+  .org3d-open-btn {
+    width: 30px !important;
+    height: 30px !important;
+    flex: 0 0 auto;
+  }
+
+  /* Đường nối phân cấp dọc gọn gàng giữa các tầng */
+  .org3d-conduit-v {
+    height: 22px !important;
+  }
+  .org3d-bridge {
+    height: 22px !important;
+  }
+  .org3d-bridge-stem {
+    height: 22px !important;
+  }
+
+  /* Tầng 3: Các khối phòng ban dạng thẻ phân cấp có thể thu gọn/mở rộng */
+  .org3d-rooms-grid {
+    gap: 12px !important;
+    margin-top: 2px !important;
+  }
+  .org3d-room-slab {
+    border-radius: 13px !important;
+    overflow: hidden;
+  }
+  .org3d-room-head {
+    padding: 11px 12px !important;
+  }
+  .org3d-room-title-row {
+    gap: 6px;
+    margin-top: 4px;
+  }
+  .org3d-room-title-row h2 {
+    font-size: 15px !important;
+  }
+  .org3d-room-stat {
+    font-size: 11px !important;
+    white-space: nowrap;
+  }
+  .org3d-room-sub {
+    font-size: 11.5px !important;
+    margin-top: 2px !important;
+  }
+  .org3d-room-collapse {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: var(--surface, #fff);
+    color: var(--muted);
+    cursor: pointer;
+    transition: transform 0.16s ease, color 0.14s ease;
+  }
+  .org3d-room-collapse.is-collapsed {
+    transform: rotate(-90deg);
+  }
+  .org3d-room.is-collapsed .org3d-room-floor {
+    display: none;
+  }
+
+  /* Bên trong phòng ban: nhánh cây sơ đồ dọc nối từ Trưởng phòng xuống chuyên môn */
+  .org3d-room-floor {
+    padding: 10px 11px 12px !important;
+    gap: 8px !important;
+  }
+  .org3d-sub-stem {
+    margin: 6px 0 2px !important;
+  }
+  .org3d-desks-stack {
+    position: relative;
+    padding-left: 14px;
+    gap: 8px !important;
+  }
+  .org3d-desks-stack::before {
+    content: '';
+    position: absolute;
+    left: 5px;
+    top: 2px;
+    bottom: 14px;
+    width: 2px;
+    border-radius: 2px;
+    background: color-mix(in srgb, var(--room-accent, #0056e0) 28%, #cbd5e1);
+  }
+  .org3d-desks-stack > .org3d-desk {
+    position: relative;
+  }
+  .org3d-desks-stack > .org3d-desk::before {
+    content: '';
+    position: absolute;
+    left: -9px;
+    top: 22px;
+    width: 9px;
+    height: 2px;
+    background: color-mix(in srgb, var(--room-accent, #0056e0) 32%, #cbd5e1);
+  }
+  .org3d-desk {
+    padding: 10px 11px !important;
+    border-radius: 11px !important;
+  }
+  .org3d-desk-top {
+    gap: 9px !important;
+  }
+  .org3d-desk-name strong {
+    font-size: 13.5px !important;
+  }
+  .org3d-desk-role {
+    font-size: 11.5px !important;
+  }
+  .org3d-desk-foot {
+    padding-top: 7px !important;
+    gap: 6px !important;
+    flex-wrap: wrap;
+  }
+  .pp-skill-chip {
+    font-size: 10.5px !important;
+    padding: 2px 6px !important;
+  }
+  .pp-member-metrics {
+    font-size: 11px !important;
+    margin-left: auto;
+  }
+}

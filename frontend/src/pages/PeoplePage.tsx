@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import {
   ArrowUpRight,
   Building2,
+  ChevronDown,
   Eye,
   EyeOff,
   GitFork,
@@ -12,6 +13,7 @@ import {
   Plus,
   Search,
   ShieldCheck,
+  SlidersHorizontal,
   X,
 } from 'lucide-react';
 import { api } from '@/lib/api';
@@ -112,6 +114,12 @@ export function PeoplePage() {
   const [editingDept, setEditingDept] = useState<Department | null>(null);
   const [showInactiveDepts, setShowInactiveDepts] = useState(false);
   const [togglingDeptId, setTogglingDeptId] = useState<string | null>(null);
+  const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
+  const [collapsedDeptIds, setCollapsedDeptIds] = useState<Record<string, boolean>>({});
+
+  const toggleDeptCollapse = (deptId: string) => {
+    setCollapsedDeptIds((prev) => ({ ...prev, [deptId]: !prev[deptId] }));
+  };
 
   // Recruit new AI form
   const [name, setName] = useState('');
@@ -444,10 +452,13 @@ export function PeoplePage() {
       ? '0px'
       : `calc(100% - (100% / ${visibleCount}) + 4px)`;
 
+  const activeSelectFilterCount =
+    (statusFilter ? 1 : 0) + (isDateRangeActive(dateRange) ? 1 : 0) + (sortBy !== 'default' ? 1 : 0);
+
   return (
-    <div className="zo-page">
+    <div className="zo-page pp-page">
       {/* Executive Header */}
-      <header className="zo-head">
+      <header className="zo-head pp-head">
         <div>
           <div className="row" style={{ gap: 10 }}>
             <h1>Nhân sự AI</h1>
@@ -461,8 +472,8 @@ export function PeoplePage() {
           </p>
         </div>
 
-        <div className="row wrap" style={{ gap: 10 }}>
-          <div className="tasks-view-switch" role="tablist" aria-label="Chế độ xem nhân sự AI">
+        <div className="pp-head-actions">
+          <div className="tasks-view-switch pp-view-switch" role="tablist" aria-label="Chế độ xem nhân sự AI">
             <button
               type="button"
               role="tab"
@@ -485,15 +496,17 @@ export function PeoplePage() {
             </button>
           </div>
 
-          <button type="button" className="btn" onClick={openCreateDepartment}>
-            <Building2 className="icon" />
-            Thêm phòng ban
-          </button>
+          <div className="pp-head-btns">
+            <button type="button" className="btn" onClick={openCreateDepartment}>
+              <Building2 className="icon" />
+              <span>Thêm phòng ban</span>
+            </button>
 
-          <button type="button" className="btn primary" onClick={() => setCreateOpen(true)}>
-            <Plus className="icon" />
-            Tuyển nhân sự AI
-          </button>
+            <button type="button" className="btn primary" onClick={() => setCreateOpen(true)}>
+              <Plus className="icon" />
+              <span>Tuyển nhân sự AI</span>
+            </button>
+          </div>
         </div>
       </header>
 
@@ -538,7 +551,7 @@ export function PeoplePage() {
       </section>
 
       {/* Unified Filter & Search Toolbar */}
-      <div className="tasks-toolbar">
+      <div className={`tasks-toolbar pp-toolbar${mobileFilterOpen ? ' is-filters-open' : ''}`}>
         <div className="pp-seg-tabs" role="tablist" aria-label="Lọc theo phòng ban">
           <button
             type="button"
@@ -572,28 +585,43 @@ export function PeoplePage() {
           })}
         </div>
 
-        <div className="tasks-search-box">
-          <Search className="tasks-search-ico" />
-          <input
-            type="search"
-            placeholder="Tìm AI, vai trò, kỹ năng..."
-            aria-label="Tìm nhân sự AI"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-          {query && (
-            <button
-              type="button"
-              className="tasks-clear-x"
-              aria-label="Xóa tìm kiếm"
-              onClick={() => setQuery('')}
-            >
-              <X style={{ width: 13, height: 13 }} />
-            </button>
-          )}
+        <div className="kb-search-row pp-search-row">
+          <div className="tasks-search-box">
+            <Search className="tasks-search-ico" />
+            <input
+              type="search"
+              placeholder="Tìm AI, vai trò, kỹ năng..."
+              aria-label="Tìm nhân sự AI"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            {query && (
+              <button
+                type="button"
+                className="tasks-clear-x"
+                aria-label="Xóa tìm kiếm"
+                onClick={() => setQuery('')}
+              >
+                <X style={{ width: 13, height: 13 }} />
+              </button>
+            )}
+          </div>
+
+          <button
+            type="button"
+            className={`kb-filter-toggle${mobileFilterOpen || activeSelectFilterCount > 0 ? ' is-active' : ''}`}
+            aria-expanded={mobileFilterOpen}
+            onClick={() => setMobileFilterOpen((v) => !v)}
+          >
+            <SlidersHorizontal style={{ width: 15, height: 15 }} />
+            <span>Lọc</span>
+            {activeSelectFilterCount > 0 && (
+              <span className="kb-filter-badge">{activeSelectFilterCount}</span>
+            )}
+          </button>
         </div>
 
-        <div className="tasks-filter-selects">
+        <div className="tasks-filter-selects pp-filter-selects">
           <select
             className="tasks-select"
             aria-label="Lọc theo trạng thái AI"
@@ -794,11 +822,12 @@ export function PeoplePage() {
                 const deptActive = members.filter((m) => m.status === 'active').length;
 
                 const isOff = dept.status === 'inactive';
+                const isCollapsed = Boolean(collapsedDeptIds[dept.id]);
 
                 return (
                   <article
                     key={dept.id}
-                    className={`org3d-room ${isOff ? 'is-off' : ''}`}
+                    className={`org3d-room ${isOff ? 'is-off' : ''} ${isCollapsed ? 'is-collapsed' : ''}`}
                     style={
                       {
                         '--room-accent': theme.accent,
@@ -845,6 +874,15 @@ export function PeoplePage() {
                               onClick={() => handleToggleDepartmentStatus(dept)}
                             >
                               <span className="org3d-dept-switch-knob" />
+                            </button>
+                            <button
+                              type="button"
+                              className={`org3d-room-collapse${isCollapsed ? ' is-collapsed' : ''}`}
+                              aria-expanded={!isCollapsed}
+                              aria-label={isCollapsed ? `Mở rộng ${dept.name}` : `Thu gọn ${dept.name}`}
+                              onClick={() => toggleDeptCollapse(dept.id)}
+                            >
+                              <ChevronDown style={{ width: 14, height: 14 }} />
                             </button>
                           </div>
                         </div>
