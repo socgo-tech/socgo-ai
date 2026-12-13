@@ -175,12 +175,17 @@ export async function getFullAiHealth(): Promise<FullHealthReport> {
     {
       key: 'flow',
       label: 'AI Flow (Video Veo 3.1)',
-      status: flowOnline && !blockedExecutors.has('flow') ? 'online' : 'offline',
-      last_active_at: lastRunByExec.get('flow') || null,
+      // Flow chạy bằng Chrome trên máy anh Hải: chỉ "online" khi chương trình Google AI Runner
+      // (start-google-ai.bat / Khoi-dong-SocGO.bat) đang chạy và gọi /worker/flow/claim (nhịp ~30-90s).
+      // Chỉ mở tab Flow trong Chrome là chưa đủ — cần runner để nhận phiếu video.
+      status: flowOnline && !blockedExecutors.has('flow') ? (settings?.flow_need_login ? 'degraded' : 'online') : 'offline',
+      last_active_at: settings?.flow_last_seen_at || lastRunByExec.get('flow') || null,
       detail:
         flowOnline && !blockedExecutors.has('flow')
-          ? 'Chrome AI Flow đang trực tuyến'
-          : 'AI Flow đang tắt — tự dự phòng sang Gemini Veo → Claude kịch bản',
+          ? settings?.flow_need_login
+            ? 'Chrome máy anh đang chạy nhưng Google cần đăng nhập lại — bấm "Đã đăng nhập lại" trong AI Gateway'
+            : `Chrome máy anh đang nhận phiếu video (${settings?.flow_worker_name || 'Google AI Runner'})`
+          : 'Chưa thấy chương trình Google AI Runner trên máy anh (mở tab Flow thôi chưa đủ) — chạy Khoi-dong-SocGO.bat. Trong lúc chờ: tự dự phòng sang Gemini Veo → Claude kịch bản',
       fallback_target: flowOnline && !blockedExecutors.has('flow') ? null : geminiKey ? 'Gemini Veo API' : 'Claude (gói kịch bản + prompt)',
       fallback_confirmed: flowOnline || geminiKey || claudeReady,
     },
