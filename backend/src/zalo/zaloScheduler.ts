@@ -172,11 +172,14 @@ async function finalizeZaloCampaignTask(campId: string, accounts: ZaloAccount[])
     const report = [
       `Báo cáo hoàn thành chiến dịch Zalo **${camp.code}** — ${camp.title}:`,
       `- Tài khoản thực hiện: **${usedAccs || 'Zalo SocGO'}**`,
+      camp.target_source ? `- Nhóm / Nguồn mục tiêu: **${camp.target_source}**` : '',
       `- Tiến độ gửi: **${camp.sent_count}/${total}** người nhận (100%)`,
       `- Gửi thành công: **${success}** người`,
       `- Lỗi / không gửi được: **${errCount}** người`,
       `- Số người đã phản hồi (tính tới lúc hoàn tất): **${replies}** người`,
-    ].join('\n');
+    ]
+      .filter(Boolean)
+      .join('\n');
 
     await repo.updateTask(task.id, { status: 'COMPLETED', output_text: report });
     await repo.addTaskLog({

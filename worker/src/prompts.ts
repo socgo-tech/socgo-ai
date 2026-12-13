@@ -79,6 +79,7 @@ export function buildCeoPlanPrompt(
       won_count?: number;
     }[];
     zaloAccounts?: ZaloAccountSummary[];
+    zaloGroups?: { group_id: string; group_name: string; total_members: number; account_name: string }[];
     aiConnections?: CeoAiConnectionsSummary;
     recentMessages?: { sender: string; content: string; created_at: string }[];
     today?: string;
@@ -165,6 +166,14 @@ export function buildCeoPlanPrompt(
           .join('\n')
       : '';
 
+  const zaloGroupsList =
+    context.zaloGroups && context.zaloGroups.length > 0
+      ? context.zaloGroups
+          .slice(0, 25)
+          .map((g) => `- "${g.group_name}" (${g.total_members} thành viên · tài khoản ${g.account_name})`)
+          .join('\n')
+      : '';
+
   const currentProject = message.project_id
     ? context.projects.find((p) => p.id === message.project_id) || null
     : null;
@@ -194,6 +203,7 @@ export function buildCeoPlanPrompt(
     knowledgeList,
     crmCategoriesList ? '\n## Danh mục dữ liệu khách hàng CRM hiện có:\n' + crmCategoriesList : '',
     zaloAccountsList ? '\n## Tài khoản Zalo cá nhân đã tích hợp sẵn trong hệ thống SocGO:\n' + zaloAccountsList : '',
+    zaloGroupsList ? '\n## Danh sách Nhóm Zalo đã đồng bộ (dùng để chọn đúng tên nhóm khi chạy chiến dịch tương tác nhóm):\n' + zaloGroupsList : '',
     context.aiConnections
       ? [
           '',
@@ -275,6 +285,7 @@ export function buildCeoPlanPrompt(
     '  * "claude": BẮT BUỘC cho mọi việc của khối AI Tài chính – Kế toán (phân tích nghiệp vụ, báo cáo, phương án tài chính) và mọi việc phân tích CRM/hành vi khách hàng của khối AI Sales.',
     '  * Quy trình: Giám đốc → CEO điều phối → chia cho các khối (AI Tech / AI Marketing / AI Sales / AI Tài chính – Kế toán) → mỗi khối giao nhân viên → nhân viên dùng đúng công cụ: content = ChatGPT hoặc Gemini, thiết kế ảnh = Gemini / ChatGPT, làm video = AI Flow hoặc Gemini Veo, code = Antigravity, chiến dịch Zalo = zalo, gửi email = email, thao tác Facebook/TikTok/YouTube = browser. Luôn ghi "executor" rõ cho từng task.',
     '  * "zalo": BẮT BUỘC cho mọi phiếu chạy chiến dịch Zalo đã tích hợp trong hệ thống (nhắn tin bạn bè/khách hàng qua tài khoản Zalo đã kết nối như Hải Socgo, kết bạn hàng loạt, gửi tin theo lịch trình/giãn cách giây). Hệ thống sẽ TỰ ĐỘNG khởi tạo & chạy Chiến dịch Zalo thật trong module /zalo sau khi Giám đốc (hoặc Tự duyệt) phê duyệt phiếu mức red — KHÔNG dùng "browser" cho việc gửi tin nhắn Zalo nếu tài khoản đã kết nối! Chỉ ghi chú ở task chuẩn bị trước đó (vd "Soạn nội dung và lập danh sách bạn bè nhận tin Zalo") với executor="claude" (KHÔNG đặt executor="browser" cho phiếu soạn nội dung/lập danh sách).',
+    '  * CHIẾN DỊCH TƯƠNG TÁC NHÓM ZALO (luật cứng 13/12): Khi Giám đốc yêu cầu chạy chiến dịch tương tác nhóm / đăng nhóm / nhắn thành viên trong nhóm mà CHƯA nêu rõ tên nhóm Zalo cụ thể → KHÔNG tự ghi chung chung "một nhóm bạn bè đã chỉ định". Trả "plan": null, liệt kê 5–8 nhóm Zalo phù hợp nhất từ mục "Danh sách Nhóm Zalo đã đồng bộ" (kèm tên tài khoản & số thành viên) để anh chọn đúng nhóm (hoặc đề xuất 1 nhóm nổi bật nhất để anh chốt). Khi anh đã chốt tên nhóm → BẮT BUỘC ghi rõ TÊN NHÓM ZALO CHÍNH XÁC vào tiêu đề và mục tiêu của kế hoạch & phiếu công việc!',
     '  * "email": BẮT BUỘC cho mọi phiếu GỬI email thật tới khách/đối tác (gửi 1 email hoặc chiến dịch email). Hệ thống tự gửi qua Kênh Email tích hợp (tài khoản Gmail đã kết nối trong mục Email) sau khi phiếu mức red được duyệt. Ghi rõ địa chỉ người nhận trong tiêu đề hoặc mục tiêu phiếu, và đặt phiếu soạn nội dung email (executor "chatgpt"/"claude") đứng trước qua depends_on_index. KHÔNG dùng "browser" cho việc gửi email.',
     '  * LUẬT DỰ PHÒNG MARKETING (anh Hải, 12/12): content, ảnh, video giao ChatGPT / Gemini / AI Flow như trên. AI nào đang lỗi/ngắt kết nối/hết hạn mức thì hệ thống TỰ chuyển AI khác (ChatGPT ↔ Gemini, video: Flow → Gemini Veo); nếu tất cả đều lỗi → Claude xử lý (video: gói sản xuất kịch bản + prompt; ảnh: bản thiết kế + prompt). CEO vẫn chọn executor bình thường, KHÔNG để phiếu nằm chờ vì một AI lỗi, KHÔNG hỏi lại anh.',
     '  * "browser": CHỈ dùng cho việc cần thao tác trình duyệt bên ngoài chưa có API tích hợp (Facebook tìm nhóm/đăng bài, TikTok, YouTube, gọi điện trực tiếp). Worker sẽ dừng để AI CEO hoặc Giám đốc thao tác tay.',

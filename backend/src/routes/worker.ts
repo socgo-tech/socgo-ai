@@ -1238,7 +1238,7 @@ workerRouter.post('/ceo/claim', async (_req, res, next) => {
       return;
     }
 
-    const [company, departments, agents, projects, knowledge, upgrades, crmSummary, zaloAccountsRaw, zaloFriendsRaw, settings] =
+    const [company, departments, agents, projects, knowledge, upgrades, crmSummary, zaloAccountsRaw, zaloFriendsRaw, zaloGroupsRaw, settings] =
       await Promise.all([
         repo.getCompany(),
         repo.listDepartments(),
@@ -1249,6 +1249,7 @@ workerRouter.post('/ceo/claim', async (_req, res, next) => {
         crmRepo.getSummary().catch(() => null),
         zaloRepo.listAccounts().catch(() => []),
         zaloRepo.listFriends().catch(() => []),
+        zaloRepo.listGroups().catch(() => []),
         repo.getSettings(),
       ]);
 
@@ -1285,6 +1286,17 @@ workerRouter.post('/ceo/claim', async (_req, res, next) => {
       sent_today: a.sent_today,
       friend_count: friendCountByAcc.get(a.id) ?? a.friends_count ?? 0,
     }));
+
+    const accNameMap = new Map(zaloAccountsRaw.map((a) => [a.id, a.name]));
+    const zaloGroups = zaloGroupsRaw
+      .filter((g) => g.is_joined !== false && g.group_name)
+      .slice(0, 30)
+      .map((g) => ({
+        group_id: g.group_id,
+        group_name: g.group_name,
+        total_members: g.total_members || 0,
+        account_name: accNameMap.get(g.account_id) || 'Zalo',
+      }));
 
     const rankedKnowledge = rankAndFilterKnowledge(knowledge, upgrades, {
       projectId: message.project_id,
@@ -1404,6 +1416,7 @@ workerRouter.post('/ceo/claim', async (_req, res, next) => {
           knowledge: rankedKnowledge,
           crmCategories: crmSummary?.by_category || [],
           zaloAccounts,
+          zaloGroups,
           aiConnections,
           recentMessages: recentMessages.map((m) => ({ sender: m.sender, content: m.content, created_at: m.created_at })),
           today: new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10),
@@ -2655,6 +2668,43 @@ workerRouter.post('/zalo/launch-campaign', async (req, res, next) => {
       }
     }
 
+    // Nếu là chiến dịch tương tác nhóm / đăng nhóm → tìm đúng tên nhóm Zalo đã đồng bộ để gắn rõ vào nguồn mục tiêu
+    let selectedGroupNames: string[] = [];
+    const groupMentionHaystack = normalizeViText(
+      `${sourceTask.title || ''} ${sourceTask.goal || ''} ${sourceTask.inputs || ''}`
+    );
+    if (body.task_type === 'group' || body.task_type === 'post' || /\bnhom\b/.test(groupMentionHaystack)) {
+      const accGroups = await zaloRepo.listGroups(selectedIds[0]).catch(() => []);
+      const matchedGroups = accGroups.filter((g) => {
+        const gn = normalizeViText(g.group_name || '').trim();
+        return gn.length >= 3 && groupMentionHaystack.includes(gn);
+      });
+      if (matchedGroups.length > 0) {
+        selectedGroupNames = matchedGroups.map((g) => `${g.group_name} (${g.total_members} TV)`);
+        if (dedupTargets.length === 0 && (body.task_type === 'group' || body.task_type === 'post')) {
+          for (const g of matchedGroups) {
+            addTarget({
+              group_id: g.group_id,
+              name: g.group_name,
+              basis: `Nhóm Zalo đã chọn (${g.total_members} thành viên)`,
+            });
+          }
+        }
+      }
+    }
+
+    // Tôn trọng giới hạn số lượng người nhận nếu phiếu ghi rõ (vd "nhắn cho 10 người", "gửi 5 thành viên")
+    const countLimitMatch = /(?:cho|toi|gui|nhan)\s+(\d{1,3})\s+(?:nguoi|thanh vien|ban|khach)/i.exec(
+      groupMentionHaystack
+    );
+    if (countLimitMatch) {
+      const cap = Math.max(1, Math.min(200, Number(countLimitMatch[1])));
+      if (dedupTargets.length > cap) {
+        dedupTargets.length = cap;
+      }
+    }
+
+    const groupSuffix = selectedGroupNames.length > 0 ? ` · Nhóm: ${selectedGroupNames.join(', ')}` : '';
     const campaign = await zaloRepo.createCampaign({
       code,
       title: body.title,
@@ -2664,7 +2714,7 @@ workerRouter.post('/zalo/launch-campaign', async (req, res, next) => {
       source_task_id: sourceTask.id,
       content_task_id: body.content_task_id ?? null,
       account_ids: selectedIds,
-      target_source: `Phiếu ${sourceTask.code} (${selectedAccounts.map((a) => a.name).join(', ')})`,
+      target_source: `Phiếu ${sourceTask.code} (${selectedAccounts.map((a) => a.name).join(', ')})${groupSuffix}`,
       targets: dedupTargets,
       target_count: dedupTargets.length,
       message_content: body.message_content,
