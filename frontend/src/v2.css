@@ -15505,3 +15505,60 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
   min-width: 0;
   flex: 1 1 260px;
 }
+
+/* AI Gateway: Unified provider tab bar */
+.gw-integrations-panel {
+  overflow: hidden;
+}
+.gw-ai-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-subtle);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.gw-ai-tabs::-webkit-scrollbar {
+  display: none;
+}
+.gw-ai-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.gw-ai-tab:hover {
+  background: var(--surface);
+  color: var(--ink);
+}
+.gw-ai-tab.active {
+  background: var(--surface);
+  color: var(--ink);
+  border-color: var(--border);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+}
+.gw-ai-pane .st-panel-head {
+  border-top: none;
+}
+@media (max-width: 640px) {
+  .gw-ai-tabs {
+    padding: 8px 10px;
+    gap: 5px;
+  }
+  .gw-ai-tab {
+    padding: 6px 10px;
+    font-size: 12.5px;
+  }
+}

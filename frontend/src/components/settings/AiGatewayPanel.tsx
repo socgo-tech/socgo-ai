@@ -30,6 +30,7 @@ export function AiGatewayPanel() {
   const [data, setData] = useState<AiGatewayData | null>(null);
   const [limits, setLimits] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
+  const [activeProvider, setActiveProvider] = useState<'openai' | 'gemini' | 'flow' | 'happywan'>('openai');
 
   // Gemini connection form
   const [geminiEnabled, setGeminiEnabled] = useState(true);
@@ -338,569 +339,669 @@ export function AiGatewayPanel() {
 
   const conn = data.connections;
 
+  const providerTabs: {
+    key: 'openai' | 'gemini' | 'flow' | 'happywan';
+    label: string;
+    sub: string;
+    online: boolean;
+    icon: typeof KeyRound;
+    color: string;
+  }[] = [
+    {
+      key: 'openai',
+      label: 'ChatGPT / Codex',
+      sub: 'OpenAI API',
+      online: Boolean(conn?.openai_configured && conn?.openai_enabled),
+      icon: KeyRound,
+      color: '#10a37f',
+    },
+    {
+      key: 'gemini',
+      label: 'AI Gemini',
+      sub: 'Content · Ảnh · Veo',
+      online: Boolean(conn?.flow_online || (conn?.gemini_configured && conn?.gemini_enabled)),
+      icon: Sparkles,
+      color: '#2563eb',
+    },
+    {
+      key: 'flow',
+      label: 'AI Flow',
+      sub: 'Video Google Labs',
+      online: Boolean(conn?.flow_online || (conn?.gemini_configured && conn?.gemini_enabled && flowMode !== 'browser')),
+      icon: Clapperboard,
+      color: '#7c3aed',
+    },
+    {
+      key: 'happywan',
+      label: 'HappyWan AI',
+      sub: 'Video Alibaba 45s',
+      online: Boolean(conn?.happywan_configured && conn?.happywan_enabled),
+      icon: Clapperboard,
+      color: '#ea580c',
+    },
+  ];
+
   return (
     <>
-      <section className="st-panel">
-        <header className="st-panel-head">
-          <div>
-            <div className="row wrap" style={{ gap: 8 }}>
-              <KeyRound style={{ width: 17, height: 17, color: '#10a37f' }} />
-              <h2>Kết nối Codex / ChatGPT (OpenAI API)</h2>
-              <span className={`badge ${conn?.openai_configured && conn?.openai_enabled ? 'green' : conn?.openai_configured ? 'blue' : 'neutral'}`}>
-                {conn?.openai_configured && conn?.openai_enabled
-                  ? `API Key Online (${conn.openai_key_hint})`
-                  : conn?.openai_configured
-                  ? `Đã lưu Key (${conn.openai_key_hint}) · Đang tắt`
-                  : 'Chưa cấu hình API Key'}
-              </span>
-            </div>
-            <p className="tiny muted">
-              Nhập OpenAI API Key để kết nối <b>Codex / ChatGPT (OpenAI)</b> chạy 24/7 trên VPS (mã hóa AES-256 trong PostgreSQL).
-            </p>
-          </div>
-          <label className="row" style={{ gap: 8, cursor: 'pointer' }}>
-            <span className="tiny strong">{openaiEnabled ? 'Đang bật' : 'Đang tắt'}</span>
-            <input
-              type="checkbox"
-              className="switch"
-              aria-label="Bật tắt OpenAI API"
-              checked={openaiEnabled}
-              onChange={(e) => setOpenaiEnabled(e.target.checked)}
-            />
-          </label>
-        </header>
-
-        <div className="st-panel-body stack" style={{ gap: 12 }}>
-          <div className="st-form-grid2">
-            <label className="st-field">
-              <span>
-                OpenAI API Key{' '}
-                {conn?.openai_configured && (
-                  <small className="muted">(đang lưu: {conn.openai_key_hint})</small>
-                )}
-              </span>
-              <div className="row" style={{ gap: 6 }}>
-                <input
-                  type="password"
-                  className="field"
-                  value={openaiApiKey}
-                  onChange={(e) => setOpenaiApiKey(e.target.value)}
-                  placeholder={conn?.openai_configured ? 'Để trống nếu giữ Key hiện tại, hoặc dán Key mới (sk-...)' : 'Dán OpenAI API Key (sk-...)'}
-                  autoComplete="off"
-                />
-                {conn?.openai_configured && conn.openai_key_source === 'settings' && (
-                  <button
-                    type="button"
-                    className="btn ghost sm"
-                    title="Xóa OpenAI API Key đã lưu"
-                    onClick={() => void saveOpenAi(true)}
-                    disabled={savingOpenai}
-                  >
-                    <Trash2 style={{ width: 14, height: 14 }} />
-                  </button>
-                )}
-              </div>
-            </label>
-
-            <label className="st-field">
-              <span>Model mặc định</span>
-              <select
-                className="field"
-                value={openaiModel}
-                onChange={(e) => setOpenaiModel(e.target.value)}
-              >
-                <option value="gpt-4o-mini">gpt-4o-mini (Nhanh · Tiết kiệm)</option>
-                <option value="gpt-4o">gpt-4o (Đa năng · Chất lượng cao)</option>
-                <option value="gpt-4.1-mini">gpt-4.1-mini (Nhanh · Chính xác)</option>
-                <option value="gpt-4.1">gpt-4.1 (Suy luận &amp; Code mạnh)</option>
-                <option value="o4-mini">o4-mini (Tư duy logic)</option>
-              </select>
-            </label>
-          </div>
-
-          <label className="st-field">
-            <span>API Base URL (mặc định OpenAI hoặc proxy tương thích OpenAI)</span>
-            <input
-              type="url"
-              className="field"
-              value={openaiBaseUrl}
-              onChange={(e) => setOpenaiBaseUrl(e.target.value)}
-              placeholder="https://api.openai.com/v1"
-            />
-          </label>
-
-          {openaiTestInfo && (
-            <div
-              className="tiny"
-              style={{
-                padding: '8px 10px',
-                borderRadius: 8,
-                background: openaiTestInfo.ok ? '#f0fdf4' : '#fef2f2',
-                color: openaiTestInfo.ok ? '#15803d' : '#b91c1c',
-                border: `1px solid ${openaiTestInfo.ok ? '#bbf7d0' : '#fecaca'}`,
-              }}
-            >
-              {openaiTestInfo.text}
-            </div>
-          )}
-
-          <div className="row wrap" style={{ justifyContent: 'space-between', gap: 10 }}>
-            <a
-              href="https://platform.openai.com/api-keys"
-              target="_blank"
-              rel="noreferrer"
-              className="zo-text-link"
-            >
-              Lấy API Key tại OpenAI Platform
-              <ExternalLink style={{ width: 13, height: 13 }} />
-            </a>
-            <div className="row wrap" style={{ gap: 8 }}>
-              {(openaiApiKey.trim() || conn?.openai_configured) && (
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => void testOpenAi()}
-                  disabled={testingOpenai || savingOpenai}
-                >
-                  <RefreshCw style={{ width: 14, height: 14 }} />
-                  {testingOpenai ? 'Đang kiểm tra…' : 'Kiểm tra API Key'}
-                </button>
-              )}
+      <section className="st-panel gw-integrations-panel">
+        <div className="gw-ai-tabs" role="tablist" aria-label="Chọn AI để cấu hình tích hợp API">
+          {providerTabs.map((tab) => {
+            const Icon = tab.icon;
+            const active = activeProvider === tab.key;
+            return (
               <button
+                key={tab.key}
                 type="button"
-                className="btn primary"
-                onClick={() => void saveOpenAi(false)}
-                disabled={savingOpenai}
+                role="tab"
+                aria-selected={active}
+                className={`gw-ai-tab${active ? ' active' : ''}`}
+                onClick={() => setActiveProvider(tab.key)}
               >
-                <Check style={{ width: 14, height: 14 }} />
-                {savingOpenai ? 'Đang lưu…' : 'Lưu OpenAI'}
+                <span className={`gw-dot ${tab.online ? 'on' : 'off'}`} aria-hidden />
+                <Icon style={{ width: 15, height: 15, color: tab.color, flexShrink: 0 }} />
+                <span className="gw-ai-tab-label">{tab.label}</span>
               </button>
-            </div>
-          </div>
+            );
+          })}
         </div>
-      </section>
 
-      <section className="st-panel">
-        <header className="st-panel-head">
-          <div>
-            <div className="row wrap" style={{ gap: 8 }}>
-              <Sparkles style={{ width: 17, height: 17, color: 'var(--brand, #2563eb)' }} />
-              <h2>Kết nối AI Gemini (Đăng nhập Email Google · Content · Thiết kế ảnh · Video)</h2>
-              <span className={`badge ${conn?.flow_online || (conn?.gemini_configured && conn?.gemini_enabled) ? 'green' : conn?.gemini_enabled ? 'blue' : 'neutral'}`}>
-                {conn?.flow_online
-                  ? `Chrome Email Google Online (${conn.flow_worker_name || 'Máy anh'})`
-                  : conn?.gemini_configured && conn?.gemini_enabled
-                  ? `API Key (${conn.gemini_key_hint})`
-                  : conn?.gemini_enabled
-                  ? 'Sẵn sàng qua Chrome Email Google'
-                  : 'Đang tắt'}
-              </span>
-            </div>
-            <p className="tiny muted">
-              Bổ sung thêm lựa chọn cho AI CEO giao phòng Marketing (không thay thế ChatGPT/Claude). Nếu ChatGPT bị lỗi khi
-              chạy, hệ thống tự động đổi sang <b>Gemini</b> (Content/Ảnh) hoặc <b>AI Flow</b> (Video).
-            </p>
-          </div>
-          <label className="row" style={{ gap: 8, cursor: 'pointer' }}>
-            <span className="tiny strong">{geminiEnabled ? 'Đang bật' : 'Đang tắt'}</span>
-            <input
-              type="checkbox"
-              className="switch"
-              aria-label="Bật tắt AI Gemini"
-              checked={geminiEnabled}
-              onChange={(e) => setGeminiEnabled(e.target.checked)}
-            />
-          </label>
-        </header>
-
-        <div className="st-panel-body stack" style={{ gap: 12 }}>
-          <div className="st-form-grid2">
-            <label className="st-field">
-              <span>Hình thức chạy AI Gemini</span>
-              <select
-                className="field"
-                value={geminiMode}
-                onChange={(e) => setGeminiMode(e.target.value as 'auto' | 'browser' | 'api')}
-              >
-                <option value="auto">Tự động (Ưu tiên đăng nhập Email Google trên Chrome; có Key thì dự phòng)</option>
-                <option value="browser">Chỉ đăng nhập Email Google trên Chrome máy anh (gemini.google.com)</option>
-                <option value="api">Chỉ dùng Gemini API Key (chạy 24/7 trên VPS)</option>
-              </select>
-            </label>
-
-            <label className="st-field">
-              <span>URL Gemini Web (đăng nhập Email Google)</span>
-              <input
-                type="url"
-                className="field"
-                value={geminiUrl}
-                onChange={(e) => setGeminiUrl(e.target.value)}
-                placeholder="https://gemini.google.com/app"
-              />
-            </label>
-          </div>
-
-          <ol className="fbp-guide">
-            <li>
-              <b>Đăng nhập bằng Email Google (1 lần dùng chung cả Gemini &amp; AI Flow):</b> Trong thư mục{' '}
-              <code>D:\SocgoAI\socgo-ai</code> chạy <b>dang-nhap-google.bat</b> → Chrome riêng mở sẵn 2 tab <b>Gemini</b> &amp;{' '}
-              <b>Google Flow</b> → đăng nhập Email Google (tick Ghi nhớ) rồi đóng Chrome.
-            </li>
-            <li>
-              Chạy <b>start-google-ai.bat</b> để Worker tự động nhận phiếu Content/Ảnh (Gemini) và Video (AI Flow) khi AI CEO giao
-              hoặc khi ChatGPT lỗi tự chuyển qua.
-            </li>
-          </ol>
-
-          <details>
-            <summary className="tiny strong" style={{ cursor: 'pointer', color: 'var(--brand, #2563eb)' }}>
-              Tùy chọn bổ sung: Kết nối Gemini API Key (chạy tự động 24/7 trên VPS ngay cả khi tắt máy)
-            </summary>
-            <div className="st-form-grid2" style={{ marginTop: 10 }}>
-              <label className="st-field" style={{ gridColumn: '1 / -1' }}>
-                <span className="row" style={{ gap: 6 }}>
-                  <KeyRound style={{ width: 13, height: 13 }} />
-                  Gemini API Key (Google AI Studio — không bắt buộc nếu dùng Chrome Email Google)
-                </span>
+        {activeProvider === 'openai' && (
+          <div className="gw-ai-pane">
+            <header className="st-panel-head">
+              <div>
                 <div className="row wrap" style={{ gap: 8 }}>
-                  <input
-                    type="password"
-                    className="field grow"
-                    autoComplete="new-password"
-                    placeholder={
-                      conn?.gemini_configured
-                        ? `Đã lưu ${conn.gemini_key_hint} (nhập key mới nếu muốn thay)`
-                        : 'Dán Gemini API Key (tùy chọn, bắt đầu bằng AIza...)'
-                    }
-                    value={geminiApiKey}
-                    onChange={(e) => setGeminiApiKey(e.target.value)}
-                  />
-                  {conn?.gemini_configured && (
+                  <KeyRound style={{ width: 17, height: 17, color: '#10a37f' }} />
+                  <h2>Kết nối Codex / ChatGPT (OpenAI API)</h2>
+                  <span className={`badge ${conn?.openai_configured && conn?.openai_enabled ? 'green' : conn?.openai_configured ? 'blue' : 'neutral'}`}>
+                    {conn?.openai_configured && conn?.openai_enabled
+                      ? `API Key Online (${conn.openai_key_hint})`
+                      : conn?.openai_configured
+                      ? `Đã lưu Key (${conn.openai_key_hint}) · Đang tắt`
+                      : 'Chưa cấu hình API Key'}
+                  </span>
+                </div>
+                <p className="tiny muted">
+                  Nhập OpenAI API Key để kết nối <b>Codex / ChatGPT (OpenAI)</b> chạy 24/7 trên VPS (mã hóa AES-256 trong PostgreSQL).
+                </p>
+              </div>
+              <label className="row" style={{ gap: 8, cursor: 'pointer' }}>
+                <span className="tiny strong">{openaiEnabled ? 'Đang bật' : 'Đang tắt'}</span>
+                <input
+                  type="checkbox"
+                  className="switch"
+                  aria-label="Bật tắt OpenAI API"
+                  checked={openaiEnabled}
+                  onChange={(e) => setOpenaiEnabled(e.target.checked)}
+                />
+              </label>
+            </header>
+
+            <div className="st-panel-body stack" style={{ gap: 12 }}>
+              <ol className="fbp-guide">
+                <li>
+                  <b>Bước 1 — Lấy API Key:</b> Mở{' '}
+                  <a
+                    href="https://platform.openai.com/api-keys"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="zo-text-link"
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}
+                  >
+                    OpenAI Platform
+                    <ExternalLink style={{ width: 12, height: 12 }} />
+                  </a>{' '}
+                  → bấm <b>Create new secret key</b> → sao chép chuỗi bắt đầu bằng <code>sk-...</code>.
+                </li>
+                <li>
+                  <b>Bước 2 — Dán Key &amp; Kiểm tra:</b> Dán khóa vào ô bên dưới, chọn model phù hợp rồi bấm <b>Kiểm tra API Key</b> và <b>Lưu OpenAI</b>.
+                </li>
+              </ol>
+
+              <div className="st-form-grid2">
+                <label className="st-field">
+                  <span>
+                    OpenAI API Key{' '}
+                    {conn?.openai_configured && (
+                      <small className="muted">(đang lưu: {conn.openai_key_hint})</small>
+                    )}
+                  </span>
+                  <div className="row" style={{ gap: 6 }}>
+                    <input
+                      type="password"
+                      className="field"
+                      value={openaiApiKey}
+                      onChange={(e) => setOpenaiApiKey(e.target.value)}
+                      placeholder={conn?.openai_configured ? 'Để trống nếu giữ Key hiện tại, hoặc dán Key mới (sk-...)' : 'Dán OpenAI API Key (sk-...)'}
+                      autoComplete="off"
+                    />
+                    {conn?.openai_configured && conn.openai_key_source === 'settings' && (
+                      <button
+                        type="button"
+                        className="btn ghost sm"
+                        title="Xóa OpenAI API Key đã lưu"
+                        onClick={() => void saveOpenAi(true)}
+                        disabled={savingOpenai}
+                      >
+                        <Trash2 style={{ width: 14, height: 14 }} />
+                      </button>
+                    )}
+                  </div>
+                </label>
+
+                <label className="st-field">
+                  <span>Model mặc định</span>
+                  <select
+                    className="field"
+                    value={openaiModel}
+                    onChange={(e) => setOpenaiModel(e.target.value)}
+                  >
+                    <option value="gpt-4o-mini">gpt-4o-mini (Nhanh · Tiết kiệm)</option>
+                    <option value="gpt-4o">gpt-4o (Đa năng · Chất lượng cao)</option>
+                    <option value="gpt-4.1-mini">gpt-4.1-mini (Nhanh · Chính xác)</option>
+                    <option value="gpt-4.1">gpt-4.1 (Suy luận &amp; Code mạnh)</option>
+                    <option value="o4-mini">o4-mini (Tư duy logic)</option>
+                  </select>
+                </label>
+              </div>
+
+              <label className="st-field">
+                <span>API Base URL (mặc định OpenAI hoặc proxy tương thích OpenAI)</span>
+                <input
+                  type="url"
+                  className="field"
+                  value={openaiBaseUrl}
+                  onChange={(e) => setOpenaiBaseUrl(e.target.value)}
+                  placeholder="https://api.openai.com/v1"
+                />
+              </label>
+
+              {openaiTestInfo && (
+                <div
+                  className="tiny"
+                  style={{
+                    padding: '8px 10px',
+                    borderRadius: 8,
+                    background: openaiTestInfo.ok ? '#f0fdf4' : '#fef2f2',
+                    color: openaiTestInfo.ok ? '#15803d' : '#b91c1c',
+                    border: `1px solid ${openaiTestInfo.ok ? '#bbf7d0' : '#fecaca'}`,
+                  }}
+                >
+                  {openaiTestInfo.text}
+                </div>
+              )}
+
+              <div className="row wrap" style={{ justifyContent: 'space-between', gap: 10 }}>
+                <a
+                  href="https://platform.openai.com/api-keys"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="zo-text-link"
+                >
+                  Lấy API Key tại OpenAI Platform
+                  <ExternalLink style={{ width: 13, height: 13 }} />
+                </a>
+                <div className="row wrap" style={{ gap: 8 }}>
+                  {(openaiApiKey.trim() || conn?.openai_configured) && (
                     <button
                       type="button"
-                      className="btn ghost sm"
-                      disabled={savingGemini}
-                      onClick={() => void saveGemini(true)}
+                      className="btn"
+                      onClick={() => void testOpenAi()}
+                      disabled={testingOpenai || savingOpenai}
                     >
-                      <Trash2 style={{ width: 14, height: 14 }} />
-                      Xóa Key
+                      <RefreshCw style={{ width: 14, height: 14 }} />
+                      {testingOpenai ? 'Đang kiểm tra…' : 'Kiểm tra API Key'}
                     </button>
                   )}
-                </div>
-              </label>
-
-              <label className="st-field">
-                <span>Model Content (API)</span>
-                <select className="field" value={geminiTextModel} onChange={(e) => setGeminiTextModel(e.target.value)}>
-                  <option value="gemini-2.5-flash">gemini-2.5-flash (Nhanh, ổn định)</option>
-                  <option value="gemini-2.5-pro">gemini-2.5-pro (Chuyên sâu)</option>
-                  <option value="gemini-2.0-flash">gemini-2.0-flash</option>
-                </select>
-              </label>
-
-              <label className="st-field">
-                <span>Model Thiết kế ảnh (API)</span>
-                <select className="field" value={geminiImageModel} onChange={(e) => setGeminiImageModel(e.target.value)}>
-                  <option value="gemini-2.5-flash-image">gemini-2.5-flash-image (Nano Banana)</option>
-                  <option value="imagen-3.0-generate-002">imagen-3.0-generate-002 (Imagen 3)</option>
-                </select>
-              </label>
-
-              <label className="st-field">
-                <span>Model Làm video Veo (API)</span>
-                <select className="field" value={geminiVideoModel} onChange={(e) => setGeminiVideoModel(e.target.value)}>
-                  <option value="veo-2.0-generate-001">veo-2.0-generate-001 (Veo 2)</option>
-                  <option value="veo-3.0-generate-preview">veo-3.0-generate-preview (Veo 3)</option>
-                </select>
-              </label>
-            </div>
-          </details>
-
-          {geminiTestInfo && (
-            <div className={`bpp-login`} style={geminiTestInfo.ok ? { background: '#f0faf4', borderColor: '#bbe5cb', color: '#166534' } : undefined}>
-              <span className="small">{geminiTestInfo.text}</span>
-              {geminiTestInfo.capabilities && (
-                <div className="row" style={{ gap: 6 }}>
-                  {geminiTestInfo.capabilities.text && <span className="badge green">Content</span>}
-                  {geminiTestInfo.capabilities.image && <span className="badge green">Ảnh</span>}
-                  {geminiTestInfo.capabilities.video && <span className="badge green">Video Veo</span>}
-                </div>
-              )}
-            </div>
-          )}
-
-          <div className="row wrap" style={{ justifyContent: 'space-between', gap: 10 }}>
-            <a
-              href="https://aistudio.google.com/apikey"
-              target="_blank"
-              rel="noreferrer"
-              className="zo-text-link"
-            >
-              Lấy API Key (tùy chọn) tại Google AI Studio
-              <ExternalLink style={{ width: 13, height: 13 }} />
-            </a>
-            <div className="row wrap" style={{ gap: 8 }}>
-              {(geminiApiKey.trim() || conn?.gemini_configured) && (
-                <button type="button" className="btn" onClick={() => void testGemini()} disabled={testingGemini || savingGemini}>
-                  <RefreshCw style={{ width: 14, height: 14 }} />
-                  {testingGemini ? 'Đang kiểm tra…' : 'Kiểm tra API Key'}
-                </button>
-              )}
-              <button type="button" className="btn primary" onClick={() => void saveGemini(false)} disabled={savingGemini}>
-                <Check style={{ width: 14, height: 14 }} />
-                {savingGemini ? 'Đang lưu…' : 'Lưu Gemini'}
-              </button>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section className="st-panel">
-        <header className="st-panel-head">
-          <div>
-            <div className="row wrap" style={{ gap: 8 }}>
-              <Clapperboard style={{ width: 17, height: 17, color: '#7c3aed' }} />
-              <h2>Kết nối AI Flow (Làm video Marketing qua Email Google)</h2>
-              <span className={`badge ${conn?.flow_online ? 'green' : conn?.gemini_configured && conn?.gemini_enabled && flowMode !== 'browser' ? 'blue' : 'neutral'}`}>
-                {conn?.flow_online
-                  ? `Chrome Email Google Online (${conn.flow_worker_name || 'Máy anh'})`
-                  : conn?.gemini_configured && conn?.gemini_enabled && flowMode !== 'browser'
-                  ? 'Sẵn sàng qua Gemini Veo API (dự phòng)'
-                  : 'Chưa bật start-google-ai.bat'}
-              </span>
-            </div>
-            <p className="tiny muted">
-              Dùng chung phiên đăng nhập Email Google ở trên để AI Flow (<code>labs.google/fx/tools/flow</code>) tạo video khi AI CEO
-              giao việc hoặc khi ChatGPT lỗi tự chuyển sang.
-            </p>
-          </div>
-          <label className="row" style={{ gap: 8, cursor: 'pointer' }}>
-            <span className="tiny strong">{flowEnabled ? 'Đang bật' : 'Đang tắt'}</span>
-            <input
-              type="checkbox"
-              className="switch"
-              aria-label="Bật tắt AI Flow làm video"
-              checked={flowEnabled}
-              onChange={(e) => setFlowEnabled(e.target.checked)}
-            />
-          </label>
-        </header>
-
-        <div className="st-panel-body stack" style={{ gap: 12 }}>
-          {conn?.flow_need_login && (
-            <div className="bpp-login">
-              <div className="row" style={{ gap: 8 }}>
-                <ShieldAlert style={{ width: 16, height: 16 }} />
-                <span>Tài khoản Email Google trên Chrome đang yêu cầu đăng nhập lại. Chạy <b>dang-nhap-google.bat</b> rồi xác nhận:</span>
-              </div>
-              <button type="button" className="btn sm" onClick={() => void handleFlowReloginDone()}>
-                Đã đăng nhập lại
-              </button>
-            </div>
-          )}
-
-          {conn?.flow_last_error && !conn?.flow_need_login && (
-            <p className="tiny" style={{ color: '#b91c1c' }}>
-              Lỗi gần nhất: {conn.flow_last_error}
-            </p>
-          )}
-
-          <div className="st-form-grid2">
-            <label className="st-field">
-              <span>Chế độ thực thi Video AI Flow</span>
-              <select
-                className="field"
-                value={flowMode}
-                onChange={(e) => setFlowMode(e.target.value as 'auto' | 'browser' | 'veo_fallback')}
-              >
-                <option value="auto">Tự động (Ưu tiên Chrome Email Google; tắt thì dùng Veo nếu có API Key)</option>
-                <option value="browser">Chỉ chạy qua Google Flow trên Chrome Email Google</option>
-                <option value="veo_fallback">Luôn chạy 24/7 qua Gemini Veo API trên VPS</option>
-              </select>
-            </label>
-
-            <label className="st-field">
-              <span>URL AI Flow</span>
-              <input
-                type="url"
-                className="field"
-                value={flowUrl}
-                onChange={(e) => setFlowUrl(e.target.value)}
-                placeholder="https://labs.google/fx/tools/flow"
-              />
-            </label>
-          </div>
-
-          <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
-            <button type="button" className="btn primary" onClick={() => void saveFlow()} disabled={savingFlow}>
-              <Check style={{ width: 14, height: 14 }} />
-              {savingFlow ? 'Đang lưu…' : 'Lưu AI Flow'}
-            </button>
-          </div>
-        </div>
-      </section>
-
-      <section className="st-panel">
-        <header className="st-panel-head">
-          <div>
-            <div className="row wrap" style={{ gap: 8 }}>
-              <Clapperboard style={{ width: 17, height: 17, color: '#ea580c' }} />
-              <h2>Kết nối HappyWan AI (Video Alibaba dài tới 45s · Native Audio)</h2>
-              <span className={`badge ${conn?.happywan_configured && conn?.happywan_enabled ? 'green' : 'neutral'}`}>
-                {conn?.happywan_configured && conn?.happywan_enabled
-                  ? `API Sẵn sàng (${conn.happywan_key_hint})`
-                  : conn?.happywan_configured
-                  ? 'Đã lưu Key (đang tắt)'
-                  : 'Chưa cấu hình API Key'}
-              </span>
-            </div>
-            <p className="tiny muted">
-              Tạo video dài một mạch tới 45 giây (1080p, có âm thanh gốc &amp; nhận tới 70 ảnh/clip tham chiếu nhân vật).
-              Chạy 24/7 trên VPS qua API Key Alibaba Cloud Model Studio (DashScope) hoặc nhà cung cấp trung gian.
-            </p>
-          </div>
-          <label className="row" style={{ gap: 8, cursor: 'pointer' }}>
-            <span className="tiny strong">{happywanEnabled ? 'Đang bật' : 'Đang tắt'}</span>
-            <input
-              type="checkbox"
-              className="switch"
-              aria-label="Bật tắt HappyWan AI"
-              checked={happywanEnabled}
-              onChange={(e) => setHappywanEnabled(e.target.checked)}
-            />
-          </label>
-        </header>
-
-        <div className="st-panel-body stack" style={{ gap: 12 }}>
-          <ol className="fbp-guide">
-            <li>
-              <b>Bước 1 — Lấy API Key:</b> Truy cập{' '}
-              <a
-                href="https://modelstudio.console.alibabacloud.com/?tab=globalset#/efm/api_key"
-                target="_blank"
-                rel="noreferrer"
-                className="zo-text-link"
-                style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}
-              >
-                Alibaba Cloud Model Studio (DashScope)
-                <ExternalLink style={{ width: 12, height: 12 }} />
-              </a>{' '}
-              → đăng nhập tài khoản Alibaba Cloud → chọn vùng <b>Singapore (International)</b> → vào mục <b>API Keys</b> →
-              bấm <b>Create API Key</b> (key bắt đầu bằng <code>sk-...</code>).
-            </li>
-            <li>
-              <b>Bước 2 — Kích hoạt dịch vụ &amp; nạp hạn mức:</b> Bật kích hoạt <b>Model Studio</b> (được tặng hạn mức miễn
-              phí ban đầu hoặc nạp thanh toán theo lượt). Nếu dùng cổng trung gian (Kie.ai / Krea / Proxy), đổi ô{' '}
-              <b>Base URL</b> tương ứng bên dưới.
-            </li>
-            <li>
-              <b>Bước 3 — Dán Key &amp; Kiểm tra:</b> Dán API Key vào ô bên dưới → bấm <b>Kiểm tra API Key</b> để xác nhận
-              kết nối → bấm <b>Lưu HappyWan AI</b> (khóa được mã hóa AES-256 trong PostgreSQL).
-            </li>
-          </ol>
-
-          <div className="st-form-grid2">
-            <label className="st-field" style={{ gridColumn: '1 / -1' }}>
-              <span className="row" style={{ gap: 6 }}>
-                <KeyRound style={{ width: 13, height: 13 }} />
-                HappyWan / DashScope API Key
-              </span>
-              <div className="row wrap" style={{ gap: 8 }}>
-                <input
-                  type="password"
-                  className="field grow"
-                  autoComplete="new-password"
-                  placeholder={
-                    conn?.happywan_configured
-                      ? `Đã lưu ${conn.happywan_key_hint} (dán key mới nếu muốn thay)`
-                      : 'Dán API Key (bắt đầu bằng sk-...)'
-                  }
-                  value={happywanApiKey}
-                  onChange={(e) => setHappywanApiKey(e.target.value)}
-                />
-                {conn?.happywan_configured && (
                   <button
                     type="button"
-                    className="btn ghost sm"
-                    disabled={savingHappywan}
-                    onClick={() => void saveHappyWan(true)}
+                    className="btn primary"
+                    onClick={() => void saveOpenAi(false)}
+                    disabled={savingOpenai}
                   >
-                    <Trash2 style={{ width: 14, height: 14 }} />
-                    Xóa Key
+                    <Check style={{ width: 14, height: 14 }} />
+                    {savingOpenai ? 'Đang lưu…' : 'Lưu OpenAI'}
                   </button>
-                )}
+                </div>
               </div>
-            </label>
-
-            <label className="st-field">
-              <span>Model HappyWan mặc định</span>
-              <select className="field" value={happywanModel} onChange={(e) => setHappywanModel(e.target.value)}>
-                <option value="happywan-prime">happywan-prime (Nhanh · 45s · Native Audio)</option>
-                <option value="happywan">happywan (Chuẩn chất lượng cao 1080p)</option>
-                <option value="wan2.6-t2v">wan2.6-t2v (Text-to-Video Wan)</option>
-                <option value="wan2.6-i2v">wan2.6-i2v (Image-to-Video Wan)</option>
-              </select>
-            </label>
-
-            <label className="st-field">
-              <span>Base URL API</span>
-              <input
-                type="url"
-                className="field"
-                value={happywanBaseUrl}
-                onChange={(e) => setHappywanBaseUrl(e.target.value)}
-                placeholder="https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
-              />
-            </label>
-          </div>
-
-          {happywanTestInfo && (
-            <div
-              className="bpp-login"
-              style={
-                happywanTestInfo.ok
-                  ? { background: '#f0faf4', borderColor: '#bbe5cb', color: '#166534' }
-                  : undefined
-              }
-            >
-              <span className="small">{happywanTestInfo.text}</span>
             </div>
-          )}
+          </div>
+        )}
 
-          <div className="row wrap" style={{ justifyContent: 'space-between', gap: 10 }}>
-            <a
-              href="https://modelstudio.console.alibabacloud.com/?tab=globalset#/efm/api_key"
-              target="_blank"
-              rel="noreferrer"
-              className="zo-text-link"
-            >
-              Mở trang lấy API Key Alibaba Model Studio
-              <ExternalLink style={{ width: 13, height: 13 }} />
-            </a>
-            <div className="row wrap" style={{ gap: 8 }}>
-              {(happywanApiKey.trim() || conn?.happywan_configured) && (
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => void testHappyWan()}
-                  disabled={testingHappywan || savingHappywan}
-                >
-                  <RefreshCw style={{ width: 14, height: 14 }} />
-                  {testingHappywan ? 'Đang kiểm tra…' : 'Kiểm tra API Key'}
-                </button>
+        {activeProvider === 'gemini' && (
+          <div className="gw-ai-pane">
+            <header className="st-panel-head">
+              <div>
+                <div className="row wrap" style={{ gap: 8 }}>
+                  <Sparkles style={{ width: 17, height: 17, color: 'var(--brand, #2563eb)' }} />
+                  <h2>Kết nối AI Gemini (Email Google · Content · Ảnh · Video Veo)</h2>
+                  <span className={`badge ${conn?.flow_online || (conn?.gemini_configured && conn?.gemini_enabled) ? 'green' : conn?.gemini_enabled ? 'blue' : 'neutral'}`}>
+                    {conn?.flow_online
+                      ? `Chrome Email Google Online (${conn.flow_worker_name || 'Máy anh'})`
+                      : conn?.gemini_configured && conn?.gemini_enabled
+                      ? `API Key (${conn.gemini_key_hint})`
+                      : conn?.gemini_enabled
+                      ? 'Sẵn sàng qua Chrome Email Google'
+                      : 'Đang tắt'}
+                  </span>
+                </div>
+                <p className="tiny muted">
+                  Bổ sung thêm lựa chọn cho AI CEO giao phòng Marketing. Nếu ChatGPT lỗi khi chạy, hệ thống tự động đổi sang <b>Gemini</b> (Content/Ảnh) hoặc <b>AI Flow</b> (Video).
+                </p>
+              </div>
+              <label className="row" style={{ gap: 8, cursor: 'pointer' }}>
+                <span className="tiny strong">{geminiEnabled ? 'Đang bật' : 'Đang tắt'}</span>
+                <input
+                  type="checkbox"
+                  className="switch"
+                  aria-label="Bật tắt AI Gemini"
+                  checked={geminiEnabled}
+                  onChange={(e) => setGeminiEnabled(e.target.checked)}
+                />
+              </label>
+            </header>
+
+            <div className="st-panel-body stack" style={{ gap: 12 }}>
+              <div className="st-form-grid2">
+                <label className="st-field">
+                  <span>Hình thức chạy AI Gemini</span>
+                  <select
+                    className="field"
+                    value={geminiMode}
+                    onChange={(e) => setGeminiMode(e.target.value as 'auto' | 'browser' | 'api')}
+                  >
+                    <option value="auto">Tự động (Ưu tiên đăng nhập Email Google trên Chrome; có Key thì dự phòng)</option>
+                    <option value="browser">Chỉ đăng nhập Email Google trên Chrome máy anh (gemini.google.com)</option>
+                    <option value="api">Chỉ dùng Gemini API Key (chạy 24/7 trên VPS)</option>
+                  </select>
+                </label>
+
+                <label className="st-field">
+                  <span>URL Gemini Web (đăng nhập Email Google)</span>
+                  <input
+                    type="url"
+                    className="field"
+                    value={geminiUrl}
+                    onChange={(e) => setGeminiUrl(e.target.value)}
+                    placeholder="https://gemini.google.com/app"
+                  />
+                </label>
+              </div>
+
+              <ol className="fbp-guide">
+                <li>
+                  <b>Đăng nhập bằng Email Google (1 lần dùng chung cả Gemini &amp; AI Flow):</b> Trong thư mục{' '}
+                  <code>D:\SocgoAI\socgo-ai</code> chạy <b>dang-nhap-google.bat</b> → Chrome riêng mở sẵn 2 tab <b>Gemini</b> &amp;{' '}
+                  <b>Google Flow</b> → đăng nhập Email Google (tick Ghi nhớ) rồi đóng Chrome.
+                </li>
+                <li>
+                  Chạy <b>start-google-ai.bat</b> để Worker tự động nhận phiếu Content/Ảnh (Gemini) và Video (AI Flow) khi AI CEO giao
+                  hoặc khi ChatGPT lỗi tự chuyển qua.
+                </li>
+              </ol>
+
+              <details>
+                <summary className="tiny strong" style={{ cursor: 'pointer', color: 'var(--brand, #2563eb)' }}>
+                  Tùy chọn bổ sung: Kết nối Gemini API Key (chạy tự động 24/7 trên VPS ngay cả khi tắt máy)
+                </summary>
+                <div className="st-form-grid2" style={{ marginTop: 10 }}>
+                  <label className="st-field" style={{ gridColumn: '1 / -1' }}>
+                    <span className="row" style={{ gap: 6 }}>
+                      <KeyRound style={{ width: 13, height: 13 }} />
+                      Gemini API Key (Google AI Studio — không bắt buộc nếu dùng Chrome Email Google)
+                    </span>
+                    <div className="row wrap" style={{ gap: 8 }}>
+                      <input
+                        type="password"
+                        className="field grow"
+                        autoComplete="new-password"
+                        placeholder={
+                          conn?.gemini_configured
+                            ? `Đã lưu ${conn.gemini_key_hint} (nhập key mới nếu muốn thay)`
+                            : 'Dán Gemini API Key (tùy chọn, bắt đầu bằng AIza...)'
+                        }
+                        value={geminiApiKey}
+                        onChange={(e) => setGeminiApiKey(e.target.value)}
+                      />
+                      {conn?.gemini_configured && (
+                        <button
+                          type="button"
+                          className="btn ghost sm"
+                          disabled={savingGemini}
+                          onClick={() => void saveGemini(true)}
+                        >
+                          <Trash2 style={{ width: 14, height: 14 }} />
+                          Xóa Key
+                        </button>
+                      )}
+                    </div>
+                  </label>
+
+                  <label className="st-field">
+                    <span>Model Content (API)</span>
+                    <select className="field" value={geminiTextModel} onChange={(e) => setGeminiTextModel(e.target.value)}>
+                      <option value="gemini-2.5-flash">gemini-2.5-flash (Nhanh, ổn định)</option>
+                      <option value="gemini-2.5-pro">gemini-2.5-pro (Chuyên sâu)</option>
+                      <option value="gemini-2.0-flash">gemini-2.0-flash</option>
+                    </select>
+                  </label>
+
+                  <label className="st-field">
+                    <span>Model Thiết kế ảnh (API)</span>
+                    <select className="field" value={geminiImageModel} onChange={(e) => setGeminiImageModel(e.target.value)}>
+                      <option value="gemini-2.5-flash-image">gemini-2.5-flash-image (Nano Banana)</option>
+                      <option value="imagen-3.0-generate-002">imagen-3.0-generate-002 (Imagen 3)</option>
+                    </select>
+                  </label>
+
+                  <label className="st-field">
+                    <span>Model Làm video Veo (API)</span>
+                    <select className="field" value={geminiVideoModel} onChange={(e) => setGeminiVideoModel(e.target.value)}>
+                      <option value="veo-2.0-generate-001">veo-2.0-generate-001 (Veo 2)</option>
+                      <option value="veo-3.0-generate-preview">veo-3.0-generate-preview (Veo 3)</option>
+                    </select>
+                  </label>
+                </div>
+              </details>
+
+              {geminiTestInfo && (
+                <div className="bpp-login" style={geminiTestInfo.ok ? { background: '#f0faf4', borderColor: '#bbe5cb', color: '#166534' } : undefined}>
+                  <span className="small">{geminiTestInfo.text}</span>
+                  {geminiTestInfo.capabilities && (
+                    <div className="row" style={{ gap: 6 }}>
+                      {geminiTestInfo.capabilities.text && <span className="badge green">Content</span>}
+                      {geminiTestInfo.capabilities.image && <span className="badge green">Ảnh</span>}
+                      {geminiTestInfo.capabilities.video && <span className="badge green">Video Veo</span>}
+                    </div>
+                  )}
+                </div>
               )}
-              <button
-                type="button"
-                className="btn primary"
-                onClick={() => void saveHappyWan(false)}
-                disabled={savingHappywan}
-              >
-                <Check style={{ width: 14, height: 14 }} />
-                {savingHappywan ? 'Đang lưu…' : 'Lưu HappyWan AI'}
-              </button>
+
+              <div className="row wrap" style={{ justifyContent: 'space-between', gap: 10 }}>
+                <a
+                  href="https://aistudio.google.com/apikey"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="zo-text-link"
+                >
+                  Lấy API Key (tùy chọn) tại Google AI Studio
+                  <ExternalLink style={{ width: 13, height: 13 }} />
+                </a>
+                <div className="row wrap" style={{ gap: 8 }}>
+                  {(geminiApiKey.trim() || conn?.gemini_configured) && (
+                    <button type="button" className="btn" onClick={() => void testGemini()} disabled={testingGemini || savingGemini}>
+                      <RefreshCw style={{ width: 14, height: 14 }} />
+                      {testingGemini ? 'Đang kiểm tra…' : 'Kiểm tra API Key'}
+                    </button>
+                  )}
+                  <button type="button" className="btn primary" onClick={() => void saveGemini(false)} disabled={savingGemini}>
+                    <Check style={{ width: 14, height: 14 }} />
+                    {savingGemini ? 'Đang lưu…' : 'Lưu Gemini'}
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
-        </div>
+        )}
+
+        {activeProvider === 'flow' && (
+          <div className="gw-ai-pane">
+            <header className="st-panel-head">
+              <div>
+                <div className="row wrap" style={{ gap: 8 }}>
+                  <Clapperboard style={{ width: 17, height: 17, color: '#7c3aed' }} />
+                  <h2>Kết nối AI Flow (Làm video Marketing qua Email Google)</h2>
+                  <span className={`badge ${conn?.flow_online ? 'green' : conn?.gemini_configured && conn?.gemini_enabled && flowMode !== 'browser' ? 'blue' : 'neutral'}`}>
+                    {conn?.flow_online
+                      ? `Chrome Email Google Online (${conn.flow_worker_name || 'Máy anh'})`
+                      : conn?.gemini_configured && conn?.gemini_enabled && flowMode !== 'browser'
+                      ? 'Sẵn sàng qua Gemini Veo API (dự phòng)'
+                      : 'Chưa bật start-google-ai.bat'}
+                  </span>
+                </div>
+                <p className="tiny muted">
+                  Dùng chung phiên đăng nhập Email Google để AI Flow (<code>labs.google/fx/tools/flow</code>) tạo video khi AI CEO giao việc hoặc dự phòng qua Gemini Veo API.
+                </p>
+              </div>
+              <label className="row" style={{ gap: 8, cursor: 'pointer' }}>
+                <span className="tiny strong">{flowEnabled ? 'Đang bật' : 'Đang tắt'}</span>
+                <input
+                  type="checkbox"
+                  className="switch"
+                  aria-label="Bật tắt AI Flow làm video"
+                  checked={flowEnabled}
+                  onChange={(e) => setFlowEnabled(e.target.checked)}
+                />
+              </label>
+            </header>
+
+            <div className="st-panel-body stack" style={{ gap: 12 }}>
+              {conn?.flow_need_login && (
+                <div className="bpp-login">
+                  <div className="row" style={{ gap: 8 }}>
+                    <ShieldAlert style={{ width: 16, height: 16 }} />
+                    <span>Tài khoản Email Google trên Chrome đang yêu cầu đăng nhập lại. Chạy <b>dang-nhap-google.bat</b> rồi xác nhận:</span>
+                  </div>
+                  <button type="button" className="btn sm" onClick={() => void handleFlowReloginDone()}>
+                    Đã đăng nhập lại
+                  </button>
+                </div>
+              )}
+
+              {conn?.flow_last_error && !conn?.flow_need_login && (
+                <p className="tiny" style={{ color: '#b91c1c' }}>
+                  Lỗi gần nhất: {conn.flow_last_error}
+                </p>
+              )}
+
+              <ol className="fbp-guide">
+                <li>
+                  <b>Cách 1 (Chrome máy anh):</b> Chạy <b>dang-nhap-google.bat</b> (đăng nhập Email Google 1 lần) rồi mở <b>start-google-ai.bat</b> để Worker tự tạo video trên Google Flow (tối đa 8 giây/cảnh, tự Extend/Scenebuilder ghép dài tới 120s).
+                </li>
+                <li>
+                  <b>Cách 2 (Dự phòng 24/7 trên VPS):</b> Dán Gemini API Key ở tab <b>AI Gemini</b> rồi chọn chế độ <b>Tự động</b> hoặc <b>Gemini Veo API</b> bên dưới.
+                </li>
+              </ol>
+
+              <div className="st-form-grid2">
+                <label className="st-field">
+                  <span>Chế độ thực thi Video AI Flow</span>
+                  <select
+                    className="field"
+                    value={flowMode}
+                    onChange={(e) => setFlowMode(e.target.value as 'auto' | 'browser' | 'veo_fallback')}
+                  >
+                    <option value="auto">Tự động (Ưu tiên Chrome Email Google; tắt thì dùng Veo nếu có API Key)</option>
+                    <option value="browser">Chỉ chạy qua Google Flow trên Chrome Email Google</option>
+                    <option value="veo_fallback">Luôn chạy 24/7 qua Gemini Veo API trên VPS</option>
+                  </select>
+                </label>
+
+                <label className="st-field">
+                  <span>URL AI Flow</span>
+                  <input
+                    type="url"
+                    className="field"
+                    value={flowUrl}
+                    onChange={(e) => setFlowUrl(e.target.value)}
+                    placeholder="https://labs.google/fx/tools/flow"
+                  />
+                </label>
+              </div>
+
+              <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
+                <button type="button" className="btn primary" onClick={() => void saveFlow()} disabled={savingFlow}>
+                  <Check style={{ width: 14, height: 14 }} />
+                  {savingFlow ? 'Đang lưu…' : 'Lưu AI Flow'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {activeProvider === 'happywan' && (
+          <div className="gw-ai-pane">
+            <header className="st-panel-head">
+              <div>
+                <div className="row wrap" style={{ gap: 8 }}>
+                  <Clapperboard style={{ width: 17, height: 17, color: '#ea580c' }} />
+                  <h2>Kết nối HappyWan AI (Video Alibaba dài tới 45s · Native Audio)</h2>
+                  <span className={`badge ${conn?.happywan_configured && conn?.happywan_enabled ? 'green' : 'neutral'}`}>
+                    {conn?.happywan_configured && conn?.happywan_enabled
+                      ? `API Sẵn sàng (${conn.happywan_key_hint})`
+                      : conn?.happywan_configured
+                      ? 'Đã lưu Key (đang tắt)'
+                      : 'Chưa cấu hình API Key'}
+                  </span>
+                </div>
+                <p className="tiny muted">
+                  Tạo video dài một mạch tới 45 giây (1080p, có âm thanh gốc &amp; nhận tới 70 ảnh/clip tham chiếu nhân vật).
+                  Chạy 24/7 trên VPS qua API Key Alibaba Cloud Model Studio (DashScope) hoặc nhà cung cấp trung gian.
+                </p>
+              </div>
+              <label className="row" style={{ gap: 8, cursor: 'pointer' }}>
+                <span className="tiny strong">{happywanEnabled ? 'Đang bật' : 'Đang tắt'}</span>
+                <input
+                  type="checkbox"
+                  className="switch"
+                  aria-label="Bật tắt HappyWan AI"
+                  checked={happywanEnabled}
+                  onChange={(e) => setHappywanEnabled(e.target.checked)}
+                />
+              </label>
+            </header>
+
+            <div className="st-panel-body stack" style={{ gap: 12 }}>
+              <ol className="fbp-guide">
+                <li>
+                  <b>Bước 1 — Lấy API Key:</b> Truy cập{' '}
+                  <a
+                    href="https://modelstudio.console.alibabacloud.com/?tab=globalset#/efm/api_key"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="zo-text-link"
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}
+                  >
+                    Alibaba Cloud Model Studio (DashScope)
+                    <ExternalLink style={{ width: 12, height: 12 }} />
+                  </a>{' '}
+                  → đăng nhập tài khoản Alibaba Cloud → chọn vùng <b>Singapore (International)</b> → vào mục <b>API Keys</b> →
+                  bấm <b>Create API Key</b> (key bắt đầu bằng <code>sk-...</code>).
+                </li>
+                <li>
+                  <b>Bước 2 — Kích hoạt dịch vụ &amp; nạp hạn mức:</b> Bật kích hoạt <b>Model Studio</b> (được tặng hạn mức miễn
+                  phí ban đầu hoặc nạp thanh toán theo lượt). Nếu dùng cổng trung gian (Kie.ai / Krea / Proxy), đổi ô{' '}
+                  <b>Base URL</b> tương ứng bên dưới.
+                </li>
+                <li>
+                  <b>Bước 3 — Dán Key &amp; Kiểm tra:</b> Dán API Key vào ô bên dưới → bấm <b>Kiểm tra API Key</b> để xác nhận
+                  kết nối → bấm <b>Lưu HappyWan AI</b> (khóa được mã hóa AES-256 trong PostgreSQL).
+                </li>
+              </ol>
+
+              <div className="st-form-grid2">
+                <label className="st-field" style={{ gridColumn: '1 / -1' }}>
+                  <span className="row" style={{ gap: 6 }}>
+                    <KeyRound style={{ width: 13, height: 13 }} />
+                    HappyWan / DashScope API Key
+                  </span>
+                  <div className="row wrap" style={{ gap: 8 }}>
+                    <input
+                      type="password"
+                      className="field grow"
+                      autoComplete="new-password"
+                      placeholder={
+                        conn?.happywan_configured
+                          ? `Đã lưu ${conn.happywan_key_hint} (dán key mới nếu muốn thay)`
+                          : 'Dán API Key (bắt đầu bằng sk-...)'
+                      }
+                      value={happywanApiKey}
+                      onChange={(e) => setHappywanApiKey(e.target.value)}
+                    />
+                    {conn?.happywan_configured && (
+                      <button
+                        type="button"
+                        className="btn ghost sm"
+                        disabled={savingHappywan}
+                        onClick={() => void saveHappyWan(true)}
+                      >
+                        <Trash2 style={{ width: 14, height: 14 }} />
+                        Xóa Key
+                      </button>
+                    )}
+                  </div>
+                </label>
+
+                <label className="st-field">
+                  <span>Model HappyWan mặc định</span>
+                  <select className="field" value={happywanModel} onChange={(e) => setHappywanModel(e.target.value)}>
+                    <option value="happywan-prime">happywan-prime (Nhanh · 45s · Native Audio)</option>
+                    <option value="happywan">happywan (Chuẩn chất lượng cao 1080p)</option>
+                    <option value="wan2.6-t2v">wan2.6-t2v (Text-to-Video Wan)</option>
+                    <option value="wan2.6-i2v">wan2.6-i2v (Image-to-Video Wan)</option>
+                  </select>
+                </label>
+
+                <label className="st-field">
+                  <span>Base URL API</span>
+                  <input
+                    type="url"
+                    className="field"
+                    value={happywanBaseUrl}
+                    onChange={(e) => setHappywanBaseUrl(e.target.value)}
+                    placeholder="https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
+                  />
+                </label>
+              </div>
+
+              {happywanTestInfo && (
+                <div
+                  className="bpp-login"
+                  style={
+                    happywanTestInfo.ok
+                      ? { background: '#f0faf4', borderColor: '#bbe5cb', color: '#166534' }
+                      : undefined
+                  }
+                >
+                  <span className="small">{happywanTestInfo.text}</span>
+                </div>
+              )}
+
+              <div className="row wrap" style={{ justifyContent: 'space-between', gap: 10 }}>
+                <a
+                  href="https://modelstudio.console.alibabacloud.com/?tab=globalset#/efm/api_key"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="zo-text-link"
+                >
+                  Mở trang lấy API Key Alibaba Model Studio
+                  <ExternalLink style={{ width: 13, height: 13 }} />
+                </a>
+                <div className="row wrap" style={{ gap: 8 }}>
+                  {(happywanApiKey.trim() || conn?.happywan_configured) && (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => void testHappyWan()}
+                      disabled={testingHappywan || savingHappywan}
+                    >
+                      <RefreshCw style={{ width: 14, height: 14 }} />
+                      {testingHappywan ? 'Đang kiểm tra…' : 'Kiểm tra API Key'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn primary"
+                    onClick={() => void saveHappyWan(false)}
+                    disabled={savingHappywan}
+                  >
+                    <Check style={{ width: 14, height: 14 }} />
+                    {savingHappywan ? 'Đang lưu…' : 'Lưu HappyWan AI'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
       </section>
 
       <section className="st-panel gw-panel">
