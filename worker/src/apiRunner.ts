@@ -77,6 +77,15 @@ async function waitGeminiPacingSlot(): Promise<void> {
   }
 }
 
+function buildGeminiGenerateUrls(model: string, apiKey: string): string[] {
+  const m = encodeURIComponent(model);
+  const k = encodeURIComponent(apiKey);
+  const aiStudio = `https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${k}`;
+  const vertexExpress = `https://aiplatform.googleapis.com/v1/publishers/google/models/${m}:generateContent?key=${k}`;
+  // Key bắt đầu bằng AQ. là Vertex AI Express Mode -> ưu tiên endpoint aiplatform.googleapis.com
+  return apiKey.trim().startsWith('AQ.') ? [vertexExpress, aiStudio] : [aiStudio];
+}
+
 export async function runGeminiDirect(
   prompt: string,
   opts: { api_key: string; model: string; timeoutMs?: number; fast?: boolean }
@@ -99,62 +108,75 @@ export async function runGeminiDirect(
 
   for (let attempt = 0; attempt < modelsToTry.length; attempt++) {
     const model = modelsToTry[attempt];
-    await waitGeminiPacingSlot();
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(opts.api_key)}`;
+    const urls = buildGeminiGenerateUrls(model, opts.api_key);
 
-    try {
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [
-            {
-              role: 'user',
-              parts: [
-                {
-                  text: `Bạn là nhân sự AI chuyên nghiệp của SocGO AI. Trả lời bằng tiếng Việt rõ ràng, súc tích, đúng yêu cầu đầu ra.\n\n${prompt}`,
-                },
-              ],
-            },
-          ],
-          generationConfig: { temperature: 0.4 },
-        }),
-        signal: AbortSignal.timeout(timeoutMs),
-      });
+    for (let uIdx = 0; uIdx < urls.length; uIdx++) {
+      const url = urls[uIdx];
+      await waitGeminiPacingSlot();
 
-      const json = (await res.json().catch(() => ({}))) as {
-        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-        error?: { message?: string; status?: string };
-      };
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  {
+                    text: `Bạn là nhân sự AI chuyên nghiệp của SocGO AI. Trả lời bằng tiếng Việt rõ ràng, súc tích, đúng yêu cầu đầu ra.\n\n${prompt}`,
+                  },
+                ],
+              },
+            ],
+            generationConfig: { temperature: 0.4 },
+          }),
+          signal: AbortSignal.timeout(timeoutMs),
+        });
 
-      if (!res.ok) {
-        const msg = json?.error?.message || `Gemini HTTP ${res.status}`;
-        const rateLimited = res.status === 429 || /quota|resource_exhausted|rate/i.test(msg);
-        lastErr = msg;
-        if (rateLimited) {
-          sawRateLimit = true;
-          if (attempt < modelsToTry.length - 1) {
-            await new Promise((r) => setTimeout(r, 4_000));
+        const json = (await res.json().catch(() => ({}))) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+          error?: { message?: string; status?: string };
+        };
+
+        if (!res.ok) {
+          const msg = json?.error?.message || `Gemini HTTP ${res.status}`;
+          const rateLimited = res.status === 429 || /quota|resource_exhausted|rate/i.test(msg);
+          lastErr = msg;
+          // Nếu lỗi endpoint (400/401/403/404) và còn endpoint dự phòng (Vertex <-> AI Studio) thì thử tiếp
+          if (!rateLimited && uIdx < urls.length - 1) {
             continue;
           }
+          if (rateLimited) {
+            sawRateLimit = true;
+            if (attempt < modelsToTry.length - 1) {
+              await new Promise((r) => setTimeout(r, 4_000));
+              break; // nhảy sang model dự phòng
+            }
+          }
+          if (attempt < modelsToTry.length - 1) {
+            break;
+          }
+          return { ok: false, stdout: '', stderr: msg, timedOut: false, rateLimited, modelUsed: model };
         }
-        return { ok: false, stdout: '', stderr: msg, timedOut: false, rateLimited, modelUsed: model };
-      }
 
-      const text = (json.candidates?.[0]?.content?.parts || [])
-        .map((p) => p.text || '')
-        .join('\n')
-        .trim();
+        const text = (json.candidates?.[0]?.content?.parts || [])
+          .map((p) => p.text || '')
+          .join('\n')
+          .trim();
 
-      if (!text) {
-        lastErr = 'Gemini trả về nội dung rỗng.';
-        continue;
+        if (!text) {
+          lastErr = 'Gemini trả về nội dung rỗng.';
+          break;
+        }
+        return { ok: true, stdout: text, stderr: '', timedOut: false, rateLimited: false, modelUsed: model };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const timedOut = /timeout|abort/i.test(msg);
+        lastErr = msg;
+        if (uIdx < urls.length - 1) continue;
+        return { ok: false, stdout: '', stderr: msg, timedOut, rateLimited: false, modelUsed: model };
       }
-      return { ok: true, stdout: text, stderr: '', timedOut: false, rateLimited: false, modelUsed: model };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      const timedOut = /timeout|abort/i.test(msg);
-      return { ok: false, stdout: '', stderr: msg, timedOut, rateLimited: false, modelUsed: model };
     }
   }
 

@@ -487,9 +487,55 @@ settingsRouter.post('/gateway/test-gemini', async (req, res, next) => {
     const hasImage = names.some((n) => n.includes('image') || n.includes('imagen'));
     const hasVideo = names.some((n) => n.includes('veo'));
 
+    // Kiểm tra chạy thật 1 lời gọi generateContent ngắn (hỗ trợ cả AI Studio AIza... và Vertex Express AQ....)
+    const probeModel = (settings.gemini_text_model || 'gemini-2.5-flash').trim();
+    const isVertexExpress = apiKey.startsWith('AQ.');
+    const probeUrls = isVertexExpress
+      ? [
+          `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(probeModel)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(probeModel)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        ]
+      : [
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(probeModel)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        ];
+
+    let probeOk = false;
+    let probeEndpoint = '';
+    let probeErr = '';
+    for (const pUrl of probeUrls) {
+      const pr = await fetch(pUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: 'Trả lời 1 chữ: OK' }] }],
+          generationConfig: { maxOutputTokens: 8 },
+        }),
+        signal: AbortSignal.timeout(15_000),
+      }).catch((e) => ({ ok: false, status: 0, json: async () => ({ error: { message: String(e) } }) }));
+      const pJson = (await pr.json().catch(() => ({}))) as { error?: { message?: string } };
+      if (pr.ok) {
+        probeOk = true;
+        probeEndpoint = pUrl.includes('aiplatform.googleapis.com') ? 'Vertex AI Express' : 'Google AI Studio';
+        break;
+      }
+      probeErr = pJson?.error?.message || `HTTP ${pr.status}`;
+    }
+
+    if (!probeOk) {
+      res.status(400).json({
+        error: {
+          code: 'GEMINI_GENERATE_FAILED',
+          message: `API Key đọc được danh sách model nhưng chưa chạy được nội dung (${probeModel}): ${probeErr}`,
+        },
+      });
+      return;
+    }
+
     res.json({
       data: {
         ok: true,
+        endpoint: probeEndpoint,
+        probe_model: probeModel,
         model_count: names.length,
         capabilities: { text: hasText, image: hasImage, video: hasVideo },
         sample_models: names.filter((n) => n.includes('gemini-2.5') || n.includes('imagen') || n.includes('veo')).slice(0, 12),

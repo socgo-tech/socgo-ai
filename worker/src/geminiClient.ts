@@ -3,14 +3,23 @@ import path from 'node:path';
 
 const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 
+function geminiGenerateUrl(model: string, apiKey: string): string {
+  const m = encodeURIComponent(model);
+  const k = encodeURIComponent(apiKey);
+  if (apiKey.trim().startsWith('AQ.')) {
+    return `https://aiplatform.googleapis.com/v1/publishers/google/models/${m}:generateContent?key=${k}`;
+  }
+  return `${GEMINI_BASE}/models/${m}:generateContent?key=${k}`;
+}
+
 export async function generateGeminiText(params: {
   apiKey: string;
   model: string;
   prompt: string;
 }): Promise<{ ok: boolean; text: string; error?: string }> {
-  const model = (params.model || 'gemini-2.5-flash').trim();
+  const model = (params.model || 'gemini-2.5-pro').trim();
   try {
-    const res = await fetch(`${GEMINI_BASE}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(params.apiKey)}`, {
+    const res = await fetch(geminiGenerateUrl(model, params.apiKey), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
