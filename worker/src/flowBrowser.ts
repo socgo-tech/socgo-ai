@@ -146,9 +146,9 @@ function buildBrowserPrompt(c: ClaimedGoogleTask, outDir: string): string {
     `CÁC BƯỚC TẠO VIDEO TRÊN ${c.provider === 'gemini' ? 'GEMINI' : 'AI FLOW'}:`,
     `1. Mở trang ${c.flow_url}. Chụp snapshot để kiểm tra trạng thái.`,
     ...LOGIN_RULE_LINES,
-    '3. Tạo project/video mới (New project / Create), nhập prompt mô tả cảnh quay sắc nét (bằng tiếng Anh chuẩn điện ảnh, kèm chi tiết thương hiệu SocGO / lời thoại nếu cần) dựa trên MỤC TIÊU & KỊCH BẢN ở trên.',
-    '4. Bấm Generate / Tạo video và đợi trình duyệt render xong (kiểm tra định kỳ bằng wait/snapshot tới khi video xuất hiện).',
-    `5. Bấm Download / Tải xuống file .mp4 lưu vào ${outDir}, đồng thời chụp ảnh màn hình kết quả đặt tên "ket-qua.png".`,
+    '3. Tạo dự án mới (bấm nút "+ Dự án mới" / "New project" / "Create"), nhập prompt mô tả cảnh quay sắc nét (bằng tiếng Anh chuẩn điện ảnh, kèm chi tiết thương hiệu SocGO) dựa trên MỤC TIÊU & KỊCH BẢN ở trên.',
+    '4. Bấm Generate / Tạo video và KIÊN NHẪN chờ video render xong (dùng browser_wait_for 20 giây rồi browser_snapshot, lặp lại tới khi thấy video phát được — KHÔNG thoát sớm khi video đang render).',
+    `5. Khi video đã xong, BẮT BUỘC bấm nút Download / Tải xuống file .mp4 lưu vào ${outDir} (hoặc thư mục Downloads), đợi tải xong rồi mới kết luận ok=true. TUYỆT ĐỐI KHÔNG trả ok=true nếu chưa tải được file .mp4 thật!`,
     '',
     'Dòng CUỐI CÙNG của câu trả lời PHẢI đúng mẫu JSON 1 dòng:',
     'KET_QUA: {"ok": true, "need_login": false, "summary": "Đã tạo video thành công", "error": ""}',
@@ -299,7 +299,20 @@ function isProfileInUseError(text: string): boolean {
   return /already in use|ProcessSingleton|profile appears to be in use|SingletonLock/i.test(text);
 }
 
+const failedTaskCooldown = new Map<string, { count: number; until: number }>();
+
 async function runJob(c: ClaimedGoogleTask): Promise<void> {
+  const prevFail = failedTaskCooldown.get(c.task.id);
+  if (prevFail && prevFail.count >= 2 && Date.now() < prevFail.until) {
+    const mins = Math.ceil((prevFail.until - Date.now()) / 60_000);
+    log(`Phiếu ${c.task.code} đã lỗi liên tiếp ${prevFail.count} lần — tạm nghỉ ${mins} phút để tránh đóng/mở Chrome liên tục.`);
+    await reportResult(c.task.id, {
+      ok: false,
+      error: `Phiếu ${c.task.code} đã thử chạy AI Flow ${prevFail.count} lần chưa thành công — tạm dừng để tránh đóng/mở trình duyệt lặp lại.`,
+      runId: c.runId,
+    });
+    return;
+  }
   const jobStartedAt = Date.now();
   const jobDir = path.join(JOBS_DIR, c.task.id);
   const outDir = path.join(jobDir, 'out');
@@ -422,6 +435,7 @@ async function runJob(c: ClaimedGoogleTask): Promise<void> {
 
   const hasVideoFile = uploadedUrls.some((u) => /\.(mp4|webm|mov)(\?|$)/i.test(u));
   if (parsed?.ok && (c.task_kind !== 'video' || hasVideoFile)) {
+    failedTaskCooldown.delete(c.task.id);
     await reportResult(c.task.id, {
       ok: true,
       files: uploadedUrls,
@@ -432,6 +446,11 @@ async function runJob(c: ClaimedGoogleTask): Promise<void> {
     });
     log(`Hoàn thành ${c.task.code} (${c.provider}/${c.task_kind}, ${uploadedUrls.length} tệp)!`);
   } else {
+    const curFail = failedTaskCooldown.get(c.task.id);
+    failedTaskCooldown.set(c.task.id, {
+      count: (curFail?.count || 0) + 1,
+      until: Date.now() + 30 * 60_000,
+    });
     const detailedErr =
       parsed?.ok && c.task_kind === 'video' && !hasVideoFile
         ? 'GPT-4o đã chạy trên Google Flow nhưng chưa tải được tệp video .mp4 về máy (output_files trống).'

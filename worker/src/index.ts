@@ -1758,8 +1758,7 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
       await workerApi.blockTask(task.id, {
         reason: noVideoReason,
         actor: workerConfig.workerName,
-        createApproval: true,
-        approvalTitle: `Cần bật công cụ dựng video MP4: ${task.code} – ${task.title}`,
+        createApproval: false,
         workerId,
       });
       log(`Phiếu video ${task.code} -> BLOCKED (chưa có công cụ xuất MP4 thật, không báo xong ảo)`);
@@ -2112,8 +2111,7 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
         await workerApi.blockTask(task.id, {
           reason: noVideoReason,
           actor: workerConfig.workerName,
-          createApproval: true,
-          approvalTitle: `Cần bật công cụ dựng video MP4: ${task.code} – ${task.title}`,
+          createApproval: false,
           workerId,
         });
         log(`Phiếu video ${task.code} -> BLOCKED (chưa có công cụ xuất MP4 thật)`);
