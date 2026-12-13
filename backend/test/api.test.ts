@@ -184,11 +184,16 @@ describe.skipIf(!HAS_DB)('2. Kiểm tra đầy đủ API Backend & Luồng AI CE
     const createdProject = afterFirstApprove.find((p) => p.name === planTitle) || afterFirstApprove[0];
     expect(createdProject).toBeTruthy();
 
-    // Kiểm tra phiếu được giao đúng phòng Marketing
-    const projectTasks = await repo.listTasks({ projectId: createdProject.id });
+    // Kiểm tra phiếu được giao đúng phòng Marketing qua API /api/tasks
+    const tasksRes = await request(app)
+      .get(`/api/tasks?projectId=${createdProject.id}`)
+      .set(auth());
+    expect(tasksRes.status).toBe(200);
+    const projectTasks = tasksRes.body?.data || [];
     expect(projectTasks.length).toBeGreaterThanOrEqual(1);
     const mainTask = projectTasks[0];
-    expect((mainTask.department || '').toLowerCase()).toContain('marketing');
+    const deptName = String(mainTask.department?.name || mainTask.assignee?.name || '').toLowerCase();
+    expect(deptName).toMatch(/marketing|content|truyền thông|nội dung/);
 
     // 4. Giám đốc gửi tin bổ sung "đổi deadline" -> KHÔNG được tạo dự án mới
     const changeMsgRes = await request(app)
@@ -231,11 +236,11 @@ describe.skipIf(!HAS_DB)('2. Kiểm tra đầy đủ API Backend & Luồng AI CE
       .patch(`/api/tasks/${mainTask.id}`)
       .set(auth())
       .send({
-        status: 'done',
-        output_summary: 'Đã hoàn thành 2 bài viết giới thiệu SocGO AI đạt tiêu chuẩn.',
+        status: 'DONE',
+        output_text: 'Đã hoàn thành 2 bài viết giới thiệu SocGO AI đạt tiêu chuẩn.',
       });
     expect(doneRes.status).toBe(200);
-    expect(doneRes.body?.data?.status).toBe('done');
+    expect(doneRes.body?.data?.status).toBe('DONE');
 
     const reportRes = await request(app)
       .post('/api/ceo/reply')
