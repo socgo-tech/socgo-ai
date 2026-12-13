@@ -1,12 +1,15 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
+  ArrowUpRight,
   BarChart3,
   BookOpen,
   Bot,
+  Calendar,
   Check,
   Columns3,
   FileText,
+  Paperclip,
   Pencil,
   ShieldCheck,
   Trash2,
@@ -17,8 +20,11 @@ import { useRealtime } from '@/context/RealtimeContext';
 import { useToast } from '@/context/ToastContext';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { AiAvatar } from '@/components/AiAvatar';
-import { formatDateVi, formatTimeVi, TASK_STATUS_META } from '@/lib/utils';
-import type { Agent, ProjectDetail, ProjectStatus } from '@/types';
+import { OutputMedia } from '@/components/OutputMedia';
+import { TaskDetailDrawer } from '@/components/TaskDetailDrawer';
+import { TaskCardTimer } from '@/components/TaskStatusTimer';
+import { AUTONOMY_META, formatDateVi, formatTimeVi, TASK_STATUS_META } from '@/lib/utils';
+import type { Agent, ProjectDetail, ProjectStatus, Task } from '@/types';
 
 type ProjectTab = 'overview' | 'tasks' | 'people' | 'docs' | 'knowledge';
 
@@ -42,6 +48,7 @@ export function ProjectDetailPage() {
 
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [selectedTaskKey, setSelectedTaskKey] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     if (!id) return;
@@ -160,7 +167,7 @@ export function ProjectDetailPage() {
             <Trash2 className="icon" />
             Xóa
           </button>
-          <Link className="btn primary pd-chat" to="/ceo">
+          <Link className="btn primary pd-chat" to={`/ceo?projectId=${project.id}`}>
             <Bot className="icon" />
             Trao đổi với AI CEO
           </Link>
@@ -245,51 +252,92 @@ export function ProjectDetailPage() {
           <div className="split">
             <section className="card">
               <div className="between" style={{ marginBottom: 15 }}>
-                <h2>Mục tiêu dự án</h2>
+                <h2>Mục tiêu & Lộ trình công việc</h2>
+                <Link className="small blue" to={`/tasks?projectId=${project.id}`} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  Mở Kanban dự án
+                  <ArrowUpRight style={{ width: 13, height: 13 }} />
+                </Link>
               </div>
               <p>{project.goal || 'Chưa cập nhật mô tả mục tiêu.'}</p>
               <div className="line" />
-              <h3>Cột mốc triển khai</h3>
-              <div className="listrow">
-                <span className="avatar">01</span>
-                <div className="grow">
-                  <div className="strong small">Khởi tạo & Phân tích nghiệp vụ</div>
-                  <div className="muted tiny">{formatDateVi(project.start_date)}</div>
-                </div>
-                <span className="badge green">Hoàn thành</span>
+              <div className="between" style={{ marginBottom: 10 }}>
+                <h3 style={{ margin: 0 }}>Danh sách phiếu triển khai ({project.tasks.length})</h3>
+                <span className="tiny muted">Bấm vào từng việc để xem chi tiết</span>
               </div>
-              <div className="listrow">
-                <span className="avatar">02</span>
-                <div className="grow">
-                  <div className="strong small">Thực thi & Kiểm thử tích hợp</div>
-                  <div className="muted tiny">Đang chạy {project.tasks.length} phiếu</div>
+              {project.tasks.length === 0 ? (
+                <div className="empty">Chưa có công việc nào trong dự án này.</div>
+              ) : (
+                <div className="stack" style={{ gap: 10 }}>
+                  {project.tasks.map((t: Task, idx: number) => {
+                    const st = TASK_STATUS_META[t.status];
+                    const auto = AUTONOMY_META[t.autonomy];
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        className="pd-task-row"
+                        onClick={() => setSelectedTaskKey(t.id)}
+                      >
+                        <div className="between" style={{ gap: 8, width: '100%' }}>
+                          <div className="row wrap" style={{ gap: 6, alignItems: 'center' }}>
+                            <span className="tiny muted strong">#{idx + 1}</span>
+                            <span className="tasks-code-chip">{t.code}</span>
+                            <span className={`tasks-auto-pill ${auto.badge}`}>{auto.label}</span>
+                            <span className={`badge ${st.badge}`}>{st.label}</span>
+                          </div>
+                          <span className="tiny muted row" style={{ gap: 4 }}>
+                            <Calendar style={{ width: 11, height: 11 }} />
+                            {formatDateVi(t.due_date)}
+                          </span>
+                        </div>
+                        <div className="strong small" style={{ textAlign: 'left', color: 'var(--ink)' }}>
+                          {t.title}
+                        </div>
+                        {t.goal && (
+                          <div className="tiny muted" style={{ textAlign: 'left', lineHeight: 1.45 }}>
+                            {t.goal.length > 140 ? `${t.goal.slice(0, 140)}…` : t.goal}
+                          </div>
+                        )}
+                        <div className="between wrap" style={{ gap: 8, width: '100%', marginTop: 2 }}>
+                          <div className="row" style={{ gap: 7 }}>
+                            <AiAvatar name={t.assignee?.name || 'AI'} size={22} />
+                            <span className="tiny strong" style={{ color: 'var(--ink)' }}>
+                              {t.assignee?.name || 'Chưa phân công'}
+                            </span>
+                            {t.output_files && t.output_files.length > 0 && (
+                              <span className="tiny blue row" style={{ gap: 3 }}>
+                                <Paperclip style={{ width: 11, height: 11 }} />
+                                {t.output_files.length} tệp
+                              </span>
+                            )}
+                          </div>
+                          <TaskCardTimer task={t} />
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
-                <span className="badge blue">Đang xử lý</span>
-              </div>
-              <div className="listrow">
-                <span className="avatar">03</span>
-                <div className="grow">
-                  <div className="strong small">Nghiệm thu & Phát hành</div>
-                  <div className="muted tiny">{formatDateVi(project.due_date)}</div>
-                </div>
-                <span className="badge">Kế hoạch</span>
-              </div>
+              )}
             </section>
 
             <section className="card">
               <div className="between" style={{ marginBottom: 15 }}>
-                <h2>Cập nhật từ AI CEO</h2>
+                <h2>Trao đổi với AI CEO</h2>
+                <Link className="small blue" to={`/ceo?projectId=${project.id}`} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  Vào phòng chat
+                  <ArrowUpRight style={{ width: 13, height: 13 }} />
+                </Link>
               </div>
               {project.messages.length === 0 ? (
                 <div className="empty">Chưa có trao đổi nào gắn với dự án này.</div>
               ) : (
-                project.messages.slice(-4).map((m) => (
+                project.messages.slice(-5).map((m) => (
                   <div key={m.id} className="listrow">
                     <span className={`avatar ${m.sender === 'director' ? 'dark' : ''}`}>
                       {m.sender === 'director' ? 'GĐ' : 'AI'}
                     </span>
                     <div className="grow">
-                      <div className="strong small">{m.content.slice(0, 90)}</div>
+                      <div className="strong small">{m.content.slice(0, 110)}{m.content.length > 110 ? '…' : ''}</div>
                       <div className="muted tiny">
                         {formatDateVi(m.created_at)} · {formatTimeVi(m.created_at)}
                       </div>
@@ -304,36 +352,74 @@ export function ProjectDetailPage() {
 
       {tab === 'tasks' && (
         <section className="card">
-          <div className="between" style={{ marginBottom: 15 }}>
+          <div className="between wrap" style={{ marginBottom: 15, gap: 10 }}>
             <div>
               <h2>Công việc dự án</h2>
-              <p className="muted small">Tổng cộng {project.tasks.length} phiếu giao việc</p>
+              <p className="muted small">
+                Tổng cộng {project.tasks.length} phiếu giao việc · bấm vào từng phiếu để xem đầy đủ chi tiết, thời gian & kết quả
+              </p>
             </div>
             <Link className="btn" to={`/tasks?projectId=${project.id}`}>
               <Columns3 className="icon" />
-              Mở Kanban
+              Mở Kanban dự án
             </Link>
           </div>
           {project.tasks.length === 0 ? (
             <div className="empty">Chưa có công việc nào trong dự án này.</div>
           ) : (
-            project.tasks.map((t) => {
-              const st = TASK_STATUS_META[t.status];
-              return (
-                <div key={t.id} className="listrow">
-                  <AiAvatar name={t.assignee?.name || 'AI'} size={34} />
-                  <div className="grow">
-                    <Link className="strong small blue" to={`/tasks?task=${t.code}`}>
-                      {t.title}
-                    </Link>
-                    <div className="muted tiny">
-                      {t.code} · {t.assignee?.name || 'Chưa phân công'} · Hạn {formatDateVi(t.due_date)}
+            <div className="stack" style={{ gap: 10 }}>
+              {project.tasks.map((t: Task, idx: number) => {
+                const st = TASK_STATUS_META[t.status];
+                const auto = AUTONOMY_META[t.autonomy];
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    className="pd-task-row"
+                    onClick={() => setSelectedTaskKey(t.id)}
+                  >
+                    <div className="between" style={{ gap: 8, width: '100%' }}>
+                      <div className="row wrap" style={{ gap: 6, alignItems: 'center' }}>
+                        <span className="tiny muted strong">Bước {idx + 1}</span>
+                        <span className="tasks-code-chip">{t.code}</span>
+                        <span className={`tasks-auto-pill ${auto.badge}`}>{auto.label}</span>
+                        <span className={`badge ${st.badge}`}>{st.label}</span>
+                        {t.executor && <span className="tasks-status-chip neutral">{t.executor}</span>}
+                      </div>
+                      <span className="tiny muted row" style={{ gap: 4 }}>
+                        <Calendar style={{ width: 11, height: 11 }} />
+                        Hạn {formatDateVi(t.due_date)}
+                      </span>
                     </div>
-                  </div>
-                  <span className={`badge ${st.badge}`}>{st.label}</span>
-                </div>
-              );
-            })
+                    <div className="strong small" style={{ textAlign: 'left', color: 'var(--ink)' }}>
+                      {t.title}
+                    </div>
+                    {t.goal && (
+                      <div className="tiny muted" style={{ textAlign: 'left', lineHeight: 1.45 }}>
+                        {t.goal}
+                      </div>
+                    )}
+                    <div className="between wrap" style={{ gap: 8, width: '100%', marginTop: 2 }}>
+                      <div className="row wrap" style={{ gap: 8 }}>
+                        <span className="row" style={{ gap: 6 }}>
+                          <AiAvatar name={t.assignee?.name || 'AI'} size={24} />
+                          <span className="tiny strong" style={{ color: 'var(--ink)' }}>
+                            {t.assignee?.name || 'Chưa phân công'}
+                          </span>
+                        </span>
+                        {t.output_files && t.output_files.length > 0 && (
+                          <span className="tiny blue row" style={{ gap: 3 }}>
+                            <Paperclip style={{ width: 11, height: 11 }} />
+                            {t.output_files.length} tệp bàn giao
+                          </span>
+                        )}
+                      </div>
+                      <TaskCardTimer task={t} />
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
           )}
         </section>
       )}
@@ -342,8 +428,8 @@ export function ProjectDetailPage() {
         <section className="card">
           <div className="between" style={{ marginBottom: 15 }}>
             <div>
-              <h2>Nhân sự dự án</h2>
-              <p className="muted small">Điều phối bởi AI CEO</p>
+              <h2>Nhân sự & Phân công trong dự án</h2>
+              <p className="muted small">Rõ từng nhân sự AI đảm nhiệm những đầu việc nào</p>
             </div>
             <Link className="btn" to="/people">
               <Users className="icon" />
@@ -353,20 +439,52 @@ export function ProjectDetailPage() {
           {project.agents.length === 0 ? (
             <div className="empty">Chưa có nhân sự AI được gán phiếu trong dự án này.</div>
           ) : (
-            project.agents.map((a) => (
-              <div key={a.id} className="listrow">
-                <AiAvatar name={a.name} size={36} status={a.status} />
-                <div className="grow">
-                  <Link className="strong small blue" to={`/people/${a.id}`}>
-                    {a.name}
-                  </Link>
-                  <div className="muted tiny">{a.role}</div>
-                </div>
-                <span className={`badge ${a.status === 'active' ? 'green' : 'yellow'}`}>
-                  {a.status === 'active' ? 'Hoạt động' : 'Tạm dừng'}
-                </span>
-              </div>
-            ))
+            <div className="stack" style={{ gap: 12 }}>
+              {project.agents.map((a) => {
+                const agentTasks = project.tasks.filter((t) => t.assignee_agent_id === a.id);
+                const doneCount = agentTasks.filter((t) => t.status === 'COMPLETED').length;
+                return (
+                  <div key={a.id} className="pd-person-card">
+                    <div className="between wrap" style={{ gap: 8 }}>
+                      <div className="row" style={{ gap: 10 }}>
+                        <AiAvatar name={a.name} size={38} status={a.status} />
+                        <div>
+                          <Link className="strong small blue" to={`/people/${a.id}`}>
+                            {a.name}
+                          </Link>
+                          <div className="muted tiny">
+                            {a.role} · Đảm nhiệm <b>{agentTasks.length}</b> việc (xong <b>{doneCount}/{agentTasks.length}</b>)
+                          </div>
+                        </div>
+                      </div>
+                      <span className={`badge ${a.status === 'active' ? 'green' : 'yellow'}`}>
+                        {a.status === 'active' ? 'Hoạt động' : 'Tạm dừng'}
+                      </span>
+                    </div>
+                    {agentTasks.length > 0 && (
+                      <div className="row wrap" style={{ gap: 6, marginTop: 10 }}>
+                        {agentTasks.map((t) => {
+                          const st = TASK_STATUS_META[t.status];
+                          return (
+                            <button
+                              key={t.id}
+                              type="button"
+                              className="pd-mini-task-chip"
+                              onClick={() => setSelectedTaskKey(t.id)}
+                              title={`Xem chi tiết ${t.code}: ${t.title}`}
+                            >
+                              <span className="tasks-code-chip">{t.code}</span>
+                              <span className="truncate" style={{ maxWidth: 240 }}>{t.title}</span>
+                              <span className={`badge ${st.badge}`}>{st.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           )}
         </section>
       )}
@@ -374,23 +492,32 @@ export function ProjectDetailPage() {
       {tab === 'docs' && (
         <section className="card">
           <div className="between" style={{ marginBottom: 15 }}>
-            <h2>Tài liệu dự án</h2>
+            <h2>Tài liệu & Tệp bàn giao ({project.documents.length})</h2>
           </div>
           {project.documents.length === 0 ? (
             <div className="empty">Chưa có tệp kết quả hoặc tệp đính kèm nào.</div>
           ) : (
-            project.documents.map((doc, idx) => (
-              <div key={idx} className="listrow">
-                <span className="avatar">
-                  <FileText style={{ width: 16, height: 16 }} />
-                </span>
-                <div className="grow">
-                  <div className="strong small">{doc.name}</div>
-                  <div className="muted tiny">{doc.source}</div>
-                </div>
-                <span className="badge green">{doc.status}</span>
-              </div>
-            ))
+            <div className="stack" style={{ gap: 12 }}>
+              {project.documents.some((d) => d.name.startsWith('/uploads/')) && (
+                <OutputMedia
+                  files={project.documents.map((d) => d.name).filter((n) => n.startsWith('/uploads/'))}
+                />
+              )}
+              {project.documents
+                .filter((d) => !d.name.startsWith('/uploads/'))
+                .map((doc, idx) => (
+                  <div key={idx} className="listrow">
+                    <span className="avatar">
+                      <FileText style={{ width: 16, height: 16 }} />
+                    </span>
+                    <div className="grow">
+                      <div className="strong small">{doc.name}</div>
+                      <div className="muted tiny">{doc.source}</div>
+                    </div>
+                    <span className="badge green">{doc.status}</span>
+                  </div>
+                ))}
+            </div>
           )}
         </section>
       )}
@@ -553,6 +680,13 @@ export function ProjectDetailPage() {
           </div>
         </DialogContent>
       </Dialog>
+
+      <TaskDetailDrawer
+        taskIdOrCode={selectedTaskKey}
+        onClose={() => setSelectedTaskKey(null)}
+        onSelectTask={(nextKey) => setSelectedTaskKey(nextKey)}
+        onChanged={() => void loadData()}
+      />
     </div>
   );
 }

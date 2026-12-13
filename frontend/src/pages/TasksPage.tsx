@@ -2,24 +2,20 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
+  ArrowUpRight,
   Bot,
   Calendar,
-  Check,
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
   FolderKanban,
   LayoutGrid,
-  Link2,
   List,
   Paperclip,
   Plus,
   RotateCcw,
   Search,
   ShieldAlert,
-  Sparkles,
-  User,
   X,
 } from 'lucide-react';
 import { api } from '@/lib/api';
@@ -28,10 +24,8 @@ import { useRealtime } from '@/context/RealtimeContext';
 import { useToast } from '@/context/ToastContext';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { AiAvatar } from '@/components/AiAvatar';
-import { OutputMedia } from '@/components/OutputMedia';
-import { CrmSuggestions } from '@/components/CrmSuggestions';
-import { TaskInputFilesSection } from '@/components/TaskInputFilesSection';
-import { TaskCardTimer, TaskStatusTimeline } from '@/components/TaskStatusTimer';
+import { TaskDetailDrawer } from '@/components/TaskDetailDrawer';
+import { TaskCardTimer } from '@/components/TaskStatusTimer';
 import {
   DateRangeFilter,
   INITIAL_DATE_RANGE,
@@ -43,20 +37,16 @@ import {
   AUTONOMY_META,
   formatDateVi,
   formatShortDateVi,
-  formatTimeVi,
-  getInitials,
   getTaskLane,
   normalizeVi,
   TASK_STATUS_META,
 } from '@/lib/utils';
 import {
-  TASK_STATUSES,
   type Agent,
   type AutonomyLevel,
   type Department,
   type Project,
   type Task,
-  type TaskStatus,
 } from '@/types';
 
 type LaneKey = 'todo' | 'doing' | 'review' | 'rework' | 'done';
@@ -130,11 +120,7 @@ export function TasksPage() {
   const summaryBarRef = useRef<HTMLElement | null>(null);
 
   // Drawer state
-  const [selectedTask, setSelectedTask] = useState<Task | null>(null);
-  const [drawerLoading, setDrawerLoading] = useState(false);
-  const [nextStatus, setNextStatus] = useState<TaskStatus>('NEW');
-  const [statusNote, setStatusNote] = useState('');
-  const [updatingStatus, setUpdatingStatus] = useState(false);
+  const [selectedTaskKey, setSelectedTaskKey] = useState<string | null>(null);
 
   // Create task modal
   const [createOpen, setCreateOpen] = useState(false);
@@ -177,80 +163,38 @@ export function TasksPage() {
     loadData();
   }, [loadData]);
 
-  const openTaskDetail = useCallback(
-    async (idOrCode: string) => {
-      setDrawerLoading(true);
-      try {
-        const detail = await api.getTask(idOrCode);
-        setSelectedTask(detail);
-        setNextStatus(detail.status);
-        setStatusNote('');
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Không thể tải chi tiết phiếu.');
-      } finally {
-        setDrawerLoading(false);
-      }
-    },
-    [showToast]
-  );
+  const openTaskDetail = useCallback((idOrCode: string) => {
+    setSelectedTaskKey(idOrCode);
+  }, []);
 
   useRealtime(['tasks', 'approvals', 'task_runs'], () => {
     loadData();
-    if (selectedTask) {
-      openTaskDetail(selectedTask.id);
-    }
   });
 
   useEffect(() => {
     const code = searchParams.get('task');
     if (code) {
-      openTaskDetail(code);
+      setSelectedTaskKey(code);
     }
-  }, [searchParams, openTaskDetail]);
+    const urlProj = searchParams.get('projectId') || '';
+    if (urlProj && urlProj !== projectId) {
+      setProjectId(urlProj);
+    }
+  }, [searchParams]);
 
-  const closeDrawer = () => {
-    setSelectedTask(null);
+  const closeDrawer = useCallback(() => {
+    setSelectedTaskKey(null);
     if (searchParams.has('task')) {
       const next = new URLSearchParams(searchParams);
       next.delete('task');
       setSearchParams(next, { replace: true });
     }
-  };
+  }, [searchParams, setSearchParams]);
 
-  const handleStatusChange = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedTask) return;
-    setUpdatingStatus(true);
-    try {
-      await api.setTaskStatus(selectedTask.id, nextStatus, statusNote.trim(), 'director');
-      setStatusNote('');
-      await Promise.all([loadData(), openTaskDetail(selectedTask.id)]);
-      showToast(`Đã cập nhật trạng thái phiếu ${selectedTask.code} → ${TASK_STATUS_META[nextStatus].label}`);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Không thể đổi trạng thái.');
-    } finally {
-      setUpdatingStatus(false);
-    }
-  };
-
-  const handleQuickReview = async (pass: boolean) => {
-    if (!selectedTask) return;
-    setUpdatingStatus(true);
-    try {
-      await api.reviewTask(selectedTask.id, {
-        pass,
-        note: statusNote.trim() || (pass ? 'Nghiệm thu đạt.' : 'Cần điều chỉnh lại theo tiêu chí.'),
-        actor: 'director',
-      });
-      setStatusNote('');
-      await Promise.all([loadData(), openTaskDetail(selectedTask.id)]);
-      showToast(pass ? 'Đã nghiệm thu ĐẠT → Hoàn thành.' : 'Đã đưa vào hàng đợi để AI triển khai lại ngay.');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Không thể nghiệm thu.');
-    } finally {
-      setUpdatingStatus(false);
-    }
-  };
+  const activeProject = useMemo(
+    () => (projectId ? projects.find((p) => p.id === projectId) || null : null),
+    [projectId, projects]
+  );
 
   const handleCreateTask = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -612,6 +556,49 @@ export function TasksPage() {
         </div>
       </div>
 
+      {/* PROJECT CONTEXT BANNER WHEN FILTERING BY A SPECIFIC PROJECT */}
+      {activeProject && (
+        <div className="tasks-project-banner">
+          <div className="row wrap" style={{ gap: 10, alignItems: 'center', minWidth: 0 }}>
+            <span className="tasks-code-chip">{activeProject.code}</span>
+            <div style={{ minWidth: 0 }}>
+              <div className="strong small truncate" style={{ color: 'var(--ink)' }}>
+                {activeProject.name}
+              </div>
+              <div className="tiny muted">
+                Tiến độ <b>{activeProject.progress ?? 0}%</b> ({activeProject.completed_count ?? 0}/{activeProject.task_count ?? 0} việc)
+                {activeProject.due_date ? ` · Hạn ${formatDateVi(activeProject.due_date)}` : ''}
+              </div>
+            </div>
+          </div>
+          <div className="row wrap" style={{ gap: 8 }}>
+            <Link className="btn sm" to={`/projects/${activeProject.id}`}>
+              <FolderKanban style={{ width: 13, height: 13 }} />
+              Chi tiết dự án
+            </Link>
+            <Link className="btn sm" to={`/ceo?projectId=${activeProject.id}`}>
+              <Bot style={{ width: 13, height: 13 }} />
+              Chat CEO dự án
+            </Link>
+            <button
+              type="button"
+              className="btn ghost sm"
+              onClick={() => {
+                setProjectId('');
+                if (searchParams.has('projectId')) {
+                  const next = new URLSearchParams(searchParams);
+                  next.delete('projectId');
+                  setSearchParams(next, { replace: true });
+                }
+              }}
+            >
+              <X style={{ width: 13, height: 13 }} />
+              Xem tất cả dự án
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* MAIN VIEW: PRO KANBAN BOARD OR EXECUTIVE TABLE LIST */}
       {viewMode === 'board' ? (
         <div className={`tasks-board${visibleLanes.length === 1 ? ' tasks-board-focused' : ''}`} id="board">
@@ -672,7 +659,15 @@ export function TasksPage() {
                             <div className="row" style={{ gap: 6 }}>
                               <span className="tasks-code-chip">{t.code}</span>
                               {t.project?.code && (
-                                <span className="tasks-prj-tag">{t.project.code}</span>
+                                <Link
+                                  to={`/projects/${t.project.id}`}
+                                  className="tasks-prj-tag tasks-prj-link"
+                                  title={`Mở chi tiết dự án ${t.project.code} — ${t.project.name}`}
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  {t.project.code}
+                                  <ArrowUpRight style={{ width: 10, height: 10 }} />
+                                </Link>
                               )}
                             </div>
                             <span className={`tasks-auto-pill ${autoMeta.badge}`}>
@@ -785,7 +780,15 @@ export function TasksPage() {
                           </div>
                           <div className="row wrap" style={{ gap: 6, marginTop: 3 }}>
                             {t.project?.code && (
-                              <span className="tiny muted">{t.project.code}</span>
+                              <Link
+                                to={`/projects/${t.project.id}`}
+                                className="tasks-prj-tag tasks-prj-link"
+                                title={`Mở chi tiết dự án ${t.project.code} — ${t.project.name}`}
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                {t.project.code}
+                                <ArrowUpRight style={{ width: 10, height: 10 }} />
+                              </Link>
                             )}
                             {isBrowserActionTask(t) && (
                               <span className="tasks-status-chip yellow">Cần thao tác trình duyệt</span>
@@ -884,305 +887,13 @@ export function TasksPage() {
         </nav>
       )}
 
-      {/* Task Detail Drawer */}
-      {selectedTask && (
-        <>
-          <div className="scrim" onClick={closeDrawer} />
-          <aside className="drawer tasks-drawer" role="dialog" aria-modal="true" aria-labelledby="task-title">
-            <div className="tasks-drawer-head">
-              <div className="row wrap" style={{ gap: 8 }}>
-                <span className="tasks-code-chip">{selectedTask.code}</span>
-                <span className={`tasks-auto-pill ${AUTONOMY_META[selectedTask.autonomy].badge}`}>
-                  {AUTONOMY_META[selectedTask.autonomy].label}
-                </span>
-                <span className={`badge ${TASK_STATUS_META[selectedTask.status].badge}`}>
-                  {TASK_STATUS_META[selectedTask.status].label}
-                </span>
-              </div>
-              <button type="button" className="v2-icon-btn" aria-label="Đóng phiếu" onClick={closeDrawer}>
-                <X className="icon" />
-              </button>
-            </div>
-
-            {drawerLoading ? (
-              <div className="empty" style={{ padding: 40 }}>
-                Đang tải chi tiết phiếu...
-              </div>
-            ) : (
-              <div className="tasks-drawer-body">
-                <div>
-                  <h2 id="task-title" className="tasks-drawer-title">
-                    {selectedTask.title}
-                  </h2>
-                  <p className="muted tiny" style={{ marginTop: 6 }}>
-                    Trạng thái hệ thống: <b>{selectedTask.status}</b> · Số lần làm lại:{' '}
-                    <b>{selectedTask.rework_count}</b>
-                    {selectedTask.plan_code ? ` · Kế hoạch: ${selectedTask.plan_code}` : ''}
-                  </p>
-                  {(isBrowserActionTask(selectedTask) || selectedTask.antigravity_doc_path || selectedTask.ceo_review_note) && (
-                    <div className="row wrap" style={{ gap: 6, marginTop: 8 }}>
-                      {isBrowserActionTask(selectedTask) && (
-                        <span className="badge yellow">Cần thao tác trình duyệt</span>
-                      )}
-                      {selectedTask.antigravity_doc_path && (
-                        <span className="badge orange">
-                          Tệp Antigravity: {selectedTask.antigravity_doc_path}
-                        </span>
-                      )}
-                      {selectedTask.ceo_review_note && (
-                        <span className="badge purple">
-                          Ghi chú CEO: {selectedTask.ceo_review_note}
-                        </span>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                <TaskStatusTimeline task={selectedTask} />
-
-                {/* Metadata Card */}
-                <div className="tasks-meta-card">
-                  <div className="tasks-meta-item">
-                    <span className="tasks-meta-label">
-                      <User style={{ width: 13, height: 13 }} /> Người thực hiện
-                    </span>
-                    <span className="tasks-meta-val row" style={{ gap: 7 }}>
-                      <AiAvatar name={selectedTask.assignee?.name || 'AI'} size={22} />
-                      <span>{selectedTask.assignee?.name || 'Chưa phân công'}</span>
-                    </span>
-                  </div>
-                  <div className="tasks-meta-item">
-                    <span className="tasks-meta-label">
-                      <FolderKanban style={{ width: 13, height: 13 }} /> Dự án
-                    </span>
-                    <span className="tasks-meta-val">
-                      {selectedTask.project ? (
-                        <Link className="blue" to={`/projects/${selectedTask.project.id}`}>
-                          {selectedTask.project.name}
-                        </Link>
-                      ) : (
-                        '—'
-                      )}
-                    </span>
-                  </div>
-                  <div className="tasks-meta-item">
-                    <span className="tasks-meta-label">
-                      <Calendar style={{ width: 13, height: 13 }} /> Hạn hoàn thành
-                    </span>
-                    <span className="tasks-meta-val">{formatDateVi(selectedTask.due_date)}</span>
-                  </div>
-                  <div className="tasks-meta-item">
-                    <span className="tasks-meta-label">
-                      <ShieldAlert style={{ width: 13, height: 13 }} /> Mức quyền
-                    </span>
-                    <span className="tasks-meta-val">
-                      {AUTONOMY_META[selectedTask.autonomy].label} ·{' '}
-                      {AUTONOMY_META[selectedTask.autonomy].desc}
-                    </span>
-                  </div>
-                  <div className="tasks-meta-item">
-                    <span className="tasks-meta-label">
-                      <Sparkles style={{ width: 13, height: 13 }} /> Công cụ
-                    </span>
-                    <span className="tasks-meta-val">
-                      {selectedTask.tools.length > 0 ? selectedTask.tools.join(' · ') : 'Mặc định'}
-                    </span>
-                  </div>
-                  <div className="tasks-meta-item">
-                    <span className="tasks-meta-label">
-                      <Link2 style={{ width: 13, height: 13 }} /> Phụ thuộc
-                    </span>
-                    <span className="tasks-meta-val">
-                      {selectedTask.dependencies && selectedTask.dependencies.length > 0
-                        ? selectedTask.dependencies
-                            .map((d) => `${d.code} (${TASK_STATUS_META[d.status].label})`)
-                            .join(', ')
-                        : 'Không'}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Spec Sections */}
-                <div className="tasks-spec-stack">
-                  <div className="tasks-spec-block">
-                    <h4>Mục tiêu</h4>
-                    <p className="small muted">{selectedTask.goal || 'Chưa cập nhật.'}</p>
-                  </div>
-                  <div className="tasks-spec-block">
-                    <h4>Đầu vào</h4>
-                    <p className="small muted">{selectedTask.inputs || 'Chưa cập nhật.'}</p>
-                  </div>
-                  <TaskInputFilesSection inputFiles={selectedTask.input_files} />
-                  <div className="tasks-spec-block">
-                    <h4>Đầu ra kỳ vọng</h4>
-                    <p className="small muted">{selectedTask.expected_output || 'Chưa cập nhật.'}</p>
-                  </div>
-                  <div className="tasks-spec-block">
-                    <h4>Tiêu chí nghiệm thu</h4>
-                    <div className="stack" style={{ gap: 5 }}>
-                      {(selectedTask.acceptance_criteria || 'Đạt chuẩn SocGO')
-                        .split(';')
-                        .filter((s) => s.trim())
-                        .map((item, i) => (
-                          <div key={i} className="row" style={{ gap: 7, alignItems: 'flex-start' }}>
-                            <CheckCircle2
-                              style={{ width: 14, height: 14, color: 'var(--success)', marginTop: 3, flex: 'none' }}
-                            />
-                            <span className="small">{item.trim()}</span>
-                          </div>
-                        ))}
-                    </div>
-                  </div>
-                  <div className="tasks-spec-block">
-                    <h4>Kết quả & Tệp bàn giao</h4>
-                    <p className="small muted" style={{ whiteSpace: 'pre-wrap' }}>
-                      {selectedTask.output_text || 'Chưa nộp kết quả cuối.'}
-                    </p>
-                    <CrmSuggestions outputText={selectedTask.output_text} />
-                    {selectedTask.output_files && selectedTask.output_files.length > 0 && (
-                      <OutputMedia files={selectedTask.output_files} />
-                    )}
-                  </div>
-                </div>
-
-                {/* Action Box: Status & Review */}
-                <form className="tasks-action-box" onSubmit={handleStatusChange}>
-                  <h4>Cập nhật trạng thái / Nghiệm thu</h4>
-                  <div className="row wrap" style={{ gap: 8 }}>
-                    <select
-                      className="field grow"
-                      value={nextStatus}
-                      onChange={(e) => setNextStatus(e.target.value as TaskStatus)}
-                      aria-label="Chọn trạng thái mới"
-                    >
-                      {TASK_STATUSES.map((st) => (
-                        <option key={st} value={st}>
-                          {st} — {TASK_STATUS_META[st].label}
-                        </option>
-                      ))}
-                    </select>
-                    <button type="submit" className="btn primary" disabled={updatingStatus}>
-                      Đổi trạng thái
-                    </button>
-                  </div>
-                  <input
-                    className="field"
-                    placeholder="Ghi chú nhật ký (tùy chọn)..."
-                    value={statusNote}
-                    onChange={(e) => setStatusNote(e.target.value)}
-                  />
-                  <div className="row wrap" style={{ gap: 8 }}>
-                    <button
-                      type="button"
-                      className="btn grow"
-                      disabled={updatingStatus}
-                      onClick={() => handleQuickReview(true)}
-                    >
-                      <Check className="icon" />
-                      Nghiệm thu Đạt
-                    </button>
-                    <button
-                      type="button"
-                      className="btn danger grow"
-                      disabled={updatingStatus}
-                      onClick={() => handleQuickReview(false)}
-                    >
-                      <RotateCcw className="icon" />
-                      Yêu cầu làm lại
-                    </button>
-                  </div>
-                </form>
-
-                {/* Worker Runs */}
-                <div className="tasks-spec-block">
-                  <h4>Lần chạy Worker ({selectedTask.runs?.length || 0})</h4>
-                  {!selectedTask.runs || selectedTask.runs.length === 0 ? (
-                    <p className="tiny muted">Chưa có lần chạy tự động nào.</p>
-                  ) : (
-                    <div className="stack" style={{ gap: 8 }}>
-                      {selectedTask.runs.map((run) => {
-                        const badgeCls =
-                          run.status === 'succeeded'
-                            ? 'green'
-                            : run.status === 'failed'
-                            ? 'red'
-                            : 'blue';
-                        const statusLabel =
-                          run.status === 'succeeded'
-                            ? 'Thành công'
-                            : run.status === 'failed'
-                            ? 'Thất bại'
-                            : 'Đang chạy';
-                        return (
-                          <div key={run.id} className="tasks-run-item">
-                            <span className="avatar tasks-mini-avt">#{run.attempt}</span>
-                            <div className="grow" style={{ minWidth: 0 }}>
-                              <div className="between">
-                                <div className="strong small">{run.executor}</div>
-                                <span className={`badge ${badgeCls}`}>{statusLabel}</span>
-                              </div>
-                              <div className="muted tiny">
-                                Bắt đầu: {formatTimeVi(run.started_at)} {formatDateVi(run.started_at)}
-                                {run.finished_at ? ` · Kết thúc: ${formatTimeVi(run.finished_at)}` : ''}
-                              </div>
-                              {run.output && (
-                                <div className="tiny muted" style={{ marginTop: 4 }}>
-                                  Kết quả: {run.output.slice(0, 220)}
-                                  {run.output.length > 220 ? '…' : ''}
-                                </div>
-                              )}
-                              {run.error && (
-                                <div className="tiny" style={{ color: 'var(--danger)', marginTop: 4 }}>
-                                  Lỗi: {run.error.slice(0, 220)}
-                                </div>
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-
-                {/* Execution History Logs */}
-                <div className="tasks-spec-block">
-                  <h4>Lịch sử thực thi ({selectedTask.logs?.length || 0})</h4>
-                  {!selectedTask.logs || selectedTask.logs.length === 0 ? (
-                    <p className="tiny muted">Chưa có nhật ký.</p>
-                  ) : (
-                    <div className="stack" style={{ gap: 8 }}>
-                      {selectedTask.logs.map((log) => (
-                        <div key={log.id} className="tasks-run-item">
-                          <span className="avatar tasks-mini-avt">{getInitials(log.actor)}</span>
-                          <div className="grow" style={{ minWidth: 0 }}>
-                            <div className="strong small">
-                              {log.actor} · {log.action}
-                            </div>
-                            {log.note && <div className="muted tiny">{log.note}</div>}
-                            <div className="muted tiny">
-                              {formatDateVi(log.created_at)} · {formatTimeVi(log.created_at)}
-                            </div>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                <div className="callout">
-                  Giám đốc trao đổi chỉ đạo qua AI CEO; công việc mức Đỏ không thể chuyển sang
-                  QUEUED khi phê duyệt liên quan chưa được duyệt.
-                </div>
-
-                <Link className="btn primary" to="/ceo" style={{ width: '100%' }}>
-                  <Bot className="icon" />
-                  Gửi phản hồi cho AI CEO
-                </Link>
-              </div>
-            )}
-          </aside>
-        </>
-      )}
+      {/* Task Detail Drawer (shared with ProjectDetailPage) */}
+      <TaskDetailDrawer
+        taskIdOrCode={selectedTaskKey}
+        onClose={closeDrawer}
+        onSelectTask={(nextKey) => setSelectedTaskKey(nextKey)}
+        onChanged={() => void loadData()}
+      />
 
       {/* Create Task Dialog (Compact 2-column executive layout — fixed header & footer, zero scroll) */}
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
