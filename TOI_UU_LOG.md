@@ -65,3 +65,14 @@
   - JS tải lần đầu (`index-*.js`): **`1.347,31 KB` (`352,69 KB` gzip)** → **`450,86 KB` (`136,76 KB` gzip)** (**giảm 66,5%**, hết cảnh báo chunk > 500 KB).
   - Thời gian build Vite: **`17,00s`** → **`6,98s`**.
 - **Kết quả kiểm thử:** `frontend` build 0 lỗi (không đổi backend/worker).
+
+---
+
+## Đợt 5 — Tối ưu Worker (Nhánh `toi-uu/dot-5-worker`)
+- **Trạng thái:** Đã hoàn tất code & kiểm thử trên nhánh riêng (kế thừa Đợt 2–4, chưa đẩy `main`).
+- **Số file thay đổi:** 1 file (`worker/src/index.ts`) + `TOI_UU_LOG.md`.
+- **Chi tiết thay đổi & lý do:**
+  1. **Chống nhận trùng phiếu (`recentlyHandledTasks` cooldown 15s):** ngăn Worker nhận lại cùng 1 `task.id` trong vòng 15 giây ngay sau khi vừa xử lý/nhả phiếu.
+  2. **Tự động dọn thư mục tạm (`cleanupOldWorkspaceDirs(7)`):** dọn định kỳ mỗi 6 giờ (và sau khởi động 15s) các thư mục tạm cũ hơn **7 ngày** trong `worker-workspace` (bảo vệ tuyệt đối `_repo` và các phiếu đang chạy), tránh đầy ổ đĩa VPS.
+  3. **Giới hạn trần song song an toàn:** giới hạn tối đa **6 tiến trình CLI đồng thời** trên VPS (giảm từ 10 xuống 6 để tránh tràn RAM VPS) và giữ cứng **1** trên Antigravity PC.
+- **Kết quả kiểm thử:** `backend` build + `vitest` + `worker` build + `frontend` build đều Đạt 0 lỗi.
