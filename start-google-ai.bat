@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 >nul
-title SocGO AI - Google AI Runner (Gemini & AI Flow)
+title SocGO AI - Google AI Runner (Gemini ^& AI Flow)
 cd /d "%~dp0"
 echo Cap nhat ma nguon moi nhat tu GitHub...
 git pull -q origin main
