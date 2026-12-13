@@ -27,7 +27,7 @@ import {
 } from '@/lib/autoApprove';
 import { AiAvatar } from '@/components/AiAvatar';
 import { DashboardHeroHead } from '@/components/DashboardHeroHead';
-import { DecisionAssistantStage } from '@/components/DecisionAssistantStage';
+import { DecisionAssistantStage, type AssistantWorkSummary } from '@/components/DecisionAssistantStage';
 import { AttachmentPreviewStrip } from '@/components/AttachmentPreviewStrip';
 import { useAttachments } from '@/hooks/useAttachments';
 import { useVoiceInput } from '@/hooks/useVoiceInput';
@@ -619,19 +619,45 @@ export function DashboardPage() {
               </Link>
             </div>
 
-            {approvals.length === 0 ? (
-              <DecisionAssistantStage
-                onAssignNewTask={() => {
-                  const el = quickTextareaRef.current;
-                  if (el) {
-                    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                    setTimeout(() => el.focus(), 220);
-                  } else {
-                    navigate('/ceo');
-                  }
-                }}
-              />
-            ) : (
+            <DecisionAssistantStage
+              compact={approvals.length > 0}
+              summary={(() => {
+                const now = new Date();
+                const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+                  now.getDate()
+                ).padStart(2, '0')}`;
+                const toLocalDateKey = (iso?: string | null) => {
+                  if (!iso) return '';
+                  const d = new Date(iso);
+                  if (Number.isNaN(d.getTime())) return '';
+                  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+                    d.getDate()
+                  ).padStart(2, '0')}`;
+                };
+                const todayProjects = projects.filter((p) => toLocalDateKey(p.created_at) === todayKey);
+                const runningProjects = projects.filter((p) => p.status === 'active');
+                const doneTodayProjects = todayProjects.filter((p) => p.status === 'done');
+                const out: AssistantWorkSummary = {
+                  runningProjectsCount: runningProjects.length,
+                  todayProjectsCount: todayProjects.length,
+                  doneTodayProjectsCount: doneTodayProjects.length,
+                  pendingApprovalsCount: approvals.length,
+                  latestRunningProjectName: runningProjects[0]?.name || '',
+                };
+                return out;
+              })()}
+              onAssignNewTask={() => {
+                const el = quickTextareaRef.current;
+                if (el) {
+                  el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                  setTimeout(() => el.focus(), 220);
+                } else {
+                  navigate('/ceo');
+                }
+              }}
+            />
+
+            {approvals.length > 0 && (
               <div>
                 {approvals.slice(0, 4).map((item) => {
                   const isRed = item.level === 'red';

@@ -15600,3 +15600,44 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
 .asst-stage.phase-night .asst-sound-btn.is-muted {
   color: #94a3b8;
 }
+
+/* Chế độ gọn khi có việc cần sếp duyệt: vẫn giữ trọn em thư ký đi lại & báo ngay phía trên danh sách duyệt */
+.asst-stage.is-compact {
+  min-height: 158px;
+  margin-bottom: 12px;
+}
+.asst-stage.is-compact .asst-wall-brand {
+  top: 8px;
+  left: 10px;
+}
+.asst-stage.is-compact .asst-wall-logo {
+  height: 24px;
+}
+.asst-stage.is-compact .asst-walker {
+  bottom: 24px;
+}
+.asst-stage.is-compact .asst-sprite {
+  height: 92px;
+}
+.asst-stage.is-compact .asst-bubble-track {
+  bottom: 112px;
+}
+.asst-stage.has-pending .asst-bubble {
+  border-color: rgba(239, 68, 68, 0.35);
+  box-shadow: 0 4px 14px rgba(239, 68, 68, 0.14);
+}
+.asst-stage.has-pending .asst-status-text {
+  color: #dc2626;
+  font-weight: 600;
+}
+@media (max-width: 640px) {
+  .asst-stage.is-compact {
+    min-height: 148px;
+  }
+  .asst-stage.is-compact .asst-sprite {
+    height: 82px;
+  }
+  .asst-stage.is-compact .asst-bubble-track {
+    bottom: 102px;
+  }
+}

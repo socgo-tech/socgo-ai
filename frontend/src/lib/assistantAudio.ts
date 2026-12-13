@@ -240,3 +240,43 @@ function speakFallbackTts(idx: number): void {
     // ignore
   }
 }
+
+/** Đọc đúng câu báo cáo động có số liệu thật bằng giọng nữ tiếng Việt (tự dự phòng MP3 dễ thương nếu trình duyệt chưa có giọng Việt). */
+export async function speakAssistantText(text: string, fallbackIdx = 0): Promise<boolean> {
+  if (isAssistantMuted()) return false;
+  const clean = String(text || '')
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{2700}-\u{27BF}]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return speakAssistantLine(fallbackIdx);
+
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    try {
+      const voices = window.speechSynthesis.getVoices();
+      const viVoice =
+        voices.find((v) => /^vi/i.test(v.lang) && /female|linh|hoai|my|an|mai|google/i.test(v.name)) ||
+        voices.find((v) => /^vi/i.test(v.lang));
+      if (viVoice) {
+        stopAssistantVoice();
+        if (melodyRunning) setMelodyVolume(0.035, 0.2);
+        const utter = new SpeechSynthesisUtterance(clean);
+        utter.voice = viVoice;
+        utter.lang = 'vi-VN';
+        utter.pitch = 1.18;
+        utter.rate = 1.04;
+        utter.volume = 0.9;
+        utter.onend = () => {
+          if (melodyRunning && !isAssistantMuted()) setMelodyVolume(0.11, 0.45);
+        };
+        utter.onerror = () => {
+          if (melodyRunning && !isAssistantMuted()) setMelodyVolume(0.11, 0.45);
+        };
+        window.speechSynthesis.speak(utter);
+        return true;
+      }
+    } catch {
+      // fallback MP3
+    }
+  }
+  return speakAssistantLine(fallbackIdx);
+}

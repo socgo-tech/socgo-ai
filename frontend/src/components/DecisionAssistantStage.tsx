@@ -1,15 +1,25 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Volume2, VolumeX } from 'lucide-react';
 import {
   isAssistantMuted,
   setAssistantMuted,
-  speakAssistantLine,
+  speakAssistantText,
   startAssistantMelody,
   stopAssistantAudio,
 } from '@/lib/assistantAudio';
 
+export interface AssistantWorkSummary {
+  runningProjectsCount: number;
+  todayProjectsCount: number;
+  doneTodayProjectsCount: number;
+  pendingApprovalsCount: number;
+  latestRunningProjectName?: string;
+}
+
 interface DecisionAssistantStageProps {
   onAssignNewTask: () => void;
+  summary?: AssistantWorkSummary;
+  compact?: boolean;
 }
 
 const WALK_FRAMES = [
@@ -39,10 +49,62 @@ function getPhase(): 'day' | 'sunset' | 'night' {
   return 'day';
 }
 
-export function DecisionAssistantStage({ onAssignNewTask }: DecisionAssistantStageProps) {
+export function DecisionAssistantStage({
+  onAssignNewTask,
+  summary,
+  compact = false,
+}: DecisionAssistantStageProps) {
+  const bubbleLines = useMemo(() => {
+    const pending = summary?.pendingApprovalsCount ?? 0;
+    const running = summary?.runningProjectsCount ?? 0;
+    const today = summary?.todayProjectsCount ?? 0;
+    const doneToday = summary?.doneTodayProjectsCount ?? 0;
+    const latestName = (summary?.latestRunningProjectName || '').trim();
+
+    if (pending > 0) {
+      return [
+        `Sếp ơi, có ${pending} việc cần sếp duyệt, sếp xem nhé! 📋`,
+        `Sếp duyệt nhanh ${pending} việc bên dưới để đội AI triển khai tiếp ạ! ✨`,
+      ];
+    }
+
+    if (running > 0) {
+      const lines = [
+        `Sếp ơi, hiện có ${running} việc đang triển khai và chưa có việc nào cần sếp duyệt, sếp giao thêm việc mới cho nhân viên nhé! ✨`,
+        today > 0
+          ? `Hôm nay có ${today} dự án (${doneToday} đã xong), đội AI sẵn sàng nhận thêm lệnh sếp ạ! 🚀`
+          : `Đội AI đang chạy ${running} dự án rất mượt, sếp giao thêm việc mới nhé! 🚀`,
+      ];
+      if (latestName) {
+        const shortName = latestName.length > 42 ? `${latestName.slice(0, 40)}…` : latestName;
+        lines.push(`Đang triển khai “${shortName}” — chưa có việc cần duyệt ạ sếp! 💪`);
+      }
+      return lines;
+    }
+
+    if (doneToday > 0) {
+      return [
+        `Sếp ơi, cả ${doneToday} dự án hôm nay đã xong 100% và chưa có việc cần duyệt — sếp giao thêm việc mới nhé! 🚀`,
+        'Sếp ơi, em đang chờ anh giao việc mới ạ! ✨',
+        'Hôm nay làm video hay đăng Fanpage ạ sếp?',
+      ];
+    }
+
+    return BUBBLE_LINES;
+  }, [
+    summary?.pendingApprovalsCount,
+    summary?.runningProjectsCount,
+    summary?.todayProjectsCount,
+    summary?.doneTodayProjectsCount,
+    summary?.latestRunningProjectName,
+  ]);
+
+  const bubbleLinesRef = useRef(bubbleLines);
+  bubbleLinesRef.current = bubbleLines;
+
   const [lineIdx, setLineIdx] = useState(0);
   const [hovered, setHovered] = useState(false);
-  const [posX, setPosX] = useState(26); // percentage 16..84
+  const [posX, setPosX] = useState(compact ? 24 : 26); // percentage 16..84
   const [facing, setFacing] = useState<'right' | 'left'>('right');
   const [waving, setWaving] = useState(false);
   const [walkFrame, setWalkFrame] = useState(0);
@@ -51,6 +113,11 @@ export function DecisionAssistantStage({ onAssignNewTask }: DecisionAssistantSta
   const [muted, setMuted] = useState<boolean>(() => isAssistantMuted());
   const greetedRef = useRef(false);
   const audioUnlockedRef = useRef(false);
+
+  // Reset về câu báo cáo chính khi số lượng việc cần duyệt thay đổi
+  useEffect(() => {
+    setLineIdx(0);
+  }, [summary?.pendingApprovalsCount, summary?.runningProjectsCount]);
 
   // Tự động chào + phát nhạc du dương khi mở màn hình (tôn trọng chính sách autoplay của trình duyệt)
   useEffect(() => {
@@ -67,7 +134,7 @@ export function DecisionAssistantStage({ onAssignNewTask }: DecisionAssistantSta
       const melodyOk = await startAssistantMelody(phase);
       let voiceOk = true;
       if (!greetedRef.current) {
-        voiceOk = await speakAssistantLine(0);
+        voiceOk = await speakAssistantText(bubbleLinesRef.current[0] || BUBBLE_LINES[0], 0);
         if (voiceOk) greetedRef.current = true;
       }
       if (melodyOk && voiceOk) {
@@ -85,7 +152,7 @@ export function DecisionAssistantStage({ onAssignNewTask }: DecisionAssistantSta
           void startAssistantMelody(phase);
           if (!greetedRef.current) {
             greetedRef.current = true;
-            void speakAssistantLine(0);
+            void speakAssistantText(bubbleLinesRef.current[0] || BUBBLE_LINES[0], 0);
           }
         };
         window.addEventListener('pointerdown', onFirstGesture, { passive: true });
@@ -118,7 +185,8 @@ export function DecisionAssistantStage({ onAssignNewTask }: DecisionAssistantSta
       greetedRef.current = true;
       audioUnlockedRef.current = true;
       void startAssistantMelody(phase);
-      void speakAssistantLine(lineIdx);
+      const curText = bubbleLinesRef.current[lineIdx % bubbleLinesRef.current.length] || BUBBLE_LINES[0];
+      void speakAssistantText(curText, lineIdx);
     }
   };
 
@@ -134,13 +202,14 @@ export function DecisionAssistantStage({ onAssignNewTask }: DecisionAssistantSta
   useEffect(() => {
     const id = window.setInterval(() => {
       setLineIdx((prev) => {
-        const next = (prev + 1) % BUBBLE_LINES.length;
+        const lines = bubbleLinesRef.current;
+        const next = (prev + 1) % Math.max(1, lines.length);
         if (!muted && audioUnlockedRef.current && !document.hidden) {
-          void speakAssistantLine(next);
+          void speakAssistantText(lines[next] || BUBBLE_LINES[0], next);
         }
         return next;
       });
-    }, 5000);
+    }, 5500);
     return () => window.clearInterval(id);
   }, [muted]);
 
@@ -202,25 +271,41 @@ export function DecisionAssistantStage({ onAssignNewTask }: DecisionAssistantSta
   const bubbleLeft = Math.max(38, Math.min(62, posX));
   const tailOffsetPct = Math.max(20, Math.min(80, 50 + (posX - bubbleLeft) * 1.4));
 
+  const safeLineIdx = lineIdx % Math.max(1, bubbleLines.length);
+  const currentLine = bubbleLines[safeLineIdx] || BUBBLE_LINES[0];
+  const pendingCount = summary?.pendingApprovalsCount ?? 0;
+  const runningCount = summary?.runningProjectsCount ?? 0;
+  const todayCount = summary?.todayProjectsCount ?? 0;
+  const doneTodayCount = summary?.doneTodayProjectsCount ?? 0;
+
+  const statusText =
+    pendingCount > 0
+      ? `Có ${pendingCount} việc chờ sếp duyệt${runningCount > 0 ? ` · ${runningCount} dự án đang chạy` : ''}`
+      : todayCount > 0
+      ? `Hôm nay: ${todayCount} dự án · ${runningCount} đang chạy · ${doneTodayCount} xong`
+      : runningCount > 0
+      ? `Đang triển khai ${runningCount} dự án · Sẵn sàng nhận lệnh`
+      : 'Đã xử lý hết · Sẵn sàng nhận lệnh';
+
   return (
     <div
-      className={`asst-stage phase-${phase}`}
+      className={`asst-stage phase-${phase}${compact ? ' is-compact' : ''}${pendingCount > 0 ? ' has-pending' : ''}`}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       onClick={() => {
         setBurstKey((k) => k + 1);
-        const nextIdx = (lineIdx + 1) % BUBBLE_LINES.length;
+        const nextIdx = (safeLineIdx + 1) % Math.max(1, bubbleLines.length);
         setLineIdx(nextIdx);
         if (!muted) {
           greetedRef.current = true;
           audioUnlockedRef.current = true;
           void startAssistantMelody(phase);
-          void speakAssistantLine(nextIdx);
+          void speakAssistantText(bubbleLines[nextIdx] || BUBBLE_LINES[0], nextIdx);
         }
       }}
       role="button"
       tabIndex={0}
-      aria-label="Trợ lý ảo SocGO đang chờ giao việc mới"
+      aria-label={pendingCount > 0 ? `Trợ lý SocGO báo có ${pendingCount} việc cần sếp duyệt` : 'Trợ lý ảo SocGO đang báo cáo và chờ giao việc mới'}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
@@ -264,10 +349,10 @@ export function DecisionAssistantStage({ onAssignNewTask }: DecisionAssistantSta
         {muted ? <VolumeX style={{ width: 14, height: 14 }} /> : <Volume2 style={{ width: 14, height: 14 }} />}
       </button>
 
-      {/* Compact 1-line speech bubble gliding right above her head below the wall logo */}
+      {/* Compact speech bubble gliding right above her head below the wall logo */}
       <div className="asst-bubble-track" style={{ left: `${bubbleLeft}%` }}>
-        <div className="asst-bubble" key={lineIdx}>
-          <span>{BUBBLE_LINES[lineIdx]}</span>
+        <div className="asst-bubble" key={`${safeLineIdx}-${pendingCount}`}>
+          <span>{currentLine}</span>
           <i className="asst-bubble-tail" style={{ left: `${tailOffsetPct}%` }} aria-hidden="true" />
         </div>
       </div>
@@ -295,7 +380,7 @@ export function DecisionAssistantStage({ onAssignNewTask }: DecisionAssistantSta
 
       {/* Subtle bottom status line */}
       <div className="asst-foot" style={{ justifyContent: 'center' }}>
-        <span className="asst-status-text">Đã xử lý hết · Sẵn sàng nhận lệnh</span>
+        <span className="asst-status-text">{statusText}</span>
       </div>
     </div>
   );
