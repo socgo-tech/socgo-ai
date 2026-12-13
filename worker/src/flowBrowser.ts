@@ -329,6 +329,9 @@ async function runJob(c: ClaimedGoogleTask): Promise<void> {
     return;
   }
 
+  const rawCombined = `${res.stdout || ''}\n${res.stderr || ''}`.trim();
+  const hitClaudeLimit = Boolean(res.limited) || /weekly limit|hit your.*limit|rate.?limit/i.test(rawCombined);
+
   if (parsed?.ok) {
     await reportResult(c.task.id, {
       ok: true,
@@ -340,13 +343,16 @@ async function runJob(c: ClaimedGoogleTask): Promise<void> {
     });
     log(`Hoàn thành ${c.task.code} (${c.provider}/${c.task_kind})!`);
   } else {
+    const detailedErr = hitClaudeLimit
+      ? `Claude Code trên máy PC đã hết hạn mức tuần (${rawCombined.slice(0, 140)}). Anh chờ reset 16/12, hoặc bật Set up billing cho Gemini API Key (mở Veo 3) / dán Key HappyWan AI để dựng video MP4 không cần Claude.`
+      : parsed?.error || res.stderr.slice(0, 300) || res.stdout.slice(0, 300) || `Không hoàn tất chạy trên ${c.provider}.`;
     await reportResult(c.task.id, {
       ok: false,
       files: uploadedUrls,
-      error: parsed?.error || res.stderr.slice(0, 300) || `Không hoàn tất chạy trên ${c.provider}.`,
+      error: detailedErr,
       runId: c.runId,
     });
-    log(`Lỗi ${c.provider} phiếu ${c.task.code}: ${parsed?.error || 'Thất bại'}`);
+    log(`Lỗi ${c.provider} phiếu ${c.task.code}: ${detailedErr}`);
   }
 }
 
