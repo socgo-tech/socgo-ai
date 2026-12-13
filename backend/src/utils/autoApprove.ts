@@ -1,5 +1,7 @@
 import { repo } from '../db/index.js';
+import { getPool } from '../db/pgClient.js';
 import { decideApproval } from '../routes/approvals.js';
+import { broadcastRealtime } from './realtime.js';
 import { logInfo, logWarn } from './logger.js';
 
 /**
@@ -59,6 +61,41 @@ export async function runAutoApproveTick(): Promise<number> {
   running = true;
   let count = 0;
   try {
+    // Tự vá phiếu mức đỏ bị thiếu bản ghi approval (tránh treo im lặng ở QUEUED/PENDING_APPROVAL)
+    try {
+      const orphanRed = await getPool().query<{
+        id: string;
+        project_id: string;
+        code: string;
+        title: string;
+        goal: string;
+        expected_output: string;
+      }>(
+        `SELECT t.id, t.project_id, t.code, t.title, t.goal, t.expected_output
+           FROM public.tasks t
+          WHERE t.autonomy = 'red'
+            AND t.status IN ('QUEUED', 'PENDING_APPROVAL')
+            AND NOT EXISTS (SELECT 1 FROM public.approvals a WHERE a.task_id = t.id)
+          LIMIT 10`
+      );
+      for (const t of orphanRed.rows) {
+        const appr = await repo.createApproval({
+          project_id: t.project_id,
+          task_id: t.id,
+          title: `Duyệt thực thi mức đỏ: ${t.code} – ${t.title}`.slice(0, 180),
+          content: `${t.goal || ''}\nĐầu ra kỳ vọng: ${t.expected_output || ''}`.trim().slice(0, 1000),
+          level: 'red',
+        });
+        broadcastRealtime('approvals', 'INSERT', appr.id);
+        logInfo('Auto-heal: tạo bản ghi phê duyệt cho phiếu mức đỏ bị thiếu', {
+          taskCode: t.code,
+          approvalId: appr.id,
+        });
+      }
+    } catch {
+      // ignore self-heal error
+    }
+
     const settings = await repo.getSettings();
     if (settings.auto_approve_all === false) return 0;
 

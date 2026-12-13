@@ -3,6 +3,7 @@ import { config } from '../config.js';
 import { repo } from '../db/index.js';
 import { AppError } from '../utils/errors.js';
 import { broadcastRealtime } from '../utils/realtime.js';
+import { autoApproveIfFullMode } from '../utils/autoApprove.js';
 import { getAllAgentScores } from '../utils/agentScoring.js';
 import { todayVnYmd } from '../recurring/recurringRepo.js';
 import type { AutonomyLevel } from '../types.js';
@@ -346,27 +347,26 @@ class TaskTemplateRepository {
         expected_output: expected,
         acceptance_criteria: 'Đúng yêu cầu mẫu, đúng giới hạn kỹ thuật, hoàn thành trước hạn.',
         autonomy,
-        status: 'QUEUED',
+        status: autonomy === 'red' ? 'PENDING_APPROVAL' : 'QUEUED',
         depends_on: deps,
         executor: step.executor || 'claude',
         due_date: dueDate,
       });
 
-      // Phiếu mức đỏ từ Mẫu việc phải có bản ghi approval = 'approved' thì claim_next_task() mới nhận việc!
+      // Phiếu mức đỏ từ Mẫu việc luôn đi qua luồng Phê duyệt chuẩn (hiện Popup + trợ lý báo + tự duyệt theo cài đặt Giám đốc)
       if (autonomy === 'red') {
         const appr = await repo.createApproval({
           project_id: project.id,
           task_id: task.id,
-          title: `Tự duyệt Mẫu ${tpl.code}: ${task.code} – ${task.title}`.slice(0, 180),
+          title: `Duyệt thực thi mức đỏ (${tpl.code}): ${task.code} – ${task.title}`.slice(0, 180),
           content: `${goal}\nĐầu ra kỳ vọng: ${expected}`.slice(0, 1000),
           level: 'red',
         });
-        await repo.updateApproval(appr.id, {
-          status: 'approved',
-          director_note: `Tự duyệt tự động khi kích hoạt Mẫu việc ${tpl.code} (${tpl.name}).`,
-          decided_at: new Date().toISOString(),
-        });
         broadcastRealtime('approvals', 'INSERT', appr.id);
+        await autoApproveIfFullMode(
+          appr.id,
+          `Tự duyệt toàn bộ đang bật — duyệt ngay phiếu mức đỏ từ Mẫu ${tpl.code}.`
+        );
       }
 
       await repo.addTaskLog({
