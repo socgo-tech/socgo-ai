@@ -1736,8 +1736,10 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
     // Video production task: AI Flow (Chrome Email Google) hoặc Gemini Veo API
     // mediaFallback: mọi AI làm ảnh/video (ChatGPT, Gemini, Flow) đều lỗi/ngắt -> Claude xử lý (luật anh Hải 12/12)
     let mediaFallback: '' | 'video' | 'image' = '';
-    // Trình duyệt Google đã lỗi trên phiếu này (log GOOGLE_AI_FAILED) -> không giao lại, chuyển AI khác
-    const googleFailedBefore = logs.some((l) => l.action === 'GOOGLE_AI_FAILED');
+    // Chỉ coi trình duyệt Google mới lỗi nếu GOOGLE_AI_FAILED xảy ra trong 15 phút gần nhất (để khi anh bật lại Flow và chạy lại phiếu thì không bị kẹt vĩnh viễn)
+    const googleFailedBefore = logs.some(
+      (l) => l.action === 'GOOGLE_AI_FAILED' && Date.now() - new Date(l.created_at).getTime() < 15 * 60_000
+    );
     const googleBrowserOnline = Boolean(aiConn?.gemini_enabled && aiConn.flow_online) && !googleFailedBefore;
     if (task.task_category === 'video' || execLower === 'flow') {
       if (await executeVideoWithFlowOrVeo({ task, run, depBrief, aiConn, taskDir, skipBrowser: googleFailedBefore })) return;
