@@ -93,6 +93,8 @@ interface DiscoveredGeminiModels {
 }
 
 const geminiDiscoveryCache = new Map<string, DiscoveredGeminiModels>();
+// Cache model đã chạy thành công gần nhất theo (apiKey, fast) để các phiếu sau gọi trúng ngay 2 giây
+const geminiWorkingModelCache = new Map<string, { model: string; at: number }>();
 
 function scoreGeminiModel(name: string, preferFast: boolean): number {
   const n = name.toLowerCase();
@@ -145,14 +147,14 @@ async function discoverGeminiModels(apiKey: string): Promise<{ smart: string[]; 
         .filter((x) => x.s > 0)
         .sort((a, b) => b.s - a.s)
         .map((x) => x.n)
-        .slice(0, 4);
+        .slice(0, 8);
 
       const fast = [...names]
         .map((n) => ({ n, s: scoreGeminiModel(n, true) }))
         .filter((x) => x.s > 0)
         .sort((a, b) => b.s - a.s)
         .map((x) => x.n)
-        .slice(0, 4);
+        .slice(0, 8);
 
       if (smart.length > 0 || fast.length > 0) {
         geminiDiscoveryCache.set(cacheKey, { fetchedAt: Date.now(), smart, fast });
@@ -163,8 +165,8 @@ async function discoverGeminiModels(apiKey: string): Promise<{ smart: string[]; 
     // fallback danh sách mặc định bên dưới
   }
   return {
-    smart: ['gemini-3.5-pro', 'gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-pro'],
-    fast: ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-3.5-pro', 'gemini-2.5-flash'],
+    smart: ['gemini-3.5-pro', 'gemini-3.5-flash', 'gemini-3.5-flash-lite'],
+    fast: ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-3.5-pro'],
   };
 }
 
@@ -172,19 +174,27 @@ export async function runGeminiDirect(
   prompt: string,
   opts: { api_key: string; model: string; timeoutMs?: number; fast?: boolean }
 ): Promise<DirectApiResult> {
-  // Tự động chọn model Gemini 3.x+ mới & thông minh nhất mà API Key hỗ trợ (ưu tiên Pro cho việc sâu, Flash cho việc nhanh)
+  // Tự động chọn model Gemini 3.x+ mới & thông minh nhất mà API Key thực sự chạy được
   const discovered = await discoverGeminiModels(opts.api_key);
   const configured = (opts.model || '').trim();
   const baseList = opts.fast ? discovered.fast : discovered.smart;
   const modelsToTry: string[] = [];
-  if (configured && configured !== 'auto' && !/^gemini-2\./i.test(configured)) {
+
+  // Ưu tiên model đã kiểm chứng chạy thành công gần nhất trên key này (tránh thử lại các model chưa mở quota)
+  const workKey = `${opts.api_key.slice(0, 12)}:${opts.fast ? 'fast' : 'smart'}`;
+  const lastGood = geminiWorkingModelCache.get(workKey);
+  if (lastGood && Date.now() - lastGood.at < 30 * 60_000) {
+    modelsToTry.push(lastGood.model);
+  }
+  if (configured && configured !== 'auto' && !/^gemini-2\./i.test(configured) && !modelsToTry.includes(configured)) {
     modelsToTry.push(configured);
   }
   for (const m of baseList) {
     if (!modelsToTry.includes(m)) modelsToTry.push(m);
   }
-  if (modelsToTry.length === 0) {
-    modelsToTry.push('gemini-3.5-pro', 'gemini-3.5-flash', 'gemini-3.5-flash-lite');
+  // Đảm bảo luôn có lưới dự phòng cuối cùng nếu các model Pro/Flash chưa bật billing trên key
+  for (const safe of ['gemini-3.5-flash', 'gemini-3.5-flash-lite']) {
+    if (!modelsToTry.includes(safe)) modelsToTry.push(safe);
   }
   const primaryModel = modelsToTry[0];
   const timeoutMs = opts.timeoutMs || (primaryModel.includes('pro') ? 90_000 : 60_000);
@@ -236,8 +246,7 @@ export async function runGeminiDirect(
           if (rateLimited) {
             sawRateLimit = true;
             if (attempt < modelsToTry.length - 1) {
-              await new Promise((r) => setTimeout(r, 4_000));
-              break; // nhảy sang model dự phòng
+              break; // nhảy ngay sang model dự phòng kế tiếp không cần chờ lâu
             }
           }
           if (attempt < modelsToTry.length - 1) {
@@ -255,12 +264,14 @@ export async function runGeminiDirect(
           lastErr = 'Gemini trả về nội dung rỗng.';
           break;
         }
+        geminiWorkingModelCache.set(workKey, { model, at: Date.now() });
         return { ok: true, stdout: text, stderr: '', timedOut: false, rateLimited: false, modelUsed: model };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         const timedOut = /timeout|abort/i.test(msg);
         lastErr = msg;
         if (uIdx < urls.length - 1) continue;
+        if (attempt < modelsToTry.length - 1) break;
         return { ok: false, stdout: '', stderr: msg, timedOut, rateLimited: false, modelUsed: model };
       }
     }
