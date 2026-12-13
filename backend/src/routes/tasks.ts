@@ -45,6 +45,8 @@ const updateTaskSchema = createTaskSchema.partial().extend({
   output_text: z.string().optional(),
   output_files: z.array(z.string()).optional(),
   input_files: z.array(z.string().regex(/^[0-9a-fA-F-]{36}\/[^/\\]+$/)).max(20).optional(),
+  task_category: z.string().trim().max(40).nullable().optional(),
+  executor: z.string().trim().max(60).nullable().optional(),
 });
 
 const setStatusSchema = z.object({
@@ -400,6 +402,8 @@ tasksRouter.patch('/:id', async (req, res, next) => {
     if (body.output_text !== undefined) patch.output_text = body.output_text;
     if (body.output_files !== undefined) patch.output_files = body.output_files;
     if (body.input_files !== undefined) patch.input_files = body.input_files;
+    if (body.task_category !== undefined) patch.task_category = body.task_category;
+    if (body.executor !== undefined) patch.executor = body.executor;
     if (body.depends_on !== undefined || body.dependsOn !== undefined) {
       const deps = Array.from(new Set(body.dependsOn ?? body.depends_on ?? [])).filter((id) => id !== current.id);
       patch.depends_on = deps;
