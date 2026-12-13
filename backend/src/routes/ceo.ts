@@ -1,4 +1,10 @@
 import { Router } from 'express';
+import { execFile } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { promisify } from 'node:util';
 import { z } from 'zod';
 import { repo } from '../db/index.js';
 import { getPool } from '../db/pgClient.js';
@@ -474,36 +480,66 @@ ceoRouter.post('/transcribe', async (req, res, next) => {
 });
 
 // ---------------------------------------------------------------------------
-// Text-to-Speech (TTS) tiếng Việt giọng nữ trẻ trung, hoạt bát cho Trợ lý ảo SocGO
-// Ưu tiên 1: OpenAI gpt-4o-mini-tts (voice: coral — nữ trẻ trung, hoạt bát, vui nhộn)
-// Ưu tiên 2: OpenAI tts-1 (voice: nova — nữ trong trẻo)
+// Text-to-Speech (TTS) tiếng Việt GIỌNG NỮ MIỀN NAM trong trẻo, nhí nhảnh
+// Ưu tiên 1: Microsoft Edge Neural TTS (vi-VN-HoaiMyNeural, rate +12%, pitch +10Hz) — chuẩn giọng nữ miền Nam 100%
+// Ưu tiên 2: OpenAI gpt-4o-mini-tts (voice: shimmer — trong trẻo nhí nhảnh, chỉ dẫn giọng miền Nam Sài Gòn)
 // Dự phòng 3: Google Translate Vietnamese Female TTS
 // ---------------------------------------------------------------------------
+const execFileAsync = promisify(execFile);
 const ttsCache = new Map<string, { buf: Buffer; engine: string }>();
 
+async function synthesizeEdgeHoaiMyTts(text: string): Promise<{ buf: Buffer; engine: string } | null> {
+  const tmpFile = path.join(os.tmpdir(), `socgo-tts-${crypto.randomBytes(6).toString('hex')}.mp3`);
+  try {
+    await execFileAsync(
+      'edge-tts',
+      [
+        '--voice',
+        'vi-VN-HoaiMyNeural',
+        '--rate=+12%',
+        '--pitch=+10Hz',
+        '--text',
+        text,
+        '--write-media',
+        tmpFile,
+      ],
+      { timeout: 10_000 }
+    );
+    const buf = await fs.readFile(tmpFile);
+    if (buf.length >= 500) {
+      return { buf, engine: 'edge-tts:vi-VN-HoaiMyNeural' };
+    }
+    return null;
+  } catch (err) {
+    console.warn('[tts] edge-tts fallback:', err instanceof Error ? err.message : String(err));
+    return null;
+  } finally {
+    await fs.unlink(tmpFile).catch(() => {});
+  }
+}
+
 async function synthesizeOpenAiFemaleTts(apiKey: string, text: string): Promise<{ buf: Buffer; engine: string } | null> {
-  // Thử gpt-4o-mini-tts trước (hỗ trợ instructions điều chỉnh tông giọng nữ trẻ trung, hoạt bát, vui nhộn)
   const attempts: Array<{ model: string; body: Record<string, unknown> }> = [
     {
       model: 'gpt-4o-mini-tts',
       body: {
         model: 'gpt-4o-mini-tts',
-        voice: 'coral',
+        voice: 'shimmer',
         input: text,
         response_format: 'mp3',
-        speed: 1.08,
+        speed: 1.1,
         instructions:
-          'Giọng nữ Việt Nam trẻ trung, hoạt bát, vui nhộn, năng lượng tích cực như cô thư ký Gen Z dễ thương. Phát âm tiếng Việt chuẩn rõ dấu, nhịp nhanh nhẹn, tươi vui.',
+          'Nói tiếng Việt chuẩn giọng nữ miền Nam (giọng Sài Gòn) thật trong trẻo, ngọt ngào, nhí nhảnh, trẻ trung, vui tươi như cô trợ lý Gen Z miền Nam. Phát âm tiếng Việt tự nhiên, mượt mà, tươi sáng.',
       },
     },
     {
       model: 'tts-1',
       body: {
         model: 'tts-1',
-        voice: 'nova',
+        voice: 'shimmer',
         input: text,
         response_format: 'mp3',
-        speed: 1.08,
+        speed: 1.1,
       },
     },
   ];
@@ -522,7 +558,7 @@ async function synthesizeOpenAiFemaleTts(apiKey: string, text: string): Promise<
       if (!r.ok) continue;
       const buf = Buffer.from(await r.arrayBuffer());
       if (buf.length >= 500) {
-        return { buf, engine: `openai:${attempt.model}` };
+        return { buf, engine: `openai:${attempt.model}:shimmer` };
       }
     } catch {
       // thử model kế tiếp
@@ -540,7 +576,7 @@ ceoRouter.get('/tts', async (req, res, next) => {
       return;
     }
 
-    const cacheKey = `v2:${text}`;
+    const cacheKey = `v3:${text}`;
     const cached = ttsCache.get(cacheKey);
     if (cached) {
       res.setHeader('Content-Type', 'audio/mpeg');
@@ -550,17 +586,20 @@ ceoRouter.get('/tts', async (req, res, next) => {
       return;
     }
 
-    let result: { buf: Buffer; engine: string } | null = null;
+    // 1. Ưu tiên Microsoft Edge Neural TTS: vi-VN-HoaiMyNeural (giọng nữ miền Nam trong trẻo, nhí nhảnh 100%)
+    let result: { buf: Buffer; engine: string } | null = await synthesizeEdgeHoaiMyTts(text);
 
-    // 1. Ưu tiên OpenAI TTS giọng nữ trẻ trung, hoạt bát (coral / nova)
-    try {
-      const settings = await repo.getSettings();
-      const openaiKey = resolveOpenAiApiKey(settings);
-      if (openaiKey) {
-        result = await synthesizeOpenAiFemaleTts(openaiKey, text);
+    // 2. Dự phòng: OpenAI TTS giọng nữ trong trẻo (shimmer, giọng miền Nam Sài Gòn)
+    if (!result) {
+      try {
+        const settings = await repo.getSettings();
+        const openaiKey = resolveOpenAiApiKey(settings);
+        if (openaiKey) {
+          result = await synthesizeOpenAiFemaleTts(openaiKey, text);
+        }
+      } catch {
+        // fallback sang Google Translate Female
       }
-    } catch {
-      // fallback sang Google Translate Female
     }
 
     // 2. Dự phòng: Google Translate Vietnamese Female TTS

@@ -273,10 +273,10 @@ export async function speakAssistantText(text: string, _fallbackIdx = 0): Promis
   if (melodyRunning) setMelodyVolume(0.035, 0.2);
 
   try {
-    const src = withMediaToken(`/api/ceo/tts?v=2&text=${encodeURIComponent(clean)}`);
+    const src = withMediaToken(`/api/ceo/tts?v=3&text=${encodeURIComponent(clean)}`);
     const audio = new Audio(src);
     audio.volume = 0.95;
-    audio.playbackRate = 1.03; // Giữ sắc thái giọng nữ trẻ trung, hoạt bát tự nhiên
+    audio.playbackRate = 1.02; // Giữ sắc thái giọng nữ miền Nam trong trẻo, nhí nhảnh tự nhiên
     currentVoice = audio;
 
     audio.onended = () => {

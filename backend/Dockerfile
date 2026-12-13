@@ -22,6 +22,10 @@ RUN npm ci --omit=dev && npm cache clean --force
 COPY --from=builder /app/dist ./dist
 COPY db ./db
 
+# Cài edge-tts (giọng nữ miền Nam vi-VN-HoaiMyNeural trong trẻo, nhí nhảnh)
+RUN apk add --no-cache python3 py3-pip \
+  && pip3 install --no-cache-dir --break-system-packages edge-tts
+
 # Tạo sẵn thư mục lưu tệp tải lên
 RUN mkdir -p /app/uploads/zalo /app/uploads/social
 
