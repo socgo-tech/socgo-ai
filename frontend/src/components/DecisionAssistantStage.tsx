@@ -63,30 +63,29 @@ export function DecisionAssistantStage({
 
     if (pending > 0) {
       return [
-        `Sếp ơi, có ${pending} việc cần sếp duyệt, sếp xem nhé! 📋`,
-        `Sếp duyệt nhanh ${pending} việc bên dưới để đội AI triển khai tiếp ạ! ✨`,
+        `Sếp ơi, có ${pending} việc cần duyệt, sếp xem nhé! 📋`,
+        `Duyệt nhanh ${pending} việc dưới đây nhé sếp! ✨`,
       ];
     }
 
     if (running > 0) {
       const lines = [
-        `Sếp ơi, hiện có ${running} việc đang triển khai và chưa có việc nào cần sếp duyệt, sếp giao thêm việc mới cho nhân viên nhé! ✨`,
+        `Sếp ơi, có ${running} việc đang chạy, chưa cần duyệt — giao thêm nhé! ✨`,
         today > 0
-          ? `Hôm nay có ${today} dự án (${doneToday} đã xong), đội AI sẵn sàng nhận thêm lệnh sếp ạ! 🚀`
-          : `Đội AI đang chạy ${running} dự án rất mượt, sếp giao thêm việc mới nhé! 🚀`,
+          ? `Hôm nay ${today} dự án (${doneToday} xong), chờ lệnh sếp ạ! 🚀`
+          : `Đội AI đang chạy ${running} dự án, sếp giao thêm nhé! 🚀`,
       ];
       if (latestName) {
-        const shortName = latestName.length > 42 ? `${latestName.slice(0, 40)}…` : latestName;
-        lines.push(`Đang triển khai “${shortName}” — chưa có việc cần duyệt ạ sếp! 💪`);
+        const shortName = latestName.length > 26 ? `${latestName.slice(0, 24)}…` : latestName;
+        lines.push(`Đang chạy “${shortName}”, sếp giao thêm nhé! 💪`);
       }
       return lines;
     }
 
     if (doneToday > 0) {
       return [
-        `Sếp ơi, cả ${doneToday} dự án hôm nay đã xong 100% và chưa có việc cần duyệt — sếp giao thêm việc mới nhé! 🚀`,
+        `Cả ${doneToday} dự án hôm nay đã xong 100%, giao việc mới nhé sếp! 🚀`,
         'Sếp ơi, em đang chờ anh giao việc mới ạ! ✨',
-        'Hôm nay làm video hay đăng Fanpage ạ sếp?',
       ];
     }
 

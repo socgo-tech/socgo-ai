@@ -15207,7 +15207,7 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
 
 .asst-stage {
   position: relative;
-  height: 226px;
+  height: 244px;
   border-radius: 16px;
   overflow: hidden;
   border: 1px solid rgba(148, 163, 184, 0.24);
@@ -15308,7 +15308,8 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
 /* Compact 1-line speech bubble gliding smoothly above her head below the wall logo */
 .asst-bubble-track {
   position: absolute;
-  top: 34px;
+  top: auto;
+  bottom: 166px;
   z-index: 4;
   transform: translateX(-50%);
   transition: left 2.8s cubic-bezier(0.45, 0.05, 0.55, 0.95);
@@ -15317,8 +15318,8 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
 .asst-bubble {
   position: relative;
   width: max-content;
-  max-width: min(275px, calc(100vw - 56px));
-  padding: 5px 12px;
+  max-width: min(265px, calc(100vw - 56px));
+  padding: 5px 11px;
   border-radius: 14px;
   background: rgba(255, 255, 255, 0.96);
   border: 1px solid rgba(37, 99, 235, 0.16);
@@ -15444,7 +15445,7 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
 
 @media (max-width: 767px) {
   .asst-stage {
-    height: 204px;
+    height: 222px;
   }
   .asst-wall-brand {
     top: 8px;
@@ -15455,7 +15456,8 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
     height: 24px;
   }
   .asst-bubble-track {
-    top: 34px;
+    top: auto;
+    bottom: 148px;
   }
   .asst-walker {
     bottom: 16px;
@@ -15603,7 +15605,8 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
 
 /* Chế độ gọn khi có việc cần sếp duyệt: vẫn giữ trọn em thư ký đi lại & báo ngay phía trên danh sách duyệt */
 .asst-stage.is-compact {
-  min-height: 158px;
+  height: 176px;
+  min-height: 176px;
   margin-bottom: 12px;
 }
 .asst-stage.is-compact .asst-wall-brand {
@@ -15614,13 +15617,14 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
   height: 24px;
 }
 .asst-stage.is-compact .asst-walker {
-  bottom: 24px;
+  bottom: 22px;
 }
 .asst-stage.is-compact .asst-sprite {
   height: 92px;
 }
 .asst-stage.is-compact .asst-bubble-track {
-  bottom: 112px;
+  top: auto;
+  bottom: 118px;
 }
 .asst-stage.has-pending .asst-bubble {
   border-color: rgba(239, 68, 68, 0.35);
