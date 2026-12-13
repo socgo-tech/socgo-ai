@@ -126,6 +126,17 @@ function effectiveMaxConcurrency(): number {
   return Math.max(1, totalCap);
 }
 
+function hasAnyDirectApiReady(): boolean {
+  const blocked = new Set((currentSettings.gateway_blocked || []).map((b) => String(b).toLowerCase()));
+  const hasGemini = Boolean(
+    currentSettings.direct_apis?.gemini?.api_key && !blocked.has('gemini') && !isAiCircuitOpen('gemini')
+  );
+  const hasOpenAi = Boolean(
+    currentSettings.direct_apis?.openai?.api_key && !blocked.has('codex') && !isAiCircuitOpen('codex')
+  );
+  return hasGemini || hasOpenAi;
+}
+
 /** Bước A: Thử chạy trực tiếp qua HTTP API (OpenAI / Gemini) xoay vòng Round-Robin cho việc text không đụng repo. */
 async function tryRunDirectApi(
   prompt: string,
@@ -594,9 +605,11 @@ async function notifyCeoNoCli(): Promise<void> {
 
 async function handleAutoCeo(): Promise<void> {
   if (ceoBusy || shuttingDown || !currentSettings.worker_enabled || !currentSettings.auto_ceo) return;
-  const ceoCli = pickExecutor('claude') || readyClis().filter((c) => c !== 'antigravity')[0] || null;
-  if (!ceoCli || ceoCli === 'image') {
-    // Hết hạn mức: để tin nhắn nằm chờ, có hạn mức lại sẽ tự trả lời (không báo "chưa đăng nhập")
+  const rawCeoCli = pickExecutor('claude') || readyClis().filter((c) => c !== 'antigravity')[0] || null;
+  const ceoCli = rawCeoCli && rawCeoCli !== 'image' ? rawCeoCli : null;
+  const directReady = hasAnyDirectApiReady();
+  if (!ceoCli && !directReady) {
+    // Hết hạn mức và không có Direct API dự phòng: để tin nhắn nằm chờ
     if (allAiLimitedUntil()) return;
     await notifyCeoNoCli();
     return;
@@ -609,7 +622,10 @@ async function handleAutoCeo(): Promise<void> {
 
     const { message, context } = claimed.data;
     currentCeoMessageId = message.id;
-    log('Auto-CEO nhận tin nhắn mới từ Giám đốc', { messageId: message.id, cli: ceoCli });
+    log('Auto-CEO nhận tin nhắn mới từ Giám đốc', {
+      messageId: message.id,
+      cli: ceoCli || 'direct-api-fallback',
+    });
 
     const ceoDir = path.join(workerConfig.workspaceDir, '_ceo');
     // SG-023: tải ảnh/tệp Giám đốc đính kèm để CEO xem được nội dung thật.
@@ -637,21 +653,38 @@ async function handleAutoCeo(): Promise<void> {
         `\n\n## Ảnh/tệp Giám đốc đính kèm (đã tải về máy)\n${localAttachments.map((p) => `- ${p}`).join('\n')}\n` +
         'BẮT BUỘC mở và đọc từng tệp (ảnh: dùng công cụ Read để xem) trước khi lập kế hoạch; ghi rõ yêu cầu rút ra từ ảnh vào mục tiêu/đầu vào của từng phiếu.';
     }
-    let usedCli: CliName = ceoCli;
-    let res = await runCli(usedCli, prompt, ceoDir, workerConfig.execTimeoutMs, {
-      model: workerConfig.execModel,
-      maxTurns: 4,
-    });
-    // Claude hết hạn mức -> thử ngay AI khác còn hạn mức (vd Codex/ChatGPT)
-    while (!res.ok && res.limited && !shuttingDown) {
-      const next = pickExecutor('claude');
-      if (!next || next === 'image' || next === usedCli) break;
-      log(`Auto-CEO: ${usedCli} hết hạn mức -> chuyển sang ${next}`);
-      usedCli = next;
-      res = await runCli(usedCli, prompt, ceoDir, workerConfig.execTimeoutMs, {
-        model: usedCli === 'claude' ? workerConfig.execModel : undefined,
+
+    let usedCli: string = ceoCli || 'direct-api';
+    let res: CliRunResult = { ok: false, stdout: '', stderr: 'No CLI available', exitCode: 1, timedOut: false, limited: Boolean(!ceoCli) };
+    if (ceoCli) {
+      let currentCli: CliName = ceoCli;
+      usedCli = currentCli;
+      res = await runCli(currentCli, prompt, ceoDir, workerConfig.execTimeoutMs, {
+        model: workerConfig.execModel,
         maxTurns: 4,
       });
+      // Claude hết hạn mức -> thử ngay CLI khác còn hạn mức (vd Codex/ChatGPT)
+      while (!res.ok && res.limited && !shuttingDown) {
+        const next = pickExecutor('claude');
+        if (!next || next === 'image' || next === currentCli) break;
+        log(`Auto-CEO: ${currentCli} hết hạn mức -> chuyển sang ${next}`);
+        currentCli = next;
+        usedCli = currentCli;
+        res = await runCli(currentCli, prompt, ceoDir, workerConfig.execTimeoutMs, {
+          model: currentCli === 'claude' ? workerConfig.execModel : undefined,
+          maxTurns: 4,
+        });
+      }
+    }
+
+    // Dự phòng Direct HTTP API (OpenAI / Gemini) khi Claude CLI hết token hoặc lỗi
+    if (!res.ok && !shuttingDown && hasAnyDirectApiReady()) {
+      log(`Auto-CEO: ${usedCli} không khả dụng/hết token -> tự động chuyển sang Direct API (OpenAI/Gemini)`);
+      const direct = await tryRunDirectApi(prompt, false);
+      if (direct) {
+        usedCli = direct.label;
+        res = { ok: true, stdout: direct.stdout, stderr: '', exitCode: 0, timedOut: false };
+      }
     }
 
     if (shuttingDown) return; // tin nhắn được trả lại hàng chờ trong gracefulShutdown
@@ -760,8 +793,9 @@ async function handleAutoCeo(): Promise<void> {
 
 async function handleCeoBatchReview(): Promise<void> {
   if (ceoReviewBusy || shuttingDown || !currentSettings.worker_enabled) return;
-  const ceoCli = pickExecutor('claude') || readyClis().filter((c) => c !== 'antigravity')[0] || null;
-  if (!ceoCli || ceoCli === 'image') return;
+  const rawCeoCli = pickExecutor('claude') || readyClis().filter((c) => c !== 'antigravity')[0] || null;
+  const ceoCli = rawCeoCli && rawCeoCli !== 'image' ? rawCeoCli : null;
+  if (!ceoCli && !hasAnyDirectApiReady()) return;
 
   ceoReviewBusy = true;
   try {
@@ -775,10 +809,20 @@ async function handleCeoBatchReview(): Promise<void> {
 
     const ceoDir = path.join(workerConfig.workspaceDir, '_ceo_review');
     const prompt = buildCeoBatchReviewPrompt(batch);
-    const res = await runCli(ceoCli, prompt, ceoDir, workerConfig.execTimeoutMs, {
-      model: workerConfig.execModel,
-      maxTurns: 2,
-    });
+    let res: CliRunResult = ceoCli
+      ? await runCli(ceoCli, prompt, ceoDir, workerConfig.execTimeoutMs, {
+          model: workerConfig.execModel,
+          maxTurns: 2,
+        })
+      : { ok: false, stdout: '', stderr: 'No CLI available', exitCode: 1, timedOut: false };
+
+    if (!res.ok && !shuttingDown && hasAnyDirectApiReady()) {
+      log('CEO Batch Review: Claude không khả dụng -> tự chuyển sang Direct API (OpenAI/Gemini)');
+      const direct = await tryRunDirectApi(prompt, false);
+      if (direct) {
+        res = { ok: true, stdout: direct.stdout, stderr: '', exitCode: 0, timedOut: false };
+      }
+    }
 
     const parsed = res.ok
       ? extractJson<{
@@ -2128,13 +2172,16 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
       });
       log(`Nghiệm thu nhanh (Auto-Pass) ${task.code}: ĐẠT -> CEO_REVIEW`, { execSec });
     } else {
-      // Fast review step using Claude Haiku (max 1 turn, 3 min timeout, concise JSON prompt)
+      // Fast review step using Claude Haiku (có dự phòng tự động sang OpenAI / Gemini Direct API nếu Claude hết token)
       const reviewerCli = pickReviewer();
-      if (reviewerCli) {
+      if (reviewerCli || hasAnyDirectApiReady()) {
         const revStart = Date.now();
         const reviewModel = reviewerCli === 'claude' ? workerConfig.reviewModel : undefined;
+        let revActorLabel = reviewerCli
+          ? `AI Reviewer (${reviewerCli}${reviewModel ? `/${reviewModel}` : ''})`
+          : 'AI Reviewer (Direct API)';
         log(`Chạy kiểm tra nhanh phiếu ${task.code}`, {
-          reviewerCli,
+          reviewerCli: reviewerCli || 'direct-api',
           model: reviewModel || 'default',
           execSec,
         });
@@ -2142,10 +2189,20 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
           isCodeTask: Boolean(repoDir),
           execSec,
         });
-        const revRes = await runCli(reviewerCli, reviewPrompt, taskDir, workerConfig.reviewTimeoutMs, {
-          model: reviewModel,
-          maxTurns: workerConfig.reviewMaxTurns,
-        });
+        let revRes: CliRunResult = reviewerCli
+          ? await runCli(reviewerCli, reviewPrompt, taskDir, workerConfig.reviewTimeoutMs, {
+              model: reviewModel,
+              maxTurns: workerConfig.reviewMaxTurns,
+            })
+          : { ok: false, stdout: '', stderr: 'No CLI reviewer', exitCode: 1, timedOut: false };
+
+        if (!revRes.ok && hasAnyDirectApiReady()) {
+          const directRev = await tryRunDirectApi(reviewPrompt, true);
+          if (directRev) {
+            revActorLabel = `AI Reviewer (${directRev.label})`;
+            revRes = { ok: true, stdout: directRev.stdout, stderr: '', exitCode: 0, timedOut: false };
+          }
+        }
         const revSec = Math.round((Date.now() - revStart) / 1000);
         const parsedRev = extractJson<{
           pass?: boolean;
@@ -2157,7 +2214,7 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
         const note =
           parsedRev?.note ||
           (pass
-            ? `AI Reviewer (${reviewerCli}/${reviewModel || 'default'}) xác nhận đạt tiêu chí.`
+            ? `${revActorLabel} xác nhận đạt tiêu chí.`
             : revRes.timedOut
             ? 'AI Reviewer quá thời gian kiểm tra (3 phút).'
             : revRes.stdout.slice(0, 400));
@@ -2165,7 +2222,7 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
         await workerApi.reviewTask(task.id, {
           pass,
           note,
-          actor: `AI Reviewer (${reviewerCli}${reviewModel ? `/${reviewModel}` : ''})`,
+          actor: revActorLabel,
           requeueOnRework: true,
           // Tự học: gửi bài học cả khi đạt lẫn khi trượt (lỗi / chậm / kinh nghiệm)
           lesson:
@@ -2234,8 +2291,8 @@ async function pollTick() {
     // Claim up to max_concurrency eligible tasks atomically and run each in its own child process
     // Máy Antigravity dùng CHUNG 1 bản repo (_repo): chỉ chạy 1 phiếu code một lúc, tránh trộn code 2 phiếu vào nhau.
     const maxConcurrency = effectiveMaxConcurrency();
-    // Mọi AI hết hạn mức: không nhận phiếu mới (tránh nhận-trả liên tục), chờ tới giờ reset
-    if (!isAntigravityRole() && allAiLimitedUntil()) return;
+    // Mọi AI (kể cả Direct API OpenAI/Gemini) đều hết hạn mức: không nhận phiếu mới, chờ tới giờ reset
+    if (!isAntigravityRole() && allAiLimitedUntil() && !hasAnyDirectApiReady()) return;
     while (activeTasks.size < maxConcurrency && !shuttingDown) {
       const claimed = await workerApi.claimTask(
         workerId,

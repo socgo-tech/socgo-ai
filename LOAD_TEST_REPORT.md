@@ -21,3 +21,14 @@
 - **Kết quả phiếu:** Đạt `26/30` · Lỗi/Chặn `2` · Treo/Chưa xong `2` · Làm lại `2`
 - **Phân bổ lượt chạy AI:** claude: +28 lượt · codex: +0 lượt · gemini: +0 lượt · flow: +0 lượt · happywan: +0 lượt · antigravity: +0 lượt
 - **Độ trễ API trong lúc tải:** TB `179 ms` · P95 `626 ms` · Lỗi 5xx/502: `0`
+
+## Kết quả Thử tải — Pha `buoc-a-b` (11:33:25 13/12/2026)
+- **Mục tiêu:** 30 phiếu nhỏ đồng thời (6 phòng: Marketing, CSKH, Sales, Tech, Tìm khách, Báo cáo) · DRY_RUN an toàn
+- **Thời gian tạo đồng loạt 30 phiếu:** `805 ms` (lỗi trùng mã khi tạo đồng loạt: `0`)
+- **Tổng thời gian hoàn tất:** **241 giây** (4.0 phút)
+- **Thời gian chờ trung bình trước khi nhận:** `27 giây` (P95: `39 giây`)
+- **Thời gian xử lý trung bình mỗi phiếu:** `4 giây` (P95: `9 giây`)
+- **Số việc chạy song song tối đa ghi nhận:** `9`
+- **Kết quả phiếu:** Đạt `1/30` · Lỗi/Chặn `27` · Treo/Chưa xong `2` · Làm lại `2`
+- **Phân bổ lượt chạy AI:** claude: +27 lượt · codex: +0 lượt · gemini: +3 lượt · flow: +0 lượt · happywan: +0 lượt · antigravity: +0 lượt
+- **Độ trễ API trong lúc tải:** TB `239 ms` · P95 `772 ms` · Lỗi 5xx/502: `0`
