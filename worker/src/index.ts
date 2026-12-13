@@ -1222,11 +1222,8 @@ async function runZaloCampaignTask(claimedData: ClaimedTaskPayload, taskDir: str
       .filter(Boolean)
       .join('\n');
 
-    const extractRes = await runCli(extractorCli, extractPrompt, taskDir, 60_000, {
-      model: extractorCli === 'claude' ? workerConfig.reviewModel : undefined,
-      maxTurns: 1,
-    });
-    const parsed = extractRes.ok
+    const extractRes = await runQuickExtractWithFallback(extractPrompt, taskDir, 60_000);
+    const parsed = extractRes?.ok
       ? extractJson<{
           message_content?: string;
           targets?: { uid?: string; phone?: string; name?: string; basis?: string }[];
@@ -1321,6 +1318,58 @@ function plainToEmailHtml(text: string): string {
     .join('\n');
 }
 
+/** Chạy trích xuất JSON ngắn có tự động dự phòng (Claude → ChatGPT/Codex → Gemini) khi 1 AI chạm hạn mức. */
+async function runQuickExtractWithFallback(
+  prompt: string,
+  cwd: string,
+  timeoutMs: number
+): Promise<Awaited<ReturnType<typeof runCli>> | null> {
+  const candidates = readyClis();
+  if (candidates.length === 0) return null;
+  // Ưu tiên claude nếu sẵn sàng, sau đó codex (ChatGPT), rồi gemini
+  const ordered: CliName[] = [];
+  for (const name of ['claude', 'codex', 'gemini'] as CliName[]) {
+    if (candidates.includes(name)) ordered.push(name);
+  }
+  for (const name of candidates) {
+    if (!ordered.includes(name)) ordered.push(name);
+  }
+  let lastRes: Awaited<ReturnType<typeof runCli>> | null = null;
+  for (const cli of ordered) {
+    const res = await runCli(cli, prompt, cwd, timeoutMs, {
+      model: cli === 'claude' ? workerConfig.reviewModel : undefined,
+      maxTurns: 1,
+    });
+    lastRes = res;
+    if (res.ok && res.stdout.trim()) return res;
+    recordAiFailure(cli, /limit|429|quota|hit your limit/i.test(res.stderr || res.stdout || ''));
+  }
+  return lastRes;
+}
+
+/** Dự phòng tách Tiêu đề & Nội dung email trực tiếp từ bản nháp Markdown/văn bản thuần (0ms, không phụ thuộc AI). */
+function parseEmailDraftFallback(rawText: string, fallbackTitle: string): { subject: string; body: string } {
+  const cleaned = (rawText || '').replace(/\r\n/g, '\n').trim();
+  if (!cleaned) return { subject: '', body: '' };
+
+  const subjMatch = cleaned.match(
+    /(?:^|\n)\s*(?:\*\*|##\s*)?(?:Chủ đề|Tiêu đề|Subject)(?:\*\*)?\s*:\s*\**([^\n]+?)\**\s*(?:\n|$)/i
+  );
+  const subject = (subjMatch?.[1] || fallbackTitle || 'Thông báo từ SocGO').replace(/^\*+|\*+$/g, '').trim();
+
+  let body = cleaned;
+  if (subjMatch && typeof subjMatch.index === 'number') {
+    body = cleaned.slice(subjMatch.index + subjMatch[0].length).trim();
+  } else {
+    body = cleaned
+      .replace(/^#{1,4}\s+[^\n]+\n+/g, '')
+      .replace(/^\*\*[^*\n]{4,100}\*\*\s*\n+[-—*_]{3,}\s*\n*/g, '')
+      .trim();
+  }
+  body = body.replace(/^[-—*_]{3,}\s*\n+/g, '').replace(/\n+[-—*_]{3,}\s*$/g, '').trim();
+  return { subject, body };
+}
+
 async function runEmailCampaignTask(claimedData: ClaimedTaskPayload, taskDir: string): Promise<void> {
   const { task, run, dependency_outputs = [] } = claimedData;
   await workerApi.updateRun(run.id, {
@@ -1340,8 +1389,7 @@ async function runEmailCampaignTask(claimedData: ClaimedTaskPayload, taskDir: st
 
   let subject = '';
   let bodyText = '';
-  const extractorCli = pickReviewer();
-  if (extractorCli && depText) {
+  if (depText) {
     const prompt = [
       `Lấy email cuối cùng cần gửi cho phiếu ${task.code} từ bản nháp đã duyệt dưới đây.`,
       `Tiêu đề phiếu: ${task.title}`,
@@ -1355,13 +1403,18 @@ async function runEmailCampaignTask(claimedData: ClaimedTaskPayload, taskDir: st
       '{ "subject": "Tiêu đề email", "body": "Nội dung email gửi khách, văn bản thuần, xuống dòng bằng \\n, đoạn cách nhau 1 dòng trống" }',
       '```',
     ].join('\n');
-    const res = await runCli(extractorCli, prompt, taskDir, 90_000, {
-      model: extractorCli === 'claude' ? workerConfig.reviewModel : undefined,
-      maxTurns: 1,
-    });
-    const parsed = res.ok ? extractJson<{ subject?: string; body?: string }>(res.stdout) : null;
+    const res = await runQuickExtractWithFallback(prompt, taskDir, 90_000);
+    const parsed = res?.ok ? extractJson<{ subject?: string; body?: string }>(res.stdout) : null;
     subject = (parsed?.subject || '').trim();
     bodyText = (parsed?.body || '').trim();
+
+    // Dự phòng tách trực tiếp từ văn bản phiếu trước nếu AI không trả JSON hợp lệ
+    if (!subject || !bodyText) {
+      const rawDraft = dependency_outputs.map((d) => d.output_text || '').filter(Boolean).join('\n\n');
+      const fb = parseEmailDraftFallback(rawDraft, task.title);
+      if (!subject) subject = fb.subject;
+      if (!bodyText) bodyText = fb.body;
+    }
   }
 
   const fail = async (reason: string) => {
