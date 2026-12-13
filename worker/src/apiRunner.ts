@@ -71,7 +71,7 @@ let nextGeminiSlotMs = 0;
 async function waitGeminiPacingSlot(): Promise<void> {
   const now = Date.now();
   const waitMs = Math.max(0, nextGeminiSlotMs - now);
-  nextGeminiSlotMs = Math.max(now, nextGeminiSlotMs) + 1_200; // giãn nhịp 1.2s giữa các lượt Gemini để tránh 429 RPM
+  nextGeminiSlotMs = Math.max(now, nextGeminiSlotMs) + 800; // giãn nhịp 0.8s giữa các lượt Gemini để tránh 429 RPM
   if (waitMs > 0) {
     await new Promise((r) => setTimeout(r, Math.min(waitMs, 15_000)));
   }
@@ -81,9 +81,18 @@ export async function runGeminiDirect(
   prompt: string,
   opts: { api_key: string; model: string; timeoutMs?: number; fast?: boolean }
 ): Promise<DirectApiResult> {
-  const primaryModel = opts.fast ? 'gemini-2.5-flash' : opts.model || 'gemini-2.5-flash';
-  const modelsToTry = primaryModel === 'gemini-2.5-flash-lite' ? [primaryModel] : [primaryModel, 'gemini-2.5-flash-lite'];
-  const timeoutMs = opts.timeoutMs || 60_000;
+  // Gói Ultra/Pro: KHÔNG bao giờ hạ xuống flash-lite.
+  // - Việc sâu / CEO / phân tích (!fast): ưu tiên gemini-2.5-pro (thông minh nhất), dự phòng gemini-2.5-flash.
+  // - Việc nhỏ nhanh (fast): dùng gemini-2.5-flash (thông minh + nhanh), dự phòng gemini-2.5-pro.
+  const configured = (opts.model || '').trim();
+  const smartModel =
+    configured && !/lite|2\.0-flash/i.test(configured) && /pro|3\./i.test(configured)
+      ? configured
+      : 'gemini-2.5-pro';
+  const primaryModel = opts.fast ? 'gemini-2.5-flash' : smartModel;
+  const fallbackModel = primaryModel === 'gemini-2.5-pro' ? 'gemini-2.5-flash' : 'gemini-2.5-pro';
+  const modelsToTry = [primaryModel, fallbackModel];
+  const timeoutMs = opts.timeoutMs || (primaryModel.includes('pro') ? 90_000 : 60_000);
 
   let lastErr = '';
   let sawRateLimit = false;

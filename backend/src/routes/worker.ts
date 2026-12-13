@@ -521,7 +521,7 @@ workerRouter.post('/register', async (req, res, next) => {
           gemini: geminiKey
             ? {
                 api_key: geminiKey,
-                model: settings.gemini_text_model || 'gemini-2.5-flash',
+                model: settings.gemini_text_model || 'gemini-2.5-pro',
               }
             : null,
         },
@@ -577,7 +577,7 @@ workerRouter.post('/heartbeat', async (req, res, next) => {
           gemini: geminiKey
             ? {
                 api_key: geminiKey,
-                model: settings.gemini_text_model || 'gemini-2.5-flash',
+                model: settings.gemini_text_model || 'gemini-2.5-pro',
               }
             : null,
         },

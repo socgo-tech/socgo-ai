@@ -696,8 +696,8 @@ export function AiGatewayPanel() {
                   <label className="st-field">
                     <span>Model Content (API)</span>
                     <select className="field" value={geminiTextModel} onChange={(e) => setGeminiTextModel(e.target.value)}>
-                      <option value="gemini-2.5-flash">gemini-2.5-flash (Nhanh, ổn định)</option>
-                      <option value="gemini-2.5-pro">gemini-2.5-pro (Chuyên sâu)</option>
+                      <option value="gemini-2.5-pro">gemini-2.5-pro (Thông minh nhất · Khuyên dùng gói Ultra/Pro)</option>
+                      <option value="gemini-2.5-flash">gemini-2.5-flash (Nhanh, thông minh cân bằng)</option>
                       <option value="gemini-2.0-flash">gemini-2.0-flash</option>
                     </select>
                   </label>
