@@ -365,6 +365,8 @@ function classifyNonWorkerTask(task: {
 }): 'browser' | 'manual' | null {
   if (isZaloCampaignTask(task)) return null;
   if (isEmailSendTask(task)) return null;
+  // Phiếu lập trình (code) đã có cổng duyệt ở bước claim (nếu red) -> tuyệt đối không bị manual-guard chặn oan sau khi đã duyệt
+  if (task.task_category === 'code') return null;
 
   const exec = (task.executor || '').toLowerCase().trim();
   if (exec === 'browser') return 'browser';
