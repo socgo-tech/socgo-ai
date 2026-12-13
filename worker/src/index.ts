@@ -2359,13 +2359,15 @@ async function pollTick() {
     // Mọi AI (kể cả Direct API OpenAI/Gemini) đều đang nghỉ hồi hạn mức: không nhận phiếu mới, chờ tới khi hồi
     if (!isAntigravityRole() && !hasAnyTextAiAvailableNow()) return;
     while (activeTasks.size < maxConcurrency && !shuttingDown) {
+      const claudeCanDoCode =
+        !cliLimitedUntil('claude') && !isAiCircuitOpen('claude') && readyClis().includes('claude');
       const claimed = await workerApi.claimTask(
         workerId,
         workerConfig.autoExternal,
         workerConfig.autoExternalCode && Boolean(workerConfig.githubToken),
         isAntigravityRole(),
-        // Antigravity tắt/chờ quá lâu -> VPS (Claude) nhận phiếu code (cần GITHUB_TOKEN để đẩy code)
-        !isAntigravityRole() && workerConfig.codeFallback && Boolean(workerConfig.githubToken)
+        // Chỉ nhận fallback phiếu code trên VPS khi Claude còn hạn mức; nếu Claude đang hết hạn thì bỏ qua phiếu code để không nghẽn hàng đợi ChatGPT/Gemini
+        !isAntigravityRole() && workerConfig.codeFallback && Boolean(workerConfig.githubToken) && claudeCanDoCode
       );
       if (!claimed.data) break;
       const { task } = claimed.data;

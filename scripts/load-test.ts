@@ -85,11 +85,11 @@ const GROUPS: Array<{ group: string; deptHints: string[]; prompts: string[] }> =
     group: 'Tech',
     deptHints: ['tech', 'kỹ thuật', 'công nghệ'],
     prompts: [
-      'Liệt kê nhanh 3 checklist kiểm tra API hoạt động ổn định trước giờ cao điểm (chỉ trả text, KHÔNG sửa code).',
-      'Liệt kê 3 nguyên nhân phổ biến gây chậm truy vấn PostgreSQL và cách tránh (chỉ trả text, KHÔNG sửa code).',
-      'Tóm tắt 3 bước kiểm tra khi thấy HTTP 502 từ Nginx (chỉ trả text, KHÔNG sửa code).',
-      'Gợi ý 3 chỉ số giám sát quan trọng nhất cho Worker chạy nền (chỉ trả text, KHÔNG sửa code).',
-      'Liệt kê 3 nguyên tắc sao lưu database an toàn trước khi nâng cấp (chỉ trả text, KHÔNG sửa code).',
+      'Liệt kê nhanh 3 checklist kiểm tra hệ thống hoạt động ổn định trước giờ cao điểm (chỉ trả lời dạng văn bản).',
+      'Liệt kê 3 nguyên nhân phổ biến gây chậm truy vấn cơ sở dữ liệu và cách tránh (chỉ trả lời dạng văn bản).',
+      'Tóm tắt 3 bước kiểm tra khi thấy lỗi kết nối máy chủ web (chỉ trả lời dạng văn bản).',
+      'Gợi ý 3 chỉ số giám sát quan trọng nhất cho dịch vụ chạy nền (chỉ trả lời dạng văn bản).',
+      'Liệt kê 3 nguyên tắc sao lưu dữ liệu an toàn trước khi nâng cấp (chỉ trả lời dạng văn bản).',
     ],
   },
   {
