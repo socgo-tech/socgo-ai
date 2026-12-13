@@ -121,7 +121,7 @@ export function CeoPage() {
 
   useRealtime(['ceo_messages', 'approvals', 'ceo_monitor_logs', 'projects', 'tasks', 'settings'], loadData);
 
-  // Khi Giám đốc vừa gửi tin (status = new/read) → hiện trạng thái chờ và tự đồng bộ mỗi 3s phòng SSE reconnect
+  // Đồng bộ tự động dự phòng (2s khi đang chờ CEO trả lời, 6s khi mở tab) để luôn realtime ngay cả khi SSE vừa nối lại
   const waitingForCeoReply = useMemo(() => {
     const last = messages[messages.length - 1];
     if (!last || last.sender !== 'director') return false;
@@ -129,10 +129,12 @@ export function CeoPage() {
   }, [messages]);
 
   useEffect(() => {
-    if (!waitingForCeoReply) return;
+    const intervalMs = waitingForCeoReply ? 2000 : 6000;
     const id = window.setInterval(() => {
-      void loadData();
-    }, 3000);
+      if (document.visibilityState === 'visible') {
+        void loadData();
+      }
+    }, intervalMs);
     return () => window.clearInterval(id);
   }, [waitingForCeoReply, loadData]);
 
