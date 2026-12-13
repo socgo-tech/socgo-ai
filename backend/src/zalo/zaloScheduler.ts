@@ -155,6 +155,61 @@ function randomDelayMs(minSec: number, maxSec: number): number {
   return (lo + Math.floor(Math.random() * (hi - lo + 1))) * 1000;
 }
 
+async function finalizeZaloCampaignTask(campId: string, accounts: ZaloAccount[]): Promise<void> {
+  const camp = await zaloRepo.getCampaign(campId);
+  if (!camp || !camp.source_task_id) return;
+  try {
+    const task = await repo.getTask(camp.source_task_id);
+    if (!task || task.status === 'COMPLETED') return;
+    const total = Array.isArray(camp.targets) ? camp.targets.length : camp.target_count || 0;
+    const usedAccs = accounts
+      .filter((a) => camp.account_ids.includes(a.id))
+      .map((a) => a.name)
+      .join(', ');
+    const success = camp.success_count || 0;
+    const errCount = camp.error_count || 0;
+    const replies = camp.reply_count || 0;
+    const report = [
+      `Báo cáo hoàn thành chiến dịch Zalo **${camp.code}** — ${camp.title}:`,
+      `- Tài khoản thực hiện: **${usedAccs || 'Zalo SocGO'}**`,
+      `- Tiến độ gửi: **${camp.sent_count}/${total}** người nhận (100%)`,
+      `- Gửi thành công: **${success}** người`,
+      `- Lỗi / không gửi được: **${errCount}** người`,
+      `- Số người đã phản hồi (tính tới lúc hoàn tất): **${replies}** người`,
+    ].join('\n');
+
+    await repo.updateTask(task.id, { status: 'COMPLETED', output_text: report });
+    await repo.addTaskLog({
+      task_id: task.id,
+      actor: 'Zalo Scheduler',
+      action: 'CAMPAIGN_COMPLETED',
+      note: `Hoàn tất ${camp.code}: ${success}/${total} thành công, ${errCount} lỗi, ${replies} phản hồi → COMPLETED.`,
+    });
+    broadcastRealtime('tasks', 'UPDATE', task.id);
+
+    if (task.project_id) {
+      const pTasks = await repo.listTasks({ projectId: task.project_id });
+      const allDone = pTasks.length > 0 && pTasks.every((t) => t.id === task.id || t.status === 'COMPLETED');
+      if (allDone) {
+        await repo.updateProject(task.project_id, { status: 'done' }).catch(() => {});
+      }
+      broadcastRealtime('projects', 'UPDATE', task.project_id);
+      const ceoMsg = await repo.createCeoMessage({
+        project_id: task.project_id,
+        sender: 'ceo',
+        content: report,
+        status: 'done',
+      });
+      broadcastRealtime('ceo_messages', 'INSERT', ceoMsg.id);
+    }
+  } catch (err) {
+    logWarn('Không chốt được phiếu nguồn khi hoàn tất chiến dịch Zalo', {
+      campaignId: campId,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
 async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Promise<void> {
   // 1. STRICT SAFETY: Campaign MUST have an approved approval record!
   if (!camp.approval_id) {
@@ -177,61 +232,7 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
   if (targets.length === 0 || camp.sent_count >= targets.length) {
     await zaloRepo.updateCampaign(camp.id, { status: 'completed', target_count: targets.length });
     broadcastRealtime('zalo_campaigns', 'UPDATE', camp.id);
-
-    // Chốt phiếu công việc nguồn & gửi báo cáo kết quả thực tế (gửi thành công / lỗi / phản hồi) vào chat AI CEO
-    if (camp.source_task_id) {
-      try {
-        const task = await repo.getTask(camp.source_task_id);
-        if (task && task.status !== 'COMPLETED') {
-          const usedAccs = accounts
-            .filter((a) => camp.account_ids.includes(a.id))
-            .map((a) => a.name)
-            .join(', ');
-          const total = targets.length;
-          const success = camp.success_count || 0;
-          const errCount = camp.error_count || 0;
-          const replies = camp.reply_count || 0;
-          const report = [
-            `Báo cáo hoàn thành chiến dịch Zalo **${camp.code}** — ${camp.title}:`,
-            `- Tài khoản thực hiện: **${usedAccs || 'Zalo SocGO'}**`,
-            `- Tiến độ gửi: **${camp.sent_count}/${total}** người nhận (100%)`,
-            `- Gửi thành công: **${success}** người`,
-            `- Lỗi / không gửi được: **${errCount}** người`,
-            `- Số người đã phản hồi (tính tới lúc hoàn tất): **${replies}** người`,
-          ].join('\n');
-
-          await repo.updateTask(task.id, { status: 'COMPLETED', output_text: report });
-          await repo.addTaskLog({
-            task_id: task.id,
-            actor: 'Zalo Scheduler',
-            action: 'CAMPAIGN_COMPLETED',
-            note: `Hoàn tất ${camp.code}: ${success}/${total} thành công, ${errCount} lỗi, ${replies} phản hồi → COMPLETED.`,
-          });
-          broadcastRealtime('tasks', 'UPDATE', task.id);
-
-          if (task.project_id) {
-            const pTasks = await repo.listTasks({ projectId: task.project_id });
-            const allDone = pTasks.length > 0 && pTasks.every((t) => t.id === task.id || t.status === 'COMPLETED');
-            if (allDone) {
-              await repo.updateProject(task.project_id, { status: 'done' }).catch(() => {});
-              broadcastRealtime('projects', 'UPDATE', task.project_id);
-            }
-            const ceoMsg = await repo.createCeoMessage({
-              project_id: task.project_id,
-              sender: 'ceo',
-              content: report,
-              status: 'done',
-            });
-            broadcastRealtime('ceo_messages', 'INSERT', ceoMsg.id);
-          }
-        }
-      } catch (err) {
-        logWarn('Không chốt được phiếu nguồn khi hoàn tất chiến dịch Zalo', {
-          campaignId: camp.id,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
-    }
+    await finalizeZaloCampaignTask(camp.id, accounts);
     return;
   }
 
@@ -438,6 +439,16 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
 
   broadcastRealtime('zalo_campaigns', 'UPDATE', camp.id);
   broadcastRealtime('zalo_accounts', 'UPDATE', chosenAcc.id);
+  if (nextSent >= targets.length) {
+    // Vừa gửi xong người nhận cuối cùng → chốt ngay phiếu nguồn, dự án & gửi báo cáo CEO tức thì!
+    await finalizeZaloCampaignTask(camp.id, accounts);
+  } else if (camp.source_task_id) {
+    // Cập nhật realtime tiến độ dự án (vd 1/2 = 50%) ngay sau mỗi lượt gửi
+    const srcTask = await repo.getTask(camp.source_task_id).catch(() => null);
+    if (srcTask?.project_id) {
+      broadcastRealtime('projects', 'UPDATE', srcTask.project_id);
+    }
+  }
   logInfo(`Chiến dịch Zalo ${camp.code}: đã xử lý ${nextSent}/${targets.length}`, {
     account: chosenAcc.name,
     status: logStatus,
