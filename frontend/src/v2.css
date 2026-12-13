@@ -15562,3 +15562,41 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
     font-size: 12.5px;
   }
 }
+
+/* Assistant stage sound toggle button */
+.asst-sound-btn {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 6;
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  background: rgba(255, 255, 255, 0.72);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: #1e3a8a;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.12);
+  transition: transform 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+.asst-sound-btn:hover {
+  transform: scale(1.07);
+  background: rgba(255, 255, 255, 0.94);
+}
+.asst-sound-btn.is-muted {
+  color: #64748b;
+  background: rgba(241, 245, 249, 0.78);
+}
+.asst-stage.phase-night .asst-sound-btn {
+  background: rgba(30, 41, 59, 0.65);
+  border-color: rgba(148, 163, 184, 0.35);
+  color: #e2e8f0;
+}
+.asst-stage.phase-night .asst-sound-btn.is-muted {
+  color: #94a3b8;
+}

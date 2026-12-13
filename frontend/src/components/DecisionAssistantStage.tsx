@@ -1,4 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { Volume2, VolumeX } from 'lucide-react';
+import {
+  isAssistantMuted,
+  setAssistantMuted,
+  speakAssistantLine,
+  startAssistantMelody,
+  stopAssistantAudio,
+} from '@/lib/assistantAudio';
 
 interface DecisionAssistantStageProps {
   onAssignNewTask: () => void;
@@ -18,10 +26,10 @@ const ALL_SPRITES = [
 ];
 
 const BUBBLE_LINES = [
-  'Sếp ơi, em chờ việc mới ạ! ✨',
-  'Giao việc mới nhé sếp ơi! 🚀',
-  'Làm video hay bài đăng ạ?',
-  'Đội AI sẵn sàng 100% ạ! 💪',
+  'Sếp ơi, em đang chờ anh giao việc mới ạ! ✨',
+  'Giao việc mới nhé sếp ơi, đội AI sẵn sàng rồi ạ! 🚀',
+  'Hôm nay làm video hay đăng Fanpage ạ sếp?',
+  'Mọi việc đã xong hết, chờ lệnh sếp thôi ạ! 💪',
 ];
 
 function getPhase(): 'day' | 'sunset' | 'night' {
@@ -40,6 +48,73 @@ export function DecisionAssistantStage({ onAssignNewTask }: DecisionAssistantSta
   const [walkFrame, setWalkFrame] = useState(0);
   const [burstKey, setBurstKey] = useState(0);
   const [phase] = useState<'day' | 'sunset' | 'night'>(() => getPhase());
+  const [muted, setMuted] = useState<boolean>(() => isAssistantMuted());
+  const greetedRef = useRef(false);
+
+  // Tự động chào + phát nhạc du dương khi mở màn hình (tôn trọng chính sách autoplay của trình duyệt)
+  useEffect(() => {
+    if (muted) {
+      stopAssistantAudio();
+      return;
+    }
+
+    let cancelled = false;
+    let unlockCleanup: (() => void) | null = null;
+
+    const tryStart = async () => {
+      if (cancelled || isAssistantMuted()) return;
+      const melodyOk = await startAssistantMelody(phase);
+      let voiceOk = true;
+      if (!greetedRef.current) {
+        voiceOk = await speakAssistantLine(0);
+        if (voiceOk) greetedRef.current = true;
+      }
+      if (!melodyOk || !voiceOk) {
+        // Trình duyệt chặn autoplay trước khi chạm lần đầu → tự mở ngay khi anh click/chạm lần đầu
+        const onFirstGesture = () => {
+          if (unlockCleanup) {
+            unlockCleanup();
+            unlockCleanup = null;
+          }
+          if (cancelled || isAssistantMuted()) return;
+          void startAssistantMelody(phase);
+          if (!greetedRef.current) {
+            greetedRef.current = true;
+            void speakAssistantLine(0);
+          }
+        };
+        window.addEventListener('pointerdown', onFirstGesture, { passive: true });
+        window.addEventListener('keydown', onFirstGesture, { passive: true });
+        unlockCleanup = () => {
+          window.removeEventListener('pointerdown', onFirstGesture);
+          window.removeEventListener('keydown', onFirstGesture);
+        };
+      }
+    };
+
+    const startTimer = window.setTimeout(() => {
+      void tryStart();
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(startTimer);
+      if (unlockCleanup) unlockCleanup();
+      stopAssistantAudio();
+    };
+  }, [muted, phase]);
+
+  const handleToggleMute = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const nextMuted = !muted;
+    setMuted(nextMuted);
+    setAssistantMuted(nextMuted);
+    if (!nextMuted) {
+      greetedRef.current = true;
+      void startAssistantMelody(phase);
+      void speakAssistantLine(lineIdx);
+    }
+  };
 
   // Preload all sprites for zero-flicker frame animation
   useEffect(() => {
@@ -122,7 +197,13 @@ export function DecisionAssistantStage({ onAssignNewTask }: DecisionAssistantSta
       onMouseLeave={() => setHovered(false)}
       onClick={() => {
         setBurstKey((k) => k + 1);
-        setLineIdx((i) => (i + 1) % BUBBLE_LINES.length);
+        const nextIdx = (lineIdx + 1) % BUBBLE_LINES.length;
+        setLineIdx(nextIdx);
+        if (!muted) {
+          greetedRef.current = true;
+          void startAssistantMelody(phase);
+          void speakAssistantLine(nextIdx);
+        }
       }}
       role="button"
       tabIndex={0}
@@ -158,6 +239,17 @@ export function DecisionAssistantStage({ onAssignNewTask }: DecisionAssistantSta
         </svg>
         <div className="asst-floor" />
       </div>
+
+      {/* Nút tắt / bật giọng nói & nhạc du dương */}
+      <button
+        type="button"
+        className={`asst-sound-btn${muted ? ' is-muted' : ''}`}
+        onClick={handleToggleMute}
+        title={muted ? 'Bật giọng trợ lý & nhạc nền' : 'Tắt giọng trợ lý & nhạc nền'}
+        aria-label={muted ? 'Bật giọng trợ lý và nhạc nền' : 'Tắt giọng trợ lý và nhạc nền'}
+      >
+        {muted ? <VolumeX style={{ width: 14, height: 14 }} /> : <Volume2 style={{ width: 14, height: 14 }} />}
+      </button>
 
       {/* Compact 1-line speech bubble gliding right above her head below the wall logo */}
       <div className="asst-bubble-track" style={{ left: `${bubbleLeft}%` }}>
