@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { workerApi, type AiConnectionsPayload, type DependencyOutput, type WorkerSettings } from './api.js';
 import { runGeminiDirect, runOpenAiDirect } from './apiRunner.js';
+import { exportMarkdownToPdf, makePdfSlug, shouldAutoExportPdf, wantsLandscape16x9 } from './pdfExporter.js';
 import {
   cliLimitedUntil,
   detectInstalledTools,
@@ -2200,12 +2201,34 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
     const execSec = Math.round((Date.now() - startedAt) / 1000);
     const outputFile = path.join(taskDir, `${task.code}-output-v${run.attempt}.md`);
     fs.writeFileSync(outputFile, execResult.stdout || '(Không có nội dung text)', 'utf8');
+
+    // Nếu phiếu yêu cầu xuất PDF mà AI chạy Direct API (chỉ trả text) chưa tạo tệp .pdf -> tự động render file PDF thật ngay!
+    const existingAfter = listWorkspaceFiles(taskDir).filter((f) => !beforeFiles.has(f));
+    const hasPdfAlready = existingAfter.some((f) => /\.pdf$/i.test(f));
+    if (!hasPdfAlready && shouldAutoExportPdf(task) && (execResult.stdout || '').trim().length > 20) {
+      try {
+        const slug = makePdfSlug(task.title || task.code);
+        const pdfPath = path.join(taskDir, `${task.code}-${slug}.pdf`);
+        await exportMarkdownToPdf({
+          title: task.title || task.code,
+          subtitle: `${task.code}${task.project?.name ? ` · ${task.project.name}` : ''}`,
+          markdown: execResult.stdout,
+          outPath: pdfPath,
+          landscape16x9: wantsLandscape16x9(task),
+        });
+        log(`Đã tự động xuất file PDF thật cho ${task.code}`, { pdf: path.basename(pdfPath) });
+      } catch (pdfErr) {
+        log(`Tự động xuất PDF lỗi cho ${task.code}`, { err: String(pdfErr) });
+      }
+    }
+
     const afterFiles = listWorkspaceFiles(taskDir).filter((f) => !beforeFiles.has(f));
 
     let uploadedNames: string[] = [];
     try {
       const uploaded = await workerApi.uploadWorkspaceFiles(afterFiles);
-      uploadedNames = uploaded.map((u) => u.name);
+      // Ưu tiên lưu đầy đủ URL (/uploads/...) để khung chat CEO hiện thẻ Xem & Tải PDF ngay lập tức
+      uploadedNames = uploaded.map((u) => u.url || u.name);
     } catch (upErr) {
       log('Upload file kết quả lỗi', { task: task.code, err: String(upErr) });
       uploadedNames = afterFiles.map((f) => path.basename(f));

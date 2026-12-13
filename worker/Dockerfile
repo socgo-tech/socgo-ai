@@ -12,7 +12,7 @@ ENV NODE_ENV=production \
     WORKSPACE_DIR=/workspace \
     DISABLE_AUTOUPDATER=1
 RUN apt-get update -qq \
- && apt-get install -y -qq --no-install-recommends git ca-certificates curl \
+ && apt-get install -y -qq --no-install-recommends git ca-certificates curl fonts-dejavu-core \
  && rm -rf /var/lib/apt/lists/* \
  && npm install -g @anthropic-ai/claude-code @openai/codex \
  && npm cache clean --force
