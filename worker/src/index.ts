@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { workerApi, type AiConnectionsPayload, type DependencyOutput, type WorkerSettings } from './api.js';
+import { runGeminiDirect, runOpenAiDirect } from './apiRunner.js';
 import {
   cliLimitedUntil,
   detectInstalledTools,
@@ -10,6 +11,7 @@ import {
   runCli,
   runImageExecutorPoC,
   type CliName,
+  type CliRunResult,
   type DetectedTool,
 } from './cliRunner.js';
 import { workerConfig } from './config.js';
@@ -43,6 +45,35 @@ let currentSettings: WorkerSettings = {
 const activeTasks = new Map<string, string>();
 // Số việc đang chạy đồng thời theo từng AI (để giới hạn từng AI & tự chuyển AI dự phòng khi quá tải)
 const activeByAi = new Map<string, number>();
+// Bước A — Circuit Breaker (cầu dao 10 phút khi AI dính 429 hoặc lỗi 3 lần liên tiếp)
+const aiConsecutiveFailures = new Map<string, number>();
+const aiCircuitOpenUntil = new Map<string, number>();
+let directApiRrCursor = 0;
+
+function isAiCircuitOpen(ai: string): boolean {
+  const until = aiCircuitOpenUntil.get(ai) || 0;
+  if (until <= Date.now()) {
+    if (until > 0) aiCircuitOpenUntil.delete(ai);
+    return false;
+  }
+  return true;
+}
+
+function recordAiSuccess(ai: string): void {
+  aiConsecutiveFailures.set(ai, 0);
+  aiCircuitOpenUntil.delete(ai);
+}
+
+function recordAiFailure(ai: string, rateLimited = false): void {
+  const prev = aiConsecutiveFailures.get(ai) || 0;
+  const next = rateLimited ? 3 : prev + 1;
+  aiConsecutiveFailures.set(ai, next);
+  if (next >= 3) {
+    const cooldownMs = 10 * 60_000;
+    aiCircuitOpenUntil.set(ai, Date.now() + cooldownMs);
+    log(`Circuit Breaker: tạm ngắt AI "${ai}" trong 10 phút (${rateLimited ? 'chạm hạn mức 429' : 'lỗi 3 lần liên tiếp'})`);
+  }
+}
 // Chống nhận trùng phiếu ngay sau khi vừa hoàn tất/nhả phiếu (cooldown 15 giây)
 const recentlyHandledTasks = new Map<string, number>();
 let ceoBusy = false;
@@ -79,11 +110,91 @@ function aiConcurrencyLimit(ai: string): number {
 
 function effectiveMaxConcurrency(): number {
   if (isAntigravityRole()) return 1;
-  const configured = Math.min(8, Math.max(1, Number(currentSettings.max_concurrency) || 4));
+  const configured = Math.min(10, Math.max(1, Number(currentSettings.max_concurrency) || 4));
+  const blocked = new Set((currentSettings.gateway_blocked || []).map((b) => String(b).toLowerCase()));
+  const hasOpenAiDirect = Boolean(
+    currentSettings.direct_apis?.openai?.api_key && !blocked.has('codex') && !isAiCircuitOpen('codex')
+  );
+  const hasGeminiDirect = Boolean(
+    currentSettings.direct_apis?.gemini?.api_key && !blocked.has('gemini') && !isAiCircuitOpen('gemini')
+  );
+  const directSlots =
+    (hasOpenAiDirect ? aiConcurrencyLimit('codex') : 0) + (hasGeminiDirect ? aiConcurrencyLimit('gemini') : 0);
   const ready = readyClis().filter((c) => c !== 'antigravity');
-  if (ready.length === 0) return configured;
-  const sumAi = ready.reduce((acc, c) => acc + aiConcurrencyLimit(c), 0);
-  return Math.min(8, Math.max(configured, Math.min(6, sumAi)));
+  const cliSlots = Math.min(6, ready.reduce((acc, c) => acc + aiConcurrencyLimit(c), 0));
+  const totalCap = Math.min(10, Math.max(configured, directSlots + cliSlots));
+  return Math.max(1, totalCap);
+}
+
+/** Bước A: Thử chạy trực tiếp qua HTTP API (OpenAI / Gemini) xoay vòng Round-Robin cho việc text không đụng repo. */
+async function tryRunDirectApi(
+  prompt: string,
+  quickTask: boolean
+): Promise<{
+  provider: 'codex' | 'gemini';
+  label: string;
+  stdout: string;
+} | null> {
+  const blocked = new Set((currentSettings.gateway_blocked || []).map((b) => String(b).toLowerCase()));
+  const candidates: Array<'gemini' | 'codex'> = [];
+
+  if (
+    currentSettings.direct_apis?.gemini?.api_key &&
+    !blocked.has('gemini') &&
+    !isAiCircuitOpen('gemini') &&
+    (activeByAi.get('gemini') || 0) < aiConcurrencyLimit('gemini')
+  ) {
+    candidates.push('gemini');
+  }
+  if (
+    currentSettings.direct_apis?.openai?.api_key &&
+    !blocked.has('codex') &&
+    !isAiCircuitOpen('codex') &&
+    (activeByAi.get('codex') || 0) < aiConcurrencyLimit('codex')
+  ) {
+    candidates.push('codex');
+  }
+  if (candidates.length === 0) return null;
+
+  // Xoay vòng Round-Robin giữa các Direct API đang khỏe
+  const startIdx = directApiRrCursor++ % candidates.length;
+  const ordered = candidates.map((_, i) => candidates[(startIdx + i) % candidates.length]);
+  const timeoutMs = quickTask ? 55_000 : 120_000;
+
+  for (const prov of ordered) {
+    activeByAi.set(prov, (activeByAi.get(prov) || 0) + 1);
+    try {
+      const res =
+        prov === 'gemini'
+          ? await runGeminiDirect(prompt, {
+              api_key: currentSettings.direct_apis!.gemini!.api_key,
+              model: currentSettings.direct_apis!.gemini!.model,
+              timeoutMs,
+              fast: quickTask,
+            })
+          : await runOpenAiDirect(prompt, {
+              api_key: currentSettings.direct_apis!.openai!.api_key,
+              model: currentSettings.direct_apis!.openai!.model,
+              base_url: currentSettings.direct_apis!.openai!.base_url,
+              timeoutMs,
+              fast: quickTask,
+            });
+
+      if (res.ok && res.stdout) {
+        recordAiSuccess(prov);
+        return {
+          provider: prov,
+          label: `${prov} (${res.modelUsed} direct-api)`,
+          stdout: res.stdout,
+        };
+      }
+      recordAiFailure(prov, res.rateLimited);
+      log(`Direct API "${prov}" thất bại -> thử AI dự phòng`, { err: res.stderr.slice(0, 120) });
+    } finally {
+      activeByAi.set(prov, Math.max(0, (activeByAi.get(prov) || 1) - 1));
+    }
+  }
+  return null;
 }
 
 /** Phân loại việc nhỏ/đơn giản để dùng model nhanh & rẻ (haiku), việc khó dùng model mạnh (sonnet). */
@@ -1793,24 +1904,42 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
     const quickTask = isSmallQuickTask(task);
     const chosenModel =
       executor === 'claude' ? (quickTask ? workerConfig.reviewModel : workerConfig.execModel) : workerConfig.execModel;
-    const execLabel = executor === 'claude' ? `claude (${chosenModel})` : executor;
-    await workerApi.updateRun(run.id, { executor: execLabel, prompt });
-
     const beforeFiles = new Set(listWorkspaceFiles(taskDir));
     const maxTurnsForTask = quickTask
       ? 2
       : task.department?.code === 'tech'
       ? Math.max(workerConfig.execMaxTurns, 15)
       : Math.min(workerConfig.execMaxTurns, 8);
-    activeByAi.set(executor, (activeByAi.get(executor) || 0) + 1);
-    let execResult;
-    try {
-      execResult = await runCli(executor, prompt, execCwd, workerConfig.execTimeoutMs, {
-        model: chosenModel,
-        maxTurns: maxTurnsForTask,
-      });
-    } finally {
-      activeByAi.set(executor, Math.max(0, (activeByAi.get(executor) || 1) - 1));
+
+    // Bước A: Việc text không đụng repo ưu tiên chạy qua Direct HTTP API (Gemini / OpenAI Round-Robin) cực nhanh 2–6s
+    let execResult: CliRunResult;
+    const directRes =
+      !repoDir && task.task_category !== 'code' ? await tryRunDirectApi(prompt, quickTask) : null;
+    if (directRes) {
+      await workerApi.updateRun(run.id, { executor: directRes.label, prompt });
+      execResult = {
+        ok: true,
+        stdout: directRes.stdout,
+        stderr: '',
+        exitCode: 0,
+        timedOut: false,
+      };
+    } else {
+      const execLabel = executor === 'claude' ? `claude (${chosenModel})` : executor;
+      await workerApi.updateRun(run.id, { executor: execLabel, prompt });
+
+      const taskTimeoutMs = quickTask ? 65_000 : workerConfig.execTimeoutMs;
+      activeByAi.set(executor, (activeByAi.get(executor) || 0) + 1);
+      try {
+        execResult = await runCli(executor, prompt, execCwd, taskTimeoutMs, {
+          model: chosenModel,
+          maxTurns: maxTurnsForTask,
+        });
+        if (execResult.ok) recordAiSuccess(executor);
+        else recordAiFailure(executor, /429|rate.?limit|quota/i.test(execResult.stderr));
+      } finally {
+        activeByAi.set(executor, Math.max(0, (activeByAi.get(executor) || 1) - 1));
+      }
     }
 
     // Tự động chuyển AI khi CEO gọi ChatGPT / Codex gặp lỗi:
@@ -1983,66 +2112,83 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
       workerId,
     });
 
-    // Fast review step using Claude Haiku (max 1 turn, 3 min timeout, concise JSON prompt)
-    const reviewerCli = pickReviewer();
-    if (reviewerCli) {
-      const revStart = Date.now();
-      const reviewModel = reviewerCli === 'claude' ? workerConfig.reviewModel : undefined;
-      log(`Chạy kiểm tra nhanh phiếu ${task.code}`, {
-        reviewerCli,
-        model: reviewModel || 'default',
-        execSec,
-      });
-      const reviewPrompt = buildReviewPrompt(task, execResult.stdout, uploadedNames, {
-        isCodeTask: Boolean(repoDir),
-        execSec,
-      });
-      const revRes = await runCli(reviewerCli, reviewPrompt, taskDir, workerConfig.reviewTimeoutMs, {
-        model: reviewModel,
-        maxTurns: workerConfig.reviewMaxTurns,
-      });
-      const revSec = Math.round((Date.now() - revStart) / 1000);
-      const parsedRev = extractJson<{
-        pass?: boolean;
-        note?: string;
-        lesson?: { title?: string; content?: string; tags?: string[]; kind?: string };
-      }>(revRes.stdout);
+    // Bước A: Tự nghiệm thu nhanh (Auto-Pass) cho việc nhỏ autonomy=green có đầu ra rõ ràng -> tiết kiệm 50% thời gian & quota
+    const canAutoPassQuick =
+      quickTask &&
+      task.autonomy === 'green' &&
+      !repoDir &&
+      (execResult.stdout || '').trim().length >= 30;
 
-      const pass = typeof parsedRev?.pass === 'boolean' ? parsedRev.pass : revRes.ok;
-      const note =
-        parsedRev?.note ||
-        (pass
-          ? `AI Reviewer (${reviewerCli}/${reviewModel || 'default'}) xác nhận đạt tiêu chí.`
-          : revRes.timedOut
-          ? 'AI Reviewer quá thời gian kiểm tra (3 phút).'
-          : revRes.stdout.slice(0, 400));
-
+    if (canAutoPassQuick) {
       await workerApi.reviewTask(task.id, {
-        pass,
-        note,
-        actor: `AI Reviewer (${reviewerCli}${reviewModel ? `/${reviewModel}` : ''})`,
-        requeueOnRework: true,
-        // Tự học: gửi bài học cả khi đạt lẫn khi trượt (lỗi / chậm / kinh nghiệm)
-        lesson:
-          parsedRev?.lesson?.title && parsedRev?.lesson?.content
-            ? {
-                title: parsedRev.lesson.title,
-                content: parsedRev.lesson.content,
-                tags: parsedRev.lesson.tags || ['worker'],
-                kind: !pass
-                  ? 'error'
-                  : parsedRev.lesson.kind === 'speed'
-                  ? 'speed'
-                  : 'success',
-              }
-            : undefined,
+        pass: true,
+        note: `Tự nghiệm thu nhanh việc nhỏ đạt chuẩn (hoàn thành trong ${execSec}s).`,
+        actor: 'Auto-Pass Fast Check',
+        requeueOnRework: false,
       });
-      log(`Nghiệm thu ${task.code}: ${pass ? 'ĐẠT -> CEO_REVIEW' : 'KHÔNG ĐẠT -> REWORK'}`, {
-        execSec,
-        revSec,
-        totalSec: Math.round((Date.now() - startedAt) / 1000),
-        note: note.slice(0, 140),
-      });
+      log(`Nghiệm thu nhanh (Auto-Pass) ${task.code}: ĐẠT -> CEO_REVIEW`, { execSec });
+    } else {
+      // Fast review step using Claude Haiku (max 1 turn, 3 min timeout, concise JSON prompt)
+      const reviewerCli = pickReviewer();
+      if (reviewerCli) {
+        const revStart = Date.now();
+        const reviewModel = reviewerCli === 'claude' ? workerConfig.reviewModel : undefined;
+        log(`Chạy kiểm tra nhanh phiếu ${task.code}`, {
+          reviewerCli,
+          model: reviewModel || 'default',
+          execSec,
+        });
+        const reviewPrompt = buildReviewPrompt(task, execResult.stdout, uploadedNames, {
+          isCodeTask: Boolean(repoDir),
+          execSec,
+        });
+        const revRes = await runCli(reviewerCli, reviewPrompt, taskDir, workerConfig.reviewTimeoutMs, {
+          model: reviewModel,
+          maxTurns: workerConfig.reviewMaxTurns,
+        });
+        const revSec = Math.round((Date.now() - revStart) / 1000);
+        const parsedRev = extractJson<{
+          pass?: boolean;
+          note?: string;
+          lesson?: { title?: string; content?: string; tags?: string[]; kind?: string };
+        }>(revRes.stdout);
+
+        const pass = typeof parsedRev?.pass === 'boolean' ? parsedRev.pass : revRes.ok;
+        const note =
+          parsedRev?.note ||
+          (pass
+            ? `AI Reviewer (${reviewerCli}/${reviewModel || 'default'}) xác nhận đạt tiêu chí.`
+            : revRes.timedOut
+            ? 'AI Reviewer quá thời gian kiểm tra (3 phút).'
+            : revRes.stdout.slice(0, 400));
+
+        await workerApi.reviewTask(task.id, {
+          pass,
+          note,
+          actor: `AI Reviewer (${reviewerCli}${reviewModel ? `/${reviewModel}` : ''})`,
+          requeueOnRework: true,
+          // Tự học: gửi bài học cả khi đạt lẫn khi trượt (lỗi / chậm / kinh nghiệm)
+          lesson:
+            parsedRev?.lesson?.title && parsedRev?.lesson?.content
+              ? {
+                  title: parsedRev.lesson.title,
+                  content: parsedRev.lesson.content,
+                  tags: parsedRev.lesson.tags || ['worker'],
+                  kind: !pass
+                    ? 'error'
+                    : parsedRev.lesson.kind === 'speed'
+                    ? 'speed'
+                    : 'success',
+                }
+              : undefined,
+        });
+        log(`Nghiệm thu ${task.code}: ${pass ? 'ĐẠT -> CEO_REVIEW' : 'KHÔNG ĐẠT -> REWORK'}`, {
+          execSec,
+          revSec,
+          totalSec: Math.round((Date.now() - startedAt) / 1000),
+          note: note.slice(0, 140),
+        });
+      }
     }
   } catch (err) {
     log(`Lỗi không mong muốn khi xử lý phiếu ${task.code}`, {

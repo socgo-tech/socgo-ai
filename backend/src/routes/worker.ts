@@ -23,7 +23,7 @@ import { getBlockedExecutors } from '../utils/aiGateway.js';
 import { autoApproveIfFullMode, isFullAutoApproveEnabled } from '../utils/autoApprove.js';
 import { decideApproval } from './approvals.js';
 import { claimBrowserJob, finishBrowserJob } from '../social/browserJobs.js';
-import { isFlowRunnerOnline, resolveGeminiApiKey } from './settings.js';
+import { isFlowRunnerOnline, resolveGeminiApiKey, resolveOpenAiApiKey } from './settings.js';
 import { getAllAgentScores, invalidateAgentScoreCache } from '../utils/agentScoring.js';
 import { recurringRepo } from '../recurring/recurringRepo.js';
 import { templateRepo } from '../templates/templateRepo.js';
@@ -498,6 +498,8 @@ workerRouter.post('/register', async (req, res, next) => {
     broadcastRealtime('workers', 'UPDATE', worker.id);
 
     const defaultAiConc = { claude: 4, codex: 4, gemini: 4, happywan: 2, flow: 1, antigravity: 1 };
+    const openaiKey = settings.openai_enabled ? resolveOpenAiApiKey(settings) : '';
+    const geminiKey = settings.gemini_enabled !== false ? resolveGeminiApiKey(settings) : '';
     res.json({
       data: { ...worker, current_task_id: null, current_task_ids: [] },
       settings: {
@@ -508,6 +510,21 @@ workerRouter.post('/register', async (req, res, next) => {
         ai_concurrency_limits: { ...defaultAiConc, ...(settings.ai_concurrency_limits || {}) },
         monitor_interval_minutes: settings.monitor_interval_minutes ?? 15,
         gateway_blocked: await getBlockedExecutors(settings.ai_gateway_limits).catch(() => []),
+        direct_apis: {
+          openai: openaiKey
+            ? {
+                api_key: openaiKey,
+                model: settings.openai_model || 'gpt-4o-mini',
+                base_url: settings.openai_base_url || 'https://api.openai.com/v1',
+              }
+            : null,
+          gemini: geminiKey
+            ? {
+                api_key: geminiKey,
+                model: settings.gemini_text_model || 'gemini-2.5-flash',
+              }
+            : null,
+        },
       },
     });
   } catch (err) {
@@ -537,6 +554,8 @@ workerRouter.post('/heartbeat', async (req, res, next) => {
     const worker = await repo.updateWorker(body.workerId, patch);
     broadcastRealtime('workers', 'UPDATE', worker.id);
     const defaultAiConc = { claude: 4, codex: 4, gemini: 4, happywan: 2, flow: 1, antigravity: 1 };
+    const openaiKey = settings.openai_enabled ? resolveOpenAiApiKey(settings) : '';
+    const geminiKey = settings.gemini_enabled !== false ? resolveGeminiApiKey(settings) : '';
     res.json({
       data: worker,
       settings: {
@@ -547,6 +566,21 @@ workerRouter.post('/heartbeat', async (req, res, next) => {
         ai_concurrency_limits: { ...defaultAiConc, ...(settings.ai_concurrency_limits || {}) },
         monitor_interval_minutes: settings.monitor_interval_minutes ?? 15,
         gateway_blocked: await getBlockedExecutors(settings.ai_gateway_limits).catch(() => []),
+        direct_apis: {
+          openai: openaiKey
+            ? {
+                api_key: openaiKey,
+                model: settings.openai_model || 'gpt-4o-mini',
+                base_url: settings.openai_base_url || 'https://api.openai.com/v1',
+              }
+            : null,
+          gemini: geminiKey
+            ? {
+                api_key: geminiKey,
+                model: settings.gemini_text_model || 'gemini-2.5-flash',
+              }
+            : null,
+        },
       },
     });
   } catch (err) {

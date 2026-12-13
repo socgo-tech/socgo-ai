@@ -2,6 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { workerConfig } from './config.js';
 
+export interface DirectApiSettings {
+  openai?: { api_key: string; model: string; base_url: string } | null;
+  gemini?: { api_key: string; model: string } | null;
+}
+
 export interface WorkerSettings {
   worker_enabled: boolean;
   auto_ceo: boolean;
@@ -11,6 +16,8 @@ export interface WorkerSettings {
   monitor_interval_minutes?: number;
   /** SG-019: AI đã hết hạn mức hôm nay (AI Gateway) — không dùng nữa cho tới 0h. */
   gateway_blocked?: string[];
+  /** Bước A: Gọi trực tiếp OpenAI / Gemini HTTP API không cần spawn CLI nặng RAM */
+  direct_apis?: DirectApiSettings;
 }
 
 export interface DependencyOutput {
