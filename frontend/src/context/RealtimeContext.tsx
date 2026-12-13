@@ -138,7 +138,7 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
   return <RealtimeContext.Provider value={value}>{children}</RealtimeContext.Provider>;
 }
 
-export function useRealtime(topics?: RealtimeTopic[], onEvent?: Listener) {
+export function useRealtime(topics?: RealtimeTopic[], onEvent?: Listener, debounceMs = 250) {
   const ctx = useContext(RealtimeContext);
   if (!ctx) throw new Error('useRealtime must be used inside RealtimeProvider');
 
@@ -147,8 +147,23 @@ export function useRealtime(topics?: RealtimeTopic[], onEvent?: Listener) {
 
   useEffect(() => {
     if (!topics || topics.length === 0 || !onEvent) return;
-    return ctx.subscribe(topics, () => cbRef.current?.());
-  }, [ctx, JSON.stringify(topics)]);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const unsub = ctx.subscribe(topics, () => {
+      if (debounceMs <= 0) {
+        cbRef.current?.();
+        return;
+      }
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        cbRef.current?.();
+      }, debounceMs);
+    });
+    return () => {
+      if (timer) clearTimeout(timer);
+      unsub();
+    };
+  }, [ctx, JSON.stringify(topics), debounceMs]);
 
   return ctx;
 }

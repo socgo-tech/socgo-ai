@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider, useAuth } from '@/context/AuthContext';
 import { RealtimeProvider } from '@/context/RealtimeContext';
@@ -7,39 +7,48 @@ import { ToastProvider } from '@/context/ToastContext';
 import { AppShell } from '@/components/AppShell';
 import { InstallAppBanner } from '@/components/InstallAppBanner';
 import { LoginPage } from '@/pages/LoginPage';
-import { DashboardPage } from '@/pages/DashboardPage';
-import { CeoPage } from '@/pages/CeoPage';
-import { ProjectsPage } from '@/pages/ProjectsPage';
-import { ProjectDetailPage } from '@/pages/ProjectDetailPage';
-import { TasksPage } from '@/pages/TasksPage';
-import { PeoplePage } from '@/pages/PeoplePage';
-import { AgentProfilePage } from '@/pages/AgentProfilePage';
-import { ApprovalsPage } from '@/pages/ApprovalsPage';
-import { KnowledgePage } from '@/pages/KnowledgePage';
-import { ReportsPage } from '@/pages/ReportsPage';
-import { SettingsPage } from '@/pages/SettingsPage';
-import { ZaloOverviewPage } from '@/pages/zalo/ZaloOverviewPage';
-import { ZaloAccountsPage } from '@/pages/zalo/ZaloAccountsPage';
-import { ZaloCampaignsPage } from '@/pages/zalo/ZaloCampaignsPage';
-import { ZaloCreateCampaignPage } from '@/pages/zalo/ZaloCreateCampaignPage';
-import { ZaloCampaignDetailPage } from '@/pages/zalo/ZaloCampaignDetailPage';
-import { ZaloInboxPage } from '@/pages/zalo/ZaloInboxPage';
-import { ZaloGroupsPage } from '@/pages/zalo/ZaloGroupsPage';
-import { EmailOverviewPage } from '@/pages/email/EmailOverviewPage';
-import { EmailAccountsPage } from '@/pages/email/EmailAccountsPage';
-import { EmailCampaignsPage } from '@/pages/email/EmailCampaignsPage';
-import { EmailCreateCampaignPage } from '@/pages/email/EmailCreateCampaignPage';
-import { EmailCampaignDetailPage } from '@/pages/email/EmailCampaignDetailPage';
-import { EmailInboxPage } from '@/pages/email/EmailInboxPage';
-import { EmailContactsPage } from '@/pages/email/EmailContactsPage';
-import { SocialOverviewPage } from '@/pages/social/SocialOverviewPage';
-import { SocialPlatformPage } from '@/pages/social/SocialPlatformPage';
-import { SocialPostsPage } from '@/pages/social/SocialPostsPage';
-import { CrmPage } from '@/pages/crm/CrmPage';
-import { BusinessDirectoryPage } from '@/pages/business/BusinessDirectoryPage';
-import { RecurringTasksPage } from '@/pages/RecurringTasksPage';
-import { TemplatesPage } from '@/pages/TemplatesPage';
-import { AssetsPage } from '@/pages/AssetsPage';
+
+const DashboardPage = lazy(() => import('@/pages/DashboardPage').then((m) => ({ default: m.DashboardPage })));
+const CeoPage = lazy(() => import('@/pages/CeoPage').then((m) => ({ default: m.CeoPage })));
+const ProjectsPage = lazy(() => import('@/pages/ProjectsPage').then((m) => ({ default: m.ProjectsPage })));
+const ProjectDetailPage = lazy(() => import('@/pages/ProjectDetailPage').then((m) => ({ default: m.ProjectDetailPage })));
+const TasksPage = lazy(() => import('@/pages/TasksPage').then((m) => ({ default: m.TasksPage })));
+const PeoplePage = lazy(() => import('@/pages/PeoplePage').then((m) => ({ default: m.PeoplePage })));
+const AgentProfilePage = lazy(() => import('@/pages/AgentProfilePage').then((m) => ({ default: m.AgentProfilePage })));
+const ApprovalsPage = lazy(() => import('@/pages/ApprovalsPage').then((m) => ({ default: m.ApprovalsPage })));
+const KnowledgePage = lazy(() => import('@/pages/KnowledgePage').then((m) => ({ default: m.KnowledgePage })));
+const ReportsPage = lazy(() => import('@/pages/ReportsPage').then((m) => ({ default: m.ReportsPage })));
+const SettingsPage = lazy(() => import('@/pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
+const ZaloOverviewPage = lazy(() => import('@/pages/zalo/ZaloOverviewPage').then((m) => ({ default: m.ZaloOverviewPage })));
+const ZaloAccountsPage = lazy(() => import('@/pages/zalo/ZaloAccountsPage').then((m) => ({ default: m.ZaloAccountsPage })));
+const ZaloCampaignsPage = lazy(() => import('@/pages/zalo/ZaloCampaignsPage').then((m) => ({ default: m.ZaloCampaignsPage })));
+const ZaloCreateCampaignPage = lazy(() => import('@/pages/zalo/ZaloCreateCampaignPage').then((m) => ({ default: m.ZaloCreateCampaignPage })));
+const ZaloCampaignDetailPage = lazy(() => import('@/pages/zalo/ZaloCampaignDetailPage').then((m) => ({ default: m.ZaloCampaignDetailPage })));
+const ZaloInboxPage = lazy(() => import('@/pages/zalo/ZaloInboxPage').then((m) => ({ default: m.ZaloInboxPage })));
+const ZaloGroupsPage = lazy(() => import('@/pages/zalo/ZaloGroupsPage').then((m) => ({ default: m.ZaloGroupsPage })));
+const EmailOverviewPage = lazy(() => import('@/pages/email/EmailOverviewPage').then((m) => ({ default: m.EmailOverviewPage })));
+const EmailAccountsPage = lazy(() => import('@/pages/email/EmailAccountsPage').then((m) => ({ default: m.EmailAccountsPage })));
+const EmailCampaignsPage = lazy(() => import('@/pages/email/EmailCampaignsPage').then((m) => ({ default: m.EmailCampaignsPage })));
+const EmailCreateCampaignPage = lazy(() => import('@/pages/email/EmailCreateCampaignPage').then((m) => ({ default: m.EmailCreateCampaignPage })));
+const EmailCampaignDetailPage = lazy(() => import('@/pages/email/EmailCampaignDetailPage').then((m) => ({ default: m.EmailCampaignDetailPage })));
+const EmailInboxPage = lazy(() => import('@/pages/email/EmailInboxPage').then((m) => ({ default: m.EmailInboxPage })));
+const EmailContactsPage = lazy(() => import('@/pages/email/EmailContactsPage').then((m) => ({ default: m.EmailContactsPage })));
+const SocialOverviewPage = lazy(() => import('@/pages/social/SocialOverviewPage').then((m) => ({ default: m.SocialOverviewPage })));
+const SocialPlatformPage = lazy(() => import('@/pages/social/SocialPlatformPage').then((m) => ({ default: m.SocialPlatformPage })));
+const SocialPostsPage = lazy(() => import('@/pages/social/SocialPostsPage').then((m) => ({ default: m.SocialPostsPage })));
+const CrmPage = lazy(() => import('@/pages/crm/CrmPage').then((m) => ({ default: m.CrmPage })));
+const BusinessDirectoryPage = lazy(() => import('@/pages/business/BusinessDirectoryPage').then((m) => ({ default: m.BusinessDirectoryPage })));
+const RecurringTasksPage = lazy(() => import('@/pages/RecurringTasksPage').then((m) => ({ default: m.RecurringTasksPage })));
+const TemplatesPage = lazy(() => import('@/pages/TemplatesPage').then((m) => ({ default: m.TemplatesPage })));
+const AssetsPage = lazy(() => import('@/pages/AssetsPage').then((m) => ({ default: m.AssetsPage })));
+
+function PageLoader() {
+  return (
+    <div className="empty" style={{ padding: '48px 16px' }}>
+      Đang tải giao diện...
+    </div>
+  );
+}
 
 function ProtectedShell({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
@@ -53,7 +62,11 @@ function ProtectedShell({ children }: { children: React.ReactNode }) {
   if (!user) {
     return <Navigate to="/login" replace />;
   }
-  return <AppShell>{children}</AppShell>;
+  return (
+    <AppShell>
+      <Suspense fallback={<PageLoader />}>{children}</Suspense>
+    </AppShell>
+  );
 }
 
 export function App() {
