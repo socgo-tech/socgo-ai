@@ -151,9 +151,11 @@ export function BusinessDirectoryPage() {
     duration_ms: number;
   } | null>(null);
 
-  // Batch Website Enricher (Đợt 1 — 10s/web)
+  // Batch Website Enricher (ưu tiên dữ liệu mới thêm gần nhất — 10s/web)
   const [batchOpen, setBatchOpen] = useState(false);
   const [batchProvince, setBatchProvince] = useState('');
+  const [batchScope, setBatchScope] = useState<'all_pending' | 'newest_only'>('all_pending');
+  const [batchScopeTouched, setBatchScopeTouched] = useState(false);
   const [batchConcurrency, setBatchConcurrency] = useState(16);
   const [batchStatus, setBatchStatus] = useState<Awaited<ReturnType<typeof api.businessBatchEnrichStatus>> | null>(null);
   const [batchBusy, setBatchBusy] = useState(false);
@@ -172,6 +174,16 @@ export function BusinessDirectoryPage() {
     void loadBatchStatus();
   }, [loadBatchStatus]);
 
+  // Nếu có dữ liệu mới thêm sau lần quét gần nhất -> tự ưu tiên chọn chế độ "Chỉ quét dữ liệu mới thêm"
+  useEffect(() => {
+    if (batchScopeTouched || !batchStatus || batchStatus.running) return;
+    if (batchStatus.overview.last_enriched_at && batchStatus.overview.newest_pending > 0) {
+      setBatchScope('newest_only');
+    } else {
+      setBatchScope('all_pending');
+    }
+  }, [batchStatus, batchScopeTouched]);
+
   useEffect(() => {
     if (!batchStatus?.running && !batchOpen) return;
     const ms = batchStatus?.running ? 3000 : 8000;
@@ -186,11 +198,16 @@ export function BusinessDirectoryPage() {
     try {
       const st = await api.businessBatchEnrichStart({
         province: batchProvince,
+        scope: batchScope,
         concurrency: batchConcurrency,
         timeout_ms: 10_000,
       });
       setBatchStatus(st);
-      showToast('Đã bật Quét Website hàng loạt (Đợt 1 · 10 giây/web).');
+      showToast(
+        batchScope === 'newest_only'
+          ? 'Đã bật Quét Website cho dữ liệu mới thêm gần nhất (10 giây/web).'
+          : 'Đã bật Quét Website hàng loạt — ưu tiên dữ liệu mới nhất trước (10 giây/web).'
+      );
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Không bật được quét hàng loạt.');
     } finally {
@@ -691,7 +708,7 @@ export function BusinessDirectoryPage() {
         </button>
       </section>
 
-      {/* Đợt 1: Thanh điều khiển Quét Website hàng loạt (10s/web) */}
+      {/* Thanh điều khiển Quét Website hàng loạt (10s/web, ưu tiên dữ liệu mới nhất) */}
       {batchStatus && (
         <div className={`card bd-batch-bar ${batchStatus.running ? 'is-running' : ''}`}>
           <div className="bd-batch-left">
@@ -705,8 +722,8 @@ export function BusinessDirectoryPage() {
             <div style={{ minWidth: 0, flex: 1 }}>
               <div className="strong small">
                 {batchStatus.running
-                  ? `Đang quét Website Đợt 1 (10s/web · ${batchStatus.concurrency} luồng)${batchStatus.province ? ` · ${batchStatus.province}` : ''}`
-                  : 'Quét bổ sung Email & SĐT từ Website (Đợt 1 · 10s/web · 0đ)'}
+                  ? `Đang quét Website (${batchStatus.scope === 'newest_only' ? 'dữ liệu mới thêm' : 'mới nhất trước'} · ${batchStatus.concurrency} luồng)${batchStatus.province ? ` · ${batchStatus.province}` : ''}`
+                  : 'Quét bổ sung Email & SĐT từ Website (10s/web · 0đ)'}
               </div>
               <div className="tiny muted">
                 {batchStatus.running ? (
@@ -719,7 +736,12 @@ export function BusinessDirectoryPage() {
                   </>
                 ) : (
                   <>
-                    Còn <strong>{batchStatus.overview.pending.toLocaleString('vi-VN')}</strong> / {batchStatus.overview.total_with_website.toLocaleString('vi-VN')} đối tác có Website chờ quét (tự lưu tiến độ, dừng lúc nào chạy tiếp lúc đó).
+                    {batchStatus.overview.last_enriched_at && batchStatus.overview.newest_pending > 0 ? (
+                      <>
+                        Có <strong style={{ color: 'var(--primary)' }}>{batchStatus.overview.newest_pending.toLocaleString('vi-VN')}</strong> đối tác mới thêm chờ quét ·{' '}
+                      </>
+                    ) : null}
+                    Tổng chờ quét: <strong>{batchStatus.overview.pending.toLocaleString('vi-VN')}</strong> / {batchStatus.overview.total_with_website.toLocaleString('vi-VN')} đối tác có Website (tự động quét từ mới nhất, không quét lại bản ghi cũ).
                   </>
                 )}
               </div>
@@ -745,7 +767,7 @@ export function BusinessDirectoryPage() {
               }}
             >
               <Globe style={{ width: 14, height: 14 }} />
-              <span>{batchStatus.running ? 'Xem tiến độ' : 'Quét Đợt 1'}</span>
+              <span>{batchStatus.running ? 'Xem tiến độ' : 'Quét Website'}</span>
             </button>
           </div>
         </div>
@@ -1333,18 +1355,24 @@ export function BusinessDirectoryPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Batch Website Enricher Modal (Đợt 1 — 10s/web) */}
+      {/* Batch Website Enricher Modal */}
       <Dialog open={batchOpen} onOpenChange={setBatchOpen}>
         <DialogContent
-          title="Quét bổ sung Email & SĐT từ Website (Đợt 1)"
-          description="Mỗi Website quét tối đa 10 giây (trang chủ + /lien-he + /contact + /gioi-thieu). Lưu tiến độ trực tiếp vào PostgreSQL, tạm dừng chạy tiếp không bị quét trùng."
+          title="Quét bổ sung Email & SĐT từ Website"
+          description="Mỗi Website quét tối đa 10 giây (trang chủ + /lien-he + /contact + /gioi-thieu). Luôn ưu tiên quét từ lần thêm dữ liệu gần nhất, tự lưu tiến độ vào PostgreSQL và không quét lại bản ghi cũ."
         >
           <div className="stack" style={{ gap: 14 }}>
             {batchStatus && (
               <>
                 <div className="grid3" style={{ gap: 8 }}>
                   <div className="card" style={{ padding: '10px 12px' }}>
-                    <div className="tiny muted">Chờ quét</div>
+                    <div className="tiny muted">Mới thêm chờ quét</div>
+                    <div className="strong" style={{ fontSize: 18, color: 'var(--primary)' }}>
+                      {batchStatus.overview.newest_pending.toLocaleString('vi-VN')}
+                    </div>
+                  </div>
+                  <div className="card" style={{ padding: '10px 12px' }}>
+                    <div className="tiny muted">Tổng chờ quét</div>
                     <div className="strong" style={{ fontSize: 18 }}>
                       {batchStatus.overview.pending.toLocaleString('vi-VN')}
                     </div>
@@ -1355,18 +1383,12 @@ export function BusinessDirectoryPage() {
                       {batchStatus.overview.with_email.toLocaleString('vi-VN')}
                     </div>
                   </div>
-                  <div className="card" style={{ padding: '10px 12px' }}>
-                    <div className="tiny muted">Đã quét xong</div>
-                    <div className="strong" style={{ fontSize: 18, color: 'var(--primary)' }}>
-                      {(batchStatus.overview.enriched + batchStatus.overview.no_data + batchStatus.overview.error).toLocaleString('vi-VN')}
-                    </div>
-                  </div>
                 </div>
 
                 {batchStatus.overview.total_with_website > 0 && (
                   <div>
                     <div className="between tiny muted" style={{ marginBottom: 4 }}>
-                      <span>Tiến độ tổng Đợt 1</span>
+                      <span>Tiến độ tổng</span>
                       <span>
                         {Math.round(
                           ((batchStatus.overview.total_with_website - batchStatus.overview.pending) /
@@ -1411,6 +1433,26 @@ export function BusinessDirectoryPage() {
                 )}
               </>
             )}
+
+            <label className="zjg-field">
+              <span>Chế độ quét</span>
+              <select
+                className="field"
+                value={batchScope}
+                disabled={Boolean(batchStatus?.running)}
+                onChange={(e) => {
+                  setBatchScopeTouched(true);
+                  setBatchScope(e.target.value === 'newest_only' ? 'newest_only' : 'all_pending');
+                }}
+              >
+                <option value="newest_only">
+                  Chỉ quét dữ liệu mới thêm gần nhất ({(batchStatus?.overview.newest_pending ?? 0).toLocaleString('vi-VN')} đối tác)
+                </option>
+                <option value="all_pending">
+                  Quét toàn bộ chưa quét — ưu tiên mới nhất trước ({(batchStatus?.overview.pending ?? 0).toLocaleString('vi-VN')} đối tác)
+                </option>
+              </select>
+            </label>
 
             <div className="grid2" style={{ gap: 10 }}>
               <label className="zjg-field">
@@ -1465,11 +1507,16 @@ export function BusinessDirectoryPage() {
                 <button
                   type="button"
                   className="btn primary"
-                  disabled={batchBusy || (batchStatus?.overview.pending ?? 0) === 0}
+                  disabled={
+                    batchBusy ||
+                    (batchScope === 'newest_only'
+                      ? (batchStatus?.overview.newest_pending ?? 0) === 0
+                      : (batchStatus?.overview.pending ?? 0) === 0)
+                  }
                   onClick={() => void handleStartBatchEnrich()}
                 >
                   <Sparkles style={{ width: 14, height: 14 }} />
-                  <span>{batchBusy ? 'Đang khởi động...' : 'Bắt đầu quét Đợt 1 (10s/web)'}</span>
+                  <span>{batchBusy ? 'Đang khởi động...' : 'Bắt đầu quét (10s/web)'}</span>
                 </button>
               )}
             </div>

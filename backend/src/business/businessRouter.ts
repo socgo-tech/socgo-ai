@@ -38,7 +38,7 @@ businessRouter.post('/deduplicate/run', (_req, res) => {
   res.status(202).json({ data: status });
 });
 
-// Đợt 1: Quét Website hàng loạt (10s/web, chạy nền có checkpoint lưu PostgreSQL)
+// Quét Website hàng loạt (ưu tiên dữ liệu mới thêm gần nhất, 10s/web, lưu tiến độ PostgreSQL)
 businessRouter.get('/batch-enrich/status', async (req, res, next) => {
   try {
     const province = typeof req.query.province === 'string' ? req.query.province : undefined;
@@ -54,6 +54,7 @@ businessRouter.post('/batch-enrich/start', async (req, res, next) => {
     const body = req.body || {};
     const data = await batchEnricher.start({
       province: typeof body.province === 'string' ? body.province : '',
+      scope: body.scope === 'newest_only' ? 'newest_only' : 'all_pending',
       concurrency: body.concurrency ? Number(body.concurrency) : 16,
       timeout_ms: body.timeout_ms ? Number(body.timeout_ms) : 10_000,
     });

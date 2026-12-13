@@ -3,10 +3,13 @@ import { getPool } from '../db/pgClient.js';
 import { logInfo, logWarn } from '../utils/logger.js';
 import { mergeCsvUnique, scrapeWebsiteContacts } from './websiteEnricher.js';
 
+export type BatchEnrichScope = 'all_pending' | 'newest_only';
+
 export interface BatchEnrichStatus {
   running: boolean;
   stopping: boolean;
   province: string;
+  scope: BatchEnrichScope;
   concurrency: number;
   timeout_ms: number;
   started_at: string | null;
@@ -23,6 +26,8 @@ export interface BatchEnrichStatus {
   overview: {
     total_with_website: number;
     pending: number;
+    newest_pending: number;
+    last_enriched_at: string | null;
     enriched: number;
     no_data: number;
     error: number;
@@ -48,6 +53,8 @@ const state = {
   running: false,
   stopping: false,
   province: '',
+  scope: 'all_pending' as BatchEnrichScope,
+  since_at: null as string | null,
   concurrency: 16,
   timeout_ms: 10_000,
   started_at: null as string | null,
@@ -62,16 +69,34 @@ const state = {
   last_item: '',
 };
 
-async function fetchOverview(province = ''): Promise<BatchEnrichStatus['overview']> {
+async function fetchLastEnrichedAt(): Promise<string | null> {
+  const { rows } = await getPool().query<{ last_at: string | null }>(
+    `SELECT MAX(enriched_at) AS last_at
+       FROM public.business_directory
+      WHERE company_id = $1`,
+    [config.defaultCompanyId]
+  );
+  return rows[0]?.last_at || null;
+}
+
+async function fetchOverview(province = '', fixedSinceAt?: string | null): Promise<BatchEnrichStatus['overview']> {
+  const lastEnrichedAt = fixedSinceAt !== undefined ? fixedSinceAt : await fetchLastEnrichedAt();
   const params: unknown[] = [config.defaultCompanyId];
   let provClause = '';
   if (province.trim()) {
     params.push(province.trim());
-    provClause = `AND province = $2`;
+    provClause = `AND province = $${params.length}`;
   }
+  let newestExpr = `COUNT(*) FILTER (WHERE COALESCE(TRIM(website), '') <> '' AND COALESCE(enrich_status, 'pending') = 'pending')`;
+  if (lastEnrichedAt) {
+    params.push(lastEnrichedAt);
+    newestExpr = `COUNT(*) FILTER (WHERE COALESCE(TRIM(website), '') <> '' AND COALESCE(enrich_status, 'pending') = 'pending' AND created_at > $${params.length}::timestamptz)`;
+  }
+
   const { rows } = await getPool().query<{
     total_with_website: string;
     pending: string;
+    newest_pending: string;
     enriched: string;
     no_data: string;
     error: string;
@@ -81,6 +106,7 @@ async function fetchOverview(province = ''): Promise<BatchEnrichStatus['overview
     `SELECT
        COUNT(*) FILTER (WHERE COALESCE(TRIM(website), '') <> '') AS total_with_website,
        COUNT(*) FILTER (WHERE COALESCE(TRIM(website), '') <> '' AND COALESCE(enrich_status, 'pending') = 'pending') AS pending,
+       ${newestExpr} AS newest_pending,
        COUNT(*) FILTER (WHERE enrich_status = 'enriched') AS enriched,
        COUNT(*) FILTER (WHERE enrich_status = 'no_data') AS no_data,
        COUNT(*) FILTER (WHERE enrich_status = 'error') AS error,
@@ -94,6 +120,8 @@ async function fetchOverview(province = ''): Promise<BatchEnrichStatus['overview
   return {
     total_with_website: Number(r?.total_with_website || 0),
     pending: Number(r?.pending || 0),
+    newest_pending: Number(r?.newest_pending || 0),
+    last_enriched_at: lastEnrichedAt,
     enriched: Number(r?.enriched || 0),
     no_data: Number(r?.no_data || 0),
     error: Number(r?.error || 0),
@@ -169,7 +197,12 @@ async function runBatchLoop(): Promise<void> {
       let provClause = '';
       if (state.province.trim()) {
         params.push(state.province.trim());
-        provClause = `AND province = $3`;
+        provClause = `AND province = $${params.length}`;
+      }
+      let sinceClause = '';
+      if (state.scope === 'newest_only' && state.since_at) {
+        params.push(state.since_at);
+        sinceClause = `AND created_at > $${params.length}::timestamptz`;
       }
 
       const { rows } = await getPool().query<PendingRow>(
@@ -180,7 +213,8 @@ async function runBatchLoop(): Promise<void> {
             AND COALESCE(TRIM(website), '') <> ''
             AND COALESCE(enrich_status, 'pending') = 'pending'
             ${provClause}
-          ORDER BY (CASE WHEN COALESCE(TRIM(email), '') = '' THEN 0 ELSE 1 END), id
+            ${sinceClause}
+          ORDER BY created_at DESC, (CASE WHEN COALESCE(TRIM(email), '') = '' THEN 0 ELSE 1 END), id DESC
           LIMIT $2`,
         params
       );
@@ -216,15 +250,17 @@ async function runBatchLoop(): Promise<void> {
 export const batchEnricher = {
   async getStatus(provinceOverride?: string): Promise<BatchEnrichStatus> {
     const prov = provinceOverride !== undefined ? provinceOverride : state.province;
-    const overview = await fetchOverview(prov);
+    const overview = await fetchOverview(prov, state.running ? state.since_at : undefined);
     const elapsedMin = state.started_ms > 0 ? Math.max(0.05, (Date.now() - state.started_ms) / 60_000) : 0;
-    const ratePerMin = state.processed > 0 && elapsedMin > 0 ? Math.round(state.processed / elapsedMin) : 0;
-    const etaMin = state.running && ratePerMin > 0 ? Math.ceil(overview.pending / ratePerMin) : null;
+    const ratePerMin = state.processed > 0 ? Math.round(state.processed / elapsedMin) : 0;
+    const remaining = state.scope === 'newest_only' ? overview.newest_pending : overview.pending;
+    const etaMin = state.running && ratePerMin > 0 ? Math.ceil(remaining / ratePerMin) : null;
 
     return {
       running: state.running,
       stopping: state.stopping,
       province: state.province,
+      scope: state.scope,
       concurrency: state.concurrency,
       timeout_ms: state.timeout_ms,
       started_at: state.started_at,
@@ -242,13 +278,18 @@ export const batchEnricher = {
     };
   },
 
-  async start(opts: { province?: string; concurrency?: number; timeout_ms?: number } = {}): Promise<BatchEnrichStatus> {
+  async start(
+    opts: { province?: string; concurrency?: number; timeout_ms?: number; scope?: BatchEnrichScope } = {}
+  ): Promise<BatchEnrichStatus> {
     if (state.running) {
       return this.getStatus();
     }
+    const lastEnrichedAt = await fetchLastEnrichedAt();
     state.running = true;
     state.stopping = false;
     state.province = (opts.province || '').trim();
+    state.scope = opts.scope === 'newest_only' ? 'newest_only' : 'all_pending';
+    state.since_at = state.scope === 'newest_only' ? lastEnrichedAt : null;
     state.concurrency = Math.max(4, Math.min(25, Number(opts.concurrency) || 16));
     state.timeout_ms = Math.max(4_000, Math.min(15_000, Number(opts.timeout_ms) || 10_000));
     state.started_at = new Date().toISOString();

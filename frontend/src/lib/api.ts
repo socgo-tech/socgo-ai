@@ -1415,6 +1415,7 @@ export const api = {
         running: boolean;
         stopping: boolean;
         province: string;
+        scope: 'all_pending' | 'newest_only';
         concurrency: number;
         timeout_ms: number;
         started_at: string | null;
@@ -1431,6 +1432,8 @@ export const api = {
         overview: {
           total_with_website: number;
           pending: number;
+          newest_pending: number;
+          last_enriched_at: string | null;
           enriched: number;
           no_data: number;
           error: number;
@@ -1441,7 +1444,14 @@ export const api = {
     }>(`/businesses/batch-enrich/status${qs}`);
     return res.data;
   },
-  async businessBatchEnrichStart(payload: { province?: string; concurrency?: number; timeout_ms?: number } = {}) {
+  async businessBatchEnrichStart(
+    payload: {
+      province?: string;
+      scope?: 'all_pending' | 'newest_only';
+      concurrency?: number;
+      timeout_ms?: number;
+    } = {}
+  ) {
     const res = await request<{ data: Awaited<ReturnType<typeof api.businessBatchEnrichStatus>> }>(
       '/businesses/batch-enrich/start',
       {
