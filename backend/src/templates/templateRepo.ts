@@ -336,6 +336,7 @@ class TaskTemplateRepository {
       const goal = interpolate(step.prompt_template || step.title, vars);
       const expected = interpolate(step.expected_output || 'Hoàn thành đúng yêu cầu mẫu.', vars);
 
+      const autonomy = step.autonomy || 'green';
       const task = await repo.createTask({
         project_id: project.id,
         assignee_agent_id: assignee?.id || null,
@@ -344,12 +345,29 @@ class TaskTemplateRepository {
         inputs: `Chạy từ mẫu ${tpl.code} (${tpl.name}) · Biến: ${JSON.stringify(vars)}`,
         expected_output: expected,
         acceptance_criteria: 'Đúng yêu cầu mẫu, đúng giới hạn kỹ thuật, hoàn thành trước hạn.',
-        autonomy: step.autonomy || 'green',
+        autonomy,
         status: 'QUEUED',
         depends_on: deps,
         executor: step.executor || 'claude',
         due_date: dueDate,
       });
+
+      // Phiếu mức đỏ từ Mẫu việc phải có bản ghi approval = 'approved' thì claim_next_task() mới nhận việc!
+      if (autonomy === 'red') {
+        const appr = await repo.createApproval({
+          project_id: project.id,
+          task_id: task.id,
+          title: `Tự duyệt Mẫu ${tpl.code}: ${task.code} – ${task.title}`.slice(0, 180),
+          content: `${goal}\nĐầu ra kỳ vọng: ${expected}`.slice(0, 1000),
+          level: 'red',
+        });
+        await repo.updateApproval(appr.id, {
+          status: 'approved',
+          director_note: `Tự duyệt tự động khi kích hoạt Mẫu việc ${tpl.code} (${tpl.name}).`,
+          decided_at: new Date().toISOString(),
+        });
+        broadcastRealtime('approvals', 'INSERT', appr.id);
+      }
 
       await repo.addTaskLog({
         task_id: task.id,
