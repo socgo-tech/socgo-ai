@@ -76,8 +76,17 @@ ceoRouter.get('/messages', async (req, res, next) => {
   try {
     const projectId = typeof req.query.projectId === 'string' && req.query.projectId ? req.query.projectId : undefined;
     const messages = await repo.listCeoMessages(projectId);
-    const approvals = await repo.listApprovals();
-    const approvalMap = new Map(approvals.map((a) => [a.id, a]));
+    const approvalIds = Array.from(
+      new Set(messages.map((m) => m.approval_id).filter((id): id is string => Boolean(id)))
+    );
+    const approvals =
+      approvalIds.length > 0
+        ? await getPool()
+            .query<Record<string, unknown>>(`SELECT * FROM public.approvals WHERE id = ANY($1::uuid[])`, [approvalIds])
+            .then((r) => r.rows)
+            .catch(() => [])
+        : [];
+    const approvalMap = new Map(approvals.map((a) => [String(a.id), a]));
 
     const enriched = messages.map((m) => ({
       ...m,

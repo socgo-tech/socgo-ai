@@ -16,6 +16,34 @@ export class AppError extends Error {
 }
 
 export function errorHandler(err: unknown, req: Request, res: Response, _next: NextFunction) {
+  if (res.headersSent) {
+    logError('Error after headers sent', {
+      path: redactUrlSecrets(req.originalUrl),
+      message: err instanceof Error ? err.message : String(err),
+    });
+    return;
+  }
+
+  if (err instanceof SyntaxError && 'status' in err && (err as { status?: number }).status === 400) {
+    res.status(400).json({
+      error: {
+        code: 'INVALID_JSON',
+        message: 'Dữ liệu JSON gửi lên không đúng định dạng.',
+      },
+    });
+    return;
+  }
+
+  if (err && typeof err === 'object' && 'code' in err && (err as { code?: string }).code === '22P02') {
+    res.status(400).json({
+      error: {
+        code: 'INVALID_ID',
+        message: 'Mã định danh (UUID) không hợp lệ.',
+      },
+    });
+    return;
+  }
+
   if (err instanceof ZodError) {
     const issues = err.issues.map((i) => ({
       path: i.path.join('.'),
