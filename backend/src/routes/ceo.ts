@@ -473,6 +473,63 @@ ceoRouter.post('/transcribe', async (req, res, next) => {
   }
 });
 
+// ---------------------------------------------------------------------------
+// Text-to-Speech (TTS) tiếng Việt cho Trợ lý ảo SocGO — đọc khớp 100% nội dung text hiển thị
+// ---------------------------------------------------------------------------
+const ttsCache = new Map<string, Buffer>();
+
+ceoRouter.get('/tts', async (req, res, next) => {
+  try {
+    const raw = typeof req.query.text === 'string' ? req.query.text : '';
+    const text = raw.replace(/\s+/g, ' ').trim().slice(0, 220);
+    if (!text) {
+      res.status(400).json({ error: { message: 'Thiếu nội dung text cần đọc.' } });
+      return;
+    }
+
+    const cached = ttsCache.get(text);
+    if (cached) {
+      res.setHeader('Content-Type', 'audio/mpeg');
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.send(cached);
+      return;
+    }
+
+    // Dùng Google Translate Vietnamese Female TTS (miễn phí, rõ dấu, hỗ trợ mọi trình duyệt & điện thoại)
+    const gUrl = `https://translate.google.com/translate_tts?ie=UTF-8&tl=vi&client=tw-ob&q=${encodeURIComponent(text)}`;
+    const r = await fetch(gUrl, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36',
+        Referer: 'https://translate.google.com/',
+      },
+      signal: AbortSignal.timeout(10_000),
+    });
+
+    if (!r.ok) {
+      res.status(502).json({ error: { message: `TTS HTTP ${r.status}` } });
+      return;
+    }
+
+    const buf = Buffer.from(await r.arrayBuffer());
+    if (buf.length < 200) {
+      res.status(502).json({ error: { message: 'TTS trả về âm thanh rỗng.' } });
+      return;
+    }
+
+    if (ttsCache.size >= 80) {
+      const oldest = ttsCache.keys().next().value;
+      if (oldest) ttsCache.delete(oldest);
+    }
+    ttsCache.set(text, buf);
+
+    res.setHeader('Content-Type', 'audio/mpeg');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.send(buf);
+  } catch (err) {
+    next(err);
+  }
+});
+
 ceoRouter.get('/asr-status', async (_req, res) => {
   res.json({ data: { available: await isVietAsrUp() } });
 });

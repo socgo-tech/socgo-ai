@@ -198,7 +198,7 @@ export function DecisionAssistantStage({
     }
   }, []);
 
-  // Tự động đổi câu thoại & đọc giọng nói mỗi 5 giây khi không có thao tác
+  // Tự động đổi câu thoại & đọc giọng nói mỗi 8 giây (đủ thời gian đọc trọn câu báo cáo không bị cắt ngang)
   useEffect(() => {
     const id = window.setInterval(() => {
       setLineIdx((prev) => {
@@ -209,7 +209,7 @@ export function DecisionAssistantStage({
         }
         return next;
       });
-    }, 5500);
+    }, 8000);
     return () => window.clearInterval(id);
   }, [muted]);
 

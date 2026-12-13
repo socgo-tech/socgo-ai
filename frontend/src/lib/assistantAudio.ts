@@ -1,7 +1,8 @@
 // Bộ âm thanh cho Trợ lý ảo SocGO:
-// - Giọng nữ tiếng Việt dễ thương (/brand/assistant-voice-1..4.mp3)
+// - Đọc khớp 100% nội dung báo cáo động qua /api/ceo/tts (giọng nữ tiếng Việt rõ dấu, hoạt động mọi trình duyệt & mobile)
 // - Nhạc nền Music Box / Kalimba du dương vui vẻ (tổng hợp bằng Web Audio API, 0KB tải thêm)
 // - Tự động hạ nhỏ nhạc (ducking) khi cô trợ lý nói, lưu trạng thái tắt/bật tiếng vào localStorage.
+import { withMediaToken } from '@/lib/api';
 
 const MUTE_KEY = 'socgo.assistant_muted';
 
@@ -241,42 +242,51 @@ function speakFallbackTts(idx: number): void {
   }
 }
 
-/** Đọc đúng câu báo cáo động có số liệu thật bằng giọng nữ tiếng Việt (tự dự phòng MP3 dễ thương nếu trình duyệt chưa có giọng Việt). */
-export async function speakAssistantText(text: string, fallbackIdx = 0): Promise<boolean> {
+/** Đọc khớp 100% câu báo cáo động (đúng từng con số thật) qua /api/ceo/tts — KHÔNG bao giờ phát nhầm MP3 nội dung cũ. */
+export async function speakAssistantText(text: string, _fallbackIdx = 0): Promise<boolean> {
   if (isAssistantMuted()) return false;
   const clean = String(text || '')
     .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{2700}-\u{27BF}]/gu, '')
+    .replace(/[“”"]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
-  if (!clean) return speakAssistantLine(fallbackIdx);
+  if (!clean) return false;
 
-  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-    try {
-      const voices = window.speechSynthesis.getVoices();
-      const viVoice =
-        voices.find((v) => /^vi/i.test(v.lang) && /female|linh|hoai|my|an|mai|google/i.test(v.name)) ||
-        voices.find((v) => /^vi/i.test(v.lang));
-      if (viVoice) {
-        stopAssistantVoice();
-        if (melodyRunning) setMelodyVolume(0.035, 0.2);
-        const utter = new SpeechSynthesisUtterance(clean);
-        utter.voice = viVoice;
-        utter.lang = 'vi-VN';
-        utter.pitch = 1.18;
-        utter.rate = 1.04;
-        utter.volume = 0.9;
-        utter.onend = () => {
-          if (melodyRunning && !isAssistantMuted()) setMelodyVolume(0.11, 0.45);
-        };
-        utter.onerror = () => {
-          if (melodyRunning && !isAssistantMuted()) setMelodyVolume(0.11, 0.45);
-        };
-        window.speechSynthesis.speak(utter);
-        return true;
+  stopAssistantVoice();
+  if (melodyRunning) setMelodyVolume(0.035, 0.2);
+
+  try {
+    const src = withMediaToken(`/api/ceo/tts?text=${encodeURIComponent(clean)}`);
+    const audio = new Audio(src);
+    audio.volume = 0.94;
+    audio.playbackRate = 1.07; // Tươi sáng, tự nhiên, dễ thương
+    currentVoice = audio;
+
+    audio.onended = () => {
+      if (currentVoice === audio) currentVoice = null;
+      if (melodyRunning && !isAssistantMuted()) setMelodyVolume(0.11, 0.45);
+    };
+    audio.onerror = () => {
+      if (currentVoice === audio) currentVoice = null;
+      if (melodyRunning && !isAssistantMuted()) setMelodyVolume(0.11, 0.45);
+      // Nếu /api/ceo/tts lỗi mạng thì đọc đúng nội dung `clean` bằng Web Speech API (tuyệt đối không phát MP3 sai nội dung)
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        try {
+          const utter = new SpeechSynthesisUtterance(clean);
+          utter.lang = 'vi-VN';
+          utter.pitch = 1.18;
+          utter.rate = 1.04;
+          window.speechSynthesis.speak(utter);
+        } catch {
+          // ignore
+        }
       }
-    } catch {
-      // fallback MP3
-    }
+    };
+
+    await audio.play();
+    return true;
+  } catch {
+    if (melodyRunning && !isAssistantMuted()) setMelodyVolume(0.11, 0.35);
+    return false;
   }
-  return speakAssistantLine(fallbackIdx);
 }

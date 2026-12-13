@@ -30,6 +30,7 @@ export function isQueryTokenAllowedPath(originalUrl: string): boolean {
   const pathname = originalUrl.split('?')[0];
   return (
     pathname === '/api/events' ||
+    pathname === '/api/ceo/tts' ||
     pathname === '/uploads' ||
     pathname.startsWith('/uploads/') ||
     pathname === '/api/zalo-media' ||
