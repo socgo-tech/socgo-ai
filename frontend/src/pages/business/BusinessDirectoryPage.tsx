@@ -19,7 +19,6 @@ import {
   RefreshCw,
   Search,
   Sparkles,
-  Trash2,
   X,
 } from 'lucide-react';
 import { api } from '@/lib/api';
@@ -416,38 +415,7 @@ export function BusinessDirectoryPage() {
     }
   };
 
-  const handleDeleteOne = async (row: BusinessRecord) => {
-    if (!window.confirm(`Xóa doanh nghiệp "${row.business_name}"?`)) return;
-    try {
-      await api.businessDelete(row.id);
-      setItems((prev) => prev.filter((x) => x.id !== row.id));
-      setSelectedIds((prev) => {
-        const next = new Set(prev);
-        next.delete(row.id);
-        return next;
-      });
-      showToast(`Đã xóa "${row.business_name}".`);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Xóa thất bại.');
-    }
-  };
 
-  const handleBulkDelete = async () => {
-    const ids = Array.from(selectedIds);
-    if (ids.length === 0) return;
-    if (!window.confirm(`Xóa ${ids.length} doanh nghiệp đã chọn?`)) return;
-    setBulkBusy(true);
-    try {
-      await api.businessBulkDelete(ids);
-      setItems((prev) => prev.filter((x) => !selectedIds.has(x.id)));
-      setSelectedIds(new Set());
-      showToast(`Đã xóa ${ids.length} doanh nghiệp.`);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Xóa hàng loạt thất bại.');
-    } finally {
-      setBulkBusy(false);
-    }
-  };
 
   const openCreateModal = () => {
     setEditingId(null);
@@ -913,16 +881,6 @@ export function BusinessDirectoryPage() {
               <button
                 type="button"
                 className="btn ghost sm"
-                style={{ color: 'var(--danger)' }}
-                disabled={bulkBusy}
-                onClick={() => void handleBulkDelete()}
-              >
-                <Trash2 style={{ width: 13, height: 13 }} />
-                <span>Xóa</span>
-              </button>
-              <button
-                type="button"
-                className="btn ghost sm"
                 disabled={bulkBusy}
                 onClick={() => setSelectedIds(new Set())}
               >
@@ -1088,15 +1046,6 @@ export function BusinessDirectoryPage() {
                             >
                               <Pencil style={{ width: 14, height: 14 }} />
                             </button>
-                            <button
-                              type="button"
-                              className="zcl-icon danger"
-                              title="Xóa doanh nghiệp"
-                              aria-label="Xóa"
-                              onClick={() => void handleDeleteOne(row)}
-                            >
-                              <Trash2 style={{ width: 14, height: 14 }} />
-                            </button>
                           </div>
                         </td>
                       </tr>
@@ -1207,14 +1156,6 @@ export function BusinessDirectoryPage() {
                       <button type="button" className="btn ghost sm" onClick={() => openEditModal(row)}>
                         <Pencil style={{ width: 13, height: 13 }} />
                         <span>Sửa</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="btn ghost sm"
-                        style={{ color: 'var(--danger)' }}
-                        onClick={() => void handleDeleteOne(row)}
-                      >
-                        <Trash2 style={{ width: 13, height: 13 }} />
                       </button>
                     </div>
                   </article>

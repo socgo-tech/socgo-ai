@@ -123,23 +123,14 @@ businessRouter.patch('/:id', async (req, res, next) => {
   }
 });
 
-businessRouter.delete('/:id', async (req, res, next) => {
-  try {
-    await businessRepo.delete(req.params.id);
-    res.json({ data: { ok: true } });
-  } catch (err) {
-    next(err);
-  }
+// Anh Hải (2026-12-13): dữ liệu Danh bạ Đối Tác KHÔNG được phép xóa.
+const DELETE_FORBIDDEN = 'Không được phép xóa dữ liệu Danh bạ Đối Tác.';
+businessRouter.delete('/:id', (_req, res) => {
+  res.status(403).json({ error: { code: 'FORBIDDEN', message: DELETE_FORBIDDEN } });
 });
 
-businessRouter.post('/bulk-delete', async (req, res, next) => {
-  try {
-    const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : [];
-    const deleted = await businessRepo.bulkDelete(ids);
-    res.json({ data: { deleted } });
-  } catch (err) {
-    next(err);
-  }
+businessRouter.post('/bulk-delete', (_req, res) => {
+  res.status(403).json({ error: { code: 'FORBIDDEN', message: DELETE_FORBIDDEN } });
 });
 
 businessRouter.post('/:id/enrich', async (req, res, next) => {
