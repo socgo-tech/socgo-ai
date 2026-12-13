@@ -561,8 +561,14 @@ tasksRouter.post('/:id/review', async (req, res, next) => {
       }
     }
 
-    const nextStatus: TaskStatus = body.pass ? 'COMPLETED' : 'REWORK';
     const nextReworkCount = body.pass ? current.rework_count : current.rework_count + 1;
+    const isCodeTask =
+      current.task_category === 'code' || (current.executor || '').toLowerCase() === 'antigravity';
+    const nextStatus: TaskStatus = body.pass
+      ? 'COMPLETED'
+      : isCodeTask
+        ? 'WAITING_ANTIGRAVITY'
+        : 'QUEUED';
 
     const updated = await repo.updateTask(current.id, {
       status: nextStatus,
@@ -578,7 +584,7 @@ tasksRouter.post('/:id/review', async (req, res, next) => {
         body.note ||
         (body.pass
           ? 'Nghiệm thu đạt yêu cầu → COMPLETED.'
-          : `Nghiệm thu chưa đạt → REWORK (lần làm lại #${nextReworkCount}).`),
+          : `Yêu cầu triển khai lại (lần #${nextReworkCount}) → đưa lại vào ${nextStatus}.`),
     });
 
     broadcastRealtime('tasks', 'UPDATE', updated.id);

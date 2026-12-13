@@ -164,6 +164,9 @@ projectsRouter.post('/', async (req, res, next) => {
 
 projectsRouter.patch('/:id', async (req, res, next) => {
   try {
+    const existing = await repo.getProject(req.params.id);
+    if (!existing) throw new AppError('Không tìm thấy dự án.', 404, 'NOT_FOUND');
+
     const body = updateProjectSchema.parse(req.body);
     const patch: Record<string, unknown> = {};
     if (body.code !== undefined) patch.code = body.code;
@@ -180,6 +183,30 @@ projectsRouter.patch('/:id', async (req, res, next) => {
       patch.due_date = body.due_date ?? body.dueDate ?? null;
     }
     const project = await repo.updateProject(req.params.id, patch);
+
+    // Khi tiếp tục dự án đang tạm dừng -> tự động đưa các phiếu REWORK / BLOCKED vào hàng đợi chạy tiếp
+    if (existing.status === 'paused' && body.status === 'active') {
+      const pTasks = await repo.listTasks({ projectId: project.id });
+      let requeued = 0;
+      for (const t of pTasks) {
+        if (t.status === 'REWORK' || t.status === 'BLOCKED') {
+          const isCodeTask = t.task_category === 'code' || (t.executor || '').toLowerCase() === 'antigravity';
+          const targetStatus = isCodeTask ? 'WAITING_ANTIGRAVITY' : 'QUEUED';
+          await repo.updateTask(t.id, { status: targetStatus });
+          await repo.addTaskLog({
+            task_id: t.id,
+            actor: 'director',
+            action: 'PROJECT_RESUME_REQUEUE',
+            note: `Tiếp tục dự án ${project.code} → đưa phiếu ${t.code} từ ${t.status} sang ${targetStatus}.`,
+          });
+          requeued++;
+        }
+      }
+      if (requeued > 0) {
+        broadcastRealtime('tasks', 'UPDATE');
+      }
+    }
+
     broadcastRealtime('projects', 'UPDATE', project.id);
     res.json({ data: project });
   } catch (err) {

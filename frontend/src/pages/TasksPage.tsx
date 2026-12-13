@@ -244,7 +244,7 @@ export function TasksPage() {
       });
       setStatusNote('');
       await Promise.all([loadData(), openTaskDetail(selectedTask.id)]);
-      showToast(pass ? 'Đã nghiệm thu ĐẠT → Hoàn thành.' : 'Đã chuyển sang Làm lại (REWORK).');
+      showToast(pass ? 'Đã nghiệm thu ĐẠT → Hoàn thành.' : 'Đã đưa vào hàng đợi để AI triển khai lại ngay.');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Không thể nghiệm thu.');
     } finally {
