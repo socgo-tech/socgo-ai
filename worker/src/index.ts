@@ -1188,7 +1188,12 @@ async function runZaloCampaignTask(claimedData: ClaimedTaskPayload, taskDir: str
   });
 
   const titleNorm = normalizeVi(task.title || '');
-  const taskType: 'message' | 'friend' | 'group' | 'post' = titleNorm.includes('ket ban')
+  const isGroupCampaign =
+    /\b(tuong tac nhom|thanh vien nhom|trong nhom|nhom zalo)\b/.test(searchNorm) ||
+    /\bnhom\s*[:\-–]/.test(searchNorm);
+  const taskType: 'message' | 'friend' | 'group' | 'post' = isGroupCampaign
+    ? 'group'
+    : titleNorm.includes('ket ban')
     ? 'friend'
     : titleNorm.includes('dang bai')
     ? 'post'
@@ -1232,7 +1237,7 @@ async function runZaloCampaignTask(claimedData: ClaimedTaskPayload, taskDir: str
     if (parsed?.message_content?.trim()) {
       messageContent = parsed.message_content.trim();
     }
-    if (Array.isArray(parsed?.targets) && parsed.targets.length > 0 && parsed.targets.length < 50) {
+    if (!isGroupCampaign && Array.isArray(parsed?.targets) && parsed.targets.length > 0 && parsed.targets.length < 50) {
       explicitTargets = parsed.targets.filter((t) => Boolean(t.uid || t.phone || t.name));
     }
   }
@@ -1252,14 +1257,14 @@ async function runZaloCampaignTask(claimedData: ClaimedTaskPayload, taskDir: str
     title: task.title,
     task_type: taskType,
     account_query: matchedAcc?.name || '',
-    target_mode: explicitTargets.length > 0 ? 'explicit' : 'friends',
-    targets: explicitTargets,
+    target_mode: isGroupCampaign ? 'group_members' : explicitTargets.length > 0 ? 'explicit' : 'friends',
+    targets: isGroupCampaign ? [] : explicitTargets,
     message_content: messageContent,
     min_delay_sec: delaySec,
     max_delay_sec: delaySec,
     daily_limit: 50,
     start_time: '07:00',
-    end_time: '21:00',
+    end_time: '23:00',
   });
 
   const { campaign, selected_accounts, needs_approval, approval_id } = launchRes.data;

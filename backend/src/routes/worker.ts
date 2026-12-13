@@ -35,6 +35,7 @@ import {
   triggerEmergencyStop,
 } from '../emergency/emergencyService.js';
 import { zaloRepo } from '../zalo/zaloRepo.js';
+import { zaloPersonalService } from '../zalo/zaloPersonalService.js';
 import { triggerZaloSchedulerTick } from '../zalo/zaloScheduler.js';
 import type { ZaloCampaignTarget } from '../zalo/types.js';
 import { emailRepo } from '../email/emailRepo.js';
@@ -2419,7 +2420,7 @@ const launchZaloCampaignSchema = z.object({
   title: z.string().min(2).max(200),
   task_type: z.enum(['message', 'friend', 'group', 'post']).default('message'),
   account_query: z.string().nullish().transform((v) => v || ''),
-  target_mode: z.enum(['friends', 'crm', 'explicit']).default('friends'),
+  target_mode: z.enum(['friends', 'crm', 'explicit', 'group_members']).default('friends'),
   targets: z
     .array(
       z.object({
@@ -2437,7 +2438,7 @@ const launchZaloCampaignSchema = z.object({
   max_delay_sec: z.coerce.number().int().min(5).max(3600).default(120),
   daily_limit: z.coerce.number().int().min(1).max(500).default(30),
   start_time: z.string().optional().default('07:00'),
-  end_time: z.string().optional().default('21:00'),
+  end_time: z.string().optional().default('23:00'),
 });
 
 workerRouter.get('/zalo/context', async (_req, res, next) => {
@@ -2606,27 +2607,132 @@ workerRouter.post('/zalo/launch-campaign', async (req, res, next) => {
     const addTarget = (t: ZaloCampaignTarget) => {
       const uid = (t.uid || '').trim();
       const phone = (t.phone || '').trim();
+      const groupId = (t.group_id || '').trim();
       const cleanPhone = phone.replace(/\D/g, '');
       if (uid && selfUids.has(uid)) return;
       if (cleanPhone && selfPhones.has(cleanPhone)) return;
-      const key = uid || cleanPhone || (t.name || '').trim().toLowerCase();
+      const key = uid || groupId || cleanPhone || (t.name || '').trim().toLowerCase();
       if (!key || seenKeys.has(key)) return;
       seenKeys.add(key);
       dedupTargets.push({
         ...(uid ? { uid } : {}),
+        ...(groupId ? { group_id: groupId } : {}),
         ...(phone ? { phone } : {}),
+        ...(t.action ? { action: t.action } : {}),
         name: (t.name || phone || uid || 'Khách hàng Zalo').trim(),
         basis: (t.basis || 'AI CEO điều phối từ phiếu công việc').trim(),
       });
     };
 
+    const groupMentionHaystack = normalizeViText(
+      `${sourceTask.title || ''} ${sourceTask.goal || ''} ${sourceTask.inputs || ''} ${directorProjectText || ''}`
+    );
+    const taskGroupQueryMatch = /nhom\s*(?:zalo\s*)?[:\-–]?\s*["'«“]?([^,.\n;?!'"»”]{2,80})/i.exec(groupMentionHaystack);
+    const taskGroupQuery = taskGroupQueryMatch
+      ? taskGroupQueryMatch[1]
+          .replace(/\b(noi dung|tin nhan|gui|nhan|cho|voi|truoc|tu|zalo)\b.*$/i, '')
+          .trim()
+      : '';
+
+    const isGroupCampaign =
+      body.task_type === 'group' ||
+      body.target_mode === 'group_members' ||
+      /\b(tuong tac nhom|thanh vien nhom|trong nhom|nhom zalo)\b/.test(groupMentionHaystack) ||
+      /\bnhom\s*[:\-–]/.test(groupMentionHaystack);
+
+    let effectiveCampaignType: 'message' | 'friend' | 'group' | 'post' = isGroupCampaign ? 'group' : body.task_type;
+    let selectedGroupNames: string[] = [];
+
     // Phiếu ghi rõ số điện thoại người nhận → CHỈ gửi đúng các số đó, tuyệt đối không gửi cả danh sách bạn bè
     // (12/12: SG-055 "gửi tới 0397 027 450" bị gửi nhầm cho 6 bạn bè vì AI trích xuất lỗi → rơi về "friends").
     const taskPhones = extractVnPhones(`${sourceTask.title}\n${sourceTask.goal}`).filter((ph) => !selfPhones.has(ph));
     if (taskPhones.length > 0) {
+      effectiveCampaignType = body.task_type === 'friend' ? 'friend' : 'message';
       for (const ph of taskPhones) {
         const fromAi = body.targets.find((t) => (t.phone || '').replace(/\D/g, '').endsWith(ph.slice(-9)));
         addTarget({ ...(fromAi?.uid ? { uid: fromAi.uid } : {}), phone: ph, name: fromAi?.name || ph, basis: `Số ghi trong phiếu ${sourceTask.code}` });
+      }
+    } else if (isGroupCampaign) {
+      // CHIẾN DỊCH TƯƠNG TÁC NHÓM (Thành viên nhóm Zalo → Nhắn tin riêng / Kết bạn):
+      // Bắt buộc lấy đúng THÀNH VIÊN trong nhóm Zalo đã chọn, TUYỆT ĐỐI KHÔNG rơi về danh sách Bạn bè Zalo!
+      const memberAction: 'message' | 'friend' = /\bket ban\b/.test(groupMentionHaystack) ? 'friend' : 'message';
+      const accGroups = await zaloRepo.listGroups(selectedIds[0]).catch(() => []);
+      const queryTokens = (taskGroupQuery || groupMentionHaystack)
+        .split(/\s+/)
+        .filter((tok) => tok.length >= 2 && !['nhom', 'zalo', 'tuong', 'tac', 'chien', 'dich', 'cho', 'anh', 'dung', 'gui', 'tin', 'nhan', 'noi', 'dung', 'thanh', 'vien', 'trong', 'ban', 'be'].includes(tok));
+
+      const scoredGroups = accGroups
+        .filter((g) => g.is_joined !== false && g.group_name)
+        .map((g) => {
+          const gn = normalizeViText(g.group_name || '').trim();
+          let score = 0;
+          if (taskGroupQuery && gn === taskGroupQuery) score += 200;
+          else if (taskGroupQuery && (gn.includes(taskGroupQuery) || taskGroupQuery.includes(gn))) score += 130;
+          if (gn.length >= 3 && groupMentionHaystack.includes(gn)) score += 110;
+          if (queryTokens.length > 0) {
+            let hits = 0;
+            for (const tok of queryTokens) {
+              if (gn.includes(tok)) hits++;
+            }
+            if (hits > 0) score += hits * 25;
+          }
+          return { g, score };
+        })
+        .filter((x) => x.score > 0)
+        .sort((a, b) => b.score - a.score || (b.g.total_members || 0) - (a.g.total_members || 0));
+
+      const matchedGroups =
+        scoredGroups.length > 0
+          ? scoredGroups.filter((x) => x.score >= 110).length > 0
+            ? scoredGroups.filter((x) => x.score >= 110).slice(0, 3).map((x) => x.g)
+            : [scoredGroups[0].g]
+          : [];
+
+      if (matchedGroups.length === 0) {
+        throw new AppError(
+          `Không tìm thấy nhóm Zalo khớp "${taskGroupQuery || 'yêu cầu'}" trong tài khoản ${selectedAccounts[0]?.name || 'Zalo'} — hệ thống KHÔNG tự chuyển sang nhắn bạn bè. Anh kiểm tra lại đúng tên nhóm trong mục Kênh Zalo nhé.`,
+          400,
+          'ZALO_GROUP_NOT_FOUND'
+        );
+      }
+
+      for (const g of matchedGroups) {
+        const cleanGid = String(g.group_id || '').replace(/^group_/, '').trim();
+        const senders = await getPool()
+          .query<{ uid: string; name: string; avatar: string | null }>(
+            `SELECT DISTINCT ON (m.sender_id) m.sender_id AS uid, COALESCE(m.sender_name, '') AS name, m.sender_avatar AS avatar
+               FROM public.zalo_chat_messages m
+               JOIN public.zalo_conversations c ON c.id = m.conversation_id
+              WHERE c.account_id = $1 AND c.conversation_type = 'GROUP' AND c.peer_id IN ($2, $3)
+                AND m.is_self = false AND m.sender_id ~ '^[0-9]+$'
+              ORDER BY m.sender_id, m.sent_at DESC`,
+            [selectedIds[0], cleanGid, `group_${cleanGid}`]
+          )
+          .then((r) => r.rows.map((x) => ({ ...x, name: x.name === 'Thành viên Zalo' ? '' : x.name })))
+          .catch(() => []);
+
+        const { members } = await zaloPersonalService
+          .getAllGroupMembers(selectedIds[0], cleanGid, { force: false, extraUids: senders })
+          .catch(() => ({ members: [] as { uid: string; name: string; avatar: string | null; is_admin: boolean }[] }));
+
+        const validMembers = members.filter((m) => m.uid && !selfUids.has(m.uid));
+        selectedGroupNames.push(`${g.group_name} (${g.total_members || validMembers.length} TV · lấy ${validMembers.length})`);
+        for (const m of validMembers) {
+          addTarget({
+            uid: m.uid,
+            name: m.name,
+            action: memberAction,
+            basis: `Thành viên nhóm Zalo: ${g.group_name}`,
+          });
+        }
+      }
+
+      if (dedupTargets.length === 0) {
+        throw new AppError(
+          `Nhóm Zalo "${matchedGroups.map((g) => g.group_name).join(', ')}" hiện chưa lấy được thành viên nào (nhóm có thể đang khóa danh sách thành viên) — hệ thống KHÔNG tự chuyển sang nhắn bạn bè.`,
+          400,
+          'NO_ZALO_GROUP_MEMBERS'
+        );
       }
     } else {
       for (const t of body.targets) {
@@ -2634,7 +2740,7 @@ workerRouter.post('/zalo/launch-campaign', async (req, res, next) => {
       }
     }
 
-    if (dedupTargets.length === 0 && taskPhones.length === 0 && body.target_mode !== 'crm') {
+    if (!isGroupCampaign && dedupTargets.length === 0 && taskPhones.length === 0 && body.target_mode !== 'crm') {
       const friendsAll = await zaloRepo.listFriends();
       const selectedIdSet = new Set(selectedIds);
       const matchingFriends = friendsAll.filter((f) => selectedIdSet.has(f.account_id));
@@ -2669,6 +2775,23 @@ workerRouter.post('/zalo/launch-campaign', async (req, res, next) => {
         400,
         'NO_ZALO_TARGETS'
       );
+    }
+
+    // Tôn trọng giới hạn số lượng người nhận nếu phiếu ghi rõ (vd "nhắn cho 10 người", "gửi 5 thành viên")
+    // Với chiến dịch thành viên nhóm không ghi số lượng: giới hạn an toàn theo hạn mức ngày (tối đa 30 nhắn tin / 20 kết bạn)
+    const countLimitMatch = /(?:cho|toi|gui|nhan)\s+(\d{1,3})\s+(?:nguoi|thanh vien|ban|khach)/i.exec(
+      groupMentionHaystack
+    );
+    if (countLimitMatch) {
+      const cap = Math.max(1, Math.min(200, Number(countLimitMatch[1])));
+      if (dedupTargets.length > cap) {
+        dedupTargets.length = cap;
+      }
+    } else if (isGroupCampaign) {
+      const safeCap = Math.min(body.daily_limit || 30, /\bket ban\b/.test(groupMentionHaystack) ? 20 : 30);
+      if (dedupTargets.length > safeCap) {
+        dedupTargets.length = safeCap;
+      }
     }
 
     const settings = await repo.getSettings();
@@ -2711,56 +2834,11 @@ workerRouter.post('/zalo/launch-campaign', async (req, res, next) => {
       }
     }
 
-    // Nếu là chiến dịch tương tác nhóm / đăng nhóm → tìm đúng tên nhóm Zalo đã đồng bộ để gắn rõ vào nguồn mục tiêu
-    let selectedGroupNames: string[] = [];
-    const groupMentionHaystack = normalizeViText(
-      `${sourceTask.title || ''} ${sourceTask.goal || ''} ${sourceTask.inputs || ''} ${directorProjectText || ''}`
-    );
-    const taskGroupQueryMatch = /nhom\s*(?:zalo\s*)?[:\-–]?\s*["'«“]?([^,.\n;?!'"»”]{2,80})/i.exec(groupMentionHaystack);
-    const taskGroupQuery = taskGroupQueryMatch
-      ? taskGroupQueryMatch[1]
-          .replace(/\b(noi dung|tin nhan|gui|nhan|cho|voi|truoc|tu|zalo)\b.*$/i, '')
-          .trim()
-      : '';
-    if (body.task_type === 'group' || body.task_type === 'post' || /\bnhom\b/.test(groupMentionHaystack)) {
-      const accGroups = await zaloRepo.listGroups(selectedIds[0]).catch(() => []);
-      const matchedGroups = accGroups.filter((g) => {
-        const gn = normalizeViText(g.group_name || '').trim();
-        if (gn.length < 3) return false;
-        if (groupMentionHaystack.includes(gn)) return true;
-        if (taskGroupQuery.length >= 3 && (gn.includes(taskGroupQuery) || taskGroupQuery.includes(gn))) return true;
-        return false;
-      });
-      if (matchedGroups.length > 0) {
-        selectedGroupNames = matchedGroups.map((g) => `${g.group_name} (${g.total_members} TV)`);
-        if (dedupTargets.length === 0 && (body.task_type === 'group' || body.task_type === 'post')) {
-          for (const g of matchedGroups) {
-            addTarget({
-              group_id: g.group_id,
-              name: g.group_name,
-              basis: `Nhóm Zalo đã chọn (${g.total_members} thành viên)`,
-            });
-          }
-        }
-      }
-    }
-
-    // Tôn trọng giới hạn số lượng người nhận nếu phiếu ghi rõ (vd "nhắn cho 10 người", "gửi 5 thành viên")
-    const countLimitMatch = /(?:cho|toi|gui|nhan)\s+(\d{1,3})\s+(?:nguoi|thanh vien|ban|khach)/i.exec(
-      groupMentionHaystack
-    );
-    if (countLimitMatch) {
-      const cap = Math.max(1, Math.min(200, Number(countLimitMatch[1])));
-      if (dedupTargets.length > cap) {
-        dedupTargets.length = cap;
-      }
-    }
-
     const groupSuffix = selectedGroupNames.length > 0 ? ` · Nhóm: ${selectedGroupNames.join(', ')}` : '';
     const campaign = await zaloRepo.createCampaign({
       code,
       title: body.title,
-      task_type: body.task_type,
+      task_type: effectiveCampaignType,
       status: initialStatus,
       approval_id: approvalId,
       source_task_id: sourceTask.id,
