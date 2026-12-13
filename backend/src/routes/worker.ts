@@ -1285,6 +1285,34 @@ workerRouter.post('/ceo/claim', async (_req, res, next) => {
       .then((r) => r.rows.reverse())
       .catch(() => []);
 
+    // Đính kèm danh sách tệp đầu ra gần nhất của từng dự án để AI CEO trả lời ngay khi Giám đốc hỏi "file PDF đâu?"
+    const recentOutputsRes = await getPool()
+      .query<{ project_id: string; output_files: string[] | null }>(
+        `SELECT project_id, output_files
+           FROM public.tasks
+          WHERE company_id = $1
+            AND output_files IS NOT NULL
+            AND array_length(output_files, 1) > 0
+          ORDER BY updated_at DESC
+          LIMIT 80`,
+        [message.company_id]
+      )
+      .then((r) => r.rows)
+      .catch(() => []);
+    const filesByProject = new Map<string, string[]>();
+    for (const row of recentOutputsRes) {
+      if (!row.project_id || !Array.isArray(row.output_files)) continue;
+      const list = filesByProject.get(row.project_id) || [];
+      for (const f of row.output_files) {
+        if (f && !list.includes(f) && list.length < 4) list.push(f);
+      }
+      filesByProject.set(row.project_id, list);
+    }
+    const enrichedProjects = projects.map((p) => ({
+      ...p,
+      output_files: filesByProject.get(p.id) || [],
+    }));
+
     broadcastRealtime('ceo_messages', 'UPDATE', message.id);
     // SG-023: đường dẫn tệp đính kèm thật để Worker CEO tải về và xem.
     // Tin hiện tại không có tệp (vd anh chỉ trả lời deadline) → lấy tệp của tin giao việc gốc ngay trước đó.
@@ -1351,7 +1379,7 @@ workerRouter.post('/ceo/claim', async (_req, res, next) => {
                 paused_count: emergencyStatus.paused_items.length,
               }
             : { active: false, reason: '', paused_count: 0 },
-          projects,
+          projects: enrichedProjects,
           knowledge: rankedKnowledge,
           crmCategories: crmSummary?.by_category || [],
           zaloAccounts,

@@ -303,12 +303,13 @@ export async function decideApproval(
       const planData = linkedMsg?.plan_data;
       const planTitle = String(planData?.title || existing.title || 'Kế hoạch CEO');
       const dueDate = planDueDate(planData);
-      // Gộp vào dự án đang chạy khi kế hoạch chỉ là tin nhắn nối tiếp về cùng một việc
-      // (đổi deadline, giục làm luôn…): CEO ghi project_code, hoặc tên trùng dự án mở trong 24h.
+      // Gộp vào dự án đang chạy (hoặc dự án đã chỉ định rõ project_code, kể cả đã xong -> mở lại để sửa tiếp)
+      // thay vì sinh ra dự án mới trùng lặp.
+      const explicitProject = findProjectByCode(projects, planData?.project_code);
       let mergeInto =
-        findProjectByCode(projects, planData?.project_code) ||
+        explicitProject ||
         (!targetProjectId && !planData?.separate ? findDuplicateProject(projects, planTitle) : null);
-      if (mergeInto && mergeInto.status === 'done') mergeInto = null;
+      if (mergeInto && !explicitProject && mergeInto.status === 'done') mergeInto = null;
       if (mergeInto) {
         targetProjectId = mergeInto.id;
         const patch: Record<string, unknown> = {};

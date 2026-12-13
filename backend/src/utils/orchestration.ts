@@ -39,7 +39,7 @@ const TECH_UI_HINT_RE =
 const TECH_VERB_RE = /\b(sua|thiet ke lai|xay dung|dung|code|them|cap nhat|nang cap|toi uu|fix)\b/i;
 
 const DOC_ONLY_RE =
-  /\b(tai lieu|dac ta|spec|bao cao|checklist|kich ban|huong dan|noi dung|bai dang|khao sat)\b/i;
+  /\b(tai lieu|dac ta|spec|bao cao|checklist|kich ban|huong dan|noi dung|bai dang|khao sat|pdf|dich|ban dich|tim file|xuat file|kiem tra file|chinh sua file|sua file)\b/i;
 
 const BROWSER_KEYWORDS = [
   'tim nhom',
@@ -171,8 +171,11 @@ export function classifyTaskRouting(input: {
   const isTechDept =
     !input.departmentCode || /^(tech|it|dev|eng|frontend|backend|engineering)$/i.test(input.departmentCode);
 
+  const isDocOrPdfTask = DOC_ONLY_RE.test(titleNorm) && !CODE_STRICT_RE.test(fullNorm);
+
   if (
     !isDrafting &&
+    !isDocOrPdfTask &&
     (CODE_STRICT_RE.test(fullNorm) ||
       (isTechDept &&
         (CODE_UI_TECH_RE.test(fullNorm) ||
