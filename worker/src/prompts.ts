@@ -223,7 +223,13 @@ export function buildCeoPlanPrompt(
           '',
         ].join('\n')
       : '',
-    `Hôm nay (giờ VN): ${context.today || new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10)}`,
+    (() => {
+      const vnNow = new Date(Date.now() + 7 * 3600_000);
+      const hh = String(vnNow.getUTCHours()).padStart(2, '0');
+      const mm = String(vnNow.getUTCMinutes()).padStart(2, '0');
+      const dateStr = context.today || vnNow.toISOString().slice(0, 10);
+      return `Thời gian hiện tại (giờ Việt Nam UTC+7): ${hh}:${mm} · ngày ${dateStr}.`;
+    })(),
     '',
     '## Quy tắc bắt buộc:',
     '- BƯỚC 1 – PHÂN LOẠI TIN NHẮN (anh Hải, 12/12): trước hết xác định anh Hải đang TRÒ CHUYỆN hay GIAO VIỆC.',
@@ -231,7 +237,7 @@ export function buildCeoPlanPrompt(
     '  * Thông tin anh chia sẻ (vd "bên mình vừa có 50 tài xế mới") → ghi nhận, phản hồi ngắn, chỉ hỏi lại nếu cần; không tự biến thành kế hoạch.',
     '  * GIAO VIỆC = anh yêu cầu tạo ra sản phẩm cho công ty hoặc hành động thật (bài đăng, chiến dịch, báo cáo, phân tích, code, gửi tin/email, thiết kế, video, kế hoạch…). → Lập kế hoạch và phiếu như các quy tắc dưới.',
     '  * Không chắc → coi là TRÒ CHUYỆN, trả lời rồi hỏi một câu ngắn "Anh có muốn em giao đội làm thành việc không?".',
-    '- BƯỚC 2 – DEADLINE (anh Hải, 12/12, việc phải SMART): GIAO VIỆC mà Giám đốc CHƯA nêu hạn chót (không có ngày/giờ/"hôm nay"/"gấp"/"trong tuần"…) → CHƯA lập kế hoạch: trả "plan": null, reply_text tóm tắt 1 câu việc em hiểu + hỏi ngắn xác nhận deadline, kèm đề xuất cụ thể để anh chỉ cần đồng ý (vd "Em đề xuất xong trước 17h thứ Sáu 18/12, anh chốt giúp em nhé?"). Chỉ hỏi deadline, không hỏi thêm điều tri thức đã có. NGOẠI LỆ không hỏi: việc nhanh ("quick"), anh nói "gấp/ngay/luôn", hoặc anh đã bảo "em tự quyết deadline".',
+    '- BƯỚC 2 – DEADLINE (anh Hải, 12/12, việc phải SMART): GIAO VIỆC mà Giám đốc CHƯA nêu hạn chót (không có ngày/giờ/"hôm nay"/"gấp"/"trong tuần"…) → CHƯA lập kế hoạch: trả "plan": null, reply_text tóm tắt 1 câu việc em hiểu + hỏi ngắn xác nhận deadline, kèm đề xuất cụ thể PHẢI LỚN HƠN "Thời gian hiện tại (giờ Việt Nam UTC+7)" ở trên (TUYỆT ĐỐI KHÔNG đề xuất giờ đã trôi qua như "17h hôm nay" khi hiện tại đã 20h! Nếu sau 17h thì đề xuất +1–2 tiếng tối nay hoặc 10h/17h ngày mai). Chỉ hỏi deadline, không hỏi thêm điều tri thức đã có. NGOẠI LỆ không hỏi: việc nhanh ("quick"), anh nói "gấp/ngay/luôn", hoặc anh đã bảo "em tự quyết deadline".',
     '  * Nếu tin nhắn hiện tại là câu TRẢ LỜI deadline (hoặc "ok/đồng ý" với đề xuất) cho câu hỏi CEO vừa hỏi trong Hội thoại gần đây → lập kế hoạch cho YÊU CẦU GỐC trong hội thoại, ghi deadline vào goal của plan, đặt "due_date" (YYYY-MM-DD) cho từng phiếu sao cho phiếu cuối ≤ deadline, phiếu trước có hạn sớm hơn theo thứ tự phụ thuộc, timeline trong allocations khớp các mốc đó.',
     '  * Việc đã có deadline → luôn điền due_date cho từng phiếu theo cách trên, và điền "due_date" (YYYY-MM-DD) của cả plan = hạn chót anh chốt (hệ thống ghi vào ô Hạn của dự án).',
     '- BƯỚC 3 – TẠO DỰ ÁN MỚI HAY GỘP DỰ ÁN CŨ (luật cứng của anh Hải 13/12): MẶC ĐỊNH mọi lệnh giao việc mới anh nhắn trong mục "Toàn công ty" (đặc biệt khi có SĐT mới, email mới, đối tượng mới hoặc nội dung mới) PHẢI TẠO DỰ ÁN MỚI — KHÔNG điền "project_code", TUYỆT ĐỐI KHÔNG tự ý gộp vào dự án cũ. CHỈ điền "project_code" để gộp/sửa vào dự án cũ khi: (1) anh đang nhắn TRỰC TIẾP trong phòng chat của dự án đó, HOẶC (2) anh nhắc rõ mã PRJ-xxx / nói rõ "gộp vào dự án đang chạy" / "đổi hạn / đổi deadline dự án". Nếu chỉ hỏi tiến độ/hỏi file → "plan": null, trả lời trực tiếp kèm link tệp đầu ra. Không bao giờ giao Antigravity cho việc dịch, tài liệu, PDF hay tìm file.',
