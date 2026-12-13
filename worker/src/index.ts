@@ -69,9 +69,12 @@ function recordAiFailure(ai: string, rateLimited = false): void {
   const next = rateLimited ? 3 : prev + 1;
   aiConsecutiveFailures.set(ai, next);
   if (next >= 3) {
-    const cooldownMs = 10 * 60_000;
+    // Gemini giới hạn theo phút (RPM) chỉ cần nghỉ 35s; các AI khác nghỉ 10 phút
+    const cooldownMs = ai === 'gemini' && rateLimited ? 35_000 : 10 * 60_000;
     aiCircuitOpenUntil.set(ai, Date.now() + cooldownMs);
-    log(`Circuit Breaker: tạm ngắt AI "${ai}" trong 10 phút (${rateLimited ? 'chạm hạn mức 429' : 'lỗi 3 lần liên tiếp'})`);
+    log(
+      `Circuit Breaker: tạm ngắt AI "${ai}" trong ${ai === 'gemini' && rateLimited ? '35 giây' : '10 phút'} (${rateLimited ? 'chạm hạn mức 429' : 'lỗi 3 lần liên tiếp'})`
+    );
   }
 }
 // Chống nhận trùng phiếu ngay sau khi vừa hoàn tất/nhả phiếu (cooldown 15 giây)
@@ -167,9 +170,8 @@ async function tryRunDirectApi(
   }
   if (candidates.length === 0) return null;
 
-  // Xoay vòng Round-Robin giữa các Direct API đang khỏe
-  const startIdx = directApiRrCursor++ % candidates.length;
-  const ordered = candidates.map((_, i) => candidates[(startIdx + i) % candidates.length]);
+  // Thứ tự ưu tiên theo yêu cầu Giám đốc: Gemini trước -> ChatGPT (OpenAI) sau
+  const ordered = candidates;
   const timeoutMs = quickTask ? 55_000 : 120_000;
 
   for (const prov of ordered) {
@@ -457,7 +459,7 @@ function pickExecutor(explicit: string | null | undefined, deptCode?: string): C
     }
   }
   const preference: CliName[] =
-    deptCode === 'tech' ? ['codex', 'claude', 'gemini'] : ['claude', 'codex', 'gemini'];
+    deptCode === 'tech' ? ['claude', 'gemini', 'codex'] : ['claude', 'gemini', 'codex'];
   for (const c of preference) {
     if (ready.includes(c) && hasSlot(c)) return c;
   }
@@ -1955,23 +1957,52 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
       ? Math.max(workerConfig.execMaxTurns, 15)
       : Math.min(workerConfig.execMaxTurns, 8);
 
-    // Bước A: Việc text không đụng repo ưu tiên chạy qua Direct HTTP API (Gemini / OpenAI Round-Robin) cực nhanh 2–6s
+    // Thứ tự ưu tiên: Claude trước (nếu còn hạn mức) -> Gemini -> ChatGPT (OpenAI)
     let execResult: CliRunResult;
-    const directRes =
-      !repoDir && task.task_category !== 'code' ? await tryRunDirectApi(prompt, quickTask) : null;
-    if (directRes) {
+    const claudeReadyNow =
+      executor === 'claude' &&
+      !cliLimitedUntil('claude') &&
+      !isAiCircuitOpen('claude');
+
+    const tryDirectFallback = async (): Promise<CliRunResult | null> => {
+      if (repoDir || task.task_category === 'code') return null;
+      const directRes = await tryRunDirectApi(prompt, quickTask);
+      if (!directRes) return null;
       await workerApi.updateRun(run.id, { executor: directRes.label, prompt });
-      execResult = {
+      return {
         ok: true,
         stdout: directRes.stdout,
         stderr: '',
         exitCode: 0,
         timedOut: false,
       };
+    };
+
+    if (!claudeReadyNow) {
+      // Claude đang hết hạn mức -> nhảy thẳng sang Gemini -> ChatGPT (OpenAI) không mất công gọi Claude
+      const directFirst = await tryDirectFallback();
+      if (directFirst) {
+        execResult = directFirst;
+      } else {
+        const execLabel = executor === 'claude' ? `claude (${chosenModel})` : executor;
+        await workerApi.updateRun(run.id, { executor: execLabel, prompt });
+        const taskTimeoutMs = quickTask ? 65_000 : workerConfig.execTimeoutMs;
+        activeByAi.set(executor, (activeByAi.get(executor) || 0) + 1);
+        try {
+          execResult = await runCli(executor, prompt, execCwd, taskTimeoutMs, {
+            model: chosenModel,
+            maxTurns: maxTurnsForTask,
+          });
+          if (execResult.ok) recordAiSuccess(executor);
+          else recordAiFailure(executor, Boolean(execResult.limited) || /429|rate.?limit|quota|weekly limit/i.test(execResult.stderr));
+        } finally {
+          activeByAi.set(executor, Math.max(0, (activeByAi.get(executor) || 1) - 1));
+        }
+      }
     } else {
+      // Claude đang sẵn sàng -> chạy Claude trước; nếu Claude báo hết hạn mức/lỗi thì lập tức chuyển Gemini -> ChatGPT
       const execLabel = executor === 'claude' ? `claude (${chosenModel})` : executor;
       await workerApi.updateRun(run.id, { executor: execLabel, prompt });
-
       const taskTimeoutMs = quickTask ? 65_000 : workerConfig.execTimeoutMs;
       activeByAi.set(executor, (activeByAi.get(executor) || 0) + 1);
       try {
@@ -1979,10 +2010,22 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
           model: chosenModel,
           maxTurns: maxTurnsForTask,
         });
-        if (execResult.ok) recordAiSuccess(executor);
-        else recordAiFailure(executor, /429|rate.?limit|quota/i.test(execResult.stderr));
+        if (execResult.ok) {
+          recordAiSuccess(executor);
+        } else {
+          const isLim = Boolean(execResult.limited) || /429|rate.?limit|quota|weekly limit/i.test(execResult.stderr || execResult.stdout);
+          recordAiFailure(executor, isLim);
+        }
       } finally {
         activeByAi.set(executor, Math.max(0, (activeByAi.get(executor) || 1) - 1));
+      }
+
+      if (!execResult.ok) {
+        log(`Claude lỗi/hết hạn mức trên ${task.code} -> tự động chuyển Gemini -> ChatGPT`);
+        const directFallback = await tryDirectFallback();
+        if (directFallback) {
+          execResult = directFallback;
+        }
       }
     }
 

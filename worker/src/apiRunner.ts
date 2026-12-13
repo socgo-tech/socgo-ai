@@ -66,57 +66,88 @@ export async function runOpenAiDirect(
   }
 }
 
+let nextGeminiSlotMs = 0;
+
+async function waitGeminiPacingSlot(): Promise<void> {
+  const now = Date.now();
+  const waitMs = Math.max(0, nextGeminiSlotMs - now);
+  nextGeminiSlotMs = Math.max(now, nextGeminiSlotMs) + 1_200; // giãn nhịp 1.2s giữa các lượt Gemini để tránh 429 RPM
+  if (waitMs > 0) {
+    await new Promise((r) => setTimeout(r, Math.min(waitMs, 15_000)));
+  }
+}
+
 export async function runGeminiDirect(
   prompt: string,
   opts: { api_key: string; model: string; timeoutMs?: number; fast?: boolean }
 ): Promise<DirectApiResult> {
-  const model = opts.fast ? 'gemini-2.5-flash' : opts.model || 'gemini-2.5-flash';
+  const primaryModel = opts.fast ? 'gemini-2.5-flash' : opts.model || 'gemini-2.5-flash';
+  const modelsToTry = primaryModel === 'gemini-2.5-flash-lite' ? [primaryModel] : [primaryModel, 'gemini-2.5-flash-lite'];
   const timeoutMs = opts.timeoutMs || 60_000;
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(opts.api_key)}`;
 
-  try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              {
-                text: `Bạn là nhân sự AI chuyên nghiệp của SocGO AI. Trả lời bằng tiếng Việt rõ ràng, súc tích, đúng yêu cầu đầu ra.\n\n${prompt}`,
-              },
-            ],
-          },
-        ],
-        generationConfig: { temperature: 0.4 },
-      }),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+  let lastErr = '';
+  let sawRateLimit = false;
 
-    const json = (await res.json().catch(() => ({}))) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-      error?: { message?: string; status?: string };
-    };
+  for (let attempt = 0; attempt < modelsToTry.length; attempt++) {
+    const model = modelsToTry[attempt];
+    await waitGeminiPacingSlot();
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(opts.api_key)}`;
 
-    if (!res.ok) {
-      const msg = json?.error?.message || `Gemini HTTP ${res.status}`;
-      const rateLimited = res.status === 429 || /quota|resource_exhausted|rate/i.test(msg);
-      return { ok: false, stdout: '', stderr: msg, timedOut: false, rateLimited, modelUsed: model };
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text: `Bạn là nhân sự AI chuyên nghiệp của SocGO AI. Trả lời bằng tiếng Việt rõ ràng, súc tích, đúng yêu cầu đầu ra.\n\n${prompt}`,
+                },
+              ],
+            },
+          ],
+          generationConfig: { temperature: 0.4 },
+        }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+
+      const json = (await res.json().catch(() => ({}))) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        error?: { message?: string; status?: string };
+      };
+
+      if (!res.ok) {
+        const msg = json?.error?.message || `Gemini HTTP ${res.status}`;
+        const rateLimited = res.status === 429 || /quota|resource_exhausted|rate/i.test(msg);
+        lastErr = msg;
+        if (rateLimited) {
+          sawRateLimit = true;
+          if (attempt < modelsToTry.length - 1) {
+            await new Promise((r) => setTimeout(r, 4_000));
+            continue;
+          }
+        }
+        return { ok: false, stdout: '', stderr: msg, timedOut: false, rateLimited, modelUsed: model };
+      }
+
+      const text = (json.candidates?.[0]?.content?.parts || [])
+        .map((p) => p.text || '')
+        .join('\n')
+        .trim();
+
+      if (!text) {
+        lastErr = 'Gemini trả về nội dung rỗng.';
+        continue;
+      }
+      return { ok: true, stdout: text, stderr: '', timedOut: false, rateLimited: false, modelUsed: model };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const timedOut = /timeout|abort/i.test(msg);
+      return { ok: false, stdout: '', stderr: msg, timedOut, rateLimited: false, modelUsed: model };
     }
-
-    const text = (json.candidates?.[0]?.content?.parts || [])
-      .map((p) => p.text || '')
-      .join('\n')
-      .trim();
-
-    if (!text) {
-      return { ok: false, stdout: '', stderr: 'Gemini trả về nội dung rỗng.', timedOut: false, rateLimited: false, modelUsed: model };
-    }
-    return { ok: true, stdout: text, stderr: '', timedOut: false, rateLimited: false, modelUsed: model };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    const timedOut = /timeout|abort/i.test(msg);
-    return { ok: false, stdout: '', stderr: msg, timedOut, rateLimited: false, modelUsed: model };
   }
+
+  return { ok: false, stdout: '', stderr: lastErr || 'Gemini không phản hồi.', timedOut: false, rateLimited: sawRateLimit, modelUsed: primaryModel };
 }
