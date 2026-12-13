@@ -116,6 +116,7 @@ const updateSettingsSchema = z.object({
   auto_approve_delay_minutes: z.number().int().min(0).max(10080).optional(),
   auto_approve_scope: z.enum(['all', 'yellow_only', 'full']).optional(),
   ai_gateway_limits: z.record(z.string(), z.number().int().min(0).max(100000)).optional(),
+  ai_concurrency_limits: z.record(z.string(), z.number().int().min(1).max(10)).optional(),
   gemini_api_key: z.string().trim().max(300).optional(),
   clear_gemini_key: z.boolean().optional(),
   gemini_enabled: z.boolean().optional(),
@@ -400,6 +401,15 @@ settingsRouter.get('/gateway', async (_req, res, next) => {
         usage,
         machines,
         limits: normalizeLimits(settings.ai_gateway_limits),
+        concurrency_limits: {
+          claude: 4,
+          codex: 4,
+          gemini: 4,
+          happywan: 2,
+          flow: 1,
+          antigravity: 1,
+          ...(settings.ai_concurrency_limits || {}),
+        },
         connections: {
           gemini_configured: safeSettings.gemini_configured,
           gemini_key_source: safeSettings.gemini_key_source,

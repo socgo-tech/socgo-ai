@@ -255,6 +255,7 @@ export interface CompanySettings {
   auto_approve_delay_minutes?: number;
   auto_approve_scope?: 'all' | 'yellow_only' | 'full';
   ai_gateway_limits?: Record<string, number> | null;
+  ai_concurrency_limits?: Record<string, number> | null;
   gemini_api_key_enc?: string;
   gemini_enabled?: boolean;
   gemini_mode?: 'auto' | 'browser' | 'api';

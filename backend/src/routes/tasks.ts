@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import { config } from '../config.js';
 import { repo } from '../db/index.js';
+import { getPool } from '../db/pgClient.js';
 import { TASK_STATUSES, type AutonomyLevel, type TaskStatus } from '../types.js';
 import { AppError } from '../utils/errors.js';
 import { classifyTaskRouting, writeAntigravityTaskFile, writeChatgptTaskFile } from '../utils/orchestration.js';
@@ -120,6 +122,64 @@ tasksRouter.get('/', async (req, res, next) => {
     });
 
     res.json({ data: enriched });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Báo cáo tiến độ hàng đợi: "còn X việc đang chờ, dự kiến xong lúc Y" (giờ VN)
+tasksRouter.get('/queue-eta', async (_req, res, next) => {
+  try {
+    const pool = getPool();
+    const [countsRes, avgRes, settings] = await Promise.all([
+      pool.query<{ queued: number; in_progress: number }>(
+        `SELECT
+           COUNT(*) FILTER (WHERE status IN ('QUEUED', 'NEW', 'REWORK'))::int AS queued,
+           COUNT(*) FILTER (WHERE status IN ('IN_PROGRESS', 'REVIEWING'))::int AS in_progress
+         FROM public.tasks
+         WHERE company_id = $1`,
+        [config.defaultCompanyId]
+      ),
+      pool.query<{ avg_sec: number | null }>(
+        `SELECT AVG(EXTRACT(EPOCH FROM (finished_at - started_at)))::float AS avg_sec
+           FROM public.task_runs
+          WHERE company_id = $1
+            AND status = 'succeeded'
+            AND finished_at IS NOT NULL
+            AND started_at >= NOW() - INTERVAL '7 days'`,
+        [config.defaultCompanyId]
+      ),
+      repo.getSettings().catch(() => null),
+    ]);
+
+    const queued = countsRes.rows[0]?.queued ?? 0;
+    const inProgress = countsRes.rows[0]?.in_progress ?? 0;
+    const totalPending = queued + inProgress;
+    const avgSec = Math.max(8, Math.min(180, Math.round(Number(avgRes.rows[0]?.avg_sec || 25))));
+    const conc = Math.max(1, Math.min(6, Number(settings?.max_concurrency) || 4));
+    const etaSec = totalPending > 0 ? Math.ceil((totalPending * avgSec) / conc) : 0;
+    const etaMinutes = Math.ceil(etaSec / 60);
+    const etaDate = new Date(Date.now() + etaSec * 1000);
+    const etaVn = new Date(etaDate.getTime() + 7 * 3600_000);
+    const etaVnTime = `${String(etaVn.getUTCHours()).padStart(2, '0')}:${String(etaVn.getUTCMinutes()).padStart(2, '0')}`;
+
+    const message =
+      totalPending === 0
+        ? 'Hiện không còn việc nào đang chờ trong hàng đợi.'
+        : `Còn ${queued} việc đang chờ (${inProgress} việc đang chạy), dự kiến xong lúc ${etaVnTime} (~${etaMinutes} phút).`;
+
+    res.json({
+      data: {
+        queued,
+        in_progress: inProgress,
+        total_pending: totalPending,
+        avg_sec_per_task: avgSec,
+        concurrency: conc,
+        eta_minutes: etaMinutes,
+        eta_vn_time: etaVnTime,
+        message,
+      },
+    });
   } catch (err) {
     next(err);
   }

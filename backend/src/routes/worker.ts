@@ -457,16 +457,55 @@ workerRouter.post('/register', async (req, res, next) => {
       status: 'online',
     });
     await repo.updateWorker(worker.id, { current_task_id: null, current_task_ids: [] });
+
+    // Bổ sung: khôi phục mọi phiếu IN_PROGRESS mồ côi (>12 phút không có worker online nào đang giữ)
+    try {
+      const onlineWorkers = existingList.filter(
+        (w) =>
+          w.id !== worker.id &&
+          w.status !== 'offline' &&
+          Date.now() - new Date(w.last_seen_at).getTime() <= 120_000
+      );
+      const heldIds = new Set<string>();
+      for (const w of onlineWorkers) {
+        if (w.current_task_id) heldIds.add(w.current_task_id);
+        for (const tid of w.current_task_ids || []) heldIds.add(tid);
+      }
+      const orphanRes = await getPool().query<{ id: string }>(
+        `SELECT id FROM public.tasks
+          WHERE company_id = $1
+            AND status = 'IN_PROGRESS'
+            AND updated_at < NOW() - INTERVAL '12 minutes'
+          LIMIT 50`,
+        [config.defaultCompanyId]
+      );
+      for (const row of orphanRes.rows) {
+        if (heldIds.has(row.id)) continue;
+        await repo.updateTask(row.id, { status: 'QUEUED' });
+        await repo.addTaskLog({
+          task_id: row.id,
+          actor: body.name,
+          action: 'WORKER_RECOVER_ORPHAN',
+          note: 'Phát hiện phiếu chạy dở quá 12 phút sau deploy/restart — tự động trả về hàng đợi QUEUED.',
+        });
+        broadcastRealtime('tasks', 'UPDATE', row.id);
+      }
+    } catch {
+      // bỏ qua nếu truy vấn phụ lỗi
+    }
+
     const settings = await repo.getSettings();
     broadcastRealtime('workers', 'UPDATE', worker.id);
 
+    const defaultAiConc = { claude: 4, codex: 4, gemini: 4, happywan: 2, flow: 1, antigravity: 1 };
     res.json({
       data: { ...worker, current_task_id: null, current_task_ids: [] },
       settings: {
         worker_enabled: settings.worker_enabled ?? true,
         auto_ceo: settings.auto_ceo ?? true,
         max_rework: settings.max_rework ?? 2,
-        max_concurrency: settings.max_concurrency ?? 3,
+        max_concurrency: settings.max_concurrency ?? 4,
+        ai_concurrency_limits: { ...defaultAiConc, ...(settings.ai_concurrency_limits || {}) },
         monitor_interval_minutes: settings.monitor_interval_minutes ?? 15,
         gateway_blocked: await getBlockedExecutors(settings.ai_gateway_limits).catch(() => []),
       },
@@ -497,13 +536,15 @@ workerRouter.post('/heartbeat', async (req, res, next) => {
 
     const worker = await repo.updateWorker(body.workerId, patch);
     broadcastRealtime('workers', 'UPDATE', worker.id);
+    const defaultAiConc = { claude: 4, codex: 4, gemini: 4, happywan: 2, flow: 1, antigravity: 1 };
     res.json({
       data: worker,
       settings: {
         worker_enabled: settings.worker_enabled ?? true,
         auto_ceo: settings.auto_ceo ?? true,
         max_rework: settings.max_rework ?? 2,
-        max_concurrency: settings.max_concurrency ?? 3,
+        max_concurrency: settings.max_concurrency ?? 4,
+        ai_concurrency_limits: { ...defaultAiConc, ...(settings.ai_concurrency_limits || {}) },
         monitor_interval_minutes: settings.monitor_interval_minutes ?? 15,
         gateway_blocked: await getBlockedExecutors(settings.ai_gateway_limits).catch(() => []),
       },

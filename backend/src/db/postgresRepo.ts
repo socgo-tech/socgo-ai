@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../config.js';
-import { pgDb, type PgClient } from './pgClient.js';
+import { getPool, pgDb, type PgClient } from './pgClient.js';
 import type {
   Agent,
   Approval,
@@ -245,49 +245,77 @@ export class PostgresRepository implements Repository {
   }
 
   async createTask(data: Partial<Task> & { project_id: string; title: string }): Promise<Task> {
-    let code = data.code;
-    if (!code) {
-      const existing = await this.listTasks();
-      const maxNum = existing.reduce((max, t) => {
-        const m = /^SG-(\d+)$/.exec(t.code);
-        return m ? Math.max(max, Number(m[1])) : max;
-      }, 0);
-      code = `SG-${String(maxNum + 1).padStart(3, '0')}`;
+    const explicitCode = data.code?.trim() || '';
+    const maxAttempts = explicitCode ? 1 : 12;
+    let lastErr: unknown = null;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      let code = explicitCode;
+      if (!code) {
+        const maxRes = await getPool().query<{ max_num: number }>(
+          `SELECT COALESCE(
+             MAX(CASE WHEN code ~ '^SG-[0-9]+$' THEN SUBSTRING(code FROM 4)::int ELSE 0 END),
+             0
+           )::int AS max_num
+           FROM public.tasks
+           WHERE company_id = $1`,
+          [this.companyId]
+        );
+        const nextNum = Number(maxRes.rows[0]?.max_num || 0) + 1 + attempt;
+        code = `SG-${String(nextNum).padStart(3, '0')}`;
+      }
+
+      const res = await this.client
+        .from('tasks')
+        .insert({
+          company_id: this.companyId,
+          code,
+          project_id: data.project_id,
+          parent_task_id: data.parent_task_id ?? null,
+          title: data.title,
+          goal: data.goal ?? '',
+          assignee_agent_id: data.assignee_agent_id ?? null,
+          inputs: data.inputs ?? '',
+          expected_output: data.expected_output ?? '',
+          acceptance_criteria: data.acceptance_criteria ?? '',
+          tools: data.tools ?? [],
+          due_date: data.due_date ?? null,
+          autonomy: data.autonomy ?? 'green',
+          depends_on: data.depends_on ?? [],
+          status: data.status ?? 'NEW',
+          rework_count: data.rework_count ?? 0,
+          output_text: data.output_text ?? '',
+          output_files: data.output_files ?? [],
+          executor: data.executor ?? null,
+          plan_code: data.plan_code ?? null,
+          ceo_rework_count: data.ceo_rework_count ?? 0,
+          ceo_review_note: data.ceo_review_note ?? '',
+          antigravity_doc_path: data.antigravity_doc_path ?? null,
+          task_category: data.task_category ?? null,
+          ...(data.input_files && data.input_files.length > 0 ? { input_files: data.input_files } : {}),
+        })
+        .select('*')
+        .single();
+
+      if (!res.error) {
+        const created = this.assertOk<Task>(res);
+        await this.syncProjectCompletionStatus(created.project_id).catch(() => {});
+        return created;
+      }
+
+      const errMsg = String(res.error.message || '');
+      lastErr = res.error;
+      if (!explicitCode && /tasks_company_id_code_key|duplicate key/i.test(errMsg) && attempt < maxAttempts - 1) {
+        continue;
+      }
+      throw new AppError(errMsg || 'Không thể tạo phiếu công việc.', 500, 'SUPABASE_ERROR');
     }
-    const res = await this.client
-      .from('tasks')
-      .insert({
-        company_id: this.companyId,
-        code,
-        project_id: data.project_id,
-        parent_task_id: data.parent_task_id ?? null,
-        title: data.title,
-        goal: data.goal ?? '',
-        assignee_agent_id: data.assignee_agent_id ?? null,
-        inputs: data.inputs ?? '',
-        expected_output: data.expected_output ?? '',
-        acceptance_criteria: data.acceptance_criteria ?? '',
-        tools: data.tools ?? [],
-        due_date: data.due_date ?? null,
-        autonomy: data.autonomy ?? 'green',
-        depends_on: data.depends_on ?? [],
-        status: data.status ?? 'NEW',
-        rework_count: data.rework_count ?? 0,
-        output_text: data.output_text ?? '',
-        output_files: data.output_files ?? [],
-        executor: data.executor ?? null,
-        plan_code: data.plan_code ?? null,
-        ceo_rework_count: data.ceo_rework_count ?? 0,
-        ceo_review_note: data.ceo_review_note ?? '',
-        antigravity_doc_path: data.antigravity_doc_path ?? null,
-        task_category: data.task_category ?? null,
-        ...(data.input_files && data.input_files.length > 0 ? { input_files: data.input_files } : {}),
-      })
-      .select('*')
-      .single();
-    const created = this.assertOk<Task>(res);
-    await this.syncProjectCompletionStatus(created.project_id).catch(() => {});
-    return created;
+
+    throw new AppError(
+      lastErr instanceof Error ? lastErr.message : 'Không thể sinh mã phiếu công việc duy nhất.',
+      500,
+      'TASK_CODE_CONFLICT'
+    );
   }
 
   async updateTask(id: string, data: Partial<Task>): Promise<Task> {

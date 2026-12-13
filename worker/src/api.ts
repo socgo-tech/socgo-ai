@@ -7,6 +7,7 @@ export interface WorkerSettings {
   auto_ceo: boolean;
   max_rework: number;
   max_concurrency: number;
+  ai_concurrency_limits?: Record<string, number>;
   monitor_interval_minutes?: number;
   /** SG-019: AI đã hết hạn mức hôm nay (AI Gateway) — không dùng nữa cho tới 0h. */
   gateway_blocked?: string[];

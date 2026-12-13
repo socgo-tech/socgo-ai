@@ -29,6 +29,7 @@ export function AiGatewayPanel() {
   const { showToast } = useToast();
   const [data, setData] = useState<AiGatewayData | null>(null);
   const [limits, setLimits] = useState<Record<string, string>>({});
+  const [concLimits, setConcLimits] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [activeProvider, setActiveProvider] = useState<'openai' | 'gemini' | 'flow' | 'happywan'>('openai');
 
@@ -86,6 +87,18 @@ export function AiGatewayPanel() {
         }
         return next;
       });
+      if (d.concurrency_limits) {
+        setConcLimits((prev) => {
+          const next: Record<string, string> = { ...prev };
+          for (const u of d.usage) {
+            if (next[u.ai] === undefined) {
+              const v = d.concurrency_limits?.[u.ai];
+              next[u.ai] = v ? String(v) : u.ai === 'antigravity' || u.ai === 'flow' ? '1' : '4';
+            }
+          }
+          return next;
+        });
+      }
       if (d.connections && !geminiInit) {
         setGeminiEnabled(d.connections.gemini_enabled);
         setGeminiMode(d.connections.gemini_mode || 'auto');
@@ -319,8 +332,12 @@ export function AiGatewayPanel() {
         const n = Math.max(0, Math.floor(Number(v) || 0));
         payload[ai] = n;
       }
-      await api.updateSettings({ ai_gateway_limits: payload });
-      showToast('Đã lưu hạn mức AI Gateway.');
+      const concPayload: Record<string, number> = {};
+      for (const [ai, v] of Object.entries(concLimits)) {
+        concPayload[ai] = Math.min(10, Math.max(1, Math.floor(Number(v) || 1)));
+      }
+      await api.updateSettings({ ai_gateway_limits: payload, ai_concurrency_limits: concPayload });
+      showToast('Đã lưu hạn mức & giới hạn song song AI Gateway.');
       await load();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Lưu hạn mức thất bại.');
@@ -1026,6 +1043,7 @@ export function AiGatewayPanel() {
                 <th>Lỗi 7 ngày</th>
                 <th>TB / lượt</th>
                 <th>Chạy gần nhất</th>
+                <th>Song song</th>
                 <th>Hạn mức / ngày</th>
               </tr>
             </thead>
@@ -1079,6 +1097,22 @@ export function AiGatewayPanel() {
                       data-label="Chạy gần nhất"
                     >
                       <span className="gw-val">{formatLastRunVn(u.last_run_at)}</span>
+                    </td>
+                    <td className="gw-cell gw-cell-limit" data-label="Song song">
+                      {u.ai === 'antigravity' || u.ai === 'flow' ? (
+                        <span className="tiny muted">1 luồng</span>
+                      ) : (
+                        <input
+                          type="number"
+                          min={1}
+                          max={10}
+                          className="field st-num-input gw-limit-input"
+                          style={{ width: 68 }}
+                          aria-label={`Số việc song song tối đa của ${u.label}`}
+                          value={concLimits[u.ai] ?? '4'}
+                          onChange={(e) => setConcLimits((p) => ({ ...p, [u.ai]: e.target.value }))}
+                        />
+                      )}
                     </td>
                     <td className="gw-cell gw-cell-limit" data-label="Hạn mức / ngày">
                       {u.ai === 'antigravity' ? (

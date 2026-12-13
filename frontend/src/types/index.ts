@@ -1136,6 +1136,7 @@ export interface AiGatewayData {
   usage: AiGatewayUsage[];
   machines: { id: string; name: string; tools: string[]; online: boolean; last_seen_at: string }[];
   limits: Record<string, number>;
+  concurrency_limits?: Record<string, number>;
   connections?: AiGatewayConnections;
   generated_at: string;
 }

@@ -41,6 +41,8 @@ let currentSettings: WorkerSettings = {
 
 // Map of currently running tasks: taskId -> taskCode
 const activeTasks = new Map<string, string>();
+// Số việc đang chạy đồng thời theo từng AI (để giới hạn từng AI & tự chuyển AI dự phòng khi quá tải)
+const activeByAi = new Map<string, number>();
 // Chống nhận trùng phiếu ngay sau khi vừa hoàn tất/nhả phiếu (cooldown 15 giây)
 const recentlyHandledTasks = new Map<string, number>();
 let ceoBusy = false;
@@ -67,10 +69,34 @@ function isAntigravityRole(): boolean {
   return workerConfig.role === 'antigravity';
 }
 
+function aiConcurrencyLimit(ai: string): number {
+  const key = ai.toLowerCase() === 'chatgpt' ? 'codex' : ai.toLowerCase();
+  if (key === 'antigravity' || key === 'flow') return 1;
+  const fromSettings = Number(currentSettings.ai_concurrency_limits?.[key]);
+  if (Number.isFinite(fromSettings) && fromSettings >= 1) return Math.min(8, Math.floor(fromSettings));
+  return 4;
+}
+
 function effectiveMaxConcurrency(): number {
-  return isAntigravityRole()
-    ? 1
-    : Math.min(6, Math.max(1, Number(currentSettings.max_concurrency) || 3));
+  if (isAntigravityRole()) return 1;
+  const configured = Math.min(8, Math.max(1, Number(currentSettings.max_concurrency) || 4));
+  const ready = readyClis().filter((c) => c !== 'antigravity');
+  if (ready.length === 0) return configured;
+  const sumAi = ready.reduce((acc, c) => acc + aiConcurrencyLimit(c), 0);
+  return Math.min(8, Math.max(configured, Math.min(6, sumAi)));
+}
+
+/** Phân loại việc nhỏ/đơn giản để dùng model nhanh & rẻ (haiku), việc khó dùng model mạnh (sonnet). */
+function isSmallQuickTask(task: { title?: string; goal?: string; task_category?: string | null; department?: { code?: string } | null }): boolean {
+  const text = `${task.title || ''} ${task.goal || ''}`.toLowerCase();
+  if (text.includes('[loadtest')) return true;
+  if (task.task_category === 'code' || task.task_category === 'video' || task.task_category === 'image') return false;
+  if (/(sửa code|fix bug|triển khai|migration|kiến trúc|phân tích sâu|chiến lược tổng thể)/i.test(text)) {
+    return false;
+  }
+  const shortLen = (task.goal || '').trim().length <= 360;
+  const quickHint = /(caption|mẫu câu|trả lời ngắn|kịch bản gọi|checklist|liệt kê|ý tưởng|tóm tắt|bài đăng ngắn|mô tả ngắn|dry_run)/i.test(text);
+  return shortLen && quickHint;
 }
 
 /** Tự động dọn thư mục tạm của các phiếu cũ hơn `retentionDays` ngày (giữ nguyên _repo và phiếu đang chạy). */
@@ -277,18 +303,28 @@ function pickExecutor(explicit: string | null | undefined, deptCode?: string): C
   // SG-019 AI Gateway: bỏ các AI đã hết hạn mức hôm nay (antigravity không bao giờ bị chặn)
   const blocked = new Set((currentSettings.gateway_blocked || []).map((b) => String(b).toLowerCase()));
   const ready = readyClis().filter((c) => c === 'antigravity' || !blocked.has(c));
+  const hasSlot = (c: CliName) => (activeByAi.get(c) || 0) < aiConcurrencyLimit(c);
   if (blocked.size > 0) {
     const want = (explicit || '').toLowerCase() === 'chatgpt' ? 'codex' : (explicit || '').toLowerCase();
     if (blocked.has(want)) log(`AI Gateway: "${want}" đã hết hạn mức hôm nay -> chọn AI khác`);
   }
   let normalized = (explicit || '').toLowerCase().trim();
   if (normalized === 'image') return 'image';
-  // Antigravity (IDE) và ChatGPT không chạy được không giao diện -> dùng Codex CLI (tài khoản ChatGPT), dự phòng Claude
-  // Phiếu code (antigravity) chỉ máy Antigravity làm; khi Antigravity tắt, máy chủ đổi executor sang "claude" trước khi giao
   if (normalized === 'antigravity') return null;
   if (normalized === 'chatgpt') normalized = 'codex';
   if (normalized === 'claude' || normalized === 'codex' || normalized === 'gemini') {
-    if (ready.includes(normalized)) return normalized;
+    if (ready.includes(normalized) && hasSlot(normalized)) return normalized;
+    if (ready.includes(normalized) && !hasSlot(normalized)) {
+      // Quá tải slot song song -> tự chuyển sang AI dự phòng còn slot trống
+      const alt = (['codex', 'gemini', 'claude'] as CliName[]).find(
+        (c) => c !== normalized && ready.includes(c) && hasSlot(c)
+      );
+      if (alt) {
+        log(`AI "${normalized}" đang đạt giới hạn song song -> tự chuyển sang AI dự phòng "${alt}"`);
+        return alt;
+      }
+      return normalized;
+    }
     if (normalized === 'codex' && ready.includes('gemini')) {
       log('CLI "codex" (ChatGPT) chưa sẵn sàng -> ưu tiên chuyển sang gemini');
       return 'gemini';
@@ -300,6 +336,9 @@ function pickExecutor(explicit: string | null | undefined, deptCode?: string): C
   }
   const preference: CliName[] =
     deptCode === 'tech' ? ['codex', 'claude', 'gemini'] : ['claude', 'codex', 'gemini'];
+  for (const c of preference) {
+    if (ready.includes(c) && hasSlot(c)) return c;
+  }
   for (const c of preference) {
     if (ready.includes(c)) return c;
   }
@@ -1751,18 +1790,28 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
       return;
     }
 
-    const execLabel = executor === 'claude' ? `claude (${workerConfig.execModel})` : executor;
+    const quickTask = isSmallQuickTask(task);
+    const chosenModel =
+      executor === 'claude' ? (quickTask ? workerConfig.reviewModel : workerConfig.execModel) : workerConfig.execModel;
+    const execLabel = executor === 'claude' ? `claude (${chosenModel})` : executor;
     await workerApi.updateRun(run.id, { executor: execLabel, prompt });
 
     const beforeFiles = new Set(listWorkspaceFiles(taskDir));
-    const maxTurnsForTask =
-      task.department?.code === 'tech'
-        ? Math.max(workerConfig.execMaxTurns, 15)
-        : Math.min(workerConfig.execMaxTurns, 8);
-    let execResult = await runCli(executor, prompt, execCwd, workerConfig.execTimeoutMs, {
-      model: workerConfig.execModel,
-      maxTurns: maxTurnsForTask,
-    });
+    const maxTurnsForTask = quickTask
+      ? 2
+      : task.department?.code === 'tech'
+      ? Math.max(workerConfig.execMaxTurns, 15)
+      : Math.min(workerConfig.execMaxTurns, 8);
+    activeByAi.set(executor, (activeByAi.get(executor) || 0) + 1);
+    let execResult;
+    try {
+      execResult = await runCli(executor, prompt, execCwd, workerConfig.execTimeoutMs, {
+        model: chosenModel,
+        maxTurns: maxTurnsForTask,
+      });
+    } finally {
+      activeByAi.set(executor, Math.max(0, (activeByAi.get(executor) || 1) - 1));
+    }
 
     // Tự động chuyển AI khi CEO gọi ChatGPT / Codex gặp lỗi:
     // - Làm video -> chuyển sang AI Flow
