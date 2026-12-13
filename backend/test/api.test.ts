@@ -94,7 +94,7 @@ describe.skipIf(!HAS_DB)('2. Kiểm tra đầy đủ API Backend & Luồng AI CE
       '/api/agents',
       '/api/knowledge',
       '/api/crm/customers',
-      '/api/zalo/summary',
+      '/api/zalo/overview',
       '/api/email/summary',
       '/api/social/summary',
       '/api/health/full',
