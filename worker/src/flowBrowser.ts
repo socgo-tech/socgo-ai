@@ -5,7 +5,7 @@
  *   dang-nhap-google.bat  -> mở Chrome riêng của SocGO (mở sẵn Gemini & Google Flow) để anh đăng nhập Email Google 1 lần
  *   start-google-ai.bat   -> chạy worker nhận phiếu Content/Ảnh (Gemini) và Video (AI Flow) qua Chrome đã đăng nhập
  */
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { workerConfig } from './config.js';
@@ -193,9 +193,29 @@ function collectMediaOutputs(dir: string): string[] {
 const LOCK_FILES = ['SingletonLock', 'SingletonSocket', 'SingletonCookie', 'lockfile'];
 
 function profileProcessPids(): number[] {
+  const target = path.resolve(PROFILE_DIR);
+  if (process.platform === 'win32') {
+    try {
+      const escaped = target.replace(/'/g, "''");
+      const out = execFileSync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-Command',
+          `Get-CimInstance Win32_Process -Filter "Name='chrome.exe' OR Name='msedge.exe'" | Where-Object { $_.CommandLine -like '*${escaped}*' } | Select-Object -ExpandProperty ProcessId`,
+        ],
+        { encoding: 'utf8', timeout: 8_000, windowsHide: true }
+      );
+      return out
+        .split(/\r?\n/)
+        .map((s) => Number(s.trim()))
+        .filter((n) => Number.isInteger(n) && n > 0 && n !== process.pid);
+    } catch {
+      return [];
+    }
+  }
   if (process.platform !== 'linux') return [];
   const pids: number[] = [];
-  const target = path.resolve(PROFILE_DIR);
   for (const name of fs.readdirSync('/proc')) {
     const pid = Number(name);
     if (!Number.isInteger(pid) || pid === process.pid) continue;
