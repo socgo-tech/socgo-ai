@@ -245,18 +245,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     setResumeModalOpen(true);
   };
 
-  const handleResume = async (mode: 'none' | 'selected' | 'all') => {
+  const handleResume = async (mode: 'none' | 'selected' | 'all' | 'dismiss') => {
     setResumeBusy(true);
     try {
       const res = await api.resumeEmergencyStop({
         ids: mode === 'selected' ? selectedResumeIds : [],
         resume_all: mode === 'all',
+        dismiss_all: mode === 'dismiss',
       });
       setEmergency(res.status);
       setResumeModalOpen(false);
       setSelectedResumeIds([]);
       showToast(
-        res.resumed.length > 0
+        mode === 'dismiss'
+          ? 'Đã bỏ qua danh sách tạm dừng (các mục vẫn giữ trạng thái dừng).'
+          : res.resumed.length > 0
           ? `Đã tắt Dừng khẩn cấp và chạy lại ${res.resumed.length} mục.`
           : 'Đã tắt Dừng khẩn cấp (chưa tự chạy lại chiến dịch nào).'
       );
@@ -524,10 +527,23 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 Có <strong>{emergency.paused_items.length} mục</strong> đã tạm dừng từ đợt dừng khẩn cấp trước.
               </span>
             </div>
-            <button type="button" className="em-resume-btn" onClick={openResumeDialog}>
-              <Play style={{ width: 13, height: 13 }} />
-              Chọn chạy lại
-            </button>
+            <div className="row" style={{ gap: 6, flexShrink: 0 }}>
+              <button type="button" className="em-resume-btn" onClick={openResumeDialog} disabled={resumeBusy}>
+                <Play style={{ width: 13, height: 13 }} />
+                Chọn chạy lại
+              </button>
+              <button
+                type="button"
+                className="em-resume-btn"
+                style={{ background: 'transparent', border: '1px solid currentColor', opacity: 0.9 }}
+                disabled={resumeBusy}
+                onClick={() => void handleResume('dismiss')}
+                title="Bỏ qua thông báo, giữ nguyên trạng thái đã dừng"
+              >
+                <X style={{ width: 13, height: 13 }} />
+                Bỏ qua
+              </button>
+            </div>
           </div>
         )}
         <header className="v2-topbar">
@@ -888,6 +904,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   onClick={() => void handleResume('selected')}
                 >
                   Chạy lại đã chọn ({selectedResumeIds.length})
+                </button>
+              )}
+              {emergency.paused_items.length > 0 && (
+                <button
+                  type="button"
+                  className="btn ghost"
+                  disabled={resumeBusy}
+                  onClick={() => void handleResume('dismiss')}
+                >
+                  Bỏ qua, không chạy lại
                 </button>
               )}
               {emergency.paused_items.length > 0 && (

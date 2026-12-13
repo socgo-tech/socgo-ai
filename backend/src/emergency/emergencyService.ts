@@ -291,7 +291,7 @@ export async function triggerEmergencyStop(actor: string, reason: string): Promi
  */
 export async function resumeEmergencyStop(
   actor: string,
-  options: { ids?: string[]; resumeAll?: boolean } = {}
+  options: { ids?: string[]; resumeAll?: boolean; dismissAll?: boolean } = {}
 ): Promise<{ status: EmergencyStatus; resumed: EmergencyPausedItem[] }> {
   const companyId = config.defaultCompanyId;
   const cleanActor = (actor || 'Giám đốc').trim().slice(0, 80);
@@ -350,12 +350,13 @@ export async function resumeEmergencyStop(
     }
   }
 
+  const finalRemaining = options.dismissAll ? [] : remaining;
   await getPool().query(
     `UPDATE public.company_settings
         SET emergency_paused_items = $2::jsonb,
             updated_at = now()
       WHERE company_id = $1`,
-    [companyId, JSON.stringify(remaining)]
+    [companyId, JSON.stringify(finalRemaining)]
   );
 
   await getPool().query(
@@ -364,7 +365,9 @@ export async function resumeEmergencyStop(
     [
       companyId,
       cleanActor,
-      actuallyResumed.length > 0
+      options.dismissAll
+        ? `Bỏ qua ${current.paused_items.length} mục đã tạm dừng (không chạy lại)`
+        : actuallyResumed.length > 0
         ? `Chạy lại ${actuallyResumed.length} mục đã chọn`
         : 'Tắt chế độ dừng khẩn cấp (chưa tự chạy lại chiến dịch)',
       JSON.stringify(actuallyResumed),

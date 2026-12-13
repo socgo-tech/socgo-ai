@@ -1620,7 +1620,7 @@ export const api = {
     });
     return res.data;
   },
-  async resumeEmergencyStop(payload: { ids?: string[]; resume_all?: boolean } = {}) {
+  async resumeEmergencyStop(payload: { ids?: string[]; resume_all?: boolean; dismiss_all?: boolean } = {}) {
     const res = await request<{ data: { status: EmergencyStatus; resumed: EmergencyPausedItem[] } }>('/emergency/resume', {
       method: 'POST',
       body: JSON.stringify(payload),

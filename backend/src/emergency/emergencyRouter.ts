@@ -16,6 +16,7 @@ const stopSchema = z.object({
 const resumeSchema = z.object({
   ids: z.array(z.string().uuid()).optional(),
   resume_all: z.boolean().optional(),
+  dismiss_all: z.boolean().optional(),
 });
 
 // GET /api/emergency/status
@@ -47,6 +48,7 @@ emergencyRouter.post('/resume', async (req, res, next) => {
     const result = await resumeEmergencyStop('Giám đốc', {
       ids: body.ids,
       resumeAll: Boolean(body.resume_all),
+      dismissAll: Boolean(body.dismiss_all),
     });
     res.json({ data: result });
   } catch (err) {
