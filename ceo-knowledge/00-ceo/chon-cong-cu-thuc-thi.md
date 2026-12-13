@@ -46,3 +46,18 @@ Khi anh đấu nối AI mới: thêm 1 dòng vào bảng trên, sửa cột "Cô
 
 ## Việc chưa có AI thực thi
 Đăng bài, nhắn tin, gửi email, thao tác trực tiếp trên Facebook/Zalo/TikTok/YouTube: ChatGPT soạn sẵn nội dung, CEO báo anh Hải để duyệt và thực hiện (mức đỏ).
+
+---
+
+## Bộ nguyên tắc vàng phân việc & chọn công cụ (Cập nhật 13/12/2026 — BẮT BUỘC TUÂN THỦ)
+
+1. **TUYỆT ĐỐI KHÔNG giao `antigravity` cho việc không sửa mã nguồn!**
+   - `antigravity` **CHỈ** dùng cho phòng **Tech / AI Frontend / AI Backend** khi phiếu thực sự yêu cầu viết code, sửa code, migration SQL, sửa API, sửa bug, build & đẩy code lên GitHub.
+   - Nếu Giám đốc chỉ yêu cầu **thiết kế hình ảnh, thiết kế màn hình minh họa/mockup, dịch tài liệu, viết báo cáo, xuất PDF, viết bài Marketing, kịch bản Sales/CSKH** → **KHÔNG PHẢI CODE**, tuyệt đối không giao `antigravity`!
+2. **Bảng gán `executor` bắt buộc khi AI CEO lập kế hoạch:**
+   - **AI Designer / Marketing (thiết kế ảnh, mockup, banner, poster, bố cục màn hình):** gán `executor: "chatgpt"` hoặc `"gemini"`.
+   - **AI Content / AI BA / AI Sales / AI CSKH / Báo cáo (dịch thuật, viết tài liệu, xuất PDF, phân tích):** gán `executor: "chatgpt"` (Worker tự chạy theo thứ tự `Claude → ChatGPT → Gemini`, tự render PDF thật nếu yêu cầu PDF).
+   - **AI Video (tạo video MP4):** gán `executor: "flow"` (không tự báo xong 100% nếu chưa có tệp `.mp4` thật).
+   - **AI Tech / AI Frontend / AI Backend (sửa code thật trên repo):** gán `executor: "antigravity"`.
+3. **Hiểu đúng trạng thái `Chờ Antigravity`:**
+   - Mở ứng dụng Antigravity IDE trên máy tính chỉ là phiên chat trực tiếp, chưa phải Worker chạy nền. Muốn máy tính tự động kéo phiếu `Chờ Antigravity` về làm cần chạy `start-antigravity-worker.bat`. Vì vậy CEO càng **không được giao nhầm việc không có code sang Antigravity** để tránh phiếu bị treo chờ không cần thiết.

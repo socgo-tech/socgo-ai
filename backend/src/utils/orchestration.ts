@@ -25,8 +25,13 @@ export interface TaskRoutingDecision {
   shouldWaitChatgpt: boolean;
 }
 
-const CODE_STRONG_RE =
-  /\b(frontend|backend|ui\/ux|giao dien|sua giao dien|chinh sua giao dien|nang cap giao dien|thiet ke lai trang|viet code|sua code|lap trinh|react|typescript|tsx|jsx|tailwind|css|api|endpoint|router|route|migration|sql|supabase|schema|component|source code|ma nguon|bug|fix loi|antigravity|them tinh nang|xay dung tinh nang|nang cap he thong|viet api|sua loi web|sua loi he thong)\b/i;
+// Từ khóa CHẮC CHẮN là lập trình mã nguồn thật (dù thuộc phòng nào)
+const CODE_STRICT_RE =
+  /\b(viet code|sua code|lap trinh|react|typescript|tsx|jsx|tailwind|css|endpoint|router|migration|sql|supabase|schema|component|source code|ma nguon|fix bug|sua loi web|sua loi he thong|antigravity|viet api)\b/i;
+
+// Từ khóa UI/tính năng chỉ coi là code khi giao cho phòng Tech / Frontend / Backend (KHÔNG áp cho Marketing / AI Designer / BA)
+const CODE_UI_TECH_RE =
+  /\b(frontend|backend|ui\/ux|giao dien|sua giao dien|chinh sua giao dien|nang cap giao dien|thiet ke lai trang|thiet ke man hinh|them tinh nang|xay dung tinh nang|nang cap he thong|api|bug|fix loi)\b/i;
 
 const TECH_UI_HINT_RE =
   /\b(web|app|trang |man hinh|module|bang |database|server|portal|kanban|modal|drawer)\b/i;
@@ -163,13 +168,15 @@ export function classifyTaskRouting(input: {
     return { category: 'email', executor: 'email', shouldWaitAntigravity: false, shouldWaitChatgpt: false };
   }
 
+  const isTechDept =
+    !input.departmentCode || /^(tech|it|dev|eng|frontend|backend|engineering)$/i.test(input.departmentCode);
+
   if (
     !isDrafting &&
-    (CODE_STRONG_RE.test(fullNorm) ||
-      (input.departmentCode === 'tech' &&
-        TECH_UI_HINT_RE.test(titleNorm) &&
-        TECH_VERB_RE.test(titleNorm) &&
-        !DOC_ONLY_RE.test(titleNorm)))
+    (CODE_STRICT_RE.test(fullNorm) ||
+      (isTechDept &&
+        (CODE_UI_TECH_RE.test(fullNorm) ||
+          (TECH_UI_HINT_RE.test(titleNorm) && TECH_VERB_RE.test(titleNorm) && !DOC_ONLY_RE.test(titleNorm)))))
   ) {
     return { category: 'code', executor: 'antigravity', shouldWaitAntigravity: true, shouldWaitChatgpt: false };
   }
