@@ -403,7 +403,7 @@ export function SettingsPage() {
     {
       key: 'gateway',
       label: 'AI Gateway',
-      desc: 'Kết nối Claude, GPT, Gemini, AI Flow & hạn mức',
+      desc: 'Kết nối Claude, GPT, Gemini, AI Flow, HappyWan & hạn mức',
       icon: Network,
     },
     {

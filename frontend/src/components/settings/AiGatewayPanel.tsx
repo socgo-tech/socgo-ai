@@ -56,6 +56,17 @@ export function AiGatewayPanel() {
   const [testingOpenai, setTestingOpenai] = useState(false);
   const [openaiTestInfo, setOpenaiTestInfo] = useState<{ ok: boolean; text: string } | null>(null);
 
+  // HappyWan AI (Alibaba Video 45s) connection form
+  const [happywanEnabled, setHappywanEnabled] = useState(false);
+  const [happywanApiKey, setHappywanApiKey] = useState('');
+  const [happywanModel, setHappywanModel] = useState('happywan-prime');
+  const [happywanBaseUrl, setHappywanBaseUrl] = useState(
+    'https://dashscope-intl.aliyuncs.com/compatible-mode/v1'
+  );
+  const [savingHappywan, setSavingHappywan] = useState(false);
+  const [testingHappywan, setTestingHappywan] = useState(false);
+  const [happywanTestInfo, setHappywanTestInfo] = useState<{ ok: boolean; text: string } | null>(null);
+
   // AI Flow connection form
   const [flowEnabled, setFlowEnabled] = useState(false);
   const [flowUrl, setFlowUrl] = useState('https://labs.google/fx/tools/flow');
@@ -84,6 +95,11 @@ export function AiGatewayPanel() {
         setOpenaiEnabled(Boolean(d.connections.openai_enabled));
         setOpenaiModel(d.connections.openai_model || 'gpt-4o-mini');
         setOpenaiBaseUrl(d.connections.openai_base_url || 'https://api.openai.com/v1');
+        setHappywanEnabled(Boolean(d.connections.happywan_enabled));
+        setHappywanModel(d.connections.happywan_model || 'happywan-prime');
+        setHappywanBaseUrl(
+          d.connections.happywan_base_url || 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1'
+        );
         setFlowEnabled(d.connections.flow_enabled);
         setFlowUrl(d.connections.flow_url || 'https://labs.google/fx/tools/flow');
         setFlowMode(d.connections.flow_mode || 'auto');
@@ -155,6 +171,63 @@ export function AiGatewayPanel() {
       showToast(msg);
     } finally {
       setTestingGemini(false);
+    }
+  };
+
+  const saveHappyWan = async (clearKey = false) => {
+    setSavingHappywan(true);
+    try {
+      const patch: Record<string, unknown> = {
+        happywan_enabled: clearKey ? false : happywanEnabled || Boolean(happywanApiKey.trim()),
+        happywan_model: happywanModel.trim() || 'happywan-prime',
+        happywan_base_url:
+          happywanBaseUrl.trim() || 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
+      };
+      if (clearKey) {
+        patch.clear_happywan_key = true;
+      } else if (happywanApiKey.trim()) {
+        patch.happywan_api_key = happywanApiKey.trim();
+        patch.happywan_enabled = true;
+      }
+      await api.updateSettings(patch);
+      if (clearKey) {
+        setHappywanApiKey('');
+        setHappywanEnabled(false);
+        setHappywanTestInfo(null);
+        showToast('Đã xóa HappyWan API Key.');
+      } else {
+        if (happywanApiKey.trim()) setHappywanEnabled(true);
+        setHappywanApiKey('');
+        showToast('Đã lưu cấu hình HappyWan AI (Video Alibaba 45s).');
+      }
+      await load();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không lưu được cấu hình HappyWan AI.');
+    } finally {
+      setSavingHappywan(false);
+    }
+  };
+
+  const testHappyWan = async () => {
+    setTestingHappywan(true);
+    setHappywanTestInfo(null);
+    try {
+      const res = await api.testHappyWanGateway(
+        happywanApiKey.trim() || undefined,
+        happywanBaseUrl.trim() || undefined
+      );
+      const sample = res.sample_models.length > 0 ? ` · Model: ${res.sample_models.slice(0, 4).join(', ')}` : '';
+      setHappywanTestInfo({
+        ok: true,
+        text: `Kết nối HappyWan AI thành công (${res.model_count} model${sample}).`,
+      });
+      showToast('Kiểm tra HappyWan API Key thành công!');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Kiểm tra HappyWan API thất bại.';
+      setHappywanTestInfo({ ok: false, text: msg });
+      showToast(msg);
+    } finally {
+      setTestingHappywan(false);
     }
   };
 
@@ -663,6 +736,169 @@ export function AiGatewayPanel() {
               <Check style={{ width: 14, height: 14 }} />
               {savingFlow ? 'Đang lưu…' : 'Lưu AI Flow'}
             </button>
+          </div>
+        </div>
+      </section>
+
+      <section className="st-panel">
+        <header className="st-panel-head">
+          <div>
+            <div className="row wrap" style={{ gap: 8 }}>
+              <Clapperboard style={{ width: 17, height: 17, color: '#ea580c' }} />
+              <h2>Kết nối HappyWan AI (Video Alibaba dài tới 45s · Native Audio)</h2>
+              <span className={`badge ${conn?.happywan_configured && conn?.happywan_enabled ? 'green' : 'neutral'}`}>
+                {conn?.happywan_configured && conn?.happywan_enabled
+                  ? `API Sẵn sàng (${conn.happywan_key_hint})`
+                  : conn?.happywan_configured
+                  ? 'Đã lưu Key (đang tắt)'
+                  : 'Chưa cấu hình API Key'}
+              </span>
+            </div>
+            <p className="tiny muted">
+              Tạo video dài một mạch tới 45 giây (1080p, có âm thanh gốc &amp; nhận tới 70 ảnh/clip tham chiếu nhân vật).
+              Chạy 24/7 trên VPS qua API Key Alibaba Cloud Model Studio (DashScope) hoặc nhà cung cấp trung gian.
+            </p>
+          </div>
+          <label className="row" style={{ gap: 8, cursor: 'pointer' }}>
+            <span className="tiny strong">{happywanEnabled ? 'Đang bật' : 'Đang tắt'}</span>
+            <input
+              type="checkbox"
+              className="switch"
+              aria-label="Bật tắt HappyWan AI"
+              checked={happywanEnabled}
+              onChange={(e) => setHappywanEnabled(e.target.checked)}
+            />
+          </label>
+        </header>
+
+        <div className="st-panel-body stack" style={{ gap: 12 }}>
+          <ol className="fbp-guide">
+            <li>
+              <b>Bước 1 — Lấy API Key:</b> Truy cập{' '}
+              <a
+                href="https://modelstudio.console.alibabacloud.com/?tab=globalset#/efm/api_key"
+                target="_blank"
+                rel="noreferrer"
+                className="zo-text-link"
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}
+              >
+                Alibaba Cloud Model Studio (DashScope)
+                <ExternalLink style={{ width: 12, height: 12 }} />
+              </a>{' '}
+              → đăng nhập tài khoản Alibaba Cloud → chọn vùng <b>Singapore (International)</b> → vào mục <b>API Keys</b> →
+              bấm <b>Create API Key</b> (key bắt đầu bằng <code>sk-...</code>).
+            </li>
+            <li>
+              <b>Bước 2 — Kích hoạt dịch vụ &amp; nạp hạn mức:</b> Bật kích hoạt <b>Model Studio</b> (được tặng hạn mức miễn
+              phí ban đầu hoặc nạp thanh toán theo lượt). Nếu dùng cổng trung gian (Kie.ai / Krea / Proxy), đổi ô{' '}
+              <b>Base URL</b> tương ứng bên dưới.
+            </li>
+            <li>
+              <b>Bước 3 — Dán Key &amp; Kiểm tra:</b> Dán API Key vào ô bên dưới → bấm <b>Kiểm tra API Key</b> để xác nhận
+              kết nối → bấm <b>Lưu HappyWan AI</b> (khóa được mã hóa AES-256 trong PostgreSQL).
+            </li>
+          </ol>
+
+          <div className="st-form-grid2">
+            <label className="st-field" style={{ gridColumn: '1 / -1' }}>
+              <span className="row" style={{ gap: 6 }}>
+                <KeyRound style={{ width: 13, height: 13 }} />
+                HappyWan / DashScope API Key
+              </span>
+              <div className="row wrap" style={{ gap: 8 }}>
+                <input
+                  type="password"
+                  className="field grow"
+                  autoComplete="new-password"
+                  placeholder={
+                    conn?.happywan_configured
+                      ? `Đã lưu ${conn.happywan_key_hint} (dán key mới nếu muốn thay)`
+                      : 'Dán API Key (bắt đầu bằng sk-...)'
+                  }
+                  value={happywanApiKey}
+                  onChange={(e) => setHappywanApiKey(e.target.value)}
+                />
+                {conn?.happywan_configured && (
+                  <button
+                    type="button"
+                    className="btn ghost sm"
+                    disabled={savingHappywan}
+                    onClick={() => void saveHappyWan(true)}
+                  >
+                    <Trash2 style={{ width: 14, height: 14 }} />
+                    Xóa Key
+                  </button>
+                )}
+              </div>
+            </label>
+
+            <label className="st-field">
+              <span>Model HappyWan mặc định</span>
+              <select className="field" value={happywanModel} onChange={(e) => setHappywanModel(e.target.value)}>
+                <option value="happywan-prime">happywan-prime (Nhanh · 45s · Native Audio)</option>
+                <option value="happywan">happywan (Chuẩn chất lượng cao 1080p)</option>
+                <option value="wan2.6-t2v">wan2.6-t2v (Text-to-Video Wan)</option>
+                <option value="wan2.6-i2v">wan2.6-i2v (Image-to-Video Wan)</option>
+              </select>
+            </label>
+
+            <label className="st-field">
+              <span>Base URL API</span>
+              <input
+                type="url"
+                className="field"
+                value={happywanBaseUrl}
+                onChange={(e) => setHappywanBaseUrl(e.target.value)}
+                placeholder="https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
+              />
+            </label>
+          </div>
+
+          {happywanTestInfo && (
+            <div
+              className="bpp-login"
+              style={
+                happywanTestInfo.ok
+                  ? { background: '#f0faf4', borderColor: '#bbe5cb', color: '#166534' }
+                  : undefined
+              }
+            >
+              <span className="small">{happywanTestInfo.text}</span>
+            </div>
+          )}
+
+          <div className="row wrap" style={{ justifyContent: 'space-between', gap: 10 }}>
+            <a
+              href="https://modelstudio.console.alibabacloud.com/?tab=globalset#/efm/api_key"
+              target="_blank"
+              rel="noreferrer"
+              className="zo-text-link"
+            >
+              Mở trang lấy API Key Alibaba Model Studio
+              <ExternalLink style={{ width: 13, height: 13 }} />
+            </a>
+            <div className="row wrap" style={{ gap: 8 }}>
+              {(happywanApiKey.trim() || conn?.happywan_configured) && (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void testHappyWan()}
+                  disabled={testingHappywan || savingHappywan}
+                >
+                  <RefreshCw style={{ width: 14, height: 14 }} />
+                  {testingHappywan ? 'Đang kiểm tra…' : 'Kiểm tra API Key'}
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn primary"
+                onClick={() => void saveHappyWan(false)}
+                disabled={savingHappywan}
+              >
+                <Check style={{ width: 14, height: 14 }} />
+                {savingHappywan ? 'Đang lưu…' : 'Lưu HappyWan AI'}
+              </button>
+            </div>
           </div>
         </div>
       </section>

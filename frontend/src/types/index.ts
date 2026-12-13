@@ -1101,6 +1101,12 @@ export interface AiGatewayConnections {
   openai_enabled?: boolean;
   openai_model?: string;
   openai_base_url?: string;
+  happywan_configured?: boolean;
+  happywan_key_source?: 'settings' | 'env' | 'none';
+  happywan_key_hint?: string;
+  happywan_enabled?: boolean;
+  happywan_model?: string;
+  happywan_base_url?: string;
   flow_enabled: boolean;
   flow_url: string;
   flow_mode: 'auto' | 'browser' | 'veo_fallback';
@@ -1112,7 +1118,7 @@ export interface AiGatewayConnections {
 }
 
 export interface AiGatewayUsage {
-  ai: 'claude' | 'codex' | 'gemini' | 'flow' | 'antigravity';
+  ai: 'claude' | 'codex' | 'gemini' | 'flow' | 'happywan' | 'antigravity';
   label: string;
   runs_today: number;
   runs_7d: number;

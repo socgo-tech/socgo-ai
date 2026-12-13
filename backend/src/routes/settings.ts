@@ -29,6 +29,12 @@ export function resolveOpenAiApiKey(s: CompanySettings): string {
   return (process.env.OPENAI_API_KEY || '').trim();
 }
 
+export function resolveHappyWanApiKey(s: CompanySettings): string {
+  const fromDb = decryptSessionData(s.happywan_api_key_enc || '') || '';
+  if (fromDb.trim()) return fromDb.trim();
+  return (process.env.HAPPYWAN_API_KEY || process.env.DASHSCOPE_API_KEY || '').trim();
+}
+
 export function maskApiKey(raw: string): string {
   const k = raw.trim();
   if (!k) return '';
@@ -37,7 +43,7 @@ export function maskApiKey(raw: string): string {
 }
 
 export function sanitizeCompanySettings(s: CompanySettings) {
-  const { gemini_api_key_enc: _enc, openai_api_key_enc: _oaiEnc, ...rest } = s;
+  const { gemini_api_key_enc: _enc, openai_api_key_enc: _oaiEnc, happywan_api_key_enc: _hwEnc, ...rest } = s;
   const dbKey = (decryptSessionData(s.gemini_api_key_enc || '') || '').trim();
   const envKey = (process.env.GEMINI_API_KEY || '').trim();
   const effectiveKey = dbKey || envKey;
@@ -45,6 +51,10 @@ export function sanitizeCompanySettings(s: CompanySettings) {
   const oaiDbKey = (decryptSessionData(s.openai_api_key_enc || '') || '').trim();
   const oaiEnvKey = (process.env.OPENAI_API_KEY || '').trim();
   const oaiEffectiveKey = oaiDbKey || oaiEnvKey;
+
+  const hwDbKey = (decryptSessionData(s.happywan_api_key_enc || '') || '').trim();
+  const hwEnvKey = (process.env.HAPPYWAN_API_KEY || process.env.DASHSCOPE_API_KEY || '').trim();
+  const hwEffectiveKey = hwDbKey || hwEnvKey;
 
   return {
     ...rest,
@@ -63,6 +73,12 @@ export function sanitizeCompanySettings(s: CompanySettings) {
     openai_enabled: Boolean(s.openai_enabled ?? false),
     openai_model: s.openai_model || 'gpt-4o-mini',
     openai_base_url: s.openai_base_url || 'https://api.openai.com/v1',
+    happywan_configured: Boolean(hwEffectiveKey),
+    happywan_key_source: hwDbKey ? ('settings' as const) : hwEnvKey ? ('env' as const) : ('none' as const),
+    happywan_key_hint: hwEffectiveKey ? maskApiKey(hwEffectiveKey) : '',
+    happywan_enabled: Boolean(s.happywan_enabled ?? false),
+    happywan_model: s.happywan_model || 'happywan-prime',
+    happywan_base_url: s.happywan_base_url || 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
     flow_enabled: Boolean(s.flow_enabled ?? true),
     flow_url: s.flow_url || 'https://labs.google/fx/tools/flow',
     flow_mode: s.flow_mode || 'auto',
@@ -113,6 +129,11 @@ const updateSettingsSchema = z.object({
   openai_enabled: z.boolean().optional(),
   openai_model: z.string().trim().min(1).max(120).optional(),
   openai_base_url: z.string().trim().url('URL OpenAI API không hợp lệ.').max(300).optional(),
+  happywan_api_key: z.string().trim().max(300).optional(),
+  clear_happywan_key: z.boolean().optional(),
+  happywan_enabled: z.boolean().optional(),
+  happywan_model: z.string().trim().min(1).max(120).optional(),
+  happywan_base_url: z.string().trim().url('URL HappyWan API không hợp lệ.').max(300).optional(),
   flow_enabled: z.boolean().optional(),
   flow_url: z.string().trim().url('URL AI Flow không hợp lệ.').max(300).optional(),
   flow_mode: z.enum(['auto', 'browser', 'veo_fallback']).optional(),
@@ -152,7 +173,16 @@ settingsRouter.patch('/', async (req, res, next) => {
       company = await repo.updateCompany(body.company_name);
     }
 
-    const { company_name: _cn, gemini_api_key, clear_gemini_key, openai_api_key, clear_openai_key, ...restPatch } = body;
+    const {
+      company_name: _cn,
+      gemini_api_key,
+      clear_gemini_key,
+      openai_api_key,
+      clear_openai_key,
+      happywan_api_key,
+      clear_happywan_key,
+      ...restPatch
+    } = body;
     const settingsPatch: Partial<CompanySettings> = { ...restPatch };
     if (clear_gemini_key) {
       settingsPatch.gemini_api_key_enc = '';
@@ -167,6 +197,13 @@ settingsRouter.patch('/', async (req, res, next) => {
     } else if (typeof openai_api_key === 'string' && openai_api_key.length > 0) {
       settingsPatch.openai_api_key_enc = encryptSessionData(openai_api_key);
       if (body.openai_enabled === undefined) settingsPatch.openai_enabled = true;
+    }
+    if (clear_happywan_key) {
+      settingsPatch.happywan_api_key_enc = '';
+      if (body.happywan_enabled === undefined) settingsPatch.happywan_enabled = false;
+    } else if (typeof happywan_api_key === 'string' && happywan_api_key.length > 0) {
+      settingsPatch.happywan_api_key_enc = encryptSessionData(happywan_api_key);
+      if (body.happywan_enabled === undefined) settingsPatch.happywan_enabled = true;
     }
 
     const settings = await repo.updateSettings(settingsPatch);
@@ -343,6 +380,15 @@ settingsRouter.get('/gateway', async (_req, res, next) => {
         }
       }
 
+      if (u.ai === 'happywan') {
+        if (safeSettings.happywan_configured && safeSettings.happywan_enabled) {
+          connected.unshift({
+            name: `HappyWan API (${safeSettings.happywan_model})`,
+            online: true,
+          });
+        }
+      }
+
       return {
         ...u,
         machines: connected,
@@ -370,6 +416,12 @@ settingsRouter.get('/gateway', async (_req, res, next) => {
           openai_enabled: safeSettings.openai_enabled,
           openai_model: safeSettings.openai_model,
           openai_base_url: safeSettings.openai_base_url,
+          happywan_configured: safeSettings.happywan_configured,
+          happywan_key_source: safeSettings.happywan_key_source,
+          happywan_key_hint: safeSettings.happywan_key_hint,
+          happywan_enabled: safeSettings.happywan_enabled,
+          happywan_model: safeSettings.happywan_model,
+          happywan_base_url: safeSettings.happywan_base_url,
           flow_enabled: safeSettings.flow_enabled,
           flow_url: safeSettings.flow_url,
           flow_mode: safeSettings.flow_mode,
@@ -478,6 +530,65 @@ settingsRouter.post('/gateway/test-openai', async (req, res, next) => {
       .filter((id) => /^(gpt-4o|gpt-4\.1|gpt-5|o3|o4|codex)/i.test(id))
       .slice(0, 10);
 
+    res.json({
+      data: {
+        ok: true,
+        model_count: ids.length,
+        sample_models: sample,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+settingsRouter.post('/gateway/test-happywan', async (req, res, next) => {
+  try {
+    const rawKey = typeof req.body?.api_key === 'string' ? req.body.api_key.trim() : '';
+    const rawBaseUrl = typeof req.body?.base_url === 'string' ? req.body.base_url.trim() : '';
+    const settings = await repo.getSettings();
+    const apiKey = rawKey || resolveHappyWanApiKey(settings);
+    if (!apiKey) {
+      res.status(400).json({
+        error: {
+          code: 'HAPPYWAN_KEY_MISSING',
+          message:
+            'Chưa có HappyWan API Key. Anh vui lòng lấy API Key từ Alibaba Cloud Model Studio (DashScope) hoặc nền tảng cung cấp rồi dán vào đây.',
+        },
+      });
+      return;
+    }
+
+    const baseUrl = (
+      rawBaseUrl ||
+      settings.happywan_base_url ||
+      'https://dashscope-intl.aliyuncs.com/compatible-mode/v1'
+    ).replace(/\/+$/, '');
+
+    const r = await fetch(`${baseUrl}/models`, {
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(15_000),
+    });
+    const json = (await r.json().catch(() => ({}))) as {
+      data?: { id?: string }[];
+      error?: { message?: string };
+      message?: string;
+    };
+    if (!r.ok) {
+      res.status(400).json({
+        error: {
+          code: 'HAPPYWAN_AUTH_FAILED',
+          message:
+            json?.error?.message ||
+            json?.message ||
+            `HappyWan API trả lỗi HTTP ${r.status}. Kiểm tra lại API Key và Base URL.`,
+        },
+      });
+      return;
+    }
+
+    const ids = (json.data || []).map((m) => String(m.id || '')).filter(Boolean);
+    const sample = ids.filter((id) => /wan|happy|video|qwen/i.test(id)).slice(0, 8);
     res.json({
       data: {
         ok: true,

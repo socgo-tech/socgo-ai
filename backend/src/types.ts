@@ -266,6 +266,10 @@ export interface CompanySettings {
   openai_enabled?: boolean;
   openai_model?: string;
   openai_base_url?: string;
+  happywan_api_key_enc?: string;
+  happywan_enabled?: boolean;
+  happywan_model?: string;
+  happywan_base_url?: string;
   flow_enabled?: boolean;
   flow_url?: string;
   flow_mode?: 'auto' | 'browser' | 'veo_fallback';

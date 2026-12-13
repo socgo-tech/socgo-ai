@@ -513,6 +513,22 @@ export const api = {
     });
     return res.data;
   },
+  async testHappyWanGateway(apiKey?: string, baseUrl?: string) {
+    const res = await request<{
+      data: {
+        ok: boolean;
+        model_count: number;
+        sample_models: string[];
+      };
+    }>('/settings/gateway/test-happywan', {
+      method: 'POST',
+      body: JSON.stringify({
+        ...(apiKey ? { api_key: apiKey } : {}),
+        ...(baseUrl ? { base_url: baseUrl } : {}),
+      }),
+    });
+    return res.data;
+  },
   async flowReloginDone() {
     const res = await request<{ data: { ok: boolean } }>('/settings/gateway/flow-relogin-done', {
       method: 'POST',

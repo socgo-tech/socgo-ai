@@ -2,7 +2,7 @@ import { repo } from '../db/index.js';
 import type { TaskRun } from '../types.js';
 
 /** SG-019 · AI Gateway: gom lượt chạy theo từng AI, tính hạn mức/ngày. */
-export const GATEWAY_AIS = ['claude', 'codex', 'gemini', 'flow', 'antigravity'] as const;
+export const GATEWAY_AIS = ['claude', 'codex', 'gemini', 'flow', 'happywan', 'antigravity'] as const;
 export type GatewayAi = (typeof GATEWAY_AIS)[number];
 
 export const GATEWAY_LABELS: Record<GatewayAi, string> = {
@@ -10,12 +10,14 @@ export const GATEWAY_LABELS: Record<GatewayAi, string> = {
   codex: 'Codex / ChatGPT (OpenAI)',
   gemini: 'Gemini (Content · Ảnh · Video Veo)',
   flow: 'AI Flow (Video Google Labs)',
+  happywan: 'HappyWan AI (Video Alibaba 45s)',
   antigravity: 'Antigravity (máy anh Hải)',
 };
 
 export function executorFamily(executor: string | null | undefined): GatewayAi | null {
   const e = (executor || '').toLowerCase();
   if (e.includes('antigravity') || e.startsWith('agy')) return 'antigravity';
+  if (e.includes('happywan') || e.includes('wan2') || e.includes('dashscope')) return 'happywan';
   if (e.includes('flow') || e.includes('veo')) return 'flow';
   if (e.includes('gemini')) return 'gemini';
   if (e.includes('claude')) return 'claude';
