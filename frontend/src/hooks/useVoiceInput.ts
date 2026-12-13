@@ -357,15 +357,16 @@ function cleanForSpeech(text: string): string {
     .trim();
 }
 
-function splitSpeechChunks(text: string, maxLen = 450): string[] {
+function splitSpeechChunks(text: string, firstMaxLen = 130, restMaxLen = 360): string[] {
   if (!text) return [];
-  if (text.length <= maxLen) return [text];
-  const sentences = text.split(/(?<=[.!?。\n])\s+/);
+  if (text.length <= firstMaxLen) return [text];
+  const sentences = text.split(/(?<=[.!?。\n:;])\s+/);
   const chunks: string[] = [];
   let current = '';
   for (const s of sentences) {
     if (!s) continue;
-    if (current && current.length + s.length + 1 > maxLen) {
+    const limit = chunks.length === 0 ? firstMaxLen : restMaxLen;
+    if (current && current.length + s.length + 1 > limit) {
       chunks.push(current.trim());
       current = s;
     } else {
@@ -373,26 +374,32 @@ function splitSpeechChunks(text: string, maxLen = 450): string[] {
     }
   }
   if (current.trim()) chunks.push(current.trim());
-  return chunks.flatMap((c) => {
-    if (c.length <= maxLen) return [c];
+  return chunks.flatMap((c, idx) => {
+    const limit = idx === 0 ? firstMaxLen : restMaxLen;
+    if (c.length <= limit) return [c];
     const parts: string[] = [];
-    for (let i = 0; i < c.length; i += maxLen) {
-      parts.push(c.slice(i, i + maxLen).trim());
+    for (let i = 0; i < c.length; i += limit) {
+      parts.push(c.slice(i, i + limit).trim());
     }
     return parts.filter(Boolean);
   });
 }
 
 let speakingId: string | null = null;
+let loadingId: string | null = null;
 let activeAudio: HTMLAudioElement | null = null;
+let preloadedAudio: HTMLAudioElement | null = null;
+let preloadedIndex = -1;
 let speakSessionSeq = 0;
 const listeners = new Set<() => void>();
 const notify = () => listeners.forEach((l) => l());
 
 function stopActiveSpeaker() {
   speakSessionSeq += 1;
+  loadingId = null;
   if (activeAudio) {
     try {
+      activeAudio.onplaying = null;
       activeAudio.onended = null;
       activeAudio.onerror = null;
       activeAudio.pause();
@@ -401,6 +408,16 @@ function stopActiveSpeaker() {
       /* ignore */
     }
     activeAudio = null;
+  }
+  if (preloadedAudio) {
+    try {
+      preloadedAudio.pause();
+      preloadedAudio.src = '';
+    } catch {
+      /* ignore */
+    }
+    preloadedAudio = null;
+    preloadedIndex = -1;
   }
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     try {
@@ -422,11 +439,12 @@ export function useSpeaker(id: string) {
   }, []);
 
   const speaking = speakingId === id;
+  const loading = loadingId === id;
 
   const toggle = useCallback(
     (text: string) => {
       if (!canSpeak()) return;
-      if (speakingId === id) {
+      if (speakingId === id || loadingId === id) {
         stopActiveSpeaker();
         speakingId = null;
         notify();
@@ -435,16 +453,29 @@ export function useSpeaker(id: string) {
 
       stopActiveSpeaker();
       const cleaned = cleanForSpeech(text);
-      const chunks = splitSpeechChunks(cleaned, 450);
+      const chunks = splitSpeechChunks(cleaned, 130, 360);
       if (chunks.length === 0) return;
 
       const session = speakSessionSeq;
       speakingId = id;
+      loadingId = id;
       notify();
+
+      const buildAudio = (chunkText: string) => {
+        const url = withMediaToken(`/api/ceo/tts?v=3&text=${encodeURIComponent(chunkText)}`);
+        const a = new Audio(url);
+        a.preload = 'auto';
+        a.volume = 0.96;
+        a.playbackRate = 1.04;
+        return a;
+      };
 
       const finish = () => {
         if (session !== speakSessionSeq) return;
         activeAudio = null;
+        preloadedAudio = null;
+        preloadedIndex = -1;
+        if (loadingId === id) loadingId = null;
         if (speakingId === id) {
           speakingId = null;
           notify();
@@ -457,11 +488,26 @@ export function useSpeaker(id: string) {
           finish();
           return;
         }
-        const url = withMediaToken(`/api/ceo/tts?v=3&text=${encodeURIComponent(chunks[index])}`);
-        const audio = new Audio(url);
-        audio.volume = 0.96;
-        audio.playbackRate = 1.02;
+        const audio =
+          preloadedAudio && preloadedIndex === index ? preloadedAudio : buildAudio(chunks[index]);
+        preloadedAudio = null;
+        preloadedIndex = -1;
         activeAudio = audio;
+
+        // Tải trước đoạn kế tiếp song song ngay khi đoạn hiện tại bắt đầu phát → 0ms trễ giữa các câu
+        if (index + 1 < chunks.length) {
+          preloadedAudio = buildAudio(chunks[index + 1]);
+          preloadedIndex = index + 1;
+          preloadedAudio.load();
+        }
+
+        audio.onplaying = () => {
+          if (session !== speakSessionSeq) return;
+          if (loadingId === id) {
+            loadingId = null;
+            notify();
+          }
+        };
         audio.onended = () => playChunk(index + 1);
         audio.onerror = () => finish();
         void audio.play().catch(() => finish());
@@ -472,5 +518,5 @@ export function useSpeaker(id: string) {
     [id]
   );
 
-  return { speaking, toggle };
+  return { speaking, loading, toggle };
 }

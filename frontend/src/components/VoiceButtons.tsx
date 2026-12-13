@@ -127,7 +127,7 @@ export function VoiceLiveBar({
 
 /** Small "read aloud" button for an AI CEO reply. */
 export function SpeakButton({ id, text }: { id: string; text: string }) {
-  const { speaking, toggle } = useSpeaker(id);
+  const { speaking, loading, toggle } = useSpeaker(id);
   if (!canSpeak() || !text.trim()) return null;
   return (
     <button
@@ -137,12 +137,14 @@ export function SpeakButton({ id, text }: { id: string; text: string }) {
       aria-label={speaking ? 'Dừng đọc' : 'Đọc to câu trả lời'}
       title={speaking ? 'Dừng đọc' : 'Đọc to câu trả lời'}
     >
-      {speaking ? (
+      {loading ? (
+        <Loader2 className="voice-spin" style={{ width: 12, height: 12 }} />
+      ) : speaking ? (
         <Square style={{ width: 11, height: 11 }} fill="currentColor" />
       ) : (
         <Volume2 style={{ width: 13, height: 13 }} />
       )}
-      <span>{speaking ? 'Dừng' : 'Nghe'}</span>
+      <span>{loading ? 'Đang tải…' : speaking ? 'Dừng' : 'Nghe'}</span>
     </button>
   );
 }

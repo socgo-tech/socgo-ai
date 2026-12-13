@@ -590,20 +590,21 @@ ceoRouter.get('/tts', async (req, res, next) => {
       return;
     }
 
-    // 1. Ưu tiên Microsoft Edge Neural TTS: vi-VN-HoaiMyNeural (giọng nữ miền Nam trong trẻo, nhí nhảnh 100%)
-    let result: { buf: Buffer; engine: string } | null = await synthesizeEdgeHoaiMyTts(text);
-
-    // 2. Dự phòng: OpenAI TTS giọng nữ trong trẻo (shimmer, giọng miền Nam Sài Gòn)
-    if (!result) {
-      try {
-        const settings = await repo.getSettings();
-        const openaiKey = resolveOpenAiApiKey(settings);
-        if (openaiKey) {
-          result = await synthesizeOpenAiFemaleTts(openaiKey, text);
-        }
-      } catch {
-        // fallback sang Google Translate Female
+    // 1. Ưu tiên OpenAI TTS giọng nữ tiếng Việt trong trẻo (shimmer — phản hồi nhanh ~1s, không chờ timeout edge-tts)
+    let result: { buf: Buffer; engine: string } | null = null;
+    try {
+      const settings = await repo.getSettings();
+      const openaiKey = resolveOpenAiApiKey(settings);
+      if (openaiKey) {
+        result = await synthesizeOpenAiFemaleTts(openaiKey, text);
       }
+    } catch {
+      // fallback sang edge-tts / Google Translate Female
+    }
+
+    // 2. Dự phòng: Microsoft Edge Neural TTS (vi-VN-HoaiMyNeural) nếu chưa cấu hình OpenAI key
+    if (!result) {
+      result = await synthesizeEdgeHoaiMyTts(text);
     }
 
     // 2. Dự phòng: Google Translate Vietnamese Female TTS

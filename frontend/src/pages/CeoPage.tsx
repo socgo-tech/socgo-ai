@@ -341,12 +341,23 @@ export function CeoPage() {
     }
   };
 
+  const lastMessageId = messages[messages.length - 1]?.id || '';
+  const prevThreadRef = useRef<string>(filterProjectId);
+
   useEffect(() => {
     const el = messagesContainerRef.current;
-    if (el) {
-      el.scrollTop = el.scrollHeight;
-    }
-  }, [messages.length, filterProjectId]);
+    if (!el) return;
+    const threadChanged = prevThreadRef.current !== filterProjectId;
+    prevThreadRef.current = filterProjectId;
+    // Dùng rAF để đợi DOM render xong tin nhắn mới rồi cuộn mượt xuống cuối (khắc phục lỗi messages.length cố định = 250)
+    const raf = window.requestAnimationFrame(() => {
+      el.scrollTo({
+        top: el.scrollHeight,
+        behavior: threadChanged ? 'auto' : 'smooth',
+      });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [lastMessageId, messages.length, filterProjectId]);
 
   const activeProject = useMemo(
     () => projects.find((p) => p.id === filterProjectId) || null,
