@@ -5,6 +5,9 @@ import { isZaloDryRunMode, triggerZaloSchedulerTick } from '../src/zalo/zaloSche
 import { isEmailDryRunMode, triggerEmailSchedulerTick } from '../src/email/emailScheduler.js';
 import { zaloPersonalService } from '../src/zalo/zaloPersonalService.js';
 import { findDuplicateProject } from '../src/utils/projectMerge.js';
+import { cleanupOldTestRunsAndScreenshots } from '../src/health/healthService.js';
+import { getPool } from '../src/db/pgClient.js';
+import { config } from '../src/config.js';
 import { runMigrations } from '../src/db/migrate.js';
 import { repo } from '../src/db/index.js';
 import type { Project } from '../src/types.js';
@@ -258,5 +261,39 @@ describe.skipIf(!HAS_DB)('2. Kiểm tra đầy đủ API Backend & Luồng AI CE
     await triggerEmailSchedulerTick();
     expect(sendSpy).not.toHaveBeenCalled();
     sendSpy.mockRestore();
+  });
+
+  it('Tự xóa kết quả kiểm tra cũ hơn 5 ngày nhưng luôn giữ lần chạy gần nhất có lỗi', async () => {
+    const pool = getPool();
+    // Chèn 1 bản ghi đạt cũ 10 ngày, 1 bản ghi lỗi cũ 9 ngày, 1 bản ghi lỗi cũ 7 ngày (lỗi gần nhất)
+    const oldPassed = await pool.query<{ id: string }>(
+      `INSERT INTO public.test_runs (company_id, trigger_type, status, total_checks, passed_checks, failed_checks, started_at, finished_at)
+       VALUES ($1, 'scheduled', 'passed', 10, 10, 0, NOW() - INTERVAL '10 days', NOW() - INTERVAL '10 days')
+       RETURNING id`,
+      [config.defaultCompanyId]
+    );
+    const olderFailed = await pool.query<{ id: string }>(
+      `INSERT INTO public.test_runs (company_id, trigger_type, status, total_checks, passed_checks, failed_checks, started_at, finished_at)
+       VALUES ($1, 'scheduled', 'failed', 10, 8, 2, NOW() - INTERVAL '9 days', NOW() - INTERVAL '9 days')
+       RETURNING id`,
+      [config.defaultCompanyId]
+    );
+    const latestFailed = await pool.query<{ id: string }>(
+      `INSERT INTO public.test_runs (company_id, trigger_type, status, total_checks, passed_checks, failed_checks, started_at, finished_at)
+       VALUES ($1, 'scheduled', 'failed', 10, 9, 1, NOW() - INTERVAL '7 days', NOW() - INTERVAL '7 days')
+       RETURNING id`,
+      [config.defaultCompanyId]
+    );
+
+    const res = await cleanupOldTestRunsAndScreenshots(5);
+    expect(res.deletedRuns).toBeGreaterThanOrEqual(2);
+    expect(res.keptFailedRunId).toBe(latestFailed.rows[0].id);
+
+    const remaining = await pool.query<{ id: string }>(
+      `SELECT id FROM public.test_runs WHERE id = ANY($1::uuid[])`,
+      [[oldPassed.rows[0].id, olderFailed.rows[0].id, latestFailed.rows[0].id]]
+    );
+    const remIds = remaining.rows.map((r) => r.id);
+    expect(remIds).toEqual([latestFailed.rows[0].id]);
   });
 });

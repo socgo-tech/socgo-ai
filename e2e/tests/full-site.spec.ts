@@ -5,6 +5,36 @@ import { test, expect, type Page } from '@playwright/test';
 const E2E_USER = process.env.E2E_USER || '';
 const E2E_PASS = process.env.E2E_PASS || '';
 const SCREENSHOT_DIR = path.resolve(process.cwd(), 'screenshots');
+const RETENTION_DAYS = 5;
+const FAILED_MANIFEST = path.join(SCREENSHOT_DIR, '.latest-failed.json');
+
+function cleanupOldScreenshots(dir: string, retentionDays = RETENTION_DAYS) {
+  if (!fs.existsSync(dir)) return;
+  const keepFiles = new Set<string>();
+  try {
+    if (fs.existsSync(FAILED_MANIFEST)) {
+      const parsed = JSON.parse(fs.readFileSync(FAILED_MANIFEST, 'utf8')) as { files?: string[] };
+      for (const f of parsed.files || []) keepFiles.add(path.basename(f));
+    }
+  } catch {
+    // bỏ qua nếu manifest hỏng
+  }
+
+  const cutoffMs = Date.now() - retentionDays * 24 * 3600_000;
+  for (const name of fs.readdirSync(dir)) {
+    if (!/\.(png|jpe?g|webp)$/i.test(name)) continue;
+    if (keepFiles.has(name)) continue;
+    const full = path.join(dir, name);
+    try {
+      const st = fs.statSync(full);
+      if (st.isFile() && st.mtimeMs < cutoffMs) {
+        fs.unlinkSync(full);
+      }
+    } catch {
+      // bỏ qua lỗi file
+    }
+  }
+}
 
 const STATIC_ROUTES: Array<{ slug: string; label: string; route: string }> = [
   { slug: '01-ceo', label: 'AI CEO', route: '/ceo' },
@@ -44,6 +74,7 @@ test.describe('Tự kiểm tra toàn bộ giao diện ceo.socgo.vn', () => {
     page,
   }, testInfo) => {
     fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
+    cleanupOldScreenshots(SCREENSHOT_DIR, RETENTION_DAYS);
     const vpTag = testInfo.project.name;
 
     await login(page);
@@ -79,6 +110,7 @@ test.describe('Tự kiểm tra toàn bộ giao diện ceo.socgo.vn', () => {
     }
 
     const failures: string[] = [];
+    const failedScreenshotNames: string[] = [];
 
     for (const item of routes) {
       const consoleErrors: string[] = [];
@@ -117,6 +149,11 @@ test.describe('Tự kiểm tra toàn bộ giao diện ceo.socgo.vn', () => {
       page.off('pageerror', onPageError);
       page.off('response', onResponse);
 
+      const pageFailed =
+        textLen < 20 || consoleErrors.length > 0 || pageErrors.length > 0 || badApiResponses.length > 0;
+      if (pageFailed) {
+        failedScreenshotNames.push(path.basename(shotPath));
+      }
       if (textLen < 20) {
         failures.push(`[${vpTag}] ${item.label} (${item.route}): trang bị trắng (textLen=${textLen})`);
       }
@@ -129,6 +166,14 @@ test.describe('Tự kiểm tra toàn bộ giao diện ceo.socgo.vn', () => {
       if (badApiResponses.length > 0) {
         failures.push(`[${vpTag}] ${item.label} (${item.route}): API lỗi -> ${badApiResponses.join(' | ')}`);
       }
+    }
+
+    if (failedScreenshotNames.length > 0) {
+      fs.writeFileSync(
+        FAILED_MANIFEST,
+        JSON.stringify({ updated_at: new Date().toISOString(), files: failedScreenshotNames }, null, 2),
+        'utf8'
+      );
     }
 
     expect(failures, failures.join('\n')).toEqual([]);

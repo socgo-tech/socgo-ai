@@ -212,7 +212,7 @@ export function SystemHealthPanel() {
           <div>
             <h2>Lịch sử kiểm tra hệ thống</h2>
             <p className="tiny muted">
-              Ghi nhận kết quả kiểm tra API, sức khỏe AI, chế độ an toàn DRY_RUN và ảnh chụp lỗi (nếu có).
+              Tự động xóa ảnh chụp & kết quả cũ hơn 5 ngày, chỉ giữ lại lần chạy gần nhất có lỗi.
             </p>
           </div>
           <span className="badge">{runs.length} lượt</span>

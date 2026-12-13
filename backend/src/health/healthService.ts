@@ -1,7 +1,8 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { config } from '../config.js';
 import { repo } from '../db/index.js';
 import { getPool } from '../db/pgClient.js';
-import { crmRepo } from '../crm/crmRepo.js';
 import { zaloRepo } from '../zalo/zaloRepo.js';
 import { emailRepo } from '../email/emailRepo.js';
 import { socialRepo } from '../social/socialRepo.js';
@@ -405,6 +406,9 @@ export async function runSystemSelfTest(
       broadcastRealtime('ceo_messages', 'INSERT', ceoMsg.id);
     }
 
+    // Tự động dọn kết quả & ảnh chụp cũ hơn 5 ngày (chỉ giữ lần chạy gần nhất có lỗi)
+    void cleanupOldTestRunsAndScreenshots(5).catch(() => {});
+
     return finalRecord;
   } catch (err) {
     const durationMs = Date.now() - startedMs;
@@ -439,6 +443,158 @@ export async function getTestRun(id: string): Promise<TestRunRecord | null> {
     [config.defaultCompanyId, id]
   );
   return rows[0] || null;
+}
+
+const TEST_RETENTION_DAYS = 5;
+
+function resolveManagedScreenshotPath(rawRef: string): string | null {
+  const clean = String(rawRef || '').trim();
+  if (!clean) return null;
+
+  const allowedRoots = [
+    path.resolve(config.uploadsDir, 'system-tests'),
+    path.resolve(config.uploadsDir),
+    path.resolve(config.repoRootDir, 'e2e', 'screenshots'),
+  ];
+
+  let candidate: string | null = null;
+  if (clean.startsWith('/uploads/')) {
+    candidate = path.resolve(config.uploadsDir, clean.slice('/uploads/'.length));
+  } else if (path.isAbsolute(clean)) {
+    candidate = path.resolve(clean);
+  } else {
+    candidate = path.resolve(config.uploadsDir, 'system-tests', clean);
+  }
+
+  for (const root of allowedRoots) {
+    if (candidate.startsWith(root + path.sep)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+/**
+ * Tự động xóa ảnh chụp và kết quả kiểm tra cũ hơn `retentionDays` ngày (mặc định 5 ngày),
+ * chỉ giữ lại lần chạy gần nhất có lỗi (nếu có).
+ */
+export async function cleanupOldTestRunsAndScreenshots(
+  retentionDays = TEST_RETENTION_DAYS
+): Promise<{ deletedRuns: number; deletedFiles: number; keptFailedRunId: string | null }> {
+  const days = Math.max(1, Math.floor(retentionDays));
+  const pool = getPool();
+
+  // 1. Tìm lần chạy có lỗi gần nhất để luôn giữ lại
+  const latestFailedRes = await pool.query<{ id: string; error_screenshots: string[] | null }>(
+    `SELECT id, error_screenshots
+       FROM public.test_runs
+      WHERE company_id = $1
+        AND (status = 'failed' OR failed_checks > 0)
+      ORDER BY started_at DESC
+      LIMIT 1`,
+    [config.defaultCompanyId]
+  );
+  const keptFailedRunId = latestFailedRes.rows[0]?.id ?? null;
+
+  // 2. Lấy toàn bộ các lần chạy cũ hơn N ngày (trừ lần lỗi gần nhất)
+  const expiredRes = await pool.query<{ id: string; error_screenshots: string[] | null }>(
+    `SELECT id, error_screenshots
+       FROM public.test_runs
+      WHERE company_id = $1
+        AND started_at < NOW() - ($2::int * INTERVAL '1 day')
+        AND ($3::uuid IS NULL OR id <> $3::uuid)`,
+    [config.defaultCompanyId, days, keptFailedRunId]
+  );
+
+  // Tập hợp các file ảnh vẫn đang được giữ (lần lỗi gần nhất + các bản ghi trong 5 ngày gần đây)
+  const keptRunsRes = await pool.query<{ error_screenshots: string[] | null }>(
+    `SELECT error_screenshots
+       FROM public.test_runs
+      WHERE company_id = $1
+        AND (started_at >= NOW() - ($2::int * INTERVAL '1 day') OR ($3::uuid IS NOT NULL AND id = $3::uuid))`,
+    [config.defaultCompanyId, days, keptFailedRunId]
+  );
+  const protectedPaths = new Set<string>();
+  for (const row of keptRunsRes.rows) {
+    for (const ref of row.error_screenshots || []) {
+      const p = resolveManagedScreenshotPath(ref);
+      if (p) protectedPaths.add(p);
+    }
+  }
+
+  let deletedFiles = 0;
+  for (const row of expiredRes.rows) {
+    for (const ref of row.error_screenshots || []) {
+      const p = resolveManagedScreenshotPath(ref);
+      if (!p || protectedPaths.has(p)) continue;
+      try {
+        if (fs.existsSync(p)) {
+          fs.unlinkSync(p);
+          deletedFiles++;
+        }
+      } catch {
+        // bỏ qua lỗi file đang khóa
+      }
+    }
+  }
+
+  // 3. Xóa các bản ghi hết hạn trong DB
+  let deletedRuns = 0;
+  if (expiredRes.rows.length > 0) {
+    const ids = expiredRes.rows.map((r) => r.id);
+    const delRes = await pool.query(
+      `DELETE FROM public.test_runs WHERE company_id = $1 AND id = ANY($2::uuid[])`,
+      [config.defaultCompanyId, ids]
+    );
+    deletedRuns = delRes.rowCount ?? ids.length;
+  }
+
+  // 4. Dọn các file ảnh chụp mồ côi cũ hơn N ngày trong thư mục ảnh kiểm tra
+  const cutoffMs = Date.now() - days * 24 * 3600_000;
+  const screenshotDirs = [
+    path.resolve(config.uploadsDir, 'system-tests'),
+    path.resolve(config.repoRootDir, 'e2e', 'screenshots'),
+  ];
+  for (const dir of screenshotDirs) {
+    if (!fs.existsSync(dir)) continue;
+    let latestFailedManifest = new Set<string>();
+    const manifestPath = path.join(dir, '.latest-failed.json');
+    try {
+      if (fs.existsSync(manifestPath)) {
+        const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as { files?: string[] };
+        for (const f of parsed.files || []) {
+          latestFailedManifest.add(path.resolve(dir, path.basename(f)));
+        }
+      }
+    } catch {
+      // bỏ qua manifest hỏng
+    }
+
+    try {
+      for (const entry of fs.readdirSync(dir)) {
+        if (!/\.(png|jpe?g|webp)$/i.test(entry)) continue;
+        const full = path.resolve(dir, entry);
+        if (protectedPaths.has(full) || latestFailedManifest.has(full)) continue;
+        const st = fs.statSync(full);
+        if (st.isFile() && st.mtimeMs < cutoffMs) {
+          fs.unlinkSync(full);
+          deletedFiles++;
+        }
+      }
+    } catch {
+      // bỏ qua nếu không có quyền đọc thư mục
+    }
+  }
+
+  if (deletedRuns > 0 || deletedFiles > 0) {
+    logInfo(`Đã dọn dữ liệu kiểm tra hệ thống cũ hơn ${days} ngày`, {
+      deletedRuns,
+      deletedFiles,
+      keptFailedRunId,
+    });
+  }
+
+  return { deletedRuns, deletedFiles, keptFailedRunId };
 }
 
 /**
@@ -476,7 +632,16 @@ export function startDailySelfTestScheduler(): () => void {
     }
   };
 
+  // Dọn dữ liệu kiểm tra cũ > 5 ngày sau khi khởi động 30 giây
+  const startupCleanup = setTimeout(() => {
+    void cleanupOldTestRunsAndScreenshots(TEST_RETENTION_DAYS).catch(() => {});
+  }, 30_000);
+  startupCleanup.unref();
+
   const timer = setInterval(() => void tick(), 60_000);
-  logInfo('Đã khởi động bộ hẹn giờ Tự kiểm tra hệ thống (07:00 sáng giờ VN mỗi ngày).');
-  return () => clearInterval(timer);
+  logInfo('Đã khởi động bộ hẹn giờ Tự kiểm tra hệ thống (07:00 sáng giờ VN mỗi ngày, tự dọn sau 5 ngày).');
+  return () => {
+    clearTimeout(startupCleanup);
+    clearInterval(timer);
+  };
 }
