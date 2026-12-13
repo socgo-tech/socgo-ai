@@ -14,6 +14,7 @@ import {
 import { formatDateVi, formatTimeVi, normalizeVi } from '@/lib/utils';
 import type { EmailCampaign, EmailCampaignStatus } from '@/types';
 import { EmailNav } from './EmailNav';
+import './email-campaigns.css';
 
 const STATUS_META: Record<EmailCampaignStatus, { label: string; cls: string }> = {
   draft: { label: 'Nháp', cls: '' },
@@ -157,94 +158,80 @@ export function EmailCampaignsPage() {
             {hasFilters ? 'Không tìm thấy chiến dịch khớp bộ lọc.' : 'Chưa có chiến dịch Email nào.'}
           </div>
         ) : (
-          <div className="tablewrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Chiến dịch</th>
-                  <th>Chuỗi bước</th>
-                  <th>Đã gửi / Khách</th>
-                  <th>Đã đọc</th>
-                  <th>Bấm link</th>
-                  <th>Trả lời</th>
-                  <th>Trạng thái</th>
-                  <th>Ngày tạo</th>
-                  <th style={{ width: 110 }} />
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((c) => {
-                  const st = STATUS_META[c.status];
-                  const openRate =
-                    c.sent_count > 0 ? Math.round((c.open_count / c.sent_count) * 100) : 0;
-                  const clickRate =
-                    c.sent_count > 0 ? Math.round((c.click_count / c.sent_count) * 100) : 0;
-                  const replyRate =
-                    c.sent_count > 0 ? Math.round((c.reply_count / c.sent_count) * 100) : 0;
-                  return (
-                    <tr key={c.id}>
-                      <td>
-                        <div className="row" style={{ gap: 7 }}>
-                          <span className="tasks-code-chip">{c.code}</span>
-                          <Link to={`/email/campaigns/${c.id}`} className="strong small">
-                            {c.title}
-                          </Link>
-                        </div>
-                        <div className="tiny muted" style={{ marginTop: 2 }}>
-                          {c.auto_reply_enabled ? 'AI Auto-Reply 100%' : 'Trả lời thủ công'}
-                          {c.stop_on_reply ? ' · Dừng chuỗi khi rep' : ''}
-                        </div>
-                      </td>
-                      <td className="small">{(c.steps || []).length} email</td>
-                      <td className="small" style={{ fontVariantNumeric: 'tabular-nums' }}>
-                        <b>{c.sent_count}</b> / {c.target_count}
-                      </td>
-                      <td className="small" style={{ fontVariantNumeric: 'tabular-nums' }}>
-                        <b>{c.open_count}</b>{' '}
-                        <span className="tiny muted">({c.sent_count > 0 ? `${openRate}%` : '—'})</span>
-                      </td>
-                      <td className="small" style={{ fontVariantNumeric: 'tabular-nums' }}>
-                        <b>{c.click_count}</b>{' '}
-                        <span className="tiny muted">({c.sent_count > 0 ? `${clickRate}%` : '—'})</span>
-                      </td>
-                      <td className="small" style={{ fontVariantNumeric: 'tabular-nums', color: 'var(--success)' }}>
-                        <b>{c.reply_count}</b>{' '}
-                        <span className="tiny muted">({c.sent_count > 0 ? `${replyRate}%` : '—'})</span>
-                      </td>
-                      <td>
-                        <span className={`badge ${st.cls}`}>{st.label}</span>
-                      </td>
-                      <td className="tiny muted" style={{ fontVariantNumeric: 'tabular-nums' }}>
-                        <div>{formatDateVi(c.created_at)}</div>
-                        <div>{formatTimeVi(c.created_at)}</div>
-                      </td>
-                      <td>
-                        <div className="row" style={{ gap: 6, justifyContent: 'flex-end' }}>
-                          {(c.status === 'running' || c.status === 'paused') && (
-                            <button
-                              type="button"
-                              className="btn ghost sm"
-                              title={c.status === 'running' ? 'Tạm dừng' : 'Tiếp tục'}
-                              onClick={() => handleToggleRun(c)}
-                            >
-                              {c.status === 'running' ? (
-                                <Pause style={{ width: 13, height: 13 }} />
-                              ) : (
-                                <Play style={{ width: 13, height: 13 }} />
-                              )}
-                            </button>
-                          )}
-                          <Link className="btn ghost sm" to={`/email/campaigns/${c.id}`}>
-                            <ArrowUpRight style={{ width: 14, height: 14 }} />
-                          </Link>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+          <ul className="emc-list">
+            {filtered.map((c) => {
+              const st = STATUS_META[c.status];
+              const pct = (n: number) =>
+                c.sent_count > 0 ? `${Math.round((n / c.sent_count) * 100)}%` : '—';
+              return (
+                <li key={c.id} className="emc-row">
+                  <div className="emc-main">
+                    <div className="emc-title">
+                      <span className="tasks-code-chip">{c.code}</span>
+                      <Link to={`/email/campaigns/${c.id}`} className="strong small" title={c.title}>
+                        {c.title}
+                      </Link>
+                    </div>
+                    <div className="tiny muted emc-sub">
+                      {(c.steps || []).length} email
+                      {' · '}
+                      {c.auto_reply_enabled ? 'AI Auto-Reply 100%' : 'Trả lời thủ công'}
+                      {c.stop_on_reply ? ' · Dừng chuỗi khi rep' : ''}
+                    </div>
+                  </div>
+
+                  <div className="emc-stats">
+                    <div className="emc-stat" title="Đã gửi / Khách">
+                      <b>
+                        {c.sent_count}
+                        <span className="emc-of">/{c.target_count}</span>
+                      </b>
+                      <span>Đã gửi</span>
+                    </div>
+                    <div className="emc-stat" title="Đã đọc">
+                      <b>{c.open_count}</b>
+                      <span>Đọc {pct(c.open_count)}</span>
+                    </div>
+                    <div className="emc-stat" title="Bấm link">
+                      <b>{c.click_count}</b>
+                      <span>Link {pct(c.click_count)}</span>
+                    </div>
+                    <div className="emc-stat emc-stat-ok" title="Trả lời">
+                      <b>{c.reply_count}</b>
+                      <span>Rep {pct(c.reply_count)}</span>
+                    </div>
+                  </div>
+
+                  <div className="emc-meta">
+                    <span className={`badge ${st.cls}`}>{st.label}</span>
+                    <span className="tiny muted emc-date" title="Ngày tạo">
+                      {formatDateVi(c.created_at)} {formatTimeVi(c.created_at)}
+                    </span>
+                  </div>
+
+                  <div className="emc-actions">
+                    {(c.status === 'running' || c.status === 'paused') && (
+                      <button
+                        type="button"
+                        className="btn ghost sm"
+                        title={c.status === 'running' ? 'Tạm dừng' : 'Tiếp tục'}
+                        onClick={() => handleToggleRun(c)}
+                      >
+                        {c.status === 'running' ? (
+                          <Pause style={{ width: 13, height: 13 }} />
+                        ) : (
+                          <Play style={{ width: 13, height: 13 }} />
+                        )}
+                      </button>
+                    )}
+                    <Link className="btn ghost sm" to={`/email/campaigns/${c.id}`} title="Xem chi tiết">
+                      <ArrowUpRight style={{ width: 14, height: 14 }} />
+                    </Link>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
         )}
       </section>
     </div>

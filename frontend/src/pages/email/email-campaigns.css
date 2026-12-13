@@ -1,0 +1,85 @@
+/* Danh sách chiến dịch Email: gọn trong 1 màn hình, không thanh trượt ngang */
+.emc-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.emc-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+}
+.emc-row:last-child { border-bottom: 0; }
+.emc-row:hover { background: var(--surface-subtle); }
+.emc-main { min-width: 0; }
+.emc-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.emc-title .tasks-code-chip { flex-shrink: 0; }
+.emc-title a {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.emc-sub { margin-top: 2px; }
+.emc-stats {
+  display: grid;
+  grid-template-columns: repeat(4, 70px);
+  gap: 4px;
+}
+.emc-stat {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  line-height: 1.2;
+  padding: 3px 2px;
+  border-radius: 6px;
+  background: var(--surface-subtle);
+  font-variant-numeric: tabular-nums;
+}
+.emc-stat b { font-size: 13px; }
+.emc-stat span { font-size: 10.5px; color: var(--muted); white-space: nowrap; }
+.emc-stat .emc-of { font-size: 11px; font-weight: 500; }
+.emc-stat-ok b { color: var(--success); }
+.emc-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+  width: 150px;
+}
+.emc-date { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.emc-actions {
+  width: 70px;
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+/* Màn vừa: tên chiến dịch 1 dòng, bên dưới là số liệu + trạng thái + nút */
+@media (max-width: 1100px) {
+  .emc-row { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .emc-main { grid-column: 1 / -1; }
+  .emc-meta { width: auto; }
+}
+
+/* Điện thoại: thẻ gọn, số liệu chia 4 ô đều */
+@media (max-width: 640px) {
+  .emc-row { grid-template-columns: minmax(0, 1fr) auto; padding: 10px 12px; }
+  .emc-title a {
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+  .emc-stats { grid-column: 1 / -1; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .emc-actions { width: auto; }
+  .emc-meta { flex-direction: row; align-items: center; justify-content: flex-start; gap: 8px; }
+}
