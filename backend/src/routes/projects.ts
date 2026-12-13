@@ -1,7 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { repo } from '../db/index.js';
-import { zaloRepo } from '../zalo/zaloRepo.js';
 import { AppError } from '../utils/errors.js';
 import { broadcastRealtime } from '../utils/realtime.js';
 
@@ -30,36 +29,19 @@ function computeProjectProgress(total: number, completed: number): number {
 
 projectsRouter.get('/', async (_req, res, next) => {
   try {
-    const [projects, tasks, agents, approvals, zaloCampaigns] = await Promise.all([
+    const [projects, tasks, agents, approvals] = await Promise.all([
       repo.listProjects(),
       repo.listTasks(),
       repo.listAgents(),
       repo.listApprovals(),
-      zaloRepo.listCampaigns().catch(() => []),
     ]);
     const agentMap = new Map(agents.map((a) => [a.id, a]));
-    const zaloByTaskId = new Map(
-      zaloCampaigns.filter((c) => c.source_task_id).map((c) => [c.source_task_id as string, c])
-    );
 
     const enriched = await Promise.all(
       projects.map(async (p) => {
         const pTasks = tasks.filter((t) => t.project_id === p.id);
-        let completed = pTasks.filter((t) => t.status === 'COMPLETED').length;
-        let totalUnits = pTasks.length;
-        let completedUnits = completed;
-
-        // Nếu dự án chỉ có 1 phiếu chạy chiến dịch Zalo nhiều người nhận (vd 2 người, 15 người)
-        // → hiển thị đúng tiến độ từng lượt gửi (0/2, 1/2, 2/2) thay vì 0/1!
-        if (pTasks.length === 1) {
-          const zc = zaloByTaskId.get(pTasks[0].id);
-          if (zc && (zc.target_count || 0) > 1) {
-            totalUnits = zc.target_count;
-            completedUnits = Math.min(zc.target_count, zc.sent_count || 0);
-          }
-        }
-
-        const progress = computeProjectProgress(totalUnits, completedUnits);
+        const completed = pTasks.filter((t) => t.status === 'COMPLETED').length;
+        const progress = computeProjectProgress(pTasks.length, completed);
         let status = p.status;
         if (pTasks.length > 0 && p.status !== 'paused') {
           const desiredStatus = completed === pTasks.length ? 'done' : 'active';
@@ -74,8 +56,8 @@ projectsRouter.get('/', async (_req, res, next) => {
           ...p,
           status,
           pm_agent: p.pm_agent_id ? agentMap.get(p.pm_agent_id) || null : null,
-          task_count: totalUnits,
-          completed_count: completedUnits,
+          task_count: pTasks.length,
+          completed_count: completed,
           progress,
           pending_approvals: pendingApprovals,
           agent_count: assigneeIds.size,

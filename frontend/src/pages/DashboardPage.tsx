@@ -488,7 +488,7 @@ export function DashboardPage() {
             </div>
           </section>
 
-          {/* 2. Tiến độ kế hoạch */}
+          {/* 2. Tiến độ kế hoạch (tổng hợp theo số dự án) */}
           <section className="card v2-plan-card">
             <div className="between" style={{ marginBottom: 16 }}>
               <h2>Tiến độ kế hoạch</h2>
@@ -497,103 +497,115 @@ export function DashboardPage() {
               </Link>
             </div>
 
-            {activeProject ? (
-              <>
-                <div className="between" style={{ alignItems: 'flex-start', marginBottom: 14 }}>
-                  <Link
-                    to={`/tasks?projectId=${encodeURIComponent(activeProject.id)}`}
-                    className="row"
-                    title={`Xem danh sách công việc của ${activeProject.name}`}
-                    style={{
-                      alignItems: 'flex-start',
-                      textDecoration: 'none',
-                      color: 'inherit',
-                      cursor: 'pointer',
-                      minWidth: 0,
-                      flex: 1,
-                    }}
-                  >
-                    <span className="avatar gray">
-                      <FolderKanban className="icon" />
+            {projects.length > 0 ? (() => {
+              const totalProjects = projects.length;
+              const doneProjects = projects.filter((p) => p.status === 'done').length;
+              const runningProjects = projects.filter((p) => p.status === 'active').length;
+              const pausedProjects = projects.filter((p) => p.status === 'paused').length;
+              const projectsPct = totalProjects > 0 ? Math.round((doneProjects / totalProjects) * 100) : 0;
+
+              return (
+                <>
+                  <div className="between" style={{ alignItems: 'flex-start', marginBottom: 14 }}>
+                    <Link
+                      to="/projects"
+                      className="row"
+                      title="Xem toàn bộ danh sách dự án"
+                      style={{
+                        alignItems: 'flex-start',
+                        textDecoration: 'none',
+                        color: 'inherit',
+                        cursor: 'pointer',
+                        minWidth: 0,
+                        flex: 1,
+                      }}
+                    >
+                      <span className="avatar gray">
+                        <FolderKanban className="icon" />
+                      </span>
+                      <div style={{ minWidth: 0 }}>
+                        <h3 style={{ fontSize: 16 }}>Tổng quan {totalProjects} dự án</h3>
+                        <p className="tiny muted" style={{ marginTop: 4 }}>
+                          {runningProjects > 0
+                            ? `${runningProjects} dự án đang triển khai · ${doneProjects} đã hoàn thành`
+                            : `Toàn bộ ${doneProjects} dự án đã hoàn thành`}
+                        </p>
+                      </div>
+                    </Link>
+                    <span className={`badge ${runningProjects > 0 ? 'blue' : 'green'}`}>
+                      {runningProjects > 0 ? 'Đang chạy' : 'Hoàn thành'}
                     </span>
-                    <div style={{ minWidth: 0 }}>
-                      <h3 style={{ fontSize: 16 }}>{activeProject.name}</h3>
-                      <p className="tiny muted" style={{ marginTop: 4 }}>
-                        {activeProject.code} · {activeProject.goal || 'AI CEO điều phối'}
-                      </p>
+                  </div>
+
+                  <div className="stack" style={{ gap: 8, margin: '14px 0 18px' }}>
+                    <div className="between">
+                      <span className="small muted">
+                        {doneProjects} / {totalProjects} dự án hoàn thành
+                      </span>
+                      <span className="strong">{projectsPct}%</span>
                     </div>
-                  </Link>
-                  <span className="badge blue">
-                    {activeProject.status === 'active'
-                      ? 'Đang làm'
-                      : activeProject.status === 'done'
-                      ? 'Hoàn thành'
-                      : 'Tạm dừng'}
-                  </span>
-                </div>
-
-                <div className="stack" style={{ gap: 8, margin: '14px 0 18px' }}>
-                  <div className="between">
-                    <span className="small muted">
-                      {completedCount} / {planTotal} công việc hoàn thành
-                    </span>
-                    <span className="strong">{planPct}%</span>
-                  </div>
-                  <div className="progress" role="progressbar" aria-valuenow={planPct} aria-valuemin={0} aria-valuemax={100}>
-                    <span style={{ width: `${planPct}%` }} />
-                  </div>
-                </div>
-
-                <div>
-                  <div className="v2-phase done">
-                    <span className="v2-phase-icon">
-                      <Check className="icon" style={{ width: 15, height: 15 }} />
-                    </span>
-                    <div className="grow">
-                      <div className="strong">Đã nghiệm thu hoàn thành</div>
-                      <div className="tiny muted">{completedCount} phiếu công việc</div>
+                    <div
+                      className="progress"
+                      role="progressbar"
+                      aria-valuenow={projectsPct}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                    >
+                      <span style={{ width: `${projectsPct}%` }} />
                     </div>
-                    <span className="small" style={{ color: 'var(--success)' }}>
-                      Hoàn thành
-                    </span>
                   </div>
 
-                  <div className="v2-phase running">
-                    <span className="v2-phase-icon">
-                      <Activity className="icon" style={{ width: 15, height: 15 }} />
-                    </span>
-                    <div className="grow">
-                      <div className="strong">Đang thực thi & kiểm tra</div>
-                      <div className="tiny muted">{runningCount} phiếu đang xử lý</div>
+                  <div>
+                    <div className="v2-phase done">
+                      <span className="v2-phase-icon">
+                        <Check className="icon" style={{ width: 15, height: 15 }} />
+                      </span>
+                      <div className="grow">
+                        <div className="strong">Dự án đã hoàn thành</div>
+                        <div className="tiny muted">{doneProjects} dự án đạt 100%</div>
+                      </div>
+                      <span className="small" style={{ color: 'var(--success)' }}>
+                        Hoàn thành
+                      </span>
                     </div>
-                    <span className="small" style={{ color: 'var(--primary-text)' }}>
-                      Đang làm
-                    </span>
-                  </div>
 
-                  <div className="v2-phase">
-                    <span className="v2-phase-icon">
-                      <Clock className="icon" style={{ width: 15, height: 15 }} />
-                    </span>
-                    <div className="grow">
-                      <div className="strong">Hàng đợi & chờ điều kiện</div>
-                      <div className="tiny muted">{queuedCount} phiếu chờ triển khai</div>
+                    <div className="v2-phase running">
+                      <span className="v2-phase-icon">
+                        <Activity className="icon" style={{ width: 15, height: 15 }} />
+                      </span>
+                      <div className="grow">
+                        <div className="strong">Dự án đang triển khai</div>
+                        <div className="tiny muted">{runningProjects} dự án đang chạy</div>
+                      </div>
+                      <span className="small" style={{ color: 'var(--primary-text)' }}>
+                        Đang chạy
+                      </span>
                     </div>
-                    <span className="small muted">Chờ</span>
-                  </div>
-                </div>
 
-                <div className="row wrap" style={{ marginTop: 16 }}>
-                  <Link className="btn" to={`/projects/${activeProject.id}`}>
-                    Xem kế hoạch <ArrowRight className="icon" style={{ width: 15, height: 15 }} />
-                  </Link>
-                  <Link className="btn ghost" to="/tasks">
-                    Mở bảng công việc
-                  </Link>
-                </div>
-              </>
-            ) : (
-              <div className="empty">Chưa có dự án nào đang hoạt động.</div>
+                    <div className="v2-phase">
+                      <span className="v2-phase-icon">
+                        <Clock className="icon" style={{ width: 15, height: 15 }} />
+                      </span>
+                      <div className="grow">
+                        <div className="strong">Dự án tạm dừng</div>
+                        <div className="tiny muted">{pausedProjects} dự án tạm dừng</div>
+                      </div>
+                      <span className="small muted">Tạm dừng</span>
+                    </div>
+                  </div>
+
+                  <div className="row wrap" style={{ marginTop: 16 }}>
+                    <Link className="btn" to="/projects">
+                      Xem tất cả dự án <ArrowRight className="icon" style={{ width: 15, height: 15 }} />
+                    </Link>
+                    <Link className="btn ghost" to="/tasks">
+                      Mở bảng công việc
+                    </Link>
+                  </div>
+                </>
+              );
+            })() : (
+              <div className="empty">Chưa có dự án nào được tạo.</div>
             )}
           </section>
         </div>
