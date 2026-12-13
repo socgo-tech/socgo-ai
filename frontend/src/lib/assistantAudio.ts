@@ -228,21 +228,38 @@ export async function speakAssistantLine(lineIndex: number): Promise<boolean> {
   }
 }
 
+function pickVietnameseFemaleVoice(): SpeechSynthesisVoice | null {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
+  const voices = window.speechSynthesis.getVoices() || [];
+  const viVoices = voices.filter((v) => /^vi\b/i.test(v.lang));
+  if (viVoices.length === 0) return null;
+  // Loại bỏ hoàn toàn giọng nam (Microsoft An, NamMinh, Male)
+  const female = viVoices.find(
+    (v) =>
+      /(hoaimy|linh|mai|my|chi|female|nữ|nu|google tiếng việt)/i.test(v.name) &&
+      !/(namminh|\ban\b|male|nam)/i.test(v.name)
+  );
+  return female || null;
+}
+
 function speakFallbackTts(idx: number): void {
   if (isAssistantMuted() || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  const femaleVoice = pickVietnameseFemaleVoice();
+  if (!femaleVoice) return; // Không bao giờ phát giọng nam mặc định của Windows
   try {
     const utter = new SpeechSynthesisUtterance(FALLBACK_TEXTS[idx] || FALLBACK_TEXTS[0]);
+    utter.voice = femaleVoice;
     utter.lang = 'vi-VN';
-    utter.pitch = 1.22;
+    utter.pitch = 1.2;
     utter.rate = 1.06;
-    utter.volume = 0.85;
+    utter.volume = 0.88;
     window.speechSynthesis.speak(utter);
   } catch {
     // ignore
   }
 }
 
-/** Đọc khớp 100% câu báo cáo động (đúng từng con số thật) qua /api/ceo/tts — KHÔNG bao giờ phát nhầm MP3 nội dung cũ. */
+/** Đọc khớp 100% câu báo cáo động bằng giọng nữ trẻ trung, hoạt bát (/api/ceo/tts v2) — tuyệt đối không phát giọng nam. */
 export async function speakAssistantText(text: string, _fallbackIdx = 0): Promise<boolean> {
   if (isAssistantMuted()) return false;
   const clean = String(text || '')
@@ -256,10 +273,10 @@ export async function speakAssistantText(text: string, _fallbackIdx = 0): Promis
   if (melodyRunning) setMelodyVolume(0.035, 0.2);
 
   try {
-    const src = withMediaToken(`/api/ceo/tts?text=${encodeURIComponent(clean)}`);
+    const src = withMediaToken(`/api/ceo/tts?v=2&text=${encodeURIComponent(clean)}`);
     const audio = new Audio(src);
-    audio.volume = 0.94;
-    audio.playbackRate = 1.07; // Tươi sáng, tự nhiên, dễ thương
+    audio.volume = 0.95;
+    audio.playbackRate = 1.03; // Giữ sắc thái giọng nữ trẻ trung, hoạt bát tự nhiên
     currentVoice = audio;
 
     audio.onended = () => {
@@ -269,13 +286,15 @@ export async function speakAssistantText(text: string, _fallbackIdx = 0): Promis
     audio.onerror = () => {
       if (currentVoice === audio) currentVoice = null;
       if (melodyRunning && !isAssistantMuted()) setMelodyVolume(0.11, 0.45);
-      // Nếu /api/ceo/tts lỗi mạng thì đọc đúng nội dung `clean` bằng Web Speech API (tuyệt đối không phát MP3 sai nội dung)
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      // Chỉ dùng Web Speech API khi trình duyệt có đúng giọng NỮ tiếng Việt (không dùng giọng nam Microsoft An)
+      const femaleVoice = pickVietnameseFemaleVoice();
+      if (femaleVoice && typeof window !== 'undefined' && 'speechSynthesis' in window) {
         try {
           const utter = new SpeechSynthesisUtterance(clean);
+          utter.voice = femaleVoice;
           utter.lang = 'vi-VN';
-          utter.pitch = 1.18;
-          utter.rate = 1.04;
+          utter.pitch = 1.2;
+          utter.rate = 1.06;
           window.speechSynthesis.speak(utter);
         } catch {
           // ignore

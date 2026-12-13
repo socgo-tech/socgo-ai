@@ -6,7 +6,7 @@ import type { PlanPayload } from '../types.js';
 import { detectSystemAnomalies } from '../utils/orchestration.js';
 import { broadcastRealtime } from '../utils/realtime.js';
 import { autoApproveIfFullMode } from '../utils/autoApprove.js';
-import { resolveGeminiApiKey } from './settings.js';
+import { resolveGeminiApiKey, resolveOpenAiApiKey } from './settings.js';
 import {
   isEmergencyStopActive,
   resumeEmergencyStop,
@@ -474,9 +474,62 @@ ceoRouter.post('/transcribe', async (req, res, next) => {
 });
 
 // ---------------------------------------------------------------------------
-// Text-to-Speech (TTS) tiếng Việt cho Trợ lý ảo SocGO — đọc khớp 100% nội dung text hiển thị
+// Text-to-Speech (TTS) tiếng Việt giọng nữ trẻ trung, hoạt bát cho Trợ lý ảo SocGO
+// Ưu tiên 1: OpenAI gpt-4o-mini-tts (voice: coral — nữ trẻ trung, hoạt bát, vui nhộn)
+// Ưu tiên 2: OpenAI tts-1 (voice: nova — nữ trong trẻo)
+// Dự phòng 3: Google Translate Vietnamese Female TTS
 // ---------------------------------------------------------------------------
-const ttsCache = new Map<string, Buffer>();
+const ttsCache = new Map<string, { buf: Buffer; engine: string }>();
+
+async function synthesizeOpenAiFemaleTts(apiKey: string, text: string): Promise<{ buf: Buffer; engine: string } | null> {
+  // Thử gpt-4o-mini-tts trước (hỗ trợ instructions điều chỉnh tông giọng nữ trẻ trung, hoạt bát, vui nhộn)
+  const attempts: Array<{ model: string; body: Record<string, unknown> }> = [
+    {
+      model: 'gpt-4o-mini-tts',
+      body: {
+        model: 'gpt-4o-mini-tts',
+        voice: 'coral',
+        input: text,
+        response_format: 'mp3',
+        speed: 1.08,
+        instructions:
+          'Giọng nữ Việt Nam trẻ trung, hoạt bát, vui nhộn, năng lượng tích cực như cô thư ký Gen Z dễ thương. Phát âm tiếng Việt chuẩn rõ dấu, nhịp nhanh nhẹn, tươi vui.',
+      },
+    },
+    {
+      model: 'tts-1',
+      body: {
+        model: 'tts-1',
+        voice: 'nova',
+        input: text,
+        response_format: 'mp3',
+        speed: 1.08,
+      },
+    },
+  ];
+
+  for (const attempt of attempts) {
+    try {
+      const r = await fetch('https://api.openai.com/v1/audio/speech', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(attempt.body),
+        signal: AbortSignal.timeout(12_000),
+      });
+      if (!r.ok) continue;
+      const buf = Buffer.from(await r.arrayBuffer());
+      if (buf.length >= 500) {
+        return { buf, engine: `openai:${attempt.model}` };
+      }
+    } catch {
+      // thử model kế tiếp
+    }
+  }
+  return null;
+}
 
 ceoRouter.get('/tts', async (req, res, next) => {
   try {
@@ -487,44 +540,63 @@ ceoRouter.get('/tts', async (req, res, next) => {
       return;
     }
 
-    const cached = ttsCache.get(text);
+    const cacheKey = `v2:${text}`;
+    const cached = ttsCache.get(cacheKey);
     if (cached) {
       res.setHeader('Content-Type', 'audio/mpeg');
-      res.setHeader('Cache-Control', 'public, max-age=3600');
-      res.send(cached);
+      res.setHeader('X-TTS-Engine', cached.engine);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.send(cached.buf);
       return;
     }
 
-    // Dùng Google Translate Vietnamese Female TTS (miễn phí, rõ dấu, hỗ trợ mọi trình duyệt & điện thoại)
-    const gUrl = `https://translate.google.com/translate_tts?ie=UTF-8&tl=vi&client=tw-ob&q=${encodeURIComponent(text)}`;
-    const r = await fetch(gUrl, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36',
-        Referer: 'https://translate.google.com/',
-      },
-      signal: AbortSignal.timeout(10_000),
-    });
+    let result: { buf: Buffer; engine: string } | null = null;
 
-    if (!r.ok) {
-      res.status(502).json({ error: { message: `TTS HTTP ${r.status}` } });
-      return;
+    // 1. Ưu tiên OpenAI TTS giọng nữ trẻ trung, hoạt bát (coral / nova)
+    try {
+      const settings = await repo.getSettings();
+      const openaiKey = resolveOpenAiApiKey(settings);
+      if (openaiKey) {
+        result = await synthesizeOpenAiFemaleTts(openaiKey, text);
+      }
+    } catch {
+      // fallback sang Google Translate Female
     }
 
-    const buf = Buffer.from(await r.arrayBuffer());
-    if (buf.length < 200) {
-      res.status(502).json({ error: { message: 'TTS trả về âm thanh rỗng.' } });
-      return;
+    // 2. Dự phòng: Google Translate Vietnamese Female TTS
+    if (!result) {
+      const gUrl = `https://translate.google.com/translate_tts?ie=UTF-8&tl=vi&client=tw-ob&q=${encodeURIComponent(text)}`;
+      const r = await fetch(gUrl, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36',
+          Referer: 'https://translate.google.com/',
+        },
+        signal: AbortSignal.timeout(10_000),
+      });
+
+      if (!r.ok) {
+        res.status(502).json({ error: { message: `TTS HTTP ${r.status}` } });
+        return;
+      }
+
+      const buf = Buffer.from(await r.arrayBuffer());
+      if (buf.length < 200) {
+        res.status(502).json({ error: { message: 'TTS trả về âm thanh rỗng.' } });
+        return;
+      }
+      result = { buf, engine: 'google-translate-vi-female' };
     }
 
-    if (ttsCache.size >= 80) {
+    if (ttsCache.size >= 150) {
       const oldest = ttsCache.keys().next().value;
       if (oldest) ttsCache.delete(oldest);
     }
-    ttsCache.set(text, buf);
+    ttsCache.set(cacheKey, result);
 
     res.setHeader('Content-Type', 'audio/mpeg');
-    res.setHeader('Cache-Control', 'public, max-age=3600');
-    res.send(buf);
+    res.setHeader('X-TTS-Engine', result.engine);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.send(result.buf);
   } catch (err) {
     next(err);
   }
