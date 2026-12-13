@@ -7,6 +7,7 @@
  */
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { workerConfig } from './config.js';
 import { workerApi } from './api.js';
@@ -172,17 +173,42 @@ function parseResult(stdout: string): { ok: boolean; need_login?: boolean; summa
   }
 }
 
-function collectMediaOutputs(dir: string): string[] {
-  if (!fs.existsSync(dir)) return [];
+function collectMediaOutputs(dir: string, sinceMs?: number): string[] {
   const found: { f: string; t: number }[] = [];
-  const walk = (d: string) => {
-    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
-      const p = path.join(d, e.name);
-      if (e.isDirectory()) walk(p);
-      else if (/\.(mp4|mov|webm|png|jpe?g)$/i.test(e.name)) found.push({ f: p, t: fs.statSync(p).mtimeMs });
+  if (fs.existsSync(dir)) {
+    const walk = (d: string) => {
+      for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+        const p = path.join(d, e.name);
+        if (e.isDirectory()) walk(p);
+        else if (/\.(mp4|mov|webm|png|jpe?g)$/i.test(e.name)) {
+          try {
+            const st = fs.statSync(p);
+            if (st.size > 100) found.push({ f: p, t: st.mtimeMs });
+          } catch {
+            // ignore
+          }
+        }
+      }
+    };
+    walk(dir);
+  }
+  // Chrome khi bấm nút Download trên Google Flow có thể lưu vào thư mục Downloads của người dùng -> tự động gom nếu mới tạo trong phiên chạy này
+  if (sinceMs) {
+    const dlDir = path.join(os.homedir(), 'Downloads');
+    if (fs.existsSync(dlDir)) {
+      try {
+        for (const e of fs.readdirSync(dlDir, { withFileTypes: true })) {
+          if (e.isFile() && /\.(mp4|mov|webm)$/i.test(e.name)) {
+            const p = path.join(dlDir, e.name);
+            const st = fs.statSync(p);
+            if (st.size > 10_000 && st.mtimeMs >= sinceMs) found.push({ f: p, t: st.mtimeMs });
+          }
+        }
+      } catch {
+        // ignore
+      }
     }
-  };
-  walk(dir);
+  }
   found.sort((a, b) => b.t - a.t);
   return found.slice(0, 5).map((x) => x.f);
 }
@@ -274,6 +300,7 @@ function isProfileInUseError(text: string): boolean {
 }
 
 async function runJob(c: ClaimedGoogleTask): Promise<void> {
+  const jobStartedAt = Date.now();
   const jobDir = path.join(JOBS_DIR, c.task.id);
   const outDir = path.join(jobDir, 'out');
   fs.mkdirSync(outDir, { recursive: true });
@@ -367,7 +394,7 @@ async function runJob(c: ClaimedGoogleTask): Promise<void> {
   fs.writeFileSync(path.join(jobDir, 'claude-output.txt'), `${res.stdout}\n\n--- stderr ---\n${res.stderr}`, 'utf8');
 
   const parsed = parseResult(res.stdout);
-  const generatedFiles = collectMediaOutputs(outDir);
+  const generatedFiles = collectMediaOutputs(outDir, jobStartedAt);
   let uploadedUrls: string[] = [];
   if (generatedFiles.length > 0) {
     try {
@@ -393,7 +420,8 @@ async function runJob(c: ClaimedGoogleTask): Promise<void> {
   const rawCombined = `${res.stdout || ''}\n${res.stderr || ''}`.trim();
   const hitClaudeLimit = Boolean(res.limited) || /weekly limit|hit your.*limit|rate.?limit/i.test(rawCombined);
 
-  if (parsed?.ok) {
+  const hasVideoFile = uploadedUrls.some((u) => /\.(mp4|webm|mov)(\?|$)/i.test(u));
+  if (parsed?.ok && (c.task_kind !== 'video' || hasVideoFile)) {
     await reportResult(c.task.id, {
       ok: true,
       files: uploadedUrls,
@@ -402,11 +430,14 @@ async function runJob(c: ClaimedGoogleTask): Promise<void> {
         `Đã hoàn thành bằng ${c.provider === 'gemini' ? 'Gemini Web' : 'AI Flow'} (${c.flow_url}).`,
       runId: c.runId,
     });
-    log(`Hoàn thành ${c.task.code} (${c.provider}/${c.task_kind})!`);
+    log(`Hoàn thành ${c.task.code} (${c.provider}/${c.task_kind}, ${uploadedUrls.length} tệp)!`);
   } else {
-    const detailedErr = hitClaudeLimit
-      ? `Claude Code trên máy PC đã hết hạn mức tuần (${rawCombined.slice(0, 140)}). Anh chờ reset 16/12, hoặc bật Set up billing cho Gemini API Key (mở Veo 3) / dán Key HappyWan AI để dựng video MP4 không cần Claude.`
-      : parsed?.error || res.stderr.slice(0, 300) || res.stdout.slice(0, 300) || `Không hoàn tất chạy trên ${c.provider}.`;
+    const detailedErr =
+      parsed?.ok && c.task_kind === 'video' && !hasVideoFile
+        ? 'GPT-4o đã chạy trên Google Flow nhưng chưa tải được tệp video .mp4 về máy (output_files trống).'
+        : hitClaudeLimit
+        ? `Claude Code trên máy PC đã hết hạn mức tuần (${rawCombined.slice(0, 140)}). Anh chờ reset 16/12, hoặc bật Set up billing cho Gemini API Key (mở Veo 3) / dán Key HappyWan AI để dựng video MP4 không cần Claude.`
+        : parsed?.error || res.stderr.slice(0, 300) || res.stdout.slice(0, 300) || `Không hoàn tất chạy trên ${c.provider}.`;
     await reportResult(c.task.id, {
       ok: false,
       files: uploadedUrls,
