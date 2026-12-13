@@ -50,6 +50,7 @@ export function DecisionAssistantStage({ onAssignNewTask }: DecisionAssistantSta
   const [phase] = useState<'day' | 'sunset' | 'night'>(() => getPhase());
   const [muted, setMuted] = useState<boolean>(() => isAssistantMuted());
   const greetedRef = useRef(false);
+  const audioUnlockedRef = useRef(false);
 
   // Tự động chào + phát nhạc du dương khi mở màn hình (tôn trọng chính sách autoplay của trình duyệt)
   useEffect(() => {
@@ -69,6 +70,9 @@ export function DecisionAssistantStage({ onAssignNewTask }: DecisionAssistantSta
         voiceOk = await speakAssistantLine(0);
         if (voiceOk) greetedRef.current = true;
       }
+      if (melodyOk && voiceOk) {
+        audioUnlockedRef.current = true;
+      }
       if (!melodyOk || !voiceOk) {
         // Trình duyệt chặn autoplay trước khi chạm lần đầu → tự mở ngay khi anh click/chạm lần đầu
         const onFirstGesture = () => {
@@ -77,6 +81,7 @@ export function DecisionAssistantStage({ onAssignNewTask }: DecisionAssistantSta
             unlockCleanup = null;
           }
           if (cancelled || isAssistantMuted()) return;
+          audioUnlockedRef.current = true;
           void startAssistantMelody(phase);
           if (!greetedRef.current) {
             greetedRef.current = true;
@@ -111,6 +116,7 @@ export function DecisionAssistantStage({ onAssignNewTask }: DecisionAssistantSta
     setAssistantMuted(nextMuted);
     if (!nextMuted) {
       greetedRef.current = true;
+      audioUnlockedRef.current = true;
       void startAssistantMelody(phase);
       void speakAssistantLine(lineIdx);
     }
@@ -124,13 +130,19 @@ export function DecisionAssistantStage({ onAssignNewTask }: DecisionAssistantSta
     }
   }, []);
 
-  // Rotate encouraging speech lines every 4.5s
+  // Tự động đổi câu thoại & đọc giọng nói mỗi 5 giây khi không có thao tác
   useEffect(() => {
     const id = window.setInterval(() => {
-      setLineIdx((i) => (i + 1) % BUBBLE_LINES.length);
-    }, 4500);
+      setLineIdx((prev) => {
+        const next = (prev + 1) % BUBBLE_LINES.length;
+        if (!muted && audioUnlockedRef.current && !document.hidden) {
+          void speakAssistantLine(next);
+        }
+        return next;
+      });
+    }, 5000);
     return () => window.clearInterval(id);
-  }, []);
+  }, [muted]);
 
   // Gentle organic walk-pause-wave patrol loop
   useEffect(() => {
@@ -187,8 +199,8 @@ export function DecisionAssistantStage({ onAssignNewTask }: DecisionAssistantSta
 
   const activeSprite = isWavingNow ? '/brand/assistant-wave.png' : WALK_FRAMES[walkFrame];
   // Bubble smoothly follows her head while staying safely inside the card bounds
-  const bubbleLeft = Math.max(32, Math.min(68, posX));
-  const tailOffsetPct = Math.max(20, Math.min(80, 50 + (posX - bubbleLeft) * 1.6));
+  const bubbleLeft = Math.max(38, Math.min(62, posX));
+  const tailOffsetPct = Math.max(20, Math.min(80, 50 + (posX - bubbleLeft) * 1.4));
 
   return (
     <div
@@ -201,6 +213,7 @@ export function DecisionAssistantStage({ onAssignNewTask }: DecisionAssistantSta
         setLineIdx(nextIdx);
         if (!muted) {
           greetedRef.current = true;
+          audioUnlockedRef.current = true;
           void startAssistantMelody(phase);
           void speakAssistantLine(nextIdx);
         }

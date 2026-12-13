@@ -15308,7 +15308,7 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
 /* Compact 1-line speech bubble gliding smoothly above her head below the wall logo */
 .asst-bubble-track {
   position: absolute;
-  top: 38px;
+  top: 34px;
   z-index: 4;
   transform: translateX(-50%);
   transition: left 2.8s cubic-bezier(0.45, 0.05, 0.55, 0.95);
@@ -15317,19 +15317,19 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
 .asst-bubble {
   position: relative;
   width: max-content;
-  max-width: min(215px, calc(100vw - 64px));
-  padding: 4px 11px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.95);
+  max-width: min(275px, calc(100vw - 56px));
+  padding: 5px 12px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.96);
   border: 1px solid rgba(37, 99, 235, 0.16);
   box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);
   color: #0f172a;
   font-size: 11.5px;
   font-weight: 600;
-  line-height: 1.3;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  line-height: 1.35;
+  text-align: center;
+  white-space: normal;
+  word-break: break-word;
 }
 .asst-bubble-tail {
   position: absolute;
