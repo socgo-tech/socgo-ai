@@ -82,25 +82,111 @@ function buildGeminiGenerateUrls(model: string, apiKey: string): string[] {
   const k = encodeURIComponent(apiKey);
   const aiStudio = `https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${k}`;
   const vertexExpress = `https://aiplatform.googleapis.com/v1/publishers/google/models/${m}:generateContent?key=${k}`;
-  // Key bắt đầu bằng AQ. là Vertex AI Express Mode -> ưu tiên endpoint aiplatform.googleapis.com
+  // Key bắt đầu bằng AQ. là Vertex AI Express Mode -> ưu tiên aiplatform, dự phòng AI Studio
   return apiKey.trim().startsWith('AQ.') ? [vertexExpress, aiStudio] : [aiStudio];
+}
+
+interface DiscoveredGeminiModels {
+  fetchedAt: number;
+  smart: string[];
+  fast: string[];
+}
+
+const geminiDiscoveryCache = new Map<string, DiscoveredGeminiModels>();
+
+function scoreGeminiModel(name: string, preferFast: boolean): number {
+  const n = name.toLowerCase();
+  if (/(tts|audio|image|imagen|veo|embed|aqa|bison|gecko|computer-use|robotics|live|vision)/i.test(n)) return -1;
+  if (!n.startsWith('gemini-')) return -1;
+  const verMatch = n.match(/gemini-(\d+)(?:\.(\d+))?/);
+  const major = verMatch ? Number(verMatch[1]) : 0;
+  const minor = verMatch && verMatch[2] ? Number(verMatch[2]) : 0;
+  if (major < 3) return -1; // Google đã ngừng gemini-2.5 / 2.0 cho key mới
+  let score = major * 1000 + minor * 100;
+  const isPro = /\bpro\b|-pro/i.test(n);
+  const isLite = /lite/i.test(n);
+  const isFlash = /flash/i.test(n) && !isLite;
+  const isExp = /exp|preview/i.test(n);
+  if (preferFast) {
+    if (isFlash) score += 80;
+    else if (isPro) score += 50;
+    else if (isLite) score += 20;
+  } else {
+    if (isPro) score += 90;
+    else if (isFlash) score += 60;
+    else if (isLite) score += 10;
+  }
+  if (!isExp) score += 5;
+  return score;
+}
+
+async function discoverGeminiModels(apiKey: string): Promise<{ smart: string[]; fast: string[] }> {
+  const cacheKey = apiKey.slice(0, 12);
+  const cached = geminiDiscoveryCache.get(cacheKey);
+  if (cached && Date.now() - cached.fetchedAt < 30 * 60_000) {
+    return { smart: cached.smart, fast: cached.fast };
+  }
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?pageSize=100&key=${encodeURIComponent(apiKey)}`,
+      { signal: AbortSignal.timeout(10_000) }
+    );
+    if (res.ok) {
+      const json = (await res.json().catch(() => ({}))) as {
+        models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
+      };
+      const names = (json.models || [])
+        .filter((m) => !m.supportedGenerationMethods || m.supportedGenerationMethods.includes('generateContent'))
+        .map((m) => String(m.name || '').replace(/^models\//, ''))
+        .filter(Boolean);
+
+      const smart = [...names]
+        .map((n) => ({ n, s: scoreGeminiModel(n, false) }))
+        .filter((x) => x.s > 0)
+        .sort((a, b) => b.s - a.s)
+        .map((x) => x.n)
+        .slice(0, 4);
+
+      const fast = [...names]
+        .map((n) => ({ n, s: scoreGeminiModel(n, true) }))
+        .filter((x) => x.s > 0)
+        .sort((a, b) => b.s - a.s)
+        .map((x) => x.n)
+        .slice(0, 4);
+
+      if (smart.length > 0 || fast.length > 0) {
+        geminiDiscoveryCache.set(cacheKey, { fetchedAt: Date.now(), smart, fast });
+        return { smart, fast };
+      }
+    }
+  } catch {
+    // fallback danh sách mặc định bên dưới
+  }
+  return {
+    smart: ['gemini-3.5-pro', 'gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-pro'],
+    fast: ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-3.5-pro', 'gemini-2.5-flash'],
+  };
 }
 
 export async function runGeminiDirect(
   prompt: string,
   opts: { api_key: string; model: string; timeoutMs?: number; fast?: boolean }
 ): Promise<DirectApiResult> {
-  // Gói Ultra/Pro: KHÔNG bao giờ hạ xuống flash-lite.
-  // - Việc sâu / CEO / phân tích (!fast): ưu tiên gemini-2.5-pro (thông minh nhất), dự phòng gemini-2.5-flash.
-  // - Việc nhỏ nhanh (fast): dùng gemini-2.5-flash (thông minh + nhanh), dự phòng gemini-2.5-pro.
+  // Tự động chọn model Gemini 3.x+ mới & thông minh nhất mà API Key hỗ trợ (ưu tiên Pro cho việc sâu, Flash cho việc nhanh)
+  const discovered = await discoverGeminiModels(opts.api_key);
   const configured = (opts.model || '').trim();
-  const smartModel =
-    configured && !/lite|2\.0-flash/i.test(configured) && /pro|3\./i.test(configured)
-      ? configured
-      : 'gemini-2.5-pro';
-  const primaryModel = opts.fast ? 'gemini-2.5-flash' : smartModel;
-  const fallbackModel = primaryModel === 'gemini-2.5-pro' ? 'gemini-2.5-flash' : 'gemini-2.5-pro';
-  const modelsToTry = [primaryModel, fallbackModel];
+  const baseList = opts.fast ? discovered.fast : discovered.smart;
+  const modelsToTry: string[] = [];
+  if (configured && configured !== 'auto' && !/^gemini-2\./i.test(configured)) {
+    modelsToTry.push(configured);
+  }
+  for (const m of baseList) {
+    if (!modelsToTry.includes(m)) modelsToTry.push(m);
+  }
+  if (modelsToTry.length === 0) {
+    modelsToTry.push('gemini-3.5-pro', 'gemini-3.5-flash', 'gemini-3.5-flash-lite');
+  }
+  const primaryModel = modelsToTry[0];
   const timeoutMs = opts.timeoutMs || (primaryModel.includes('pro') ? 90_000 : 60_000);
 
   let lastErr = '';

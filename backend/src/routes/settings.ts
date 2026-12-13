@@ -483,49 +483,77 @@ settingsRouter.post('/gateway/test-gemini', async (req, res, next) => {
     }
 
     const names = (json.models || []).map((m) => String(m.name || '').replace(/^models\//, ''));
-    const hasText = names.some((n) => n.startsWith('gemini-2'));
+    const hasText = names.some((n) => /^gemini-(2|3|4)/i.test(n));
     const hasImage = names.some((n) => n.includes('image') || n.includes('imagen'));
     const hasVideo = names.some((n) => n.includes('veo'));
 
-    // Kiểm tra chạy thật 1 lời gọi generateContent ngắn (hỗ trợ cả AI Studio AIza... và Vertex Express AQ....)
-    const probeModel = (settings.gemini_text_model || 'gemini-2.5-flash').trim();
-    const isVertexExpress = apiKey.startsWith('AQ.');
-    const probeUrls = isVertexExpress
-      ? [
-          `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(probeModel)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(probeModel)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-        ]
-      : [
-          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(probeModel)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-        ];
+    // Lọc danh sách model text Gemini 3.x+ mới & thông minh nhất trên key này
+    const modernTextModels = names
+      .filter(
+        (n) =>
+          /^gemini-[3-9]/i.test(n) &&
+          !/(tts|audio|image|imagen|veo|embed|computer-use|robotics|live)/i.test(n)
+      )
+      .sort((a, b) => {
+        const rank = (s: string) =>
+          (s.includes('pro') ? 30 : s.includes('flash') && !s.includes('lite') ? 20 : 10) +
+          (s.includes('preview') || s.includes('exp') ? 0 : 5);
+        return rank(b) - rank(a);
+      });
 
+    // Kiểm tra chạy thật 1 lời gọi generateContent ngắn (tự thử model mới nhất nếu 2.5 đã ngừng cho key mới)
+    const configuredModel = (settings.gemini_text_model || '').trim();
+    const probeCandidates = [
+      ...(configuredModel && configuredModel !== 'auto' && !/^gemini-2\./i.test(configuredModel) ? [configuredModel] : []),
+      ...modernTextModels.slice(0, 3),
+      'gemini-3.5-pro',
+      'gemini-3.5-flash',
+      'gemini-3.5-flash-lite',
+    ].filter((v, i, a) => a.indexOf(v) === i);
+
+    const isVertexExpress = apiKey.startsWith('AQ.');
     let probeOk = false;
     let probeEndpoint = '';
+    let probeModelUsed = probeCandidates[0] || 'gemini-3.5-flash';
     let probeErr = '';
-    for (const pUrl of probeUrls) {
-      const pr = await fetch(pUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: 'Trả lời 1 chữ: OK' }] }],
-          generationConfig: { maxOutputTokens: 8 },
-        }),
-        signal: AbortSignal.timeout(15_000),
-      }).catch((e) => ({ ok: false, status: 0, json: async () => ({ error: { message: String(e) } }) }));
-      const pJson = (await pr.json().catch(() => ({}))) as { error?: { message?: string } };
-      if (pr.ok) {
-        probeOk = true;
-        probeEndpoint = pUrl.includes('aiplatform.googleapis.com') ? 'Vertex AI Express' : 'Google AI Studio';
-        break;
+
+    for (const candidateModel of probeCandidates) {
+      const probeUrls = isVertexExpress
+        ? [
+            `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(candidateModel)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+            `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(candidateModel)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+          ]
+        : [
+            `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(candidateModel)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+          ];
+
+      for (const pUrl of probeUrls) {
+        const pr = await fetch(pUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: 'Trả lời 1 chữ: OK' }] }],
+            generationConfig: { maxOutputTokens: 16 },
+          }),
+          signal: AbortSignal.timeout(15_000),
+        }).catch((e) => ({ ok: false, status: 0, json: async () => ({ error: { message: String(e) } }) }));
+        const pJson = (await pr.json().catch(() => ({}))) as { error?: { message?: string } };
+        if (pr.ok) {
+          probeOk = true;
+          probeModelUsed = candidateModel;
+          probeEndpoint = pUrl.includes('aiplatform.googleapis.com') ? 'Vertex AI Express' : 'Google AI Studio';
+          break;
+        }
+        probeErr = `${candidateModel}: ${pJson?.error?.message || `HTTP ${pr.status}`}`;
       }
-      probeErr = pJson?.error?.message || `HTTP ${pr.status}`;
+      if (probeOk) break;
     }
 
     if (!probeOk) {
       res.status(400).json({
         error: {
           code: 'GEMINI_GENERATE_FAILED',
-          message: `API Key đọc được danh sách model nhưng chưa chạy được nội dung (${probeModel}): ${probeErr}`,
+          message: `API Key đọc được ${names.length} model nhưng chưa chạy được nội dung: ${probeErr}`,
         },
       });
       return;
@@ -535,10 +563,13 @@ settingsRouter.post('/gateway/test-gemini', async (req, res, next) => {
       data: {
         ok: true,
         endpoint: probeEndpoint,
-        probe_model: probeModel,
+        probe_model: probeModelUsed,
         model_count: names.length,
         capabilities: { text: hasText, image: hasImage, video: hasVideo },
-        sample_models: names.filter((n) => n.includes('gemini-2.5') || n.includes('imagen') || n.includes('veo')).slice(0, 12),
+        sample_models: [
+          ...modernTextModels.slice(0, 8),
+          ...names.filter((n) => n.includes('imagen') || n.includes('veo')).slice(0, 4),
+        ].slice(0, 12),
       },
     });
   } catch (err) {
