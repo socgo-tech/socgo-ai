@@ -1741,7 +1741,27 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
     const googleBrowserOnline = Boolean(aiConn?.gemini_enabled && aiConn.flow_online) && !googleFailedBefore;
     if (task.task_category === 'video' || execLower === 'flow') {
       if (await executeVideoWithFlowOrVeo({ task, run, depBrief, aiConn, taskDir, skipBrowser: googleFailedBefore })) return;
-      mediaFallback = 'video';
+      // Không bao giờ báo "100% · Xong" ảo bằng văn bản khi phiếu yêu cầu dựng file video .MP4 thật
+      const noVideoReason =
+        'Chưa tạo được file video .MP4 thật vì cả 3 công cụ dựng video đều chưa sẵn sàng: ' +
+        '(1) AI Flow trên máy tính đang Offline (chạy Khoi-dong-SocGO.bat), ' +
+        '(2) Gemini Veo API chưa mở (cần bật Set up billing trên Google AI Studio), ' +
+        '(3) HappyWan AI chưa có API Key. ' +
+        'Hệ thống tạm dừng phiếu (không báo 100% ảo) — anh bật 1 trong 3 công cụ rồi chạy lại phiếu nhé!';
+      await workerApi.finishRun(run.id, {
+        status: 'failed',
+        output: noVideoReason,
+        error: noVideoReason,
+      });
+      await workerApi.blockTask(task.id, {
+        reason: noVideoReason,
+        actor: workerConfig.workerName,
+        createApproval: true,
+        approvalTitle: `Cần bật công cụ dựng video MP4: ${task.code} – ${task.title}`,
+        workerId,
+      });
+      log(`Phiếu video ${task.code} -> BLOCKED (chưa có công cụ xuất MP4 thật, không báo xong ảo)`);
+      return;
     }
 
     // Thiết kế ảnh qua Gemini (API Key hoặc Email Google trên Chrome — giữ nguyên ChatGPT nếu CEO chọn 'chatgpt')
@@ -2079,8 +2099,23 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
           })
         )
           return;
-        // Flow/Veo cũng không được -> bỏ qua Gemini nội dung, để Claude làm gói sản xuất video
-        prompt += mediaFallbackNote('video');
+        // Flow/Veo cũng không được -> dừng phiếu và báo rõ, không báo 100% ảo khi chưa có file MP4
+        const noVideoReason =
+          'Chưa tạo được file video .MP4 thật vì AI Flow (máy PC) đang Offline và Gemini Veo / HappyWan chưa kích hoạt. Anh bật 1 trong 3 công cụ dựng video rồi chạy lại phiếu nhé!';
+        await workerApi.finishRun(run.id, {
+          status: 'failed',
+          output: noVideoReason,
+          error: noVideoReason,
+        });
+        await workerApi.blockTask(task.id, {
+          reason: noVideoReason,
+          actor: workerConfig.workerName,
+          createApproval: true,
+          approvalTitle: `Cần bật công cụ dựng video MP4: ${task.code} – ${task.title}`,
+          workerId,
+        });
+        log(`Phiếu video ${task.code} -> BLOCKED (chưa có công cụ xuất MP4 thật)`);
+        return;
       }
 
       if (!isVideoFb && task.task_category === 'image' && geminiApiReady && aiConn) {
