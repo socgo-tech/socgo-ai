@@ -1676,7 +1676,13 @@ workerRouter.post('/ceo/reply', async (req, res, next) => {
     });
     if (body.messageId) {
       await getPool()
-        .query(`UPDATE public.ceo_messages SET status = 'done' WHERE id = $1 AND sender = 'director'`, [body.messageId])
+        .query(
+          `UPDATE public.ceo_messages
+              SET status = 'done',
+                  project_id = COALESCE(project_id, $2)
+            WHERE id = $1 AND sender = 'director'`,
+          [body.messageId, effectiveProjectId]
+        )
         .catch(() => {});
     }
     if (approval) {

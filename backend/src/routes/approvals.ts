@@ -347,6 +347,27 @@ export async function decideApproval(
           broadcastRealtime('projects', 'UPDATE', proj.id);
         }
       }
+      if (targetProjectId && linkedMsg) {
+        // Gắn cả tin kế hoạch của CEO lẫn tin giao việc gốc của Giám đốc vào dự án để khi mở dự án luôn thấy đủ lời giao việc
+        await getPool()
+          .query(
+            `UPDATE public.ceo_messages
+                SET project_id = $1
+              WHERE project_id IS NULL
+                AND (
+                  id = $2
+                  OR (
+                    sender = 'director'
+                    AND company_id = $3
+                    AND created_at <= $4::timestamptz
+                    AND created_at >= $4::timestamptz - interval '10 minutes'
+                  )
+                )`,
+            [targetProjectId, linkedMsg.id, linkedMsg.company_id, linkedMsg.created_at]
+          )
+          .catch(() => {});
+        broadcastRealtime('ceo_messages', 'UPDATE', linkedMsg.id);
+      }
       const mergeExisting = mergeInto ? await repo.listTasks({ projectId: mergeInto.id }) : [];
       const reusedIds = new Set<string>();
       const mergeNotes: string[] = [];

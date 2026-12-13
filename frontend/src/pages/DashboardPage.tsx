@@ -180,7 +180,7 @@ export function DashboardPage() {
       if (quickTextareaRef.current) quickTextareaRef.current.value = '';
       attachments.clearAttachments();
       showToast('Đã gửi yêu cầu giao việc tới AI CEO.');
-      navigate('/ceo');
+      navigate(selectedProjectId ? `/ceo?projectId=${encodeURIComponent(selectedProjectId)}` : '/ceo');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Gửi tin thất bại.');
     } finally {

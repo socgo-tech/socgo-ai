@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   Activity,
   ArrowRight,
@@ -54,11 +54,13 @@ export function CeoPage() {
   const voiceStopRef = useRef<(() => void) | null>(null);
   const sendingRef = useRef(false);
 
+  const [searchParams] = useSearchParams();
+  const initialProjectId = searchParams.get('projectId') || '';
   const [messages, setMessages] = useState<CeoMessage[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectQuery, setProjectQuery] = useState('');
-  const [filterProjectId, setFilterProjectId] = useState<string>('');
-  const [composeProjectId, setComposeProjectId] = useState<string>('');
+  const [filterProjectId, setFilterProjectId] = useState<string>(initialProjectId);
+  const [composeProjectId, setComposeProjectId] = useState<string>(initialProjectId);
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   const [mobileListOpen, setMobileListOpen] = useState(false);
@@ -118,6 +120,21 @@ export function CeoPage() {
   }, [loadData]);
 
   useRealtime(['ceo_messages', 'approvals', 'ceo_monitor_logs', 'projects', 'tasks', 'settings'], loadData);
+
+  // Khi Giám đốc vừa gửi tin (status = new/read) → hiện trạng thái chờ và tự đồng bộ mỗi 3s phòng SSE reconnect
+  const waitingForCeoReply = useMemo(() => {
+    const last = messages[messages.length - 1];
+    if (!last || last.sender !== 'director') return false;
+    return last.status === 'new' || last.status === 'read';
+  }, [messages]);
+
+  useEffect(() => {
+    if (!waitingForCeoReply) return;
+    const id = window.setInterval(() => {
+      void loadData();
+    }, 3000);
+    return () => window.clearInterval(id);
+  }, [waitingForCeoReply, loadData]);
 
   const pendingPlanEntries = useMemo(
     () =>
@@ -895,6 +912,20 @@ export function CeoPage() {
                   })}
                 </React.Fragment>
               ))
+            )}
+            {waitingForCeoReply && (
+              <div className="ceo-msg-row is-ceo">
+                <AiAvatar name="AI CEO" size={34} />
+                <div className="ceo-msg-col">
+                  <div className="ceo-msg-meta">
+                    <span className="ceo-msg-sender">AI CEO</span>
+                    <span className="ceo-msg-time">Đang phản hồi...</span>
+                  </div>
+                  <div className="ceo-bubble is-ceo" style={{ opacity: 0.85 }}>
+                    <p style={{ margin: 0 }}>AI CEO đang đọc yêu cầu của anh và chuẩn bị phản hồi…</p>
+                  </div>
+                </div>
+              </div>
             )}
           </div>
         </div>
