@@ -140,6 +140,12 @@ function hasAnyDirectApiReady(): boolean {
   return hasGemini || hasOpenAi;
 }
 
+function hasAnyTextAiAvailableNow(): boolean {
+  const claudeReady =
+    readyClis().includes('claude') && !cliLimitedUntil('claude') && !isAiCircuitOpen('claude');
+  return claudeReady || hasAnyDirectApiReady();
+}
+
 /** Bước A: Thử chạy trực tiếp qua HTTP API (OpenAI / Gemini) xoay vòng Round-Robin cho việc text không đụng repo. */
 async function tryRunDirectApi(
   prompt: string,
@@ -156,7 +162,7 @@ async function tryRunDirectApi(
     currentSettings.direct_apis?.gemini?.api_key &&
     !blocked.has('gemini') &&
     !isAiCircuitOpen('gemini') &&
-    (activeByAi.get('gemini') || 0) < aiConcurrencyLimit('gemini')
+    (activeByAi.get('gemini') || 0) < Math.min(aiConcurrencyLimit('gemini'), 3)
   ) {
     candidates.push('gemini');
   }
@@ -1983,8 +1989,19 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
       const directFirst = await tryDirectFallback();
       if (directFirst) {
         execResult = directFirst;
+      } else if (executor === 'claude') {
+        // Cả Claude (hết hạn tuần) lẫn Gemini/ChatGPT đều đang tạm nghỉ hồi nhịp -> KHÔNG đánh BLOCKED!
+        // Trả phiếu về hàng đợi QUEUED để Worker tự chạy tiếp ngay khi Gemini hồi RPM (35s)
+        execResult = {
+          ok: false,
+          stdout: '',
+          stderr: 'Các AI đang tạm nghỉ hồi hạn mức (Claude hết hạn tuần, Gemini đang giãn nhịp RPM) — tự giữ phiếu ở hàng đợi QUEUED.',
+          exitCode: 1,
+          timedOut: false,
+          limited: true,
+        };
       } else {
-        const execLabel = executor === 'claude' ? `claude (${chosenModel})` : executor;
+        const execLabel = executor;
         await workerApi.updateRun(run.id, { executor: execLabel, prompt });
         const taskTimeoutMs = quickTask ? 65_000 : workerConfig.execTimeoutMs;
         activeByAi.set(executor, (activeByAi.get(executor) || 0) + 1);
@@ -2005,6 +2022,7 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
       await workerApi.updateRun(run.id, { executor: execLabel, prompt });
       const taskTimeoutMs = quickTask ? 65_000 : workerConfig.execTimeoutMs;
       activeByAi.set(executor, (activeByAi.get(executor) || 0) + 1);
+      let claudeWasLimited = false;
       try {
         execResult = await runCli(executor, prompt, execCwd, taskTimeoutMs, {
           model: chosenModel,
@@ -2013,8 +2031,9 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
         if (execResult.ok) {
           recordAiSuccess(executor);
         } else {
-          const isLim = Boolean(execResult.limited) || /429|rate.?limit|quota|weekly limit/i.test(execResult.stderr || execResult.stdout);
-          recordAiFailure(executor, isLim);
+          claudeWasLimited =
+            Boolean(execResult.limited) || /429|rate.?limit|quota|weekly limit/i.test(execResult.stderr || execResult.stdout);
+          recordAiFailure(executor, claudeWasLimited);
         }
       } finally {
         activeByAi.set(executor, Math.max(0, (activeByAi.get(executor) || 1) - 1));
@@ -2025,6 +2044,9 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
         const directFallback = await tryDirectFallback();
         if (directFallback) {
           execResult = directFallback;
+        } else if (claudeWasLimited) {
+          // Đảm bảo gắn limited=true để trả về QUEUED thay vì đánh BLOCKED oan
+          execResult = { ...execResult, limited: true };
         }
       }
     }
@@ -2334,8 +2356,8 @@ async function pollTick() {
     // Claim up to max_concurrency eligible tasks atomically and run each in its own child process
     // Máy Antigravity dùng CHUNG 1 bản repo (_repo): chỉ chạy 1 phiếu code một lúc, tránh trộn code 2 phiếu vào nhau.
     const maxConcurrency = effectiveMaxConcurrency();
-    // Mọi AI (kể cả Direct API OpenAI/Gemini) đều hết hạn mức: không nhận phiếu mới, chờ tới giờ reset
-    if (!isAntigravityRole() && allAiLimitedUntil() && !hasAnyDirectApiReady()) return;
+    // Mọi AI (kể cả Direct API OpenAI/Gemini) đều đang nghỉ hồi hạn mức: không nhận phiếu mới, chờ tới khi hồi
+    if (!isAntigravityRole() && !hasAnyTextAiAvailableNow()) return;
     while (activeTasks.size < maxConcurrency && !shuttingDown) {
       const claimed = await workerApi.claimTask(
         workerId,

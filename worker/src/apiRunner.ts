@@ -67,13 +67,22 @@ export async function runOpenAiDirect(
 }
 
 let nextGeminiSlotMs = 0;
+let geminiPaceMs = 1_500; // nhịp khởi đầu 1.5s/request, tự giãn khi gặp 429 và tự tăng tốc lại khi mượt
+
+function onGeminiSuccessPace(): void {
+  geminiPaceMs = Math.max(1_200, geminiPaceMs - 150);
+}
+
+function onGeminiRateLimitPace(): void {
+  geminiPaceMs = Math.min(4_500, geminiPaceMs + 1_000);
+}
 
 async function waitGeminiPacingSlot(): Promise<void> {
   const now = Date.now();
   const waitMs = Math.max(0, nextGeminiSlotMs - now);
-  nextGeminiSlotMs = Math.max(now, nextGeminiSlotMs) + 800; // giãn nhịp 0.8s giữa các lượt Gemini để tránh 429 RPM
+  nextGeminiSlotMs = Math.max(now, nextGeminiSlotMs) + geminiPaceMs;
   if (waitMs > 0) {
-    await new Promise((r) => setTimeout(r, Math.min(waitMs, 15_000)));
+    await new Promise((r) => setTimeout(r, Math.min(waitMs, 20_000)));
   }
 }
 
@@ -245,6 +254,7 @@ export async function runGeminiDirect(
           }
           if (rateLimited) {
             sawRateLimit = true;
+            onGeminiRateLimitPace();
             if (attempt < modelsToTry.length - 1) {
               break; // nhảy ngay sang model dự phòng kế tiếp không cần chờ lâu
             }
@@ -264,6 +274,7 @@ export async function runGeminiDirect(
           lastErr = 'Gemini trả về nội dung rỗng.';
           break;
         }
+        onGeminiSuccessPace();
         geminiWorkingModelCache.set(workKey, { model, at: Date.now() });
         return { ok: true, stdout: text, stderr: '', timedOut: false, rateLimited: false, modelUsed: model };
       } catch (err) {
