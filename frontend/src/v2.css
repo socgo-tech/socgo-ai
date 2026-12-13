@@ -15712,3 +15712,69 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
   background: color-mix(in srgb, var(--primary) 14%, var(--surface));
   text-decoration: underline;
 }
+
+/* Compact KPI strip on ProjectDetailPage (.pd-stats) */
+.pd-stats {
+  gap: 10px;
+}
+.pd-stats .card.stat {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  grid-template-rows: auto auto;
+  column-gap: 12px;
+  row-gap: 2px;
+  align-items: center;
+  padding: 10px 14px;
+  min-height: 0;
+}
+.pd-stats .card.stat > .between {
+  display: contents;
+}
+.pd-stats .card.stat .tileicon {
+  grid-column: 1;
+  grid-row: 1 / span 2;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+}
+.pd-stats .card.stat .label {
+  grid-column: 2;
+  grid-row: 1;
+  font-size: 11.5px;
+  line-height: 1.2;
+}
+.pd-stats .card.stat .num {
+  grid-column: 2;
+  grid-row: 2;
+  font-size: 20px;
+  line-height: 1.15;
+  letter-spacing: -0.4px;
+  margin: 0;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.pd-stats .card.stat .delta {
+  grid-column: 1 / -1;
+  margin-top: 2px;
+  font-size: 11.5px;
+  line-height: 1.25;
+  color: var(--muted);
+}
+@media (max-width: 768px) {
+  .pd-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .pd-stats .card.stat {
+    padding: 9px 11px;
+    column-gap: 9px;
+  }
+  .pd-stats .card.stat .tileicon {
+    width: 30px;
+    height: 30px;
+  }
+  .pd-stats .card.stat .num {
+    font-size: 18px;
+  }
+}
