@@ -1,4 +1,4 @@
-import { pgDb, type PgClient } from '../db/pgClient.js';
+import { getPool, pgDb, type PgClient } from '../db/pgClient.js';
 import { config } from '../config.js';
 import { repo } from '../db/index.js';
 import { emailRepo } from '../email/emailRepo.js';
@@ -172,11 +172,16 @@ class CrmRepository {
     notes?: string;
     next_follow_up_at?: string | null;
   }): Promise<CrmCustomer> {
-    const existing = await this.listCustomers();
-    const maxCodeNum = existing.reduce((max, c) => {
-      const m = /^KH-(\d+)$/i.exec(c.code || '');
-      return m ? Math.max(max, Number(m[1])) : max;
-    }, existing.length);
+    const maxRes = await getPool().query<{ max_num: number }>(
+      `SELECT GREATEST(
+         COUNT(*)::int,
+         COALESCE(MAX(CASE WHEN code ~* '^KH-[0-9]+$' THEN SUBSTRING(code FROM 4)::int ELSE 0 END), 0)
+       ) AS max_num
+       FROM public.crm_customers
+       WHERE company_id = $1`,
+      [this.companyId]
+    );
+    const maxCodeNum = Number(maxRes.rows[0]?.max_num || 0);
     const code = `KH-${String(maxCodeNum + 1).padStart(3, '0')}`;
     const stageNum = data.stage_number ?? 1;
     const status: CrmCustomerStatus = stageNum === 5 ? 'won' : stageNum === 6 ? 'lost' : 'active';
