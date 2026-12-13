@@ -2736,6 +2736,7 @@ workerRouter.get('/ai-connections', async (_req, res, next) => {
     const settings = await repo.getSettings();
     const rawKey = resolveGeminiApiKey(settings);
     const geminiApiEnabled = Boolean(settings.gemini_enabled && rawKey);
+    const openaiKey = settings.openai_enabled ? resolveOpenAiApiKey(settings) : '';
     res.json({
       data: {
         gemini_enabled: Boolean(settings.gemini_enabled ?? true),
@@ -2745,6 +2746,9 @@ workerRouter.get('/ai-connections', async (_req, res, next) => {
         gemini_text_model: settings.gemini_text_model || 'gemini-2.5-flash',
         gemini_image_model: settings.gemini_image_model || 'gemini-2.5-flash-image',
         gemini_video_model: settings.gemini_video_model || 'veo-2.0-generate-001',
+        openai_api_key: openaiKey,
+        openai_model: settings.openai_model || 'gpt-4o-mini',
+        openai_base_url: settings.openai_base_url || 'https://api.openai.com/v1',
         flow_enabled: Boolean(settings.flow_enabled ?? true),
         flow_url: settings.flow_url || 'https://labs.google/fx/tools/flow',
         flow_mode: settings.flow_mode || 'auto',

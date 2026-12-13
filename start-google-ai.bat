@@ -10,12 +10,6 @@ if not exist ".env" (
   pause
   exit /b 1
 )
-where claude >nul 2>nul
-if errorlevel 1 (
-  echo [LOI] Chua cai Claude Code. Mo PowerShell chay: npm install -g @anthropic-ai/claude-code
-  pause
-  exit /b 1
-)
 call npm install --no-audit --no-fund
 call npm run build
 set API_URL=https://ceo.socgo.vn/api

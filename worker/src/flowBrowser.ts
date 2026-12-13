@@ -11,6 +11,7 @@ import path from 'node:path';
 import { workerConfig } from './config.js';
 import { workerApi } from './api.js';
 import { detectInstalledTools, runCli } from './cliRunner.js';
+import { runFlowDirectMcpAgent } from './flowDirectAgent.js';
 
 const PROFILE_DIR = (process.env.FLOW_PROFILE_DIR || path.join(workerConfig.workspaceDir, 'google-ai-profile')).trim();
 const JOBS_DIR = path.join(workerConfig.workspaceDir, 'google-ai-jobs');
@@ -285,13 +286,53 @@ async function runJob(c: ClaimedGoogleTask): Promise<void> {
   const mcpFile = path.join(jobDir, 'mcp.json');
   fs.writeFileSync(mcpFile, JSON.stringify(mcpConfig, null, 2), 'utf8');
 
-  const runOnce = () =>
-    runCli('claude', buildBrowserPrompt(c, outDir), jobDir, JOB_TIMEOUT_MS, {
+  const aiConn = await workerApi
+    .getAiConnections()
+    .then((r) => r.data)
+    .catch(() => null);
+  const preferClaude = (process.env.FLOW_ENGINE || '').toLowerCase() === 'claude';
+  const hasOpenAiDirect = Boolean(aiConn?.openai_api_key);
+
+  const runOnce = async () => {
+    const prompt = buildBrowserPrompt(c, outDir);
+    if (hasOpenAiDirect && !preferClaude) {
+      return runFlowDirectMcpAgent({
+        prompt,
+        mcpCommand: MCP_COMMAND || 'npx',
+        mcpArgs,
+        cwd: jobDir,
+        openaiApiKey: aiConn!.openai_api_key!,
+        openaiBaseUrl: aiConn!.openai_base_url || 'https://api.openai.com/v1',
+        model: process.env.FLOW_OPENAI_MODEL || 'gpt-4o',
+        timeoutMs: JOB_TIMEOUT_MS,
+        maxTurns: 48,
+        onLog: log,
+      });
+    }
+    const claudeRes = await runCli('claude', prompt, jobDir, JOB_TIMEOUT_MS, {
       model: MODEL,
       maxTurns: 60,
       permissionMode: 'default',
       extraArgs: ['--mcp-config', `"${mcpFile}"`, '--strict-mcp-config', '--allowedTools', 'mcp__playwright'],
     });
+    const rawC = `${claudeRes.stdout || ''}\n${claudeRes.stderr || ''}`;
+    if (!claudeRes.ok && hasOpenAiDirect && (claudeRes.limited || /weekly limit|hit your.*limit|rate.?limit/i.test(rawC))) {
+      log(`Claude hết hạn mức trên phiếu ${c.task.code} -> tự động chuyển sang OpenAI MCP Agent (GPT-4o) điều khiển Chrome!`);
+      return runFlowDirectMcpAgent({
+        prompt,
+        mcpCommand: MCP_COMMAND || 'npx',
+        mcpArgs,
+        cwd: jobDir,
+        openaiApiKey: aiConn!.openai_api_key!,
+        openaiBaseUrl: aiConn!.openai_base_url || 'https://api.openai.com/v1',
+        model: process.env.FLOW_OPENAI_MODEL || 'gpt-4o',
+        timeoutMs: JOB_TIMEOUT_MS,
+        maxTurns: 48,
+        onLog: log,
+      });
+    }
+    return claudeRes;
+  };
 
   // Mỗi lần chỉ 1 phiếu dùng profile: dọn trình duyệt/khoá cũ trước khi chạy
   if (!USE_EXTENSION) await releaseBrowserProfile(`Trước phiếu ${c.task.code}`);
@@ -392,12 +433,22 @@ async function main() {
 
   const tools = detectInstalledTools();
   const claudeReady = tools.some((t) => t.name === 'claude' && t.installed && t.authenticated);
-  if (!claudeReady) {
-    log('Chưa cài/đăng nhập Claude Code trên máy này.');
+  const aiConnInit = await workerApi
+    .getAiConnections()
+    .then((r) => r.data)
+    .catch(() => null);
+  const hasOpenAiInit = Boolean(aiConnInit?.openai_api_key);
+  if (!claudeReady && !hasOpenAiInit) {
+    log('Chưa có OpenAI API Key trên server và chưa cài/đăng nhập Claude Code trên máy này.');
     process.exit(1);
   }
-
-  log(`Khởi động Google AI Browser (${NAME}) cho Gemini & AI Flow. Kết nối tới ${workerConfig.apiUrl}`);
+  log(
+    `Khởi động Google AI Browser (${NAME}) cho Gemini & AI Flow (Engine: ${
+      hasOpenAiInit && (process.env.FLOW_ENGINE || '').toLowerCase() !== 'claude'
+        ? 'OpenAI GPT-4o MCP — không tốn hạn mức Claude'
+        : 'Claude CLI'
+    }). Kết nối tới ${workerConfig.apiUrl}`
+  );
   let lastWaitMsg = '';
   for (;;) {
     try {
