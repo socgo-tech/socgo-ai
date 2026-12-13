@@ -201,7 +201,9 @@ export class PostgresRepository implements Repository {
       if (ids.length === 0) return [];
       query = query.in('assignee_agent_id', ids);
     }
-    const res = await query.order('updated_at', { ascending: false });
+    const res = await query
+      .order('updated_at', { ascending: false })
+      .limit(filter?.projectId ? 500 : 300);
     let items = this.assertOk<Task[]>(res);
     if (filter?.q) {
       const q = normalizeVi(filter.q);
@@ -319,7 +321,8 @@ export class PostgresRepository implements Repository {
       .from('task_logs')
       .select('*')
       .eq('task_id', taskId)
-      .order('created_at', { ascending: true });
+      .order('created_at', { ascending: true })
+      .limit(200);
     return this.assertOk<TaskLog[]>(res);
   }
 
@@ -341,7 +344,7 @@ export class PostgresRepository implements Repository {
     if (filter?.status) query = query.eq('status', filter.status);
     if (filter?.projectId) query = query.eq('project_id', filter.projectId);
     if (filter?.taskId) query = query.eq('task_id', filter.taskId);
-    const res = await query.order('created_at', { ascending: false });
+    const res = await query.order('created_at', { ascending: false }).limit(200);
     return this.assertOk<Approval[]>(res);
   }
 
@@ -386,8 +389,8 @@ export class PostgresRepository implements Repository {
   async listCeoMessages(projectId?: string): Promise<CeoMessage[]> {
     let query = this.client.from('ceo_messages').select('*').eq('company_id', this.companyId);
     if (projectId) query = query.eq('project_id', projectId);
-    const res = await query.order('created_at', { ascending: true });
-    return this.assertOk<CeoMessage[]>(res);
+    const res = await query.order('created_at', { ascending: false }).limit(250);
+    return this.assertOk<CeoMessage[]>(res).reverse();
   }
 
   async getInboxAndMarkRead(): Promise<CeoMessage[]> {
@@ -485,7 +488,8 @@ export class PostgresRepository implements Repository {
       .from('task_runs')
       .select('*')
       .eq('task_id', taskId)
-      .order('started_at', { ascending: true });
+      .order('started_at', { ascending: true })
+      .limit(100);
     return this.assertOk<TaskRun[]>(res);
   }
 
@@ -567,7 +571,9 @@ export class PostgresRepository implements Repository {
     let query = this.client.from('knowledge').select('*').eq('company_id', this.companyId);
     if (filter?.layer) query = query.eq('layer', filter.layer);
     if (filter?.projectId) query = query.eq('project_id', filter.projectId);
-    const res = await query.order('updated_at', { ascending: false });
+    const res = await query
+      .order('updated_at', { ascending: false })
+      .limit(filter?.projectId ? 500 : 300);
     let items = this.assertOk<KnowledgeItem[]>(res);
     if (filter?.q) {
       const q = normalizeVi(filter.q);
@@ -670,7 +676,7 @@ export class PostgresRepository implements Repository {
       .select('*')
       .eq('company_id', this.companyId);
     if (status) query = query.eq('status', status);
-    const res = await query.order('created_at', { ascending: false });
+    const res = await query.order('created_at', { ascending: false }).limit(200);
     return this.assertOk<ProcessUpgrade[]>(res);
   }
 

@@ -33,3 +33,20 @@
   - `worker` build (`tsc`): Đạt (0 lỗi)
   - `frontend` build (`tsc -b && vite build`): Đạt (0 lỗi)
 - **Đo trước/sau live:** Sẽ đo lại và cập nhật sau khi sao lưu `pg_dump` & merge vào `main` ngoài giờ cao điểm.
+
+---
+
+## Đợt 3 — Tối ưu Backend (Nhánh `toi-uu/dot-3-backend`)
+- **Trạng thái:** Đã hoàn tất code & kiểm thử trên nhánh riêng (kế thừa Đợt 2, chưa đẩy `main`).
+- **Số file thay đổi:** 3 file (+ `TOI_UU_LOG.md`).
+- **Chi tiết thay đổi & lý do:**
+  1. `backend/src/db/postgresRepo.ts`:
+     - Giới hạn an toàn số bản ghi mỗi lần tải để tránh phình RAM/payload theo thời gian: `listTasks` (300/500), `listApprovals` (200), `listCeoMessages` (250 tin mới nhất, giữ nguyên thứ tự thời gian ASC), `listTaskLogs` (200), `listTaskRuns` (100).
+  2. `backend/src/routes/ceo.ts`:
+     - `GET /api/ceo/messages`: bỏ gọi `repo.listApprovals()` tải toàn bộ bảng phê duyệt; chỉ truy vấn đúng các `approval_id` có trong 250 tin nhắn trả về bằng `ANY($1::uuid[])`.
+  3. `backend/src/utils/errors.ts`:
+     - Chặn crash Express khi lỗi xảy ra sau `res.headersSent` (SSE/stream).
+     - Bắt gọn lỗi JSON sai cú pháp (`SyntaxError` → `400 INVALID_JSON`) và UUID sai định dạng PostgreSQL (`22P02` → `400 INVALID_ID`) thay vì trả `500`.
+- **Kết quả kiểm thử:**
+  - `backend` build (`tsc`), `worker` build (`tsc`), `frontend` build (`vite build`): Đạt 0 lỗi.
+  - `vitest` API suite: Đạt 4/4 local (sẵn sàng chạy full 10/10 trên PostgreSQL 16 CI).
