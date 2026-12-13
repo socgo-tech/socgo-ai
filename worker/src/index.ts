@@ -412,7 +412,9 @@ function classifyNonWorkerTask(task: {
     }
   }
 
-  // Red autonomy tasks must never execute autonomously
+  // Phiếu mức Đỏ đã được Giám đốc / Tự duyệt phê duyệt ở bước claimTask mới tới được đây.
+  // Chỉ chặn 'manual' khi thực sự có hành động chi tiền/quảng cáo/phát hành công khai bên ngoài, KHÔNG chặn oan phiếu phân tích/nội dung/thiết kế nội bộ!
+  const otherExternalKeywords = ['chay quang cao', 'chi tien', 'chuyen khoan', 'thanh toan', 'deploy', 'phat hanh cong khai'];
   if (task.autonomy === 'red') {
     if (
       browserKeywords.some((kw) => fullNorm.includes(kw)) ||
@@ -421,10 +423,12 @@ function classifyNonWorkerTask(task: {
     ) {
       return 'browser';
     }
-    return 'manual';
+    if (!isDraftingTitle && otherExternalKeywords.some((kw) => fullNorm.includes(kw))) {
+      return 'manual';
+    }
+    return null;
   }
 
-  const otherExternalKeywords = ['chay quang cao', 'chi tien', 'deploy', 'phat hanh cong khai'];
   if (!isDraftingTitle && otherExternalKeywords.some((kw) => titleNorm.includes(kw))) {
     return 'manual';
   }
