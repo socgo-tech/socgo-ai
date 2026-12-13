@@ -540,11 +540,44 @@ settingsRouter.post('/gateway/test-openai', async (req, res, next) => {
       .filter((id) => /^(gpt-4o|gpt-4\.1|gpt-5|o3|o4|codex)/i.test(id))
       .slice(0, 10);
 
+    // Kiểm tra thật 1 lượt chat/completions tối thiểu (max_tokens=4) để phát hiện sớm lỗi hết tiền API (insufficient_quota)
+    const testModel = settings.openai_model || 'gpt-4o-mini';
+    const chatRes = await fetch(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model: testModel,
+        messages: [{ role: 'user', content: 'OK' }],
+        max_tokens: 4,
+      }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    const chatJson = (await chatRes.json().catch(() => ({}))) as {
+      error?: { message?: string; code?: string; type?: string };
+    };
+    if (!chatRes.ok) {
+      const rawMsg = chatJson?.error?.message || `HTTP ${chatRes.status}`;
+      const isQuota = chatRes.status === 429 || /insufficient_quota|quota|billing/i.test(rawMsg);
+      res.status(400).json({
+        error: {
+          code: isQuota ? 'OPENAI_NO_API_CREDIT' : 'OPENAI_CHAT_FAILED',
+          message: isQuota
+            ? `API Key hợp lệ nhưng tài khoản OpenAI API chưa có số dư/đã hết hạn mức (${rawMsg}). Lưu ý: gói ChatGPT Plus ($20/tháng) KHÔNG bao gồm OpenAI API — anh cần nạp tối thiểu $5 tại platform.openai.com/settings/organization/billing.`
+            : `Key kết nối được danh sách model nhưng gọi thử ${testModel} bị lỗi: ${rawMsg}`,
+        },
+      });
+      return;
+    }
+
     res.json({
       data: {
         ok: true,
         model_count: ids.length,
         sample_models: sample,
+        tested_model: testModel,
       },
     });
   } catch (err) {
