@@ -41,6 +41,8 @@ let currentSettings: WorkerSettings = {
 
 // Map of currently running tasks: taskId -> taskCode
 const activeTasks = new Map<string, string>();
+// Chống nhận trùng phiếu ngay sau khi vừa hoàn tất/nhả phiếu (cooldown 15 giây)
+const recentlyHandledTasks = new Map<string, number>();
 let ceoBusy = false;
 /** Tin nhắn Giám đốc mà Auto-CEO đang xử lý (trả lại hàng chờ nếu Worker bị dừng giữa chừng, vd lúc deploy) */
 let currentCeoMessageId: string | null = null;
@@ -68,7 +70,37 @@ function isAntigravityRole(): boolean {
 function effectiveMaxConcurrency(): number {
   return isAntigravityRole()
     ? 1
-    : Math.min(10, Math.max(1, Number(currentSettings.max_concurrency) || 3));
+    : Math.min(6, Math.max(1, Number(currentSettings.max_concurrency) || 3));
+}
+
+/** Tự động dọn thư mục tạm của các phiếu cũ hơn `retentionDays` ngày (giữ nguyên _repo và phiếu đang chạy). */
+function cleanupOldWorkspaceDirs(retentionDays = 7): void {
+  try {
+    if (!fs.existsSync(workerConfig.workspaceDir)) return;
+    const cutoffMs = Date.now() - retentionDays * 24 * 3600_000;
+    const activeCodes = new Set(Array.from(activeTasks.values()).map((c) => c.toLowerCase()));
+    let removed = 0;
+
+    for (const entry of fs.readdirSync(workerConfig.workspaceDir)) {
+      if (entry.startsWith('_') || entry.startsWith('.')) continue;
+      if (activeCodes.has(entry.toLowerCase())) continue;
+      const full = path.join(workerConfig.workspaceDir, entry);
+      try {
+        const st = fs.statSync(full);
+        if (st.mtimeMs < cutoffMs) {
+          fs.rmSync(full, { recursive: true, force: true });
+          removed++;
+        }
+      } catch {
+        // bỏ qua nếu đang bận
+      }
+    }
+    if (removed > 0) {
+      log(`Đã tự động dọn ${removed} thư mục tạm Worker cũ hơn ${retentionDays} ngày`);
+    }
+  } catch (err) {
+    log('Lỗi dọn thư mục tạm Worker', { error: err instanceof Error ? err.message : String(err) });
+  }
 }
 
 function authedClis(): CliName[] {
@@ -1975,6 +2007,10 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
       .catch(() => {});
   } finally {
     activeTasks.delete(task.id);
+    recentlyHandledTasks.set(task.id, Date.now());
+    for (const [tid, ts] of recentlyHandledTasks) {
+      if (Date.now() - ts > 60_000) recentlyHandledTasks.delete(tid);
+    }
     await sendHeartbeat().catch(() => {});
     // Immediately try to claim next eligible task when a slot frees up!
     if (!shuttingDown) {
@@ -2016,7 +2052,8 @@ async function pollTick() {
       );
       if (!claimed.data) break;
       const { task } = claimed.data;
-      if (activeTasks.has(task.id)) break;
+      const lastHandled = recentlyHandledTasks.get(task.id) || 0;
+      if (activeTasks.has(task.id) || Date.now() - lastHandled < 15_000) break;
       activeTasks.set(task.id, task.code);
       void runClaimedTask(claimed.data);
     }
@@ -2112,6 +2149,12 @@ async function main() {
     void handlePeriodicMonitor();
   }, 60_000);
   setTimeout(() => void handlePeriodicMonitor(), 10_000);
+
+  // Tự động dọn file tạm cũ hơn 7 ngày trong worker-workspace (chạy sau 15s và mỗi 6 giờ)
+  setTimeout(() => cleanupOldWorkspaceDirs(7), 15_000);
+  setInterval(() => {
+    if (!shuttingDown) cleanupOldWorkspaceDirs(7);
+  }, 6 * 3600_000);
 
   // Immediate first tick
   await pollTick();
