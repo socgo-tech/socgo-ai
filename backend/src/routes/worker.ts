@@ -475,6 +475,8 @@ workerRouter.post('/register', async (req, res, next) => {
         `SELECT id FROM public.tasks
           WHERE company_id = $1
             AND status = 'IN_PROGRESS'
+            AND COALESCE(task_category, '') NOT IN ('zalo', 'email')
+            AND LOWER(COALESCE(executor, '')) NOT IN ('zalo', 'email')
             AND updated_at < NOW() - INTERVAL '12 minutes'
           LIMIT 50`,
         [config.defaultCompanyId]

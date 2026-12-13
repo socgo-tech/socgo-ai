@@ -222,6 +222,59 @@ async function processRunningCampaign(
     if (enrollments.length > 0 && camp.status === 'running') {
       await emailRepo.updateCampaign(camp.id, { status: 'completed' });
       broadcastRealtime('email_campaigns', 'UPDATE', camp.id);
+
+      // Chốt phiếu công việc nguồn ([SG-xxx]) & gửi báo cáo kết quả thực tế vào chat AI CEO
+      const codeMatch = /^\[(SG-\d+)\]/i.exec(camp.title || '');
+      if (codeMatch) {
+        try {
+          const allTasks = await repo.listTasks();
+          const task = allTasks.find((t) => t.code.toUpperCase() === codeMatch[1].toUpperCase());
+          if (task && task.status !== 'COMPLETED') {
+            const total = enrollments.length;
+            const sent = camp.sent_count || 0;
+            const opened = enrollments.filter((e) => e.has_opened).length;
+            const replied = enrollments.filter((e) => e.has_replied).length;
+            const errCount = Math.max(0, total - sent);
+            const report = [
+              `Báo cáo hoàn thành chiến dịch Email **${camp.code}** — ${camp.title}:`,
+              `- Tiến độ gửi: **${sent}/${total}** người nhận (100%)`,
+              `- Đã mở email: **${opened}** người`,
+              `- Đã phản hồi: **${replied}** người`,
+              `- Lỗi / không gửi được: **${errCount}** người`,
+            ].join('\n');
+
+            await repo.updateTask(task.id, { status: 'COMPLETED', output_text: report });
+            await repo.addTaskLog({
+              task_id: task.id,
+              actor: 'Email Scheduler',
+              action: 'CAMPAIGN_COMPLETED',
+              note: `Hoàn tất ${camp.code}: gửi ${sent}/${total}, mở ${opened}, phản hồi ${replied} → COMPLETED.`,
+            });
+            broadcastRealtime('tasks', 'UPDATE', task.id);
+
+            if (task.project_id) {
+              const pTasks = await repo.listTasks({ projectId: task.project_id });
+              const allDone = pTasks.length > 0 && pTasks.every((t) => t.id === task.id || t.status === 'COMPLETED');
+              if (allDone) {
+                await repo.updateProject(task.project_id, { status: 'done' }).catch(() => {});
+                broadcastRealtime('projects', 'UPDATE', task.project_id);
+              }
+              const ceoMsg = await repo.createCeoMessage({
+                project_id: task.project_id,
+                sender: 'ceo',
+                content: report,
+                status: 'done',
+              });
+              broadcastRealtime('ceo_messages', 'INSERT', ceoMsg.id);
+            }
+          }
+        } catch (err) {
+          logWarn('Không chốt được phiếu nguồn khi hoàn tất chiến dịch Email', {
+            campaignId: camp.id,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
     }
     return;
   }

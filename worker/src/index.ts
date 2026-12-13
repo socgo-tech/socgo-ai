@@ -1279,26 +1279,32 @@ async function runZaloCampaignTask(claimedData: ClaimedTaskPayload, taskDir: str
   }
 
   const summary = [
-    `Đã tự động khởi tạo và kích hoạt chiến dịch Zalo **${campaign.code}** trong hệ thống (/zalo).`,
+    `Đã khởi tạo và bắt đầu chạy chiến dịch Zalo **${campaign.code}** trong hệ thống (/zalo).`,
     `- Tài khoản gửi: ${accSummary}`,
-    `- Số người nhận: ${campaign.target_count}`,
-    `- Nhịp giãn cách: ${campaign.min_delay_sec}–${campaign.max_delay_sec} giây/lượt (khung giờ ${campaign.start_time}–${campaign.end_time} UTC+7)`,
+    `- Tổng người nhận: **${campaign.target_count}** (nhịp giãn cách ${campaign.min_delay_sec}–${campaign.max_delay_sec}s/lượt, khung giờ ${campaign.start_time}–${campaign.end_time} UTC+7)`,
     `- Nội dung tin nhắn: "${messageContent}"`,
-    `- Trạng thái chiến dịch hiện tại: ${campaign.status}`,
+    `- Trạng thái: **Đang chạy** — phiếu và dự án giữ trạng thái Đang triển khai cho tới khi gửi đủ ${campaign.target_count}/${campaign.target_count} người nhận rồi mới nghiệm thu & báo cáo kết quả chi tiết.`,
   ].join('\n');
 
   await workerApi.finishRun(run.id, { status: 'succeeded', output: summary });
-  await workerApi.submitTaskOutput(task.id, {
-    text: summary,
-    actor: task.assignee?.name || 'Zalo Engine',
-    workerId,
-  });
-  await workerApi.reviewTask(task.id, {
-    pass: true,
-    note: `Đã kích hoạt chiến dịch Zalo ${campaign.code} (${campaign.target_count} đối tượng, giãn cách ${campaign.min_delay_sec}s) thành công.`,
-    actor: 'zalo-engine',
-  });
-  log(`Phiếu Zalo ${task.code} -> kích hoạt ${campaign.code} (${campaign.target_count} đối tượng) -> COMPLETED/CEO_REVIEW`);
+
+  // CHỈ đánh dấu hoàn thành khi chiến dịch đã thực sự gửi xong toàn bộ (status === 'completed').
+  // Khi đang chạy (running), giữ phiếu ở IN_PROGRESS; zaloScheduler sẽ tự động chốt COMPLETED + báo cáo số liệu thực tế khi gửi đủ 100%!
+  if (campaign.status === 'completed') {
+    await workerApi.submitTaskOutput(task.id, {
+      text: summary,
+      actor: task.assignee?.name || 'Zalo Engine',
+      workerId,
+    });
+    await workerApi.reviewTask(task.id, {
+      pass: true,
+      note: `Hoàn tất chiến dịch Zalo ${campaign.code} (${campaign.target_count}/${campaign.target_count} người nhận).`,
+      actor: 'zalo-engine',
+    });
+    log(`Phiếu Zalo ${task.code} -> ${campaign.code} đã completed -> COMPLETED`);
+  } else {
+    log(`Phiếu Zalo ${task.code} -> đã kích hoạt ${campaign.code} (${campaign.target_count} đối tượng), giữ IN_PROGRESS chờ gửi đủ 100%`);
+  }
 }
 
 function escapeHtml(s: string): string {
@@ -1460,20 +1466,24 @@ async function runEmailCampaignTask(claimedData: ClaimedTaskPayload, taskDir: st
   }
 
   const summary = [
-    `Đã chuyển sang Kênh Email tích hợp: chiến dịch **${campaign.code}** (mục Email → Chiến dịch).`,
+    `Đã khởi tạo và bắt đầu chạy chiến dịch Email **${campaign.code}** (mục Email → Chiến dịch).`,
     `- Gửi từ: ${account_email}`,
-    `- Gửi tới: ${recipients.map((r) => r.email).join(', ')}`,
+    `- Gửi tới (${recipients.length} người): ${recipients.map((r) => r.email).join(', ')}`,
     `- Tiêu đề: ${subject}`,
-    `- Trạng thái: ${campaign.status} (hệ thống gửi trong vài chục giây, xem kết quả gửi/mở thư trong chi tiết chiến dịch).`,
+    `- Trạng thái: **Đang chạy** — phiếu và dự án giữ trạng thái Đang triển khai cho tới khi gửi xong toàn bộ danh sách rồi mới nghiệm thu & báo cáo kết quả chi tiết.`,
   ].join('\n');
   await workerApi.finishRun(run.id, { status: 'succeeded', output: summary });
-  await workerApi.submitTaskOutput(task.id, { text: summary, actor: task.assignee?.name || 'Email Engine', workerId });
-  await workerApi.reviewTask(task.id, {
-    pass: true,
-    note: `Đã tạo chiến dịch email ${campaign.code} gửi tới ${recipients.length} địa chỉ.`,
-    actor: 'email-engine',
-  });
-  log(`Phiếu email ${task.code} -> chiến dịch ${campaign.code}`);
+  if (campaign.status === 'completed') {
+    await workerApi.submitTaskOutput(task.id, { text: summary, actor: task.assignee?.name || 'Email Engine', workerId });
+    await workerApi.reviewTask(task.id, {
+      pass: true,
+      note: `Hoàn tất chiến dịch Email ${campaign.code} (${recipients.length}/${recipients.length} người nhận).`,
+      actor: 'email-engine',
+    });
+    log(`Phiếu Email ${task.code} -> ${campaign.code} đã completed -> COMPLETED`);
+  } else {
+    log(`Phiếu Email ${task.code} -> đã kích hoạt ${campaign.code} (${recipients.length} người nhận), giữ IN_PROGRESS chờ gửi xong 100%`);
+  }
 }
 
 const VIDEO_INTENT_RE =

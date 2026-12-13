@@ -29,3 +29,16 @@ Tài liệu đúc kết từ đợt kiểm thử chịu tải 30–100 phiếu v
 - **Chống lỗi HTTP 500 trùng mã `SG-xxx` khi tạo hàng loạt:** Sinh mã phiếu trong PostgreSQL luôn dùng khóa tuần tự `pg_advisory_xact_lock(hashtext('tasks_code_' || company_id))` trong transaction (đã kiểm chứng tạo 100 phiếu đồng loạt trong 1,5 giây · 0 lỗi).
 - **Không chặn oan phiếu `code` mức Đỏ đã duyệt:** Trong `classifyNonWorkerTask`, phiếu `task_category = 'code'` được miễn `manual-guard` vì đã có cổng duyệt ở bước `claimTask` trước khi thực thi.
 - **Chống treo mồ côi `IN_PROGRESS`:** Nếu vòng lặp nhận việc bỏ qua phiếu vừa trả về hàng đợi (trong cửa sổ 15 giây), **bắt buộc gọi `releaseTask`** để trả trạng thái DB về `QUEUED` ngay lập tức.
+
+---
+
+## 4. Chuẩn nghiệp vụ hoàn thành dự án chiến dịch Zalo / Email (Lệnh Giám đốc 13/12/2026)
+
+- **Tuyệt đối KHÔNG báo dự án `100% · Xong` khi chiến dịch mới khởi tạo hoặc đang gửi dở** (vd mới gửi `1/15` bạn bè Zalo).
+- **Điều kiện hoàn thành thật:**
+  1. Phiếu chạy chiến dịch Zalo / Email giữ nguyên trạng thái **`IN_PROGRESS` (Đang chạy)** trong suốt thời gian hệ thống đang giãn nhịp gửi tin.
+  2. Chỉ khi chiến dịch đã gửi **ĐỦ toàn bộ danh sách người nhận** (vd `15/15` = 100%, `status = completed`), hệ thống mới tự động chốt phiếu → `COMPLETED`, chốt dự án → `done`, và gửi **Báo cáo số liệu thực tế** vào khung chat AI CEO:
+     - Tài khoản thực hiện (đúng tài khoản Giám đốc chỉ định, vd `Hải Socgo`).
+     - Tổng số người nhận đã gửi (`15/15`).
+     - Số người **gửi thành công** & số lượt **lỗi / không gửi được**.
+     - Số người **đã phản hồi** (và số người **đã mở email** đối với chiến dịch Email).
