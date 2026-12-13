@@ -156,16 +156,9 @@ async function tryRunDirectApi(
   stdout: string;
 } | null> {
   const blocked = new Set((currentSettings.gateway_blocked || []).map((b) => String(b).toLowerCase()));
-  const candidates: Array<'gemini' | 'codex'> = [];
+  const candidates: Array<'codex' | 'gemini'> = [];
 
-  if (
-    currentSettings.direct_apis?.gemini?.api_key &&
-    !blocked.has('gemini') &&
-    !isAiCircuitOpen('gemini') &&
-    (activeByAi.get('gemini') || 0) < Math.min(aiConcurrencyLimit('gemini'), 3)
-  ) {
-    candidates.push('gemini');
-  }
+  // Thứ tự ưu tiên theo yêu cầu Giám đốc: Claude -> ChatGPT (OpenAI) -> Gemini
   if (
     currentSettings.direct_apis?.openai?.api_key &&
     !blocked.has('codex') &&
@@ -174,9 +167,16 @@ async function tryRunDirectApi(
   ) {
     candidates.push('codex');
   }
+  if (
+    currentSettings.direct_apis?.gemini?.api_key &&
+    !blocked.has('gemini') &&
+    !isAiCircuitOpen('gemini') &&
+    (activeByAi.get('gemini') || 0) < Math.min(aiConcurrencyLimit('gemini'), 3)
+  ) {
+    candidates.push('gemini');
+  }
   if (candidates.length === 0) return null;
 
-  // Thứ tự ưu tiên theo yêu cầu Giám đốc: Gemini trước -> ChatGPT (OpenAI) sau
   const ordered = candidates;
   const timeoutMs = quickTask ? 55_000 : 120_000;
 
@@ -2040,7 +2040,7 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
       }
 
       if (!execResult.ok) {
-        log(`Claude lỗi/hết hạn mức trên ${task.code} -> tự động chuyển Gemini -> ChatGPT`);
+        log(`Claude lỗi/hết hạn mức trên ${task.code} -> tự động chuyển ChatGPT -> Gemini`);
         const directFallback = await tryDirectFallback();
         if (directFallback) {
           execResult = directFallback;
