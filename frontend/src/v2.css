@@ -10222,6 +10222,10 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
 .pd-page > .pd-back {
   margin-bottom: -8px;
 }
+.pagehead.pd-head h1 {
+  font-size: 18px;
+  line-height: 1.35;
+}
 @media (max-width: 767px) {
   .pd-page {
     gap: 14px;
