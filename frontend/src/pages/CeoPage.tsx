@@ -913,20 +913,6 @@ export function CeoPage() {
                 </React.Fragment>
               ))
             )}
-            {waitingForCeoReply && (
-              <div className="ceo-msg-row is-ceo">
-                <AiAvatar name="AI CEO" size={34} />
-                <div className="ceo-msg-col">
-                  <div className="ceo-msg-meta">
-                    <span className="ceo-msg-sender">AI CEO</span>
-                    <span className="ceo-msg-time">Đang phản hồi...</span>
-                  </div>
-                  <div className="ceo-bubble is-ceo" style={{ opacity: 0.85 }}>
-                    <p style={{ margin: 0 }}>AI CEO đang đọc yêu cầu của anh và chuẩn bị phản hồi…</p>
-                  </div>
-                </div>
-              </div>
-            )}
           </div>
         </div>
 

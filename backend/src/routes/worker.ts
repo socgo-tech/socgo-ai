@@ -1211,6 +1211,25 @@ workerRouter.post('/ceo/release', async (req, res, next) => {
 // 9. Claim next director message (status='new') for Auto-CEO planning
 workerRouter.post('/ceo/claim', async (_req, res, next) => {
   try {
+    // Tự hồi phục tin nhắn Giám đốc bị kẹt ở status='read' quá 90 giây (do worker restart/deploy giữa chừng)
+    // mà chưa có tin CEO trả lời sau đó → trả về status='new' để AI CEO nhận lại và phản hồi ngay.
+    await getPool()
+      .query(
+        `UPDATE public.ceo_messages m
+            SET status = 'new', claimed_at = NULL
+          WHERE m.sender = 'director'
+            AND m.status = 'read'
+            AND COALESCE(m.claimed_at, m.created_at) < NOW() - INTERVAL '90 seconds'
+            AND m.created_at > NOW() - INTERVAL '2 hours'
+            AND NOT EXISTS (
+              SELECT 1 FROM public.ceo_messages r
+               WHERE r.company_id = m.company_id
+                 AND r.sender = 'ceo'
+                 AND r.created_at >= m.created_at
+            )`
+      )
+      .catch(() => {});
+
     const message = await repo.claimNextCeoMessage();
     if (!message) {
       res.json({ data: null });
