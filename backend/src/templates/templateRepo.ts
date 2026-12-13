@@ -222,7 +222,7 @@ class TaskTemplateRepository {
 
   async runTemplate(
     idOrCode: string,
-    payload: { bien?: Record<string, unknown>; han_chot?: string | null }
+    payload: { bien?: Record<string, unknown>; han_chot?: string | null; yeu_cau_goc?: string | null }
   ): Promise<{
     template: TaskTemplateRow;
     project: { id: string; code: string; name: string };
@@ -338,12 +338,13 @@ class TaskTemplateRepository {
       const expected = interpolate(step.expected_output || 'Hoàn thành đúng yêu cầu mẫu.', vars);
 
       const autonomy = step.autonomy || 'green';
+      const rawRequestNote = payload.yeu_cau_goc ? ` · Yêu cầu gốc: ${String(payload.yeu_cau_goc).slice(0, 300)}` : '';
       const task = await repo.createTask({
         project_id: project.id,
         assignee_agent_id: assignee?.id || null,
         title,
         goal,
-        inputs: `Chạy từ mẫu ${tpl.code} (${tpl.name}) · Biến: ${JSON.stringify(vars)}`,
+        inputs: `Chạy từ mẫu ${tpl.code} (${tpl.name}) · Biến: ${JSON.stringify(vars)}${rawRequestNote}`,
         expected_output: expected,
         acceptance_criteria: 'Đúng yêu cầu mẫu, đúng giới hạn kỹ thuật, hoàn thành trước hạn.',
         autonomy,

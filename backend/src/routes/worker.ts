@@ -1607,9 +1607,17 @@ workerRouter.post('/ceo/reply', async (req, res, next) => {
             for (const [k, v] of Object.entries(ta.variables || {})) {
               if (v !== undefined && v !== null) vars[k] = String(v);
             }
+            let sourceDirectorText = '';
+            if (body.messageId) {
+              sourceDirectorText = await getPool()
+                .query<{ content: string }>(`SELECT content FROM public.ceo_messages WHERE id = $1 LIMIT 1`, [body.messageId])
+                .then((r) => r.rows[0]?.content || '')
+                .catch(() => '');
+            }
             const ran = await templateRepo.runTemplate(tpl.id, {
               bien: vars,
               han_chot: ta.due_date || null,
+              yeu_cau_goc: sourceDirectorText || finalText.slice(0, 300),
             });
             templateProjectId = ran.project.id;
             const summaryLine = `Đã tự tạo dự án **${ran.project.code} — ${ran.project.name}** theo mẫu **${tpl.code}** (${ran.tasks.length} phiếu, đã tự duyệt & đưa vào hàng đợi).`;
@@ -2486,18 +2494,49 @@ workerRouter.post('/zalo/launch-campaign', async (req, res, next) => {
       );
     }
 
-    const queryNorm = normalizeViText(body.account_query || '');
-    const matchedAccounts = queryNorm
-      ? poolAccounts.filter((a) => {
-          const nameNorm = normalizeViText(a.name || '');
-          const phoneNorm = (a.phone || '').replace(/\s+/g, '');
-          return (
-            (nameNorm && (nameNorm.includes(queryNorm) || queryNorm.includes(nameNorm))) ||
-            (phoneNorm && queryNorm.includes(phoneNorm))
-          );
-        })
-      : [];
-    const selectedAccounts = matchedAccounts.length > 0 ? matchedAccounts : [poolAccounts[0]];
+    const matchAccountsInText = (haystackRaw: string) => {
+      const hay = normalizeViText(haystackRaw || '');
+      if (!hay) return [];
+      return poolAccounts.filter((a) => {
+        const nameNorm = normalizeViText(a.name || '').trim();
+        const phoneNorm = (a.phone || '').replace(/\D/g, '');
+        if (nameNorm && (hay.includes(nameNorm) || (hay.length >= 4 && nameNorm.includes(hay)))) return true;
+        if (phoneNorm && phoneNorm.length >= 9 && hay.replace(/\D/g, '').includes(phoneNorm.slice(-9))) return true;
+        // Khớp tên riêng ngắn kèm ngữ cảnh zalo (vd "zalo hai" khớp "Hải Socgo", "zalo nhat" khớp "Nhật Socgo")
+        const firstWord = nameNorm.split(/\s+/)[0] || '';
+        if (firstWord.length >= 3 && new RegExp(`\\bzalo\\s+${firstWord}\\b|\\b${firstWord}\\s+socgo\\b`, 'i').test(hay)) {
+          return true;
+        }
+        return false;
+      });
+    };
+
+    let matchedAccounts = matchAccountsInText(body.account_query || '');
+    if (matchedAccounts.length === 0) {
+      matchedAccounts = matchAccountsInText(
+        `${sourceTask.title || ''} ${sourceTask.goal || ''} ${sourceTask.inputs || ''}`
+      );
+    }
+    if (matchedAccounts.length === 0 && sourceTask.project_id) {
+      const projMsgs = await repo.listCeoMessages(sourceTask.project_id).catch(() => []);
+      const directorText = projMsgs
+        .filter((m) => m.sender === 'director' || m.sender === 'ceo')
+        .slice(0, 4)
+        .map((m) => m.content)
+        .join(' ');
+      matchedAccounts = matchAccountsInText(directorText);
+    }
+
+    const hasRemainingQuota = (a: (typeof poolAccounts)[number]) => {
+      if (body.task_type === 'friend') return (a.friends_sent_today || 0) < (a.daily_friend_limit || 10);
+      if (body.task_type === 'post' || body.task_type === 'group') {
+        return (a.posts_sent_today || 0) < (a.daily_group_post_limit || 10);
+      }
+      return (a.sent_today || 0) < (a.daily_stranger_limit || 30);
+    };
+
+    const fallbackAccount = poolAccounts.find(hasRemainingQuota) || poolAccounts[0];
+    const selectedAccounts = matchedAccounts.length > 0 ? matchedAccounts : [fallbackAccount];
     const selectedIds = selectedAccounts.map((a) => a.id);
     const selfUids = new Set(selectedAccounts.map((a) => a.zalo_id).filter((v): v is string => Boolean(v)));
     const selfPhones = new Set(
