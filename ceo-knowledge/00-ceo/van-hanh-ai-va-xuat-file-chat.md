@@ -42,3 +42,23 @@ Tài liệu đúc kết từ đợt kiểm thử chịu tải 30–100 phiếu v
      - Tổng số người nhận đã gửi (`15/15`).
      - Số người **gửi thành công** & số lượt **lỗi / không gửi được**.
      - Số người **đã phản hồi** (và số người **đã mở email** đối với chiến dịch Email).
+
+---
+
+## 5. Quy tắc vàng điều phối của AI CEO (13/12/2026)
+
+- **Chính xác thời gian thực (Giờ Việt Nam UTC+7 `HH:mm`):** Luôn đối chiếu đúng giờ:phút hiện tại trước khi đề xuất deadline. **Tuyệt đối không đề xuất mốc giờ đã trôi qua** (vd đang 20:20 không được đề xuất *"trước 17h hôm nay"* — sau 17h phải đề xuất +1–2 tiếng tối nay hoặc sáng/chiều ngày mai).
+- **Mặc định TẠO DỰ ÁN MỚI khi nhận lệnh ở "Toàn công ty":** Mọi yêu cầu mới (SĐT mới, email mới, đối tượng mới, nội dung mới) phải tạo dự án mới riêng biệt. **Chỉ gộp vào dự án cũ** khi: (1) Giám đốc nhắn trực tiếp trong phòng chat của dự án đó, (2) nhắc rõ mã `PRJ-xxx`, hoặc (3) nói rõ ý định gộp/sửa dự án/đổi deadline. Khi gộp, tuyệt đối không bỏ qua phiếu mới chỉ vì có phiếu cũ đã `COMPLETED` trùng tên.
+- **Hỏi file / hỏi kết quả / hỏi tiến độ = TRA CỨU (`plan: null`):** Khi Giám đốc hỏi *"file PDF đâu"*, *"kết quả đâu"*, *"tiến độ sao rồi"* → trả lời trực tiếp kèm link `/uploads/...` từ tệp đầu ra của dự án, **không tạo phiếu "Tìm file PDF"**, không giao Antigravity cho việc dịch thuật, tài liệu, PDF hay tìm file.
+- **Chiến dịch Tương tác nhóm Zalo phải minh bạch tên nhóm & đúng số lượng:**
+  - Nếu Giám đốc chưa nêu rõ tên nhóm Zalo cụ thể → **liệt kê 5–8 nhóm phù hợp nhất** (kèm tên tài khoản & số thành viên từ `zalo_groups`) để anh chọn đúng nhóm, không được ghi chung chung *"một nhóm bạn bè đã chỉ định"*.
+  - Chọn **đúng tài khoản Zalo** anh chỉ định (vd `Hải Socgo`), ưu tiên tài khoản còn hạn mức ngày nếu không chỉ định; tôn trọng đúng giới hạn số lượng người nhận (vd *"10 người"*); báo cáo hoàn thành luôn ghi rõ tên tài khoản + tên nhóm Zalo mục tiêu.
+
+---
+
+## 6. Chuẩn kỹ thuật & vận hành chống lỗi lặp lại cho toàn đội AI (13/12/2026)
+
+- **Phê duyệt đồng nhất — không chặn cứng, không treo im lặng:** Mọi phiếu mức Đỏ (kể cả từ Mẫu việc) đều tạo bản ghi trong `approvals` để đi qua đúng cấu hình Giám đốc chọn (*Popup + hẹn giờ tự duyệt*, *Tự duyệt toàn bộ*, hoặc *Thủ công*), có bộ tự vá mỗi 10 giây cho phiếu mức đỏ bị thiếu bản ghi duyệt.
+- **Tự hồi phục phiếu `REWORK` & tin nhắn `read`:** Bấm *Yêu cầu làm lại* hoặc *Tiếp tục dự án* tự động đẩy phiếu về `QUEUED` (Worker nhận cả `QUEUED` và `REWORK`); tin nhắn Giám đốc bị kẹt `read` quá 90 giây (do deploy/restart) tự hồi phục về `new` để AI CEO trả lời không sót tin.
+- **Trích xuất Email / Zalo đa AI + dự phòng không phụ thuộc LLM:** Chạy theo chuỗi `Claude → ChatGPT → Gemini` và có bộ tách trực tiếp `Chủ đề / Nội dung` 0ms cho Email để không bao giờ kẹt `BLOCKED` khi Claude chạm hạn mức.
+- **Realtime & trải nghiệm người dùng:** Luồng SSE `/api/events` bật `X-Accel-Buffering: no`, khung chat tự cuộn theo `lastMessageId` (không kẹt ở giới hạn 250 tin), nút *Nghe* dùng giọng nữ tiếng Việt `/api/ceo/tts` tách câu ngắn + tải trước song song, và 2 trang **Dự án ↔ Công việc** liên thông 2 chiều qua `TaskDetailDrawer` dùng chung.
