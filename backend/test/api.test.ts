@@ -236,11 +236,11 @@ describe.skipIf(!HAS_DB)('2. Kiểm tra đầy đủ API Backend & Luồng AI CE
       .patch(`/api/tasks/${mainTask.id}`)
       .set(auth())
       .send({
-        status: 'DONE',
+        status: 'COMPLETED',
         output_text: 'Đã hoàn thành 2 bài viết giới thiệu SocGO AI đạt tiêu chuẩn.',
       });
     expect(doneRes.status).toBe(200);
-    expect(doneRes.body?.data?.status).toBe('DONE');
+    expect(doneRes.body?.data?.status).toBe('COMPLETED');
 
     const reportRes = await request(app)
       .post('/api/ceo/reply')

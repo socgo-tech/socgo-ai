@@ -1398,15 +1398,15 @@ export interface TestCheckItem {
 
 export interface TestRunRecord {
   id: string;
-  trigger: 'manual' | 'daily_cron' | 'ci';
-  status: 'running' | 'passed' | 'failed' | 'warning';
+  trigger_type: 'manual' | 'scheduled' | 'ci';
+  status: 'running' | 'passed' | 'failed';
   total_checks: number;
   passed_checks: number;
   failed_checks: number;
   duration_ms: number;
   summary: string;
   details: TestCheckItem[];
-  screenshots: string[];
+  error_screenshots: string[];
   started_at: string;
   finished_at: string | null;
 }

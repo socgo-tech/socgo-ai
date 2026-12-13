@@ -27,8 +27,8 @@ function fmtTime(iso: string | null | undefined): string {
   });
 }
 
-function triggerLabel(trigger: TestRunRecord['trigger']): string {
-  if (trigger === 'daily_cron') return 'Tự động 07:00';
+function triggerLabel(trigger: TestRunRecord['trigger_type']): string {
+  if (trigger === 'scheduled') return 'Tự động 07:00';
   if (trigger === 'ci') return 'CI GitHub';
   return 'Chạy thủ công';
 }
@@ -229,7 +229,7 @@ export function SystemHealthPanel() {
               {runs.map((run) => {
                 const isExpanded = expandedId === run.id;
                 const isPass = run.status === 'passed';
-                const isWarn = run.status === 'warning';
+                const isRunning = run.status === 'running';
                 return (
                   <div
                     key={run.id}
@@ -262,21 +262,21 @@ export function SystemHealthPanel() {
                         )}
                         {isPass ? (
                           <CheckCircle2 style={{ width: 16, height: 16, color: '#16a34a', flexShrink: 0 }} />
-                        ) : isWarn ? (
-                          <AlertTriangle style={{ width: 16, height: 16, color: '#d97706', flexShrink: 0 }} />
+                        ) : isRunning ? (
+                          <RefreshCw className="spin" style={{ width: 16, height: 16, color: '#2563eb', flexShrink: 0 }} />
                         ) : (
                           <XCircle style={{ width: 16, height: 16, color: '#dc2626', flexShrink: 0 }} />
                         )}
                         <strong style={{ fontSize: 13.5 }}>
                           {run.passed_checks}/{run.total_checks} mục đạt
                         </strong>
-                        <span className="badge">{triggerLabel(run.trigger)}</span>
+                        <span className="badge">{triggerLabel(run.trigger_type)}</span>
                         <span className="tiny muted">{fmtTime(run.started_at)}</span>
                       </div>
                       <div className="row" style={{ gap: 8, alignItems: 'center' }}>
                         <span className="tiny muted">{run.duration_ms} ms</span>
-                        <span className={isPass ? 'badge green' : isWarn ? 'badge amber' : 'badge red'}>
-                          {isPass ? 'Đạt 100%' : isWarn ? 'Cảnh báo' : `${run.failed_checks} lỗi`}
+                        <span className={isPass ? 'badge green' : isRunning ? 'badge' : 'badge red'}>
+                          {isPass ? 'Đạt 100%' : isRunning ? 'Đang chạy' : `${run.failed_checks} lỗi`}
                         </span>
                       </div>
                     </button>
