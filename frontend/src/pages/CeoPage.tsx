@@ -21,6 +21,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { api } from '@/lib/api';
+import { LiveQueueBar } from '@/components/LiveQueueBar';
 import { useRealtime } from '@/context/RealtimeContext';
 import { useToast } from '@/context/ToastContext';
 import { APPROVAL_STATUS_META, formatDateVi, formatTimeVi, normalizeVi } from '@/lib/utils';
@@ -654,6 +655,7 @@ export function CeoPage() {
         {/* Centered Editorial Message Stream */}
         <div className="ceo-stream" id="messages" ref={messagesContainerRef}>
           <div className="ceo-stream-inner">
+            <LiveQueueBar />
             {messages.length === 0 ? (
               <div className="ceo-empty">
                 <AiAvatar name="AI CEO" size={56} status="active" rounded="squircle" />

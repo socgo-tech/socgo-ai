@@ -1643,4 +1643,21 @@ export const api = {
     });
     return res.data;
   },
+  async getQueueEta() {
+    const res = await request<{
+      data: {
+        queued: number;
+        in_progress: number;
+        total_pending: number;
+        lanes: { fast: number; deep: number; media: number };
+        active_by_ai: Record<string, number>;
+        avg_sec_per_task: number;
+        concurrency: number;
+        eta_minutes: number;
+        eta_vn_time: string;
+        message: string;
+      };
+    }>('/tasks/queue-eta');
+    return res.data;
+  },
 };

@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '@/lib/api';
+import { LiveQueueBar } from '@/components/LiveQueueBar';
 import { useRealtime } from '@/context/RealtimeContext';
 import { useToast } from '@/context/ToastContext';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
@@ -412,6 +413,7 @@ export function TasksPage() {
 
   return (
     <div className="tasks-v2">
+      <LiveQueueBar />
       {/* Executive Header */}
       <div className="tasks-v2-head">
         <div>

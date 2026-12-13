@@ -127,15 +127,22 @@ tasksRouter.get('/', async (req, res, next) => {
   }
 });
 
-// Báo cáo tiến độ hàng đợi: "còn X việc đang chờ, dự kiến xong lúc Y" (giờ VN)
+// Báo cáo tiến độ hàng đợi 3 làn (Nhanh / Code-Sâu / Media) + AI đang chạy: "còn X việc đang chờ, dự kiến xong lúc Y"
 tasksRouter.get('/queue-eta', async (_req, res, next) => {
   try {
     const pool = getPool();
-    const [countsRes, avgRes, settings] = await Promise.all([
-      pool.query<{ queued: number; in_progress: number }>(
+    const [countsRes, avgRes, runningRunsRes, settings] = await Promise.all([
+      pool.query<{
+        queued: number;
+        in_progress: number;
+        lane_code: number;
+        lane_media: number;
+      }>(
         `SELECT
            COUNT(*) FILTER (WHERE status IN ('QUEUED', 'NEW', 'REWORK'))::int AS queued,
-           COUNT(*) FILTER (WHERE status IN ('IN_PROGRESS', 'REVIEWING'))::int AS in_progress
+           COUNT(*) FILTER (WHERE status IN ('IN_PROGRESS', 'REVIEWING'))::int AS in_progress,
+           COUNT(*) FILTER (WHERE status IN ('QUEUED', 'NEW', 'REWORK', 'IN_PROGRESS', 'REVIEWING') AND task_category = 'code')::int AS lane_code,
+           COUNT(*) FILTER (WHERE status IN ('QUEUED', 'NEW', 'REWORK', 'IN_PROGRESS', 'REVIEWING') AND task_category IN ('video', 'image'))::int AS lane_media
          FROM public.tasks
          WHERE company_id = $1`,
         [config.defaultCompanyId]
@@ -149,14 +156,46 @@ tasksRouter.get('/queue-eta', async (_req, res, next) => {
             AND started_at >= NOW() - INTERVAL '7 days'`,
         [config.defaultCompanyId]
       ),
+      pool
+        .query<{ executor: string }>(
+          `SELECT LOWER(COALESCE(executor, '')) AS executor
+             FROM public.task_runs
+            WHERE company_id = $1
+              AND status = 'running'
+              AND started_at >= NOW() - INTERVAL '15 minutes'`,
+          [config.defaultCompanyId]
+        )
+        .catch(() => ({ rows: [] as { executor: string }[] })),
       repo.getSettings().catch(() => null),
     ]);
 
     const queued = countsRes.rows[0]?.queued ?? 0;
     const inProgress = countsRes.rows[0]?.in_progress ?? 0;
     const totalPending = queued + inProgress;
-    const avgSec = Math.max(8, Math.min(180, Math.round(Number(avgRes.rows[0]?.avg_sec || 25))));
-    const conc = Math.max(1, Math.min(6, Number(settings?.max_concurrency) || 4));
+    const laneCode = countsRes.rows[0]?.lane_code ?? 0;
+    const laneMedia = countsRes.rows[0]?.lane_media ?? 0;
+    const laneFast = Math.max(0, totalPending - laneCode - laneMedia);
+
+    const activeByAi: Record<string, number> = {
+      claude: 0,
+      codex: 0,
+      gemini: 0,
+      happywan: 0,
+      flow: 0,
+      antigravity: 0,
+    };
+    for (const r of runningRunsRes.rows) {
+      const e = r.executor;
+      if (e.includes('antigravity')) activeByAi.antigravity++;
+      else if (e.includes('happywan') || e.includes('wan2')) activeByAi.happywan++;
+      else if (e.includes('flow') || e.includes('veo')) activeByAi.flow++;
+      else if (e.includes('gemini')) activeByAi.gemini++;
+      else if (e.includes('codex') || e.includes('gpt') || e.includes('openai')) activeByAi.codex++;
+      else if (e.includes('claude')) activeByAi.claude++;
+    }
+
+    const avgSec = Math.max(6, Math.min(180, Math.round(Number(avgRes.rows[0]?.avg_sec || 20))));
+    const conc = Math.max(1, Math.min(10, Number(settings?.max_concurrency) || 4));
     const etaSec = totalPending > 0 ? Math.ceil((totalPending * avgSec) / conc) : 0;
     const etaMinutes = Math.ceil(etaSec / 60);
     const etaDate = new Date(Date.now() + etaSec * 1000);
@@ -173,6 +212,8 @@ tasksRouter.get('/queue-eta', async (_req, res, next) => {
         queued,
         in_progress: inProgress,
         total_pending: totalPending,
+        lanes: { fast: laneFast, deep: laneCode, media: laneMedia },
+        active_by_ai: activeByAi,
         avg_sec_per_task: avgSec,
         concurrency: conc,
         eta_minutes: etaMinutes,
