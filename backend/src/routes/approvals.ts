@@ -303,21 +303,47 @@ export async function decideApproval(
       const planData = linkedMsg?.plan_data;
       const planTitle = String(planData?.title || existing.title || 'Kế hoạch CEO');
       const dueDate = planDueDate(planData);
-      // Gộp vào dự án đang chạy (hoặc dự án đã chỉ định rõ project_code / nhắc mã PRJ-xxx trong tin nhắn, kể cả đã xong -> mở lại để sửa tiếp)
-      // thay vì sinh ra dự án mới trùng lặp.
-      const mentionedCodeMatch =
-        !planData?.project_code && !planData?.separate
-          ? /\b(PRJ-\d+)\b/i.exec(
-              `${planTitle} ${String(planData?.goal || '')} ${String(existing.content || '')} ${String(linkedMsg?.content || '')}`
-            )
-          : null;
-      const explicitProject =
-        findProjectByCode(projects, planData?.project_code) ||
-        (mentionedCodeMatch ? findProjectByCode(projects, mentionedCodeMatch[1]) : null);
-      let mergeInto =
-        explicitProject ||
-        (!targetProjectId && !planData?.separate ? findDuplicateProject(projects, planTitle) : null);
-      if (mergeInto && !explicitProject && mergeInto.status === 'done') mergeInto = null;
+      // Lấy tin nhắn gốc của Giám đốc ngay trước kế hoạch để biết chính xác Giám đốc muốn TẠO DỰ ÁN MỚI hay GỘP VÀO DỰ ÁN CŨ
+      let directorText = '';
+      if (linkedMsg) {
+        directorText = await getPool()
+          .query<{ content: string }>(
+            `SELECT content
+               FROM public.ceo_messages
+              WHERE company_id = $1
+                AND sender = 'director'
+                AND created_at <= $2::timestamptz
+                AND created_at >= $2::timestamptz - interval '10 minutes'
+              ORDER BY created_at DESC
+              LIMIT 1`,
+            [linkedMsg.company_id, linkedMsg.created_at]
+          )
+          .then((r) => r.rows[0]?.content || '')
+          .catch(() => '');
+      }
+
+      // LUẬT CỨNG CỦA GIÁM ĐỐC (13/12):
+      // Mặc định lệnh giao việc mới ở "Toàn công ty" PHẢI TẠO DỰ ÁN MỚI.
+      // CHỈ gộp vào dự án cũ khi: (1) đang nhắn trong phòng chat của dự án đó (targetProjectId != null),
+      // HOẶC (2) Giám đốc nhắc rõ mã PRJ-xxx trong tin nhắn,
+      // HOẶC (3) Giám đốc nói rõ ý định gộp / sửa dự án / đổi deadline.
+      const directorMentionedCode = /\b(PRJ-\d+)\b/i.exec(directorText)?.[1] || null;
+      const directorAskedMergeOrEdit =
+        /\b(gộp vào|gop vao|cập nhật dự án|cap nhat du an|sửa lại dự án|sua lai du an|đổi deadline|doi deadline|đổi hạn|doi han|gia hạn|gia han)\b/i.test(
+          directorText
+        );
+      let mergeInto: Project | null = null;
+      if (targetProjectId) {
+        mergeInto = projects.find((p) => p.id === targetProjectId) || null;
+      } else if (directorMentionedCode) {
+        mergeInto = findProjectByCode(projects, directorMentionedCode);
+      } else if (directorAskedMergeOrEdit && !planData?.separate) {
+        const candidate =
+          findProjectByCode(projects, planData?.project_code) || findDuplicateProject(projects, planTitle);
+        if (candidate && candidate.status !== 'done') {
+          mergeInto = candidate;
+        }
+      }
       if (mergeInto) {
         targetProjectId = mergeInto.id;
         const patch: Record<string, unknown> = {};
@@ -375,8 +401,9 @@ export async function decideApproval(
       if (targetProjectId) {
         for (const spec of planTasks) {
           if (mergeInto) {
-            // Phiếu này đã có trong dự án → chỉ cập nhật hạn, không tạo phiếu trùng.
-            const same = findSimilarTask(mergeExisting, spec.title, reusedIds);
+            // Chỉ bỏ qua nếu phiếu ĐANG MỞ (chưa hoàn thành) trùng tên; phiếu cũ đã COMPLETED thì luôn tạo phiếu mới để chạy thật!
+            const openTasks = mergeExisting.filter((t) => t.status !== 'COMPLETED');
+            const same = findSimilarTask(openTasks, spec.title, reusedIds);
             if (same) {
               reusedIds.add(same.id);
               let kept = same;
