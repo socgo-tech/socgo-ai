@@ -2,7 +2,8 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { config } from '../config.js';
 import { repo } from '../db/index.js';
-import type { ApprovalStatus, Task } from '../types.js';
+import { getPool } from '../db/pgClient.js';
+import type { ApprovalStatus, Project, Task } from '../types.js';
 import { AppError } from '../utils/errors.js';
 import { broadcastRealtime } from '../utils/realtime.js';
 import { zaloPersonalService } from '../zalo/zaloPersonalService.js';
@@ -53,21 +54,53 @@ approvalsRouter.get('/', async (req, res, next) => {
       typeof req.query.projectId === 'string' && req.query.projectId ? req.query.projectId : undefined;
     const taskId = typeof req.query.taskId === 'string' && req.query.taskId ? req.query.taskId : undefined;
 
-    const [approvals, projects, tasks, zaloCampaigns, zaloConvs] = await Promise.all([
-      repo.listApprovals({ status, projectId, taskId }),
-      repo.listProjects(),
-      repo.listTasks(),
-      zaloRepo.listCampaigns().catch(() => []),
-      zaloRepo.listConversations().catch(() => []),
+    const approvals = await repo.listApprovals({ status, projectId, taskId });
+    if (approvals.length === 0) {
+      res.json({ data: [] });
+      return;
+    }
+
+    const approvalIds = approvals.map((a) => a.id);
+    const projectIds = Array.from(new Set(approvals.map((a) => a.project_id).filter((x): x is string => Boolean(x))));
+    const taskIds = Array.from(new Set(approvals.map((a) => a.task_id).filter((x): x is string => Boolean(x))));
+    const pool = getPool();
+
+    const [projectsRes, tasksRes, zaloCampRes, zaloConvRes] = await Promise.all([
+      projectIds.length > 0
+        ? pool
+            .query<Project>(`SELECT * FROM public.projects WHERE id = ANY($1::uuid[])`, [projectIds])
+            .then((r) => r.rows)
+            .catch(() => [] as Project[])
+        : Promise.resolve([] as Project[]),
+      taskIds.length > 0
+        ? pool
+            .query<Task>(`SELECT * FROM public.tasks WHERE id = ANY($1::uuid[])`, [taskIds])
+            .then((r) => r.rows)
+            .catch(() => [] as Task[])
+        : Promise.resolve([] as Task[]),
+      pool
+        .query<{ approval_id: string | null } & Record<string, unknown>>(
+          `SELECT * FROM public.zalo_campaigns WHERE approval_id = ANY($1::uuid[])`,
+          [approvalIds]
+        )
+        .then((r) => r.rows)
+        .catch(() => []),
+      pool
+        .query<{ ai_reply_approval_id: string | null } & Record<string, unknown>>(
+          `SELECT * FROM public.zalo_conversations WHERE ai_reply_approval_id = ANY($1::uuid[])`,
+          [approvalIds]
+        )
+        .then((r) => r.rows)
+        .catch(() => []),
     ]);
 
-    const projectMap = new Map(projects.map((p) => [p.id, p]));
-    const taskMap = new Map(tasks.map((t) => [t.id, t]));
+    const projectMap = new Map(projectsRes.map((p) => [p.id, p]));
+    const taskMap = new Map(tasksRes.map((t) => [t.id, t]));
     const zaloCampByApproval = new Map(
-      zaloCampaigns.filter((c) => c.approval_id).map((c) => [c.approval_id!, c])
+      zaloCampRes.filter((c) => c.approval_id).map((c) => [c.approval_id!, c])
     );
     const zaloConvByApproval = new Map(
-      zaloConvs.filter((c) => c.ai_reply_approval_id).map((c) => [c.ai_reply_approval_id!, c])
+      zaloConvRes.filter((c) => c.ai_reply_approval_id).map((c) => [c.ai_reply_approval_id!, c])
     );
 
     const enriched = approvals.map((a) => ({
