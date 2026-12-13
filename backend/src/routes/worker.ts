@@ -1288,15 +1288,46 @@ workerRouter.post('/ceo/claim', async (_req, res, next) => {
     }));
 
     const accNameMap = new Map(zaloAccountsRaw.map((a) => [a.id, a.name]));
+    const msgNorm = normalizeViText(message.content || '');
+    const explicitGroupMatch = /nhom\s*(?:zalo\s*)?[:\-–]?\s*["'«“]?([^,.\n;?!'"»”]{2,80})/i.exec(msgNorm);
+    const requestedGroupQuery = explicitGroupMatch
+      ? explicitGroupMatch[1]
+          .replace(/\b(noi dung|tin nhan|gui|nhan|cho|voi|truoc|tu|zalo)\b.*$/i, '')
+          .trim()
+      : '';
+    const queryTokens = (requestedGroupQuery || msgNorm)
+      .split(/\s+/)
+      .filter((tok) => tok.length >= 2 && !['nhom', 'zalo', 'tuong', 'tac', 'chien', 'dich', 'cho', 'anh', 'dung', 'gui', 'tin', 'nhan', 'noi', 'dung'].includes(tok));
+
     const zaloGroups = zaloGroupsRaw
       .filter((g) => g.is_joined !== false && g.group_name)
+      .map((g) => {
+        const accName = accNameMap.get(g.account_id) || 'Zalo';
+        const gn = normalizeViText(g.group_name || '').trim();
+        const an = normalizeViText(accName).trim();
+        let score = 0;
+        if (requestedGroupQuery && gn === requestedGroupQuery) score += 200;
+        else if (requestedGroupQuery && (gn.includes(requestedGroupQuery) || requestedGroupQuery.includes(gn))) score += 120;
+        if (gn.length >= 3 && msgNorm.includes(gn)) score += 100;
+        if (queryTokens.length > 0) {
+          let hits = 0;
+          for (const tok of queryTokens) {
+            if (gn.includes(tok)) hits++;
+          }
+          if (hits > 0) score += hits * 25;
+        }
+        if (an.length >= 3 && msgNorm.includes(an)) score += 20;
+        return {
+          group_id: g.group_id,
+          group_name: g.group_name,
+          total_members: g.total_members || 0,
+          account_name: accName,
+          _score: score,
+        };
+      })
+      .sort((a, b) => b._score - a._score || b.total_members - a.total_members)
       .slice(0, 30)
-      .map((g) => ({
-        group_id: g.group_id,
-        group_name: g.group_name,
-        total_members: g.total_members || 0,
-        account_name: accNameMap.get(g.account_id) || 'Zalo',
-      }));
+      .map(({ _score: _ignored, ...rest }) => rest);
 
     const rankedKnowledge = rankAndFilterKnowledge(knowledge, upgrades, {
       projectId: message.project_id,
@@ -1304,16 +1335,25 @@ workerRouter.post('/ceo/claim', async (_req, res, next) => {
       queryText: message.content,
     });
 
-    // Hội thoại gần đây (24h) để CEO hiểu câu trả lời nối tiếp, vd Giám đốc trả lời câu hỏi deadline.
+    // Hội thoại gần đây (24h) CHỈ trong cùng luồng (Toàn công ty hoặc đúng project_id) để tránh trộn ngữ cảnh từ dự án khác
     const recentMessages = await getPool()
       .query<{ sender: string; content: string; created_at: string; attachments: string[] | null; has_plan: boolean }>(
-        `SELECT sender, LEFT(content, 500) AS content, created_at, attachments, (plan_data IS NOT NULL) AS has_plan
-           FROM public.ceo_messages
-          WHERE company_id = $1 AND id <> $2
-            AND created_at <= $3 AND created_at > $3::timestamptz - interval '24 hours'
-          ORDER BY created_at DESC
-          LIMIT 6`,
-        [message.company_id, message.id, message.created_at]
+        message.project_id
+          ? `SELECT sender, LEFT(content, 500) AS content, created_at, attachments, (plan_data IS NOT NULL) AS has_plan
+               FROM public.ceo_messages
+              WHERE company_id = $1 AND id <> $2 AND project_id = $4
+                AND created_at <= $3 AND created_at > $3::timestamptz - interval '24 hours'
+              ORDER BY created_at DESC
+              LIMIT 6`
+          : `SELECT sender, LEFT(content, 500) AS content, created_at, attachments, (plan_data IS NOT NULL) AS has_plan
+               FROM public.ceo_messages
+              WHERE company_id = $1 AND id <> $2 AND project_id IS NULL
+                AND created_at <= $3 AND created_at > $3::timestamptz - interval '24 hours'
+              ORDER BY created_at DESC
+              LIMIT 6`,
+        message.project_id
+          ? [message.company_id, message.id, message.created_at, message.project_id]
+          : [message.company_id, message.id, message.created_at]
       )
       .then((r) => r.rows.reverse())
       .catch(() => []);
@@ -2532,14 +2572,17 @@ workerRouter.post('/zalo/launch-campaign', async (req, res, next) => {
         `${sourceTask.title || ''} ${sourceTask.goal || ''} ${sourceTask.inputs || ''}`
       );
     }
-    if (matchedAccounts.length === 0 && sourceTask.project_id) {
+    let directorProjectText = '';
+    if (sourceTask.project_id) {
       const projMsgs = await repo.listCeoMessages(sourceTask.project_id).catch(() => []);
-      const directorText = projMsgs
-        .filter((m) => m.sender === 'director' || m.sender === 'ceo')
+      directorProjectText = projMsgs
+        .filter((m) => m.sender === 'director')
         .slice(0, 4)
         .map((m) => m.content)
         .join(' ');
-      matchedAccounts = matchAccountsInText(directorText);
+    }
+    if (matchedAccounts.length === 0 && directorProjectText) {
+      matchedAccounts = matchAccountsInText(directorProjectText);
     }
 
     const hasRemainingQuota = (a: (typeof poolAccounts)[number]) => {
@@ -2671,13 +2714,22 @@ workerRouter.post('/zalo/launch-campaign', async (req, res, next) => {
     // Nếu là chiến dịch tương tác nhóm / đăng nhóm → tìm đúng tên nhóm Zalo đã đồng bộ để gắn rõ vào nguồn mục tiêu
     let selectedGroupNames: string[] = [];
     const groupMentionHaystack = normalizeViText(
-      `${sourceTask.title || ''} ${sourceTask.goal || ''} ${sourceTask.inputs || ''}`
+      `${sourceTask.title || ''} ${sourceTask.goal || ''} ${sourceTask.inputs || ''} ${directorProjectText || ''}`
     );
+    const taskGroupQueryMatch = /nhom\s*(?:zalo\s*)?[:\-–]?\s*["'«“]?([^,.\n;?!'"»”]{2,80})/i.exec(groupMentionHaystack);
+    const taskGroupQuery = taskGroupQueryMatch
+      ? taskGroupQueryMatch[1]
+          .replace(/\b(noi dung|tin nhan|gui|nhan|cho|voi|truoc|tu|zalo)\b.*$/i, '')
+          .trim()
+      : '';
     if (body.task_type === 'group' || body.task_type === 'post' || /\bnhom\b/.test(groupMentionHaystack)) {
       const accGroups = await zaloRepo.listGroups(selectedIds[0]).catch(() => []);
       const matchedGroups = accGroups.filter((g) => {
         const gn = normalizeViText(g.group_name || '').trim();
-        return gn.length >= 3 && groupMentionHaystack.includes(gn);
+        if (gn.length < 3) return false;
+        if (groupMentionHaystack.includes(gn)) return true;
+        if (taskGroupQuery.length >= 3 && (gn.includes(taskGroupQuery) || taskGroupQuery.includes(gn))) return true;
+        return false;
       });
       if (matchedGroups.length > 0) {
         selectedGroupNames = matchedGroups.map((g) => `${g.group_name} (${g.total_members} TV)`);

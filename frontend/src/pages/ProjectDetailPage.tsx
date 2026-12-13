@@ -333,9 +333,17 @@ export function ProjectDetailPage() {
               ) : (
                 project.messages.slice(-5).map((m) => (
                   <div key={m.id} className="listrow">
-                    <span className={`avatar ${m.sender === 'director' ? 'dark' : ''}`}>
-                      {m.sender === 'director' ? 'GĐ' : 'AI'}
-                    </span>
+                    {m.sender === 'director' ? (
+                      <span
+                        className="avatar dark"
+                        style={{ width: 34, height: 34, borderRadius: '50%', flexShrink: 0 }}
+                        title="Giám đốc"
+                      >
+                        GĐ
+                      </span>
+                    ) : (
+                      <AiAvatar name="AI CEO" size={34} />
+                    )}
                     <div className="grow">
                       <div className="strong small">{m.content.slice(0, 110)}{m.content.length > 110 ? '…' : ''}</div>
                       <div className="muted tiny">
