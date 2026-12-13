@@ -114,16 +114,20 @@ function scoreGeminiModel(name: string, preferFast: boolean): number {
   const minor = verMatch && verMatch[2] ? Number(verMatch[2]) : 0;
   if (major < 3) return -1; // Google đã ngừng gemini-2.5 / 2.0 cho key mới
   let score = major * 1000 + minor * 100;
-  const isPro = /\bpro\b|-pro/i.test(n);
+  const isPro = /\bpro\b|-pro|carbon/i.test(n);
+  const isNeon = /neon/i.test(n);
+  const isHydrogen = /hydrogen/i.test(n);
   const isLite = /lite/i.test(n);
-  const isFlash = /flash/i.test(n) && !isLite;
+  const isFlash = (/flash/i.test(n) && !isLite) || isHydrogen;
   const isExp = /exp|preview/i.test(n);
   if (preferFast) {
-    if (isFlash) score += 80;
+    if (isNeon) score += 90;
+    else if (isFlash) score += 80;
     else if (isPro) score += 50;
     else if (isLite) score += 20;
   } else {
-    if (isPro) score += 90;
+    if (isPro) score += 95;
+    else if (isNeon) score += 88;
     else if (isFlash) score += 60;
     else if (isLite) score += 10;
   }

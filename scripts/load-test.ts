@@ -15,8 +15,8 @@ import path from 'node:path';
 const BASE_URL = (process.env.LOADTEST_BASE_URL || 'https://ceo.socgo.vn').replace(/\/$/, '');
 const USER = process.env.LOADTEST_USER || process.env.E2E_USER || '';
 const PASS = process.env.LOADTEST_PASS || process.env.E2E_PASS || '';
-const TOTAL_TASKS = Math.max(6, Math.min(60, Number(process.env.LOADTEST_COUNT || 30)));
-const MAX_WAIT_MS = Number(process.env.LOADTEST_TIMEOUT_MS || 8 * 60_000); // 8 phút tối đa
+const TOTAL_TASKS = Math.max(6, Math.min(200, Number(process.env.LOADTEST_COUNT || 30)));
+const MAX_WAIT_MS = Number(process.env.LOADTEST_TIMEOUT_MS || (TOTAL_TASKS >= 80 ? 15 * 60_000 : 8 * 60_000));
 const PHASE = process.argv.includes('--phase')
   ? process.argv[process.argv.indexOf('--phase') + 1] || 'before'
   : 'before';

@@ -2370,7 +2370,17 @@ async function pollTick() {
       if (!claimed.data) break;
       const { task } = claimed.data;
       const lastHandled = recentlyHandledTasks.get(task.id) || 0;
-      if (activeTasks.has(task.id) || Date.now() - lastHandled < 15_000) break;
+      if (activeTasks.has(task.id)) break;
+      if (Date.now() - lastHandled < 15_000) {
+        // claimTask đã chuyển trạng thái DB sang IN_PROGRESS -> BẮT BUỘC trả về QUEUED trước khi thoát vòng lặp để tránh treo mồ côi
+        await workerApi
+          .releaseTask(task.id, {
+            reason: 'Phiếu vừa được trả về hàng đợi để giãn nhịp, tự động chờ lượt chạy kế tiếp.',
+            workerId,
+          })
+          .catch(() => {});
+        break;
+      }
       activeTasks.set(task.id, task.code);
       void runClaimedTask(claimed.data);
     }
