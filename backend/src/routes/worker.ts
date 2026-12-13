@@ -2891,8 +2891,9 @@ const launchEmailCampaignSchema = z.object({
   title: z.string().min(2).max(200),
   recipients: z
     .array(z.object({ email: z.string().email(), name: z.string().optional().default('') }))
-    .min(1)
-    .max(200),
+    .max(200)
+    .optional()
+    .default([]),
   subject: z.string().trim().min(1).max(300),
   body_html: z.string().trim().min(1).max(50_000),
 });
@@ -2943,7 +2944,103 @@ workerRouter.post('/email/launch-campaign', async (req, res, next) => {
     const targets = body.recipients
       .map((r) => ({ email: r.email.trim().toLowerCase(), name: (r.name || '').trim() }))
       .filter((r) => r.email !== account.email.toLowerCase() && !seen.has(r.email) && seen.add(r.email));
-    if (targets.length === 0) throw new AppError('Không có địa chỉ nhận hợp lệ.', 400, 'NO_EMAIL_TARGETS');
+
+    let autoResolveNote = '';
+    if (targets.length === 0) {
+      // Tự động lấy danh sách người nhận từ Danh bạ Email & Khách hàng CRM (ưu tiên khớp khu vực/nhóm & đúng số lượng yêu cầu)
+      const [projectRow, projMsgs, emailContacts, crmCustomers] = await Promise.all([
+        sourceTask.project_id ? repo.getProject(sourceTask.project_id).catch(() => null) : Promise.resolve(null),
+        sourceTask.project_id ? repo.listCeoMessages(sourceTask.project_id).catch(() => []) : Promise.resolve([]),
+        emailRepo.listContacts().catch(() => []),
+        crmRepo.listCustomers().catch(() => []),
+      ]);
+      const directorText = projMsgs
+        .filter((m) => m.sender === 'director')
+        .slice(0, 4)
+        .map((m) => m.content)
+        .join(' ');
+      const filterHaystack = normalizeViText(
+        `${sourceTask.title || ''} ${sourceTask.goal || ''} ${sourceTask.inputs || ''} ${projectRow?.name || ''} ${projectRow?.goal || ''} ${directorText}`
+      );
+      const capMatch = /(?:toi|cho|gui|chon|danh sach)\s+(\d{1,3})\s+(?:khach hang|khach|dia chi|email|nguoi)/i.exec(
+        filterHaystack
+      );
+      const cap = capMatch ? Math.max(1, Math.min(200, Number(capMatch[1]))) : 20;
+
+      // Trích từ khóa khu vực / nhóm đối tượng (vd "tại Hà Nội", "ở HCM", "tài xế", "doanh nghiệp"...)
+      const locationMatch = /(?:tai|o|khu vuc)\s+([a-z0-9\s]{2,35}?)(?:\s+(?:voi|noi dung|truoc|trong|cho|de|ve)|$|,|\.)/i.exec(
+        filterHaystack
+      );
+      const locationQuery = locationMatch ? locationMatch[1].trim() : '';
+      const filterKeywords = [
+        ...(locationQuery ? [locationQuery] : []),
+        ...['ha noi', 'ho chi minh', 'hcm', 'sai gon', 'da nang', 'hai phong', 'can tho', 'tai xe', 'doi tac', 'doanh nghiep', 'bds', 'bat dong san', 'vip', 'hot'].filter(
+          (kw) => filterHaystack.includes(kw) && kw !== locationQuery
+        ),
+      ];
+
+      const pool: { email: string; name: string; searchable: string; source: 'email' | 'crm' }[] = [];
+      const poolSeen = new Set<string>([account.email.toLowerCase()]);
+      for (const c of emailContacts) {
+        const em = (c.email || '').trim().toLowerCase();
+        if (!em || !em.includes('@') || c.is_unsubscribed || c.bounce_status !== 'valid' || poolSeen.has(em)) continue;
+        poolSeen.add(em);
+        pool.push({
+          email: em,
+          name: (c.full_name || c.company_name || '').trim(),
+          searchable: normalizeViText(
+            `${c.full_name || ''} ${c.company_name || ''} ${(c.tags || []).join(' ')} ${c.source || ''} ${Object.values(c.custom_vars || {}).join(' ')}`
+          ),
+          source: 'email',
+        });
+      }
+      for (const c of crmCustomers) {
+        const em = (c.email || '').trim().toLowerCase();
+        if (!em || !em.includes('@') || poolSeen.has(em)) continue;
+        poolSeen.add(em);
+        pool.push({
+          email: em,
+          name: (c.full_name || c.company_name || '').trim(),
+          searchable: normalizeViText(
+            `${c.full_name || ''} ${c.company_name || ''} ${c.address || ''} ${c.category || ''} ${c.industry || ''} ${(c.tags || []).join(' ')} ${c.notes || ''}`
+          ),
+          source: 'crm',
+        });
+      }
+
+      const scored = pool
+        .map((p) => {
+          let score = 0;
+          for (const kw of filterKeywords) {
+            if (p.searchable.includes(kw)) score += 10;
+          }
+          return { ...p, score };
+        })
+        .sort((a, b) => b.score - a.score);
+
+      const picked = scored.slice(0, cap);
+      const matchedCount = picked.filter((p) => p.score > 0).length;
+      for (const p of picked) {
+        if (!seen.has(p.email)) {
+          seen.add(p.email);
+          targets.push({ email: p.email, name: p.name });
+        }
+      }
+      if (targets.length > 0) {
+        autoResolveNote =
+          filterKeywords.length > 0
+            ? ` (tự chọn ${targets.length} địa chỉ từ Danh bạ Email/CRM, khớp bộ lọc "${filterKeywords.join(', ')}": ${matchedCount})`
+            : ` (tự chọn ${targets.length} địa chỉ từ Danh bạ Email/CRM)`;
+      }
+    }
+
+    if (targets.length === 0) {
+      throw new AppError(
+        'Chưa có địa chỉ email người nhận nào trong phiếu, Danh bạ Email và Khách hàng CRM. Anh thêm danh bạ email hoặc ghi rõ địa chỉ người nhận rồi chạy lại nhé.',
+        400,
+        'NO_EMAIL_TARGETS'
+      );
+    }
 
     let approvalId = taskApprovals.find((a) => a.status === 'approved')?.id || null;
     let needsApproval = false;
@@ -2976,11 +3073,11 @@ workerRouter.post('/email/launch-campaign', async (req, res, next) => {
       track_opens: true,
       track_clicks: true,
       auto_reply_enabled: false,
-      start_time: '07:00',
-      end_time: '21:00',
+      start_time: '00:00',
+      end_time: '23:59',
       daily_limit: Math.min(100, Math.max(10, targets.length)),
-      min_delay_sec: 20,
-      max_delay_sec: 45,
+      min_delay_sec: 15,
+      max_delay_sec: 30,
       steps: [
         { step_order: 1, delay_days: 0, delay_hours: 0, condition: 'all', subject: body.subject, body_html: body.body_html },
       ],
@@ -2993,7 +3090,7 @@ workerRouter.post('/email/launch-campaign', async (req, res, next) => {
       action: needsApproval ? 'EMAIL_CAMPAIGN_PENDING_APPROVAL' : 'EMAIL_CAMPAIGN_STARTED',
       note: needsApproval
         ? `Đã tạo chiến dịch email ${campaign.code}, chờ Giám đốc duyệt.`
-        : `Đã tạo và chạy chiến dịch email ${campaign.code} từ ${account.email} tới ${targets.length} địa chỉ.`,
+        : `Đã tạo và chạy chiến dịch email ${campaign.code} từ ${account.email} tới ${targets.length} địa chỉ${autoResolveNote}.`,
     });
     if (!needsApproval) void triggerEmailSchedulerTick();
 

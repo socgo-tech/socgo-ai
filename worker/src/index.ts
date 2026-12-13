@@ -1439,10 +1439,6 @@ async function runEmailCampaignTask(claimedData: ClaimedTaskPayload, taskDir: st
     log(`Phiếu email ${task.code} -> BLOCKED (${reason})`);
   };
 
-  if (recipients.length === 0) {
-    await fail('Phiếu gửi email không ghi địa chỉ người nhận. Ghi rõ email người nhận vào phiếu rồi chạy lại.');
-    return;
-  }
   if (!subject || !bodyText) {
     await fail('Không lấy được tiêu đề/nội dung email từ phiếu soạn nội dung đứng trước. Kiểm tra phiếu soạn email rồi chạy lại.');
     return;
