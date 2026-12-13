@@ -107,6 +107,7 @@ export function withMediaToken(url?: string | null): string {
   const isLocalMedia =
     clean.startsWith('/api/zalo-media/') ||
     clean.startsWith('/api/social-media/') ||
+    clean.startsWith('/api/ceo/tts') ||
     clean.startsWith('/uploads/');
   if (!isLocalMedia) return clean;
   const token = getStoredToken();
