@@ -19,7 +19,7 @@ function truncatePromptText(text: string, maxLen: number): { text: string; trunc
 }
 
 export function buildCeoPlanPrompt(
-  message: { content: string; attachments: string[] },
+  message: { content: string; attachments: string[]; project_id?: string | null },
   context: {
     company: { name: string };
     departments: { code: string; name: string }[];
@@ -68,7 +68,7 @@ export function buildCeoPlanPrompt(
       reason: string;
       paused_count: number;
     };
-    projects: { code: string; name: string; goal: string; status?: string; due_date?: string | null; created_at?: string; output_files?: string[] }[];
+    projects: { id?: string; code: string; name: string; goal: string; status?: string; due_date?: string | null; created_at?: string; output_files?: string[] }[];
     knowledge: { layer: string; title: string; content: string }[];
     crmCategories?: {
       category: string;
@@ -165,9 +165,16 @@ export function buildCeoPlanPrompt(
           .join('\n')
       : '';
 
+  const currentProject = message.project_id
+    ? context.projects.find((p) => p.id === message.project_id) || null
+    : null;
+
   return [
     `Bạn là AI CEO của công ty ${context.company.name}.`,
-    `Giám đốc vừa giao yêu cầu mới: "${message.content}"`,
+    currentProject
+      ? `⚠️ BỐI CẢNH HIỆN TẠI: Giám đốc đang nhắn TRỰC TIẾP trong phòng chat của dự án ${currentProject.code} ("${currentProject.name}"${currentProject.output_files?.length ? ` · Tệp đầu ra: ${currentProject.output_files.join(', ')}` : ''}). Mọi câu hỏi hoặc yêu cầu sửa đổi đều thuộc dự án ${currentProject.code} — TUYỆT ĐỐI KHÔNG tạo dự án mới; nếu cần sửa thì điền "project_code": "${currentProject.code}".`
+      : '',
+    `Giám đốc vừa gửi tin nhắn: "${message.content}"`,
     message.attachments?.length ? `Tệp đính kèm: ${message.attachments.join(', ')}` : '',
     '',
     '## Nhân sự AI hiện có:',

@@ -303,9 +303,17 @@ export async function decideApproval(
       const planData = linkedMsg?.plan_data;
       const planTitle = String(planData?.title || existing.title || 'Kế hoạch CEO');
       const dueDate = planDueDate(planData);
-      // Gộp vào dự án đang chạy (hoặc dự án đã chỉ định rõ project_code, kể cả đã xong -> mở lại để sửa tiếp)
+      // Gộp vào dự án đang chạy (hoặc dự án đã chỉ định rõ project_code / nhắc mã PRJ-xxx trong tin nhắn, kể cả đã xong -> mở lại để sửa tiếp)
       // thay vì sinh ra dự án mới trùng lặp.
-      const explicitProject = findProjectByCode(projects, planData?.project_code);
+      const mentionedCodeMatch =
+        !planData?.project_code && !planData?.separate
+          ? /\b(PRJ-\d+)\b/i.exec(
+              `${planTitle} ${String(planData?.goal || '')} ${String(existing.content || '')} ${String(linkedMsg?.content || '')}`
+            )
+          : null;
+      const explicitProject =
+        findProjectByCode(projects, planData?.project_code) ||
+        (mentionedCodeMatch ? findProjectByCode(projects, mentionedCodeMatch[1]) : null);
       let mergeInto =
         explicitProject ||
         (!targetProjectId && !planData?.separate ? findDuplicateProject(projects, planTitle) : null);
