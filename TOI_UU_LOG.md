@@ -50,3 +50,18 @@
 - **Kết quả kiểm thử:**
   - `backend` build (`tsc`), `worker` build (`tsc`), `frontend` build (`vite build`): Đạt 0 lỗi.
   - `vitest` API suite: Đạt 4/4 local (sẵn sàng chạy full 10/10 trên PostgreSQL 16 CI).
+
+---
+
+## Đợt 4 — Tối ưu Frontend (Nhánh `toi-uu/dot-4-frontend`)
+- **Trạng thái:** Đã hoàn tất code & kiểm thử trên nhánh riêng (kế thừa Đợt 2–3, chưa đẩy `main`).
+- **Số file thay đổi:** 2 file (+ `TOI_UU_LOG.md`).
+- **Chi tiết thay đổi & lý do:**
+  1. `frontend/src/App.tsx`:
+     - Chuyển toàn bộ **33 trang nội bộ** sang `React.lazy()` + `<Suspense>`, chỉ tải chunk của trang đang mở. Giữ nguyên 100% route & giao diện.
+  2. `frontend/src/context/RealtimeContext.tsx`:
+     - Thêm debounce **250 ms** cho `useRealtime` để gom các sự kiện SSE bắn liên tiếp trong 1 nhịp thành đúng 1 lần gọi lại API, triệt tiêu bão tải lại thừa.
+- **Đo trước/sau (Bundle Vite thực tế):**
+  - JS tải lần đầu (`index-*.js`): **`1.347,31 KB` (`352,69 KB` gzip)** → **`450,86 KB` (`136,76 KB` gzip)** (**giảm 66,5%**, hết cảnh báo chunk > 500 KB).
+  - Thời gian build Vite: **`17,00s`** → **`6,98s`**.
+- **Kết quả kiểm thử:** `frontend` build 0 lỗi (không đổi backend/worker).
