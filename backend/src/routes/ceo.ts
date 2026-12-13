@@ -487,8 +487,10 @@ ceoRouter.post('/transcribe', async (req, res, next) => {
 // ---------------------------------------------------------------------------
 const execFileAsync = promisify(execFile);
 const ttsCache = new Map<string, { buf: Buffer; engine: string }>();
+let edgeTtsCooldownUntil = 0;
 
 async function synthesizeEdgeHoaiMyTts(text: string): Promise<{ buf: Buffer; engine: string } | null> {
+  if (Date.now() < edgeTtsCooldownUntil) return null;
   const tmpFile = path.join(os.tmpdir(), `socgo-tts-${crypto.randomBytes(6).toString('hex')}.mp3`);
   try {
     await execFileAsync(
@@ -503,15 +505,17 @@ async function synthesizeEdgeHoaiMyTts(text: string): Promise<{ buf: Buffer; eng
         '--write-media',
         tmpFile,
       ],
-      { timeout: 10_000 }
+      { timeout: 4_000 }
     );
     const buf = await fs.readFile(tmpFile);
     if (buf.length >= 500) {
       return { buf, engine: 'edge-tts:vi-VN-HoaiMyNeural' };
     }
+    edgeTtsCooldownUntil = Date.now() + 30 * 60_000;
     return null;
   } catch (err) {
-    console.warn('[tts] edge-tts fallback:', err instanceof Error ? err.message : String(err));
+    edgeTtsCooldownUntil = Date.now() + 30 * 60_000;
+    console.warn('[tts] edge-tts unavailable, cooling down 30m:', err instanceof Error ? err.message : String(err));
     return null;
   } finally {
     await fs.unlink(tmpFile).catch(() => {});
@@ -570,7 +574,7 @@ async function synthesizeOpenAiFemaleTts(apiKey: string, text: string): Promise<
 ceoRouter.get('/tts', async (req, res, next) => {
   try {
     const raw = typeof req.query.text === 'string' ? req.query.text : '';
-    const text = raw.replace(/\s+/g, ' ').trim().slice(0, 220);
+    const text = raw.replace(/\s+/g, ' ').trim().slice(0, 1200);
     if (!text) {
       res.status(400).json({ error: { message: 'Thiếu nội dung text cần đọc.' } });
       return;

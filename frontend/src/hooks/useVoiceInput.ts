@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api } from '@/lib/api';
+import { api, withMediaToken } from '@/lib/api';
 
 /**
  * Vietnamese voice input for text boxes.
@@ -338,26 +338,78 @@ export function useVoiceInput(opts: {
 }
 
 /* ------------------------------------------------------------------ */
-/* Read text aloud (Vietnamese)                                         */
+/* Read text aloud (Vietnamese female voice via /api/ceo/tts)           */
 /* ------------------------------------------------------------------ */
 
 export function canSpeak(): boolean {
-  return typeof window !== 'undefined' && 'speechSynthesis' in window;
+  return typeof window !== 'undefined' && typeof Audio !== 'undefined';
 }
 
 function cleanForSpeech(text: string): string {
   return text
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/https?:\/\/\S+/g, ' ')
+    .replace(/\/uploads\/\S+/g, ' ')
     .replace(/[*_#`>|~]+/g, ' ')
     .replace(/\[(.*?)\]\(.*?\)/g, '$1')
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{2700}-\u{27BF}]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
+function splitSpeechChunks(text: string, maxLen = 450): string[] {
+  if (!text) return [];
+  if (text.length <= maxLen) return [text];
+  const sentences = text.split(/(?<=[.!?。\n])\s+/);
+  const chunks: string[] = [];
+  let current = '';
+  for (const s of sentences) {
+    if (!s) continue;
+    if (current && current.length + s.length + 1 > maxLen) {
+      chunks.push(current.trim());
+      current = s;
+    } else {
+      current = current ? `${current} ${s}` : s;
+    }
+  }
+  if (current.trim()) chunks.push(current.trim());
+  return chunks.flatMap((c) => {
+    if (c.length <= maxLen) return [c];
+    const parts: string[] = [];
+    for (let i = 0; i < c.length; i += maxLen) {
+      parts.push(c.slice(i, i + maxLen).trim());
+    }
+    return parts.filter(Boolean);
+  });
+}
+
 let speakingId: string | null = null;
+let activeAudio: HTMLAudioElement | null = null;
+let speakSessionSeq = 0;
 const listeners = new Set<() => void>();
 const notify = () => listeners.forEach((l) => l());
+
+function stopActiveSpeaker() {
+  speakSessionSeq += 1;
+  if (activeAudio) {
+    try {
+      activeAudio.onended = null;
+      activeAudio.onerror = null;
+      activeAudio.pause();
+      activeAudio.currentTime = 0;
+    } catch {
+      /* ignore */
+    }
+    activeAudio = null;
+  }
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    try {
+      window.speechSynthesis.cancel();
+    } catch {
+      /* ignore */
+    }
+  }
+}
 
 export function useSpeaker(id: string) {
   const [, force] = useState(0);
@@ -374,30 +426,48 @@ export function useSpeaker(id: string) {
   const toggle = useCallback(
     (text: string) => {
       if (!canSpeak()) return;
-      const synth = window.speechSynthesis;
       if (speakingId === id) {
-        synth.cancel();
+        stopActiveSpeaker();
         speakingId = null;
         notify();
         return;
       }
-      synth.cancel();
-      const u = new SpeechSynthesisUtterance(cleanForSpeech(text));
-      u.lang = 'vi-VN';
-      const vi = synth.getVoices().find((v) => v.lang?.toLowerCase().startsWith('vi'));
-      if (vi) u.voice = vi;
-      u.rate = 1;
-      const done = () => {
+
+      stopActiveSpeaker();
+      const cleaned = cleanForSpeech(text);
+      const chunks = splitSpeechChunks(cleaned, 450);
+      if (chunks.length === 0) return;
+
+      const session = speakSessionSeq;
+      speakingId = id;
+      notify();
+
+      const finish = () => {
+        if (session !== speakSessionSeq) return;
+        activeAudio = null;
         if (speakingId === id) {
           speakingId = null;
           notify();
         }
       };
-      u.onend = done;
-      u.onerror = done;
-      speakingId = id;
-      notify();
-      synth.speak(u);
+
+      const playChunk = (index: number) => {
+        if (session !== speakSessionSeq) return;
+        if (index >= chunks.length) {
+          finish();
+          return;
+        }
+        const url = withMediaToken(`/api/ceo/tts?v=3&text=${encodeURIComponent(chunks[index])}`);
+        const audio = new Audio(url);
+        audio.volume = 0.96;
+        audio.playbackRate = 1.02;
+        activeAudio = audio;
+        audio.onended = () => playChunk(index + 1);
+        audio.onerror = () => finish();
+        void audio.play().catch(() => finish());
+      };
+
+      playChunk(0);
     },
     [id]
   );
