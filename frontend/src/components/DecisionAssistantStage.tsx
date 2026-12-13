@@ -3,7 +3,6 @@ import { Volume2, VolumeX } from 'lucide-react';
 import {
   isAssistantMuted,
   setAssistantMuted,
-  speakAssistantText,
   startAssistantMelody,
   stopAssistantAudio,
 } from '@/lib/assistantAudio';
@@ -110,15 +109,13 @@ export function DecisionAssistantStage({
   const [burstKey, setBurstKey] = useState(0);
   const [phase] = useState<'day' | 'sunset' | 'night'>(() => getPhase());
   const [muted, setMuted] = useState<boolean>(() => isAssistantMuted());
-  const greetedRef = useRef(false);
-  const audioUnlockedRef = useRef(false);
 
   // Reset về câu báo cáo chính khi số lượng việc cần duyệt thay đổi
   useEffect(() => {
     setLineIdx(0);
   }, [summary?.pendingApprovalsCount, summary?.runningProjectsCount]);
 
-  // Tự động chào + phát nhạc du dương khi mở màn hình (tôn trọng chính sách autoplay của trình duyệt)
+  // Phát nhạc nền du dương nhẹ (không giọng đọc) khi mở màn hình
   useEffect(() => {
     if (muted) {
       stopAssistantAudio();
@@ -131,28 +128,14 @@ export function DecisionAssistantStage({
     const tryStart = async () => {
       if (cancelled || isAssistantMuted()) return;
       const melodyOk = await startAssistantMelody(phase);
-      let voiceOk = true;
-      if (!greetedRef.current) {
-        voiceOk = await speakAssistantText(bubbleLinesRef.current[0] || BUBBLE_LINES[0], 0);
-        if (voiceOk) greetedRef.current = true;
-      }
-      if (melodyOk && voiceOk) {
-        audioUnlockedRef.current = true;
-      }
-      if (!melodyOk || !voiceOk) {
-        // Trình duyệt chặn autoplay trước khi chạm lần đầu → tự mở ngay khi anh click/chạm lần đầu
+      if (!melodyOk) {
         const onFirstGesture = () => {
           if (unlockCleanup) {
             unlockCleanup();
             unlockCleanup = null;
           }
           if (cancelled || isAssistantMuted()) return;
-          audioUnlockedRef.current = true;
           void startAssistantMelody(phase);
-          if (!greetedRef.current) {
-            greetedRef.current = true;
-            void speakAssistantText(bubbleLinesRef.current[0] || BUBBLE_LINES[0], 0);
-          }
         };
         window.addEventListener('pointerdown', onFirstGesture, { passive: true });
         window.addEventListener('keydown', onFirstGesture, { passive: true });
@@ -181,11 +164,7 @@ export function DecisionAssistantStage({
     setMuted(nextMuted);
     setAssistantMuted(nextMuted);
     if (!nextMuted) {
-      greetedRef.current = true;
-      audioUnlockedRef.current = true;
       void startAssistantMelody(phase);
-      const curText = bubbleLinesRef.current[lineIdx % bubbleLinesRef.current.length] || BUBBLE_LINES[0];
-      void speakAssistantText(curText, lineIdx);
     }
   };
 
@@ -197,20 +176,16 @@ export function DecisionAssistantStage({
     }
   }, []);
 
-  // Tự động đổi câu thoại & đọc giọng nói mỗi 8 giây (đủ thời gian đọc trọn câu báo cáo không bị cắt ngang)
+  // Tự động đổi câu thoại tóm tắt mỗi 6 giây (chỉ hiển thị chữ, không đọc giọng nói)
   useEffect(() => {
     const id = window.setInterval(() => {
       setLineIdx((prev) => {
         const lines = bubbleLinesRef.current;
-        const next = (prev + 1) % Math.max(1, lines.length);
-        if (!muted && audioUnlockedRef.current && !document.hidden) {
-          void speakAssistantText(lines[next] || BUBBLE_LINES[0], next);
-        }
-        return next;
+        return (prev + 1) % Math.max(1, lines.length);
       });
-    }, 8000);
+    }, 6000);
     return () => window.clearInterval(id);
-  }, [muted]);
+  }, []);
 
   // Gentle organic walk-pause-wave patrol loop
   useEffect(() => {
@@ -296,10 +271,7 @@ export function DecisionAssistantStage({
         const nextIdx = (safeLineIdx + 1) % Math.max(1, bubbleLines.length);
         setLineIdx(nextIdx);
         if (!muted) {
-          greetedRef.current = true;
-          audioUnlockedRef.current = true;
           void startAssistantMelody(phase);
-          void speakAssistantText(bubbleLines[nextIdx] || BUBBLE_LINES[0], nextIdx);
         }
       }}
       role="button"
@@ -337,13 +309,13 @@ export function DecisionAssistantStage({
         <div className="asst-floor" />
       </div>
 
-      {/* Nút tắt / bật giọng nói & nhạc du dương */}
+      {/* Nút tắt / bật nhạc nền du dương */}
       <button
         type="button"
         className={`asst-sound-btn${muted ? ' is-muted' : ''}`}
         onClick={handleToggleMute}
-        title={muted ? 'Bật giọng trợ lý & nhạc nền' : 'Tắt giọng trợ lý & nhạc nền'}
-        aria-label={muted ? 'Bật giọng trợ lý và nhạc nền' : 'Tắt giọng trợ lý và nhạc nền'}
+        title={muted ? 'Bật nhạc nền' : 'Tắt nhạc nền'}
+        aria-label={muted ? 'Bật nhạc nền' : 'Tắt nhạc nền'}
       >
         {muted ? <VolumeX style={{ width: 14, height: 14 }} /> : <Volume2 style={{ width: 14, height: 14 }} />}
       </button>
