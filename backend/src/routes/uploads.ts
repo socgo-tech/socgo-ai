@@ -8,23 +8,52 @@ export const uploadsRouter = Router();
 
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 15 * 1024 * 1024 },
+  limits: { fileSize: 50 * 1024 * 1024, files: 10 },
 });
 
-uploadsRouter.post('/', upload.array('files', 10), async (req, res, next) => {
+/** Sửa lỗi font tên file tiếng Việt (Multer giải mã header multipart theo latin1). */
+function normalizeUploadedFilename(raw: string): string {
   try {
-    const files = req.files as Express.Multer.File[] | undefined;
-    if (!files || files.length === 0) {
-      throw new AppError('Chưa có tệp nào được tải lên.', 400, 'NO_FILES');
+    if (/[\u00c0-\u00ff]/.test(raw) && !/[\u0100-\u1eff]/.test(raw)) {
+      const decoded = Buffer.from(raw, 'latin1').toString('utf8');
+      if (!decoded.includes('\ufffd')) return decoded;
     }
-
-    const uploaded = await Promise.all(
-      files.map((f) => repo.uploadFile(f.originalname, f.buffer, f.mimetype))
-    );
-    res.status(201).json({ data: uploaded });
-  } catch (err) {
-    next(err);
+  } catch {
+    // giữ nguyên tên gốc
   }
+  return raw;
+}
+
+uploadsRouter.post('/', (req, res, next) => {
+  upload.array('files', 10)(req, res, async (multerErr) => {
+    if (multerErr) {
+      if (multerErr instanceof multer.MulterError) {
+        if (multerErr.code === 'LIMIT_FILE_SIZE') {
+          next(new AppError('Tệp vượt quá dung lượng tối đa 50MB. Vui lòng chọn tệp nhỏ hơn.', 400, 'FILE_TOO_LARGE'));
+          return;
+        }
+        if (multerErr.code === 'LIMIT_FILE_COUNT') {
+          next(new AppError('Tối đa 10 tệp cho mỗi lần tải lên.', 400, 'TOO_MANY_FILES'));
+          return;
+        }
+      }
+      next(multerErr);
+      return;
+    }
+    try {
+      const files = req.files as Express.Multer.File[] | undefined;
+      if (!files || files.length === 0) {
+        throw new AppError('Chưa có tệp nào được tải lên.', 400, 'NO_FILES');
+      }
+
+      const uploaded = await Promise.all(
+        files.map((f) => repo.uploadFile(normalizeUploadedFilename(f.originalname), f.buffer, f.mimetype))
+      );
+      res.status(201).json({ data: uploaded });
+    } catch (err) {
+      next(err);
+    }
+  });
 });
 
 // Tìm tệp đã tải lên từ tên gốc (tin nhắn CEO chỉ lưu tên). GET /api/uploads/find?name=a.png&name=b.png&before=<ISO>

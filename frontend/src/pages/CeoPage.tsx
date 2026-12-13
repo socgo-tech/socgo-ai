@@ -363,7 +363,7 @@ export function CeoPage() {
         let attachmentNames: string[] = [];
         if (pendingFiles.length > 0) {
           const uploaded = await api.uploadFiles(pendingFiles);
-          attachmentNames = uploaded.map((u) => u.name);
+          attachmentNames = uploaded.map((u) => u.url || u.name);
         }
         await api.sendCeoMessage({
           content: content || `[Đính kèm ${pendingFiles.length} tệp]`,
@@ -701,14 +701,21 @@ export function CeoPage() {
                           <div className="ceo-director-bubble">
                             <div className="ceo-msg-text">{msg.content}</div>
                             {msg.attachments && msg.attachments.length > 0 && (
-                              <div className="row wrap" style={{ marginTop: 8, gap: 6 }}>
-                                {msg.attachments.map((file, i) => (
-                                  <span key={i} className="ceo-att-chip light">
-                                    <Paperclip style={{ width: 11, height: 11 }} />
-                                    {file}
-                                  </span>
-                                ))}
-                              </div>
+                              <>
+                                <OutputMedia files={msg.attachments.filter((f) => isMediaRef(f))} />
+                                {msg.attachments.filter((f) => !isMediaRef(f)).length > 0 && (
+                                  <div className="row wrap" style={{ marginTop: 8, gap: 6 }}>
+                                    {msg.attachments
+                                      .filter((f) => !isMediaRef(f))
+                                      .map((file, i) => (
+                                        <span key={i} className="ceo-att-chip light">
+                                          <Paperclip style={{ width: 11, height: 11 }} />
+                                          {file}
+                                        </span>
+                                      ))}
+                                  </div>
+                                )}
+                              </>
                             )}
                           </div>
                           <div className="ceo-msg-meta right">

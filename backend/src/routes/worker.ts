@@ -1604,11 +1604,44 @@ workerRouter.post('/ceo/reply', async (req, res, next) => {
       }
     }
 
+    // Tự động thu thập link file (/uploads/...) trong nội dung trả lời hoặc tệp đầu ra của dự án liên quan để hiện thẻ xem/tải PDF ngay trên khung chat
+    const replyAttachments: string[] = [];
+    for (const m of String(finalText || '').matchAll(
+      /\/uploads\/[^\s)"'<>\]]+\.(?:mp4|webm|mov|m4v|png|jpe?g|gif|webp|pdf|docx?|xlsx?|pptx?|csv|zip|txt|md)/gi
+    )) {
+      if (!replyAttachments.includes(m[0])) replyAttachments.push(m[0]);
+    }
+    const mentionedPrjCodes = Array.from(new Set(String(finalText || '').match(/\bPRJ-\d+\b/gi) || []));
+    const effectiveProjectId = templateProjectId ?? body.projectId ?? null;
+    if (effectiveProjectId || mentionedPrjCodes.length > 0) {
+      try {
+        const allPrjs = await repo.listProjects();
+        const targetPrjIds = new Set<string>();
+        if (effectiveProjectId) targetPrjIds.add(effectiveProjectId);
+        for (const code of mentionedPrjCodes) {
+          const found = allPrjs.find((p) => p.code.toUpperCase() === code.toUpperCase());
+          if (found) targetPrjIds.add(found.id);
+        }
+        const uploadCache = new Map<string, string[]>();
+        for (const pid of targetPrjIds) {
+          const pTasks = await repo.listTasks({ projectId: pid });
+          for (const t of pTasks) {
+            for (const f of t.output_files || []) {
+              const resolved = resolveUploadFileUrl(f, t.company_id || config.defaultCompanyId, uploadCache);
+              if (resolved && !replyAttachments.includes(resolved)) replyAttachments.push(resolved);
+            }
+          }
+        }
+      } catch {
+        // non-blocking
+      }
+    }
+
     const message = await repo.createCeoMessage({
-      project_id: templateProjectId ?? body.projectId ?? null,
+      project_id: effectiveProjectId,
       sender: 'ceo',
       content: finalText,
-      attachments: [],
+      attachments: replyAttachments.slice(0, 10),
       status: 'done',
       plan_data: planData,
       approval_id: approval?.id ?? null,
@@ -2036,12 +2069,14 @@ workerRouter.post('/ceo-review/submit', async (req, res, next) => {
         }
       }
 
-      // Video/ảnh/tệp nhân sự AI đã nộp đi kèm báo cáo để Giám đốc bấm xem ngay trong chat CEO.
+      // Video/ảnh/PDF/tệp nhân sự AI đã nộp đi kèm báo cáo để Giám đốc bấm xem & tải ngay trong chat CEO.
       const reportFiles: string[] = [];
+      const reportUploadCache = new Map<string, string[]>();
       for (const d of body.decisions) {
         const t = await repo.getTask(d.task_id).catch(() => null);
         for (const f of t?.output_files || []) {
-          if (f && /^(\/uploads\/|https?:\/\/)/.test(f) && !reportFiles.includes(f)) reportFiles.push(f);
+          const resolved = resolveUploadFileUrl(f, t?.company_id || config.defaultCompanyId, reportUploadCache);
+          if (resolved && !reportFiles.includes(resolved)) reportFiles.push(resolved);
         }
       }
       reportMessage = await repo.createCeoMessage({
