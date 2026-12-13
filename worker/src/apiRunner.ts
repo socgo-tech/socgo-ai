@@ -91,8 +91,8 @@ function buildGeminiGenerateUrls(model: string, apiKey: string): string[] {
   const k = encodeURIComponent(apiKey);
   const aiStudio = `https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${k}`;
   const vertexExpress = `https://aiplatform.googleapis.com/v1/publishers/google/models/${m}:generateContent?key=${k}`;
-  // Key bắt đầu bằng AQ. là Vertex AI Express Mode -> ưu tiên aiplatform, dự phòng AI Studio
-  return apiKey.trim().startsWith('AQ.') ? [vertexExpress, aiStudio] : [aiStudio];
+  // Ưu tiên Google AI Studio (đã kiểm chứng hoạt động nhanh với cả AIza... và AQ....), dự phòng Vertex Express nếu AI Studio từ chối
+  return apiKey.trim().startsWith('AQ.') ? [aiStudio, vertexExpress] : [aiStudio];
 }
 
 interface DiscoveredGeminiModels {
@@ -202,12 +202,15 @@ export async function runGeminiDirect(
   if (configured && configured !== 'auto' && !/^gemini-2\./i.test(configured) && !modelsToTry.includes(configured)) {
     modelsToTry.push(configured);
   }
-  for (const m of baseList) {
+  // Giữ danh sách thử gọn (tối đa 4 model: model tốt nhất -> dự phòng thông minh -> lưới an toàn 3.5-flash-lite) để không bị timeout khi model đầu hết quota ngày
+  for (const m of baseList.slice(0, 2)) {
     if (!modelsToTry.includes(m)) modelsToTry.push(m);
   }
-  // Đảm bảo luôn có lưới dự phòng cuối cùng nếu các model Pro/Flash chưa bật billing trên key
-  for (const safe of ['gemini-3.5-flash', 'gemini-3.5-flash-lite']) {
-    if (!modelsToTry.includes(safe)) modelsToTry.push(safe);
+  for (const safe of ['gemini-3.8-flash', 'gemini-3.5-flash-lite']) {
+    if (!modelsToTry.includes(safe) && modelsToTry.length < 4) modelsToTry.push(safe);
+  }
+  if (!modelsToTry.includes('gemini-3.5-flash-lite')) {
+    modelsToTry.push('gemini-3.5-flash-lite');
   }
   const primaryModel = modelsToTry[0];
   const timeoutMs = opts.timeoutMs || (primaryModel.includes('pro') ? 90_000 : 60_000);
