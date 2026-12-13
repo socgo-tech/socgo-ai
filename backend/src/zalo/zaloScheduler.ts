@@ -390,7 +390,12 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
   });
 }
 
+export function isZaloDryRunMode(): boolean {
+  return process.env.DRY_RUN === '1' || process.env.DRY_RUN === 'true' || process.env.NODE_ENV === 'test';
+}
+
 export async function triggerZaloSchedulerTick(): Promise<void> {
+  if (isZaloDryRunMode()) return;
   if (ticking) return;
   ticking = true;
   try {

@@ -65,6 +65,8 @@ import type {
   CrmCustomerDetail,
   CrmPipelineStage,
   CrmSummary,
+  FullHealthReport,
+  TestRunRecord,
 } from '@/types';
 
 export const API_BASE = (import.meta.env.VITE_API_URL || '/api').replace(/\/$/, '');
@@ -1596,6 +1598,22 @@ export const api = {
     const res = await request<{ data: { status: EmergencyStatus; resumed: EmergencyPausedItem[] } }>('/emergency/resume', {
       method: 'POST',
       body: JSON.stringify(payload),
+    });
+    return res.data;
+  },
+
+  // ---- Kiểm tra sức khỏe AI & Tự kiểm tra hệ thống ----
+  async getFullHealth() {
+    const res = await request<{ data: FullHealthReport }>('/health/full');
+    return res.data;
+  },
+  async listTestRuns(limit = 20) {
+    const res = await request<{ data: TestRunRecord[] }>(`/system-tests/runs?limit=${limit}`);
+    return res.data;
+  },
+  async runSystemTest() {
+    const res = await request<{ data: TestRunRecord }>('/system-tests/run', {
+      method: 'POST',
     });
     return res.data;
   },

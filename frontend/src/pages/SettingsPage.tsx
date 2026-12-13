@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
+  Activity,
   Building2,
   CalendarClock,
   Check,
@@ -16,6 +17,7 @@ import {
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { AiGatewayPanel } from '@/components/settings/AiGatewayPanel';
+import { SystemHealthPanel } from '@/components/settings/SystemHealthPanel';
 import { useRealtime } from '@/context/RealtimeContext';
 import { useToast } from '@/context/ToastContext';
 import { formatDateVi, formatTimeVi } from '@/lib/utils';
@@ -28,7 +30,7 @@ import type {
   WorkerRecord,
 } from '@/types';
 
-type SettingsSection = 'company' | 'governance' | 'worker' | 'gateway' | 'schedules' | 'budget';
+type SettingsSection = 'company' | 'governance' | 'worker' | 'gateway' | 'schedules' | 'budget' | 'health';
 
 const DEPT_COLORS: Record<string, string> = {
   tech: '#0056e0',
@@ -71,7 +73,7 @@ export function SettingsPage() {
 
   const initialSection = (): SettingsSection => {
     const t = searchParams.get('tab');
-    if (t === 'worker' || t === 'gateway' || t === 'governance' || t === 'schedules' || t === 'budget') return t;
+    if (t === 'worker' || t === 'gateway' || t === 'governance' || t === 'schedules' || t === 'budget' || t === 'health') return t;
     return 'company';
   };
 
@@ -416,6 +418,12 @@ export function SettingsPage() {
       label: 'Ngân sách & Nhật ký',
       desc: 'Hạn mức tháng và kiểm toán',
       icon: Wallet,
+    },
+    {
+      key: 'health',
+      label: 'Kiểm tra hệ thống',
+      desc: 'Sức khỏe AI, lịch sử tự kiểm tra & chạy ngay',
+      icon: Activity,
     },
   ];
 
@@ -1102,6 +1110,8 @@ export function SettingsPage() {
               </div>
             </section>
           )}
+
+          {section === 'health' && <SystemHealthPanel />}
         </div>
       </div>
     </div>

@@ -11,8 +11,23 @@ concurrency:
 
 jobs:
   build-and-deploy:
-    name: Build & Deploy Frontend + Backend to VPS
+    name: Test, Build & Deploy Frontend + Backend to VPS
     runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: socgo_test
+          POSTGRES_PASSWORD: socgo_test_password
+          POSTGRES_DB: socgo_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U socgo_test -d socgo_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
 
     steps:
       - name: Checkout code
@@ -23,10 +38,18 @@ jobs:
         with:
           node-version: 22
 
-      - name: Verify & Build Backend
+      - name: Verify, Test API & Build Backend (lỗi test sẽ dừng deploy)
         working-directory: backend
+        env:
+          NODE_ENV: test
+          DRY_RUN: "true"
+          DATABASE_URL: postgres://socgo_test:socgo_test_password@127.0.0.1:5432/socgo_test
+          JWT_SECRET: ci-test-jwt-secret-socgo-2026
+          DIRECTOR_EMAIL: giamdoc@socgo.vn
+          DIRECTOR_PASSWORD: socgo2026
         run: |
           npm ci
+          npm test
           npm run build
 
       - name: Verify & Build Worker

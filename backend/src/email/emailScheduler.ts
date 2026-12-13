@@ -427,7 +427,12 @@ async function processRunningCampaign(
   }
 }
 
+export function isEmailDryRunMode(): boolean {
+  return process.env.DRY_RUN === '1' || process.env.DRY_RUN === 'true' || process.env.NODE_ENV === 'test';
+}
+
 export async function triggerEmailSchedulerTick(): Promise<void> {
+  if (isEmailDryRunMode()) return;
   if (ticking) return;
   ticking = true;
   try {

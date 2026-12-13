@@ -1369,3 +1369,44 @@ export interface EmergencyStatus {
     created_at: string;
   }[];
 }
+
+export interface SubsystemHealth {
+  key: 'worker_vps' | 'worker_antigravity_pc' | 'chatgpt' | 'gemini' | 'flow' | 'zalo' | 'email';
+  label: string;
+  status: 'online' | 'offline' | 'degraded';
+  last_active_at: string | null;
+  detail: string;
+  fallback_target: string | null;
+  fallback_confirmed: boolean;
+}
+
+export interface FullHealthReport {
+  overall: 'ok' | 'degraded' | 'down';
+  checked_at: string;
+  emergency_stop: boolean;
+  subsystems: SubsystemHealth[];
+}
+
+export interface TestCheckItem {
+  group: 'api' | 'ai_health' | 'ceo_flow' | 'safety' | 'ui';
+  name: string;
+  ok: boolean;
+  duration_ms: number;
+  detail: string;
+  screenshot_url?: string | null;
+}
+
+export interface TestRunRecord {
+  id: string;
+  trigger: 'manual' | 'daily_cron' | 'ci';
+  status: 'running' | 'passed' | 'failed' | 'warning';
+  total_checks: number;
+  passed_checks: number;
+  failed_checks: number;
+  duration_ms: number;
+  summary: string;
+  details: TestCheckItem[];
+  screenshots: string[];
+  started_at: string;
+  finished_at: string | null;
+}

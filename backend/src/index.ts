@@ -37,11 +37,13 @@ import { startRecurringTaskScheduler } from './recurring/recurringScheduler.js';
 import { templateRouter } from './templates/templateRouter.js';
 import { assetRouter } from './assets/assetRouter.js';
 import { emergencyRouter } from './emergency/emergencyRouter.js';
+import { handleGetFullHealth, systemTestsRouter } from './health/healthRouter.js';
+import { startDailySelfTestScheduler } from './health/healthService.js';
 import { errorHandler } from './utils/errors.js';
 import { logInfo, logWarn, requestLogger } from './utils/logger.js';
 import { closeAllSseClients, registerSseClient } from './utils/realtime.js';
 
-const app = express();
+export const app = express();
 
 app.use(
   helmet({
@@ -165,6 +167,8 @@ app.use('/api/recurring-tasks', requireAuth, recurringRouter);
 app.use('/api/templates', requireAuth, templateRouter);
 app.use('/api/assets', requireAuth, assetRouter);
 app.use('/api/emergency', requireAuth, emergencyRouter);
+app.get('/api/health/full', requireAuth, handleGetFullHealth);
+app.use('/api/system-tests', requireAuth, systemTestsRouter);
 
 // 404 handler for unknown /api routes
 app.use('/api', (_req, res) => {
@@ -201,6 +205,7 @@ async function bootstrap() {
     startBrowserJobQueue();
     startAutoApprover();
     startRecurringTaskScheduler();
+    startDailySelfTestScheduler();
   });
   // Giữ kết nối với Nginx lâu hơn keepalive của Nginx để tránh "upstream prematurely closed" → 502
   server.keepAliveTimeout = 75_000;
@@ -222,7 +227,9 @@ async function bootstrap() {
   process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
-bootstrap().catch((err) => {
-  console.error('Không thể khởi động SocGO AI Backend:', err);
-  process.exit(1);
-});
+if (process.env.NODE_ENV !== 'test') {
+  bootstrap().catch((err) => {
+    console.error('Không thể khởi động SocGO AI Backend:', err);
+    process.exit(1);
+  });
+}
