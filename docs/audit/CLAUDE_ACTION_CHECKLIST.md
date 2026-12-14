@@ -2,6 +2,7 @@
 
 > **Hướng dẫn dành cho Claude:**
 > Tài liệu này tổng hợp toàn bộ các vấn đề cần xử lý sau đợt kiểm toán ngày 11/12/2026 (chi tiết tại thư mục `docs/audit/`).
+> *(Cập nhật 14/12/2026: CI/CD đã chuyển sang tự động build & deploy trực tiếp trên VPS aaPanel qua `scripts/vps-deploy.sh`.)*
 > Hãy thực hiện **tuần tự theo mức độ ưu tiên `P0 → P1 → P2 → P3`**.
 > **Nguyên tắc bắt buộc khi thực hiện:**
 > - Không viết lại toàn bộ hệ thống; tận dụng tối đa kiến trúc React + Express + PostgreSQL + Approval/Task/SSE hiện có.
