@@ -231,9 +231,9 @@ UPDATE task_templates
  WHERE code = 'FANPAGE';
 
 -- Nap tri thuc 12 Mau viec san cho AI CEO (khong tao trung neu da co)
-INSERT INTO knowledge_entries (company_id, layer, title, content, source)
+INSERT INTO public.knowledge (company_id, layer, title, content, tags, verified)
 SELECT
-  '11111111-1111-4111-8111-000000000001',
+  '11111111-1111-4111-8111-000000000001'::uuid,
   'ceo',
   'Danh mục 12 Mẫu việc chuẩn SocGO (/templates) & cách kích hoạt theo Deadline',
   'Hệ thống có 12 Mẫu việc chuẩn sẵn sàng chạy 1 chạm hoặc gọi bằng mã trong chat:
@@ -248,9 +248,10 @@ SELECT
 9) EMAIL_DOI_TAC (Lọc email sạch từ Danh bạ Đối Tác theo Ngành & Khu vực, tự bỏ trùng 7 ngày, gửi rải theo ngày).
 10) BAO_CAO_CEO (Tổng hợp báo cáo điều hành 4 mục theo số liệu thật).
 Khi Giám đốc nhắc mã mẫu hoặc chọn mẫu kèm deadline (Gấp / Hôm nay / Ngày mai / Giờ cụ thể), AI CEO PHẢI áp đúng quy trình, đúng nhân sự AI và bám sát deadline đã chốt.',
-  'system_migration_055'
+  ARRAY['mau-viec', 'templates', 'deadline'],
+  TRUE
 WHERE NOT EXISTS (
-  SELECT 1 FROM knowledge_entries
-   WHERE company_id = '11111111-1111-4111-8111-000000000001'
+  SELECT 1 FROM public.knowledge
+   WHERE company_id = '11111111-1111-4111-8111-000000000001'::uuid
      AND title = 'Danh mục 12 Mẫu việc chuẩn SocGO (/templates) & cách kích hoạt theo Deadline'
 );

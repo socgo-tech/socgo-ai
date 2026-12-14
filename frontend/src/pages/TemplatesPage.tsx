@@ -78,6 +78,63 @@ function formatDeadlinePreset(preset: DeadlinePreset, estMin: number, customDate
   return { due: customDate || todayVn(), label: `Hạn ngày ${customDate || todayVn()}` };
 }
 
+const QUICK_VAR_OPTIONS: Array<{ key: string; label: string }> = [
+  { key: 'chu_de', label: 'Chủ đề' },
+  { key: 'so_luong', label: 'Số lượng' },
+  { key: 'nganh_nghe', label: 'Ngành nghề' },
+  { key: 'khu_vuc', label: 'Khu vực' },
+  { key: 'tai_khoan_zalo', label: 'Tài khoản Zalo' },
+  { key: 'ten_nhom', label: 'Tên nhóm Zalo' },
+  { key: 'nen_tang', label: 'Nền tảng MXH' },
+  { key: 'doi_tuong', label: 'Đối tượng nhận' },
+  { key: 'lich_chay', label: 'Lịch chạy' },
+  { key: 'thoi_luong', label: 'Thời lượng (s)' },
+];
+
+const DEPARTMENT_OPTIONS = [
+  'AI Marketing',
+  'AI Sales',
+  'AI Tech',
+  'AI Tài chính – Kế toán',
+  'AI CEO',
+];
+
+const ASSIGNEE_OPTIONS = [
+  'AI Content',
+  'AI Designer',
+  'AI Video',
+  'AI Marketing',
+  'AI Sales',
+  'AI tìm khách',
+  'AI CSKH',
+  'AI Tech',
+  'AI Frontend',
+  'AI Backend',
+  'AI CEO',
+];
+
+const EXECUTOR_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: 'chatgpt', label: 'ChatGPT · Soạn nội dung' },
+  { value: 'gemini', label: 'Gemini · Tạo ảnh / Phân tích' },
+  { value: 'flow', label: 'AI Flow · Tạo Video' },
+  { value: 'claude', label: 'Claude · Điều phối / Tổng hợp' },
+  { value: 'zalo', label: 'Kênh Zalo nội bộ' },
+  { value: 'email', label: 'Kênh Email nội bộ' },
+  { value: 'antigravity', label: 'Antigravity · Code / Giao diện' },
+  { value: 'browser', label: 'Trình duyệt tự động' },
+];
+
+function slugifyTemplateCode(name: string): string {
+  return (name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/gi, 'd')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 28);
+}
+
 const EMPTY_STEP: TaskTemplateStep = {
   title: '',
   department: 'AI Marketing',
@@ -732,161 +789,309 @@ export function TemplatesPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Modal Tạo / Sửa mẫu */}
+      {/* Modal Tạo / Sửa mẫu — Chuẩn UI/UX PC & Mobile */}
       <Dialog open={formOpen} onOpenChange={setFormOpen}>
         <DialogContent
-          title={editing ? `Sửa mẫu ${editing.code}` : 'Tạo mẫu việc mới'}
-          description="Khai báo biến dạng {chu_de}, {so_luong}, {doi_tuong}, {thoi_luong} để tái sử dụng nhanh."
-          className="tpl-editor-dialog"
+          title={editing ? `Chỉnh sửa mẫu ${editing.code}` : 'Tạo mẫu việc mới'}
+          description="Thiết lập quy trình mẫu 1 lần — sau này chỉ cần bấm Chạy mẫu hoặc gọi tên mẫu trong Chat AI CEO."
+          className="modalbox v2-modal tpl-editor-dialog"
         >
-          <form onSubmit={handleSave} className="stack" style={{ gap: 12 }}>
-            <div className="tpl-form-grid">
+          <form onSubmit={handleSave} className="tpl-ed-form">
+            {/* Phần 1: Thông tin cơ bản */}
+            <div className="tpl-ed-section">
+              <div className="tpl-ed-sec-head">
+                <span className="tpl-ed-step-dot">1</span>
+                <strong>Thông tin mẫu việc</strong>
+              </div>
+
               <label className="field-group">
-                <span className="field-label">Mã mẫu *</span>
+                <span className="field-label">Tên mẫu việc *</span>
                 <input
                   className="field"
-                  placeholder="VD: VIDEO30, FANPAGE"
-                  value={form.code}
-                  onChange={(e) => setForm((p) => ({ ...p, code: e.target.value.toUpperCase() }))}
+                  placeholder="VD: Gửi Email giới thiệu SocGO theo ngành nghề"
+                  value={form.name}
+                  onChange={(e) => {
+                    const nextName = e.target.value;
+                    setForm((p) => ({
+                      ...p,
+                      name: nextName,
+                      code: !editing && (!p.code || p.code === slugifyTemplateCode(p.name))
+                        ? slugifyTemplateCode(nextName)
+                        : p.code,
+                    }));
+                  }}
                   required
                 />
               </label>
-              <label className="field-group">
-                <span className="field-label">Loại mẫu</span>
-                <select
-                  className="field"
-                  value={form.category}
-                  onChange={(e) => setForm((p) => ({ ...p, category: e.target.value as TemplateCategory }))}
-                >
-                  {(Object.keys(CATEGORY_META) as TemplateCategory[]).map((cat) => (
-                    <option key={cat} value={cat}>
-                      {CATEGORY_META[cat].label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
 
-            <label className="field-group">
-              <span className="field-label">Tên mẫu *</span>
-              <input
-                className="field"
-                placeholder="VD: Video quảng cáo 30 giây (Flow Veo 3.1)"
-                value={form.name}
-                onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))}
-                required
-              />
-            </label>
+              <div className="tpl-ed-grid3">
+                <label className="field-group">
+                  <span className="field-label">Mã gọi nhanh *</span>
+                  <input
+                    className="field"
+                    placeholder="VD: EMAIL_B2B"
+                    value={form.code}
+                    onChange={(e) =>
+                      setForm((p) => ({
+                        ...p,
+                        code: e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, '_'),
+                      }))
+                    }
+                    required
+                  />
+                </label>
 
-            <label className="field-group">
-              <span className="field-label">Mô tả</span>
-              <textarea
-                className="field"
-                rows={2}
-                placeholder="Mô tả ngắn quy trình, lưu ý hoặc giới hạn công cụ..."
-                value={form.description}
-                onChange={(e) => setForm((p) => ({ ...p, description: e.target.value }))}
-              />
-            </label>
+                <label className="field-group">
+                  <span className="field-label">Nhóm công việc</span>
+                  <select
+                    className="field"
+                    value={form.category}
+                    onChange={(e) => setForm((p) => ({ ...p, category: e.target.value as TemplateCategory }))}
+                  >
+                    {(Object.keys(CATEGORY_META) as TemplateCategory[]).map((cat) => (
+                      <option key={cat} value={cat}>
+                        {CATEGORY_META[cat].label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
 
-            <div className="tpl-form-grid">
-              <label className="field-group">
-                <span className="field-label">Biến bắt buộc (cách nhau bằng dấu phẩy)</span>
-                <input
-                  className="field"
-                  placeholder="chu_de, so_luong, doi_tuong"
-                  value={form.required_vars_text}
-                  onChange={(e) => setForm((p) => ({ ...p, required_vars_text: e.target.value }))}
-                />
-              </label>
-              <label className="field-group">
-                <span className="field-label">Thời gian dự kiến (phút)</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={14400}
-                  className="field"
-                  value={form.estimated_minutes}
-                  onChange={(e) => setForm((p) => ({ ...p, estimated_minutes: Number(e.target.value) || 30 }))}
-                />
-              </label>
-            </div>
-
-            <div className="tpl-steps-editor">
-              <div className="between" style={{ marginBottom: 8 }}>
-                <span className="strong small">Các bước thực hiện ({form.steps.length})</span>
-                <button type="button" className="btn sm" onClick={addStep}>
-                  <Plus style={{ width: 13, height: 13 }} /> Thêm bước
-                </button>
+                <label className="field-group">
+                  <span className="field-label">Thời lượng dự kiến (phút)</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={14400}
+                    className="field"
+                    value={form.estimated_minutes}
+                    onChange={(e) => setForm((p) => ({ ...p, estimated_minutes: Number(e.target.value) || 15 }))}
+                  />
+                </label>
               </div>
-              <div className="stack" style={{ gap: 10 }}>
-                {form.steps.map((st, idx) => (
-                  <div key={idx} className="tpl-step-edit-card">
-                    <div className="between" style={{ marginBottom: 6 }}>
-                      <span className="strong tiny">Bước {idx + 1}</span>
-                      {form.steps.length > 1 && (
+
+              <label className="field-group">
+                <span className="field-label">Mô tả ngắn quy trình</span>
+                <textarea
+                  className="field"
+                  rows={2}
+                  placeholder="Mô tả ngắn gọn mục đích mẫu này để AI CEO hiểu và chọn đúng khi cần..."
+                  value={form.description}
+                  onChange={(e) => setForm((p) => ({ ...p, description: e.target.value }))}
+                />
+              </label>
+            </div>
+
+            {/* Phần 2: Biến đầu vào chọn 1 chạm */}
+            {(() => {
+              const selectedVars = form.required_vars_text
+                .split(/[,\s]+/)
+                .map((v) => v.replace(/[{}]/g, '').trim())
+                .filter(Boolean);
+              const toggleQuickVar = (key: string) => {
+                const exists = selectedVars.includes(key);
+                const next = exists
+                  ? selectedVars.filter((k) => k !== key)
+                  : [...selectedVars, key];
+                setForm((p) => ({ ...p, required_vars_text: next.join(', ') }));
+              };
+              return (
+                <div className="tpl-ed-section">
+                  <div className="tpl-ed-sec-head">
+                    <span className="tpl-ed-step-dot">2</span>
+                    <strong>Thông tin cần điền mỗi khi chạy</strong>
+                    <span className="tiny muted">Bấm chọn nhanh</span>
+                  </div>
+
+                  <div className="tpl-ed-varchips">
+                    {QUICK_VAR_OPTIONS.map((opt) => {
+                      const active = selectedVars.includes(opt.key);
+                      return (
                         <button
+                          key={opt.key}
                           type="button"
-                          className="btn ghost sm tpl-del-btn"
-                          onClick={() => removeStep(idx)}
+                          className={`tpl-ed-varchip ${active ? 'active' : ''}`}
+                          onClick={() => toggleQuickVar(opt.key)}
                         >
-                          <Trash2 style={{ width: 12, height: 12 }} /> Xoá bước
+                          <span>{active ? '✓' : '+'}</span>
+                          <span>{opt.label}</span>
                         </button>
-                      )}
-                    </div>
+                      );
+                    })}
+                  </div>
+
+                  <label className="field-group">
+                    <span className="field-label tiny muted">Danh sách biến đã chọn (có thể tự gõ thêm, cách nhau bằng dấu phẩy)</span>
                     <input
                       className="field"
-                      placeholder="Tiêu đề bước (có thể dùng {chu_de}...)"
-                      value={st.title}
-                      onChange={(e) => updateStep(idx, { title: e.target.value })}
-                      required
+                      placeholder="VD: chu_de, so_luong, nganh_nghe"
+                      value={form.required_vars_text}
+                      onChange={(e) => setForm((p) => ({ ...p, required_vars_text: e.target.value }))}
                     />
-                    <div className="tpl-step-edit-row">
-                      <input
-                        className="field"
-                        placeholder="Phòng (VD: AI Marketing)"
-                        value={st.department || ''}
-                        onChange={(e) => updateStep(idx, { department: e.target.value })}
-                      />
-                      <input
-                        className="field"
-                        placeholder="AI nhận (VD: AI Content)"
-                        value={st.assignee_name || ''}
-                        onChange={(e) => updateStep(idx, { assignee_name: e.target.value })}
-                      />
-                      <select
-                        className="field"
-                        value={st.executor || 'claude'}
-                        onChange={(e) => updateStep(idx, { executor: e.target.value })}
-                      >
-                        <option value="claude">claude</option>
-                        <option value="chatgpt">chatgpt</option>
-                        <option value="gemini">gemini</option>
-                        <option value="flow">flow</option>
-                        <option value="zalo">zalo</option>
-                        <option value="email">email</option>
-                        <option value="antigravity">antigravity</option>
-                        <option value="browser">browser</option>
-                      </select>
+                  </label>
+                </div>
+              );
+            })()}
+
+            {/* Phần 3: Quy trình từng bước */}
+            <div className="tpl-ed-section">
+              <div className="between wrap" style={{ gap: 8 }}>
+                <div className="tpl-ed-sec-head" style={{ marginBottom: 0 }}>
+                  <span className="tpl-ed-step-dot">3</span>
+                  <strong>Các bước AI thực hiện ({form.steps.length})</strong>
+                </div>
+                <button type="button" className="btn sm" onClick={addStep}>
+                  <Plus style={{ width: 13, height: 13 }} />
+                  <span>Thêm bước</span>
+                </button>
+              </div>
+
+              <div className="stack" style={{ gap: 10 }}>
+                {form.steps.map((st, idx) => {
+                  const selectedVars = form.required_vars_text
+                    .split(/[,\s]+/)
+                    .map((v) => v.replace(/[{}]/g, '').trim())
+                    .filter(Boolean);
+                  const stepAutonomy = st.autonomy === 'red' ? 'red' : 'green';
+                  return (
+                    <div key={idx} className="tpl-step-edit-card">
+                      <div className="between wrap" style={{ gap: 6 }}>
+                        <div className="row" style={{ gap: 8 }}>
+                          <span className="tpl-step-num">{idx + 1}</span>
+                          <strong className="small" style={{ color: 'var(--ink)' }}>
+                            Bước {idx + 1}
+                          </strong>
+                        </div>
+                        <div className="row" style={{ gap: 6 }}>
+                          <div className="tpl-ed-autonomy">
+                            <button
+                              type="button"
+                              className={`tpl-ed-auto-btn ${stepAutonomy === 'green' ? 'is-green' : ''}`}
+                              onClick={() => updateStep(idx, { autonomy: 'green' })}
+                            >
+                              Tự chạy (Xanh)
+                            </button>
+                            <button
+                              type="button"
+                              className={`tpl-ed-auto-btn ${stepAutonomy === 'red' ? 'is-red' : ''}`}
+                              onClick={() => updateStep(idx, { autonomy: 'red' })}
+                            >
+                              Cần duyệt (Đỏ)
+                            </button>
+                          </div>
+                          {form.steps.length > 1 && (
+                            <button
+                              type="button"
+                              className="btn ghost sm tpl-del-btn"
+                              onClick={() => removeStep(idx)}
+                              title="Xóa bước này"
+                            >
+                              <Trash2 style={{ width: 13, height: 13 }} />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <label className="field-group">
+                        <span className="field-label tiny">Tên bước thực hiện *</span>
+                        <input
+                          className="field"
+                          placeholder="VD: Soạn nội dung email cho đối tác {nganh_nghe}"
+                          value={st.title}
+                          onChange={(e) => updateStep(idx, { title: e.target.value })}
+                          required
+                        />
+                      </label>
+
+                      <div className="tpl-step-edit-row">
+                        <label className="field-group">
+                          <span className="field-label tiny">Phòng ban</span>
+                          <select
+                            className="field"
+                            value={DEPARTMENT_OPTIONS.includes(st.department || '') ? st.department : 'AI Marketing'}
+                            onChange={(e) => updateStep(idx, { department: e.target.value })}
+                          >
+                            {DEPARTMENT_OPTIONS.map((d) => (
+                              <option key={d} value={d}>
+                                {d}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+
+                        <label className="field-group">
+                          <span className="field-label tiny">Nhân sự AI phụ trách</span>
+                          <select
+                            className="field"
+                            value={ASSIGNEE_OPTIONS.includes(st.assignee_name || '') ? st.assignee_name : 'AI Content'}
+                            onChange={(e) => updateStep(idx, { assignee_name: e.target.value })}
+                          >
+                            {ASSIGNEE_OPTIONS.map((a) => (
+                              <option key={a} value={a}>
+                                {a}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+
+                        <label className="field-group">
+                          <span className="field-label tiny">Công cụ thực hiện</span>
+                          <select
+                            className="field"
+                            value={st.executor || 'chatgpt'}
+                            onChange={(e) => updateStep(idx, { executor: e.target.value })}
+                          >
+                            {EXECUTOR_OPTIONS.map((ex) => (
+                              <option key={ex.value} value={ex.value}>
+                                {ex.label}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+
+                      <div className="field-group">
+                        <div className="between wrap" style={{ gap: 6 }}>
+                          <span className="field-label tiny">Hướng dẫn chi tiết cho AI</span>
+                          {selectedVars.length > 0 && (
+                            <div className="row wrap" style={{ gap: 4 }}>
+                              {selectedVars.slice(0, 6).map((v) => (
+                                <button
+                                  key={v}
+                                  type="button"
+                                  className="tpl-ed-insert-var"
+                                  title={`Chèn {${v}} vào hướng dẫn`}
+                                  onClick={() =>
+                                    updateStep(idx, {
+                                      prompt_template: `${st.prompt_template}${st.prompt_template ? ' ' : ''}{${v}}`,
+                                    })
+                                  }
+                                >
+                                  +{`{${v}}`}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                        <textarea
+                          className="field"
+                          rows={2}
+                          placeholder="Mô tả rõ yêu cầu, giọng văn, giới hạn để AI làm chuẩn ngay lần đầu..."
+                          value={st.prompt_template}
+                          onChange={(e) => updateStep(idx, { prompt_template: e.target.value })}
+                        />
+                      </div>
                     </div>
-                    <textarea
-                      className="field"
-                      rows={2}
-                      placeholder="Prompt mẫu (dùng {chu_de}, {so_luong}, {doi_tuong}, {thoi_luong}, {so_canh}...)"
-                      value={st.prompt_template}
-                      onChange={(e) => updateStep(idx, { prompt_template: e.target.value })}
-                    />
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
 
-            <div className="row" style={{ justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
+            <div className="tpl-ed-footer">
               <button type="button" className="btn" onClick={() => setFormOpen(false)}>
-                Huỷ
+                Hủy
               </button>
               <button type="submit" className="btn primary" disabled={saving}>
-                {saving ? 'Đang lưu...' : editing ? 'Lưu thay đổi' : 'Tạo mẫu'}
+                {saving ? 'Đang lưu...' : editing ? 'Lưu thay đổi' : 'Tạo mẫu việc'}
               </button>
             </div>
           </form>
