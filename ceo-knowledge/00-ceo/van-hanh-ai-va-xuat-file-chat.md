@@ -62,3 +62,20 @@ Tài liệu đúc kết từ đợt kiểm thử chịu tải 30–100 phiếu v
 - **Tự hồi phục phiếu `REWORK` & tin nhắn `read`:** Bấm *Yêu cầu làm lại* hoặc *Tiếp tục dự án* tự động đẩy phiếu về `QUEUED` (Worker nhận cả `QUEUED` và `REWORK`); tin nhắn Giám đốc bị kẹt `read` quá 90 giây (do deploy/restart) tự hồi phục về `new` để AI CEO trả lời không sót tin.
 - **Trích xuất Email / Zalo đa AI + dự phòng không phụ thuộc LLM:** Chạy theo chuỗi `Claude → ChatGPT → Gemini` và có bộ tách trực tiếp `Chủ đề / Nội dung` 0ms cho Email để không bao giờ kẹt `BLOCKED` khi Claude chạm hạn mức.
 - **Realtime & trải nghiệm người dùng:** Luồng SSE `/api/events` bật `X-Accel-Buffering: no`, khung chat tự cuộn theo `lastMessageId` (không kẹt ở giới hạn 250 tin), nút *Nghe* dùng giọng nữ tiếng Việt `/api/ceo/tts` tách câu ngắn + tải trước song song, và 2 trang **Dự án ↔ Công việc** liên thông 2 chiều qua `TaskDetailDrawer` dùng chung.
+
+## 7. Nâng cấp hệ thống & quy trình mới (14/12/2026)
+
+- **Tương tác nhóm Zalo chuẩn thành viên nhóm (`group_members`) & tách ngữ cảnh luồng:**
+  - Khi Giám đốc yêu cầu *tương tác nhóm / thành viên nhóm* → `worker` & `backend` chạy đúng chiến dịch loại `group`, gọi `getAllGroupMembers()` lấy thành viên thật trong đúng nhóm Zalo đã chỉ định (hỗ trợ *Nhắn tin riêng* và *Kết bạn*). **Cấm tuyệt đối** tự đổi sang nhóm khác nếu không tìm thấy tên nhóm khớp, và **cấm tuyệt đối** tự rơi về nhắn danh sách Bạn bè Zalo.
+  - Lịch sử `recentMessages` gửi cho AI CEO đã được tách biệt hoàn toàn theo từng luồng (`Toàn công ty` chỉ đọc tin `Toàn công ty`, dự án nào chỉ đọc tin dự án đó) để không bị lẫn số lượng/yêu cầu từ dự án cũ.
+- **Khai thác tự động Kho Email từ Danh bạ Đối Tác (22.471+ email sạch):**
+  - Tự tách nhiều email/đối tác, lọc sạch rác (`noreply@`, `wixpress@`, đuôi ảnh…), phân loại tự động theo **12 nhóm ngành chuẩn × 63 Tỉnh/Thành × 3 Miền**, tự đồng bộ ngầm sau khi thêm/quét Website và có nút đồng bộ 1 chạm.
+  - AI CEO nhận sẵn bảng thống kê email theo *Ngành × Tỉnh*; khi Giám đốc gọi *"gửi email cho N đối tác ngành X tại tỉnh/miền Y"* (không cần ghi sẵn `@`), hệ thống tự bốc từ Danh bạ Đối Tác/CRM (chống gửi trùng 7 ngày) và chạy ngay (khung giờ `00:00–23:59`).
+  - Giao diện *Email → Lên chiến dịch* đã thiết kế lại 2 cột gọn (PC + Mobile), hỗ trợ **Lấy tất cả** (tối đa 25.000 email/chiến dịch, mặc định bật sẵn) tự chia lịch gửi dần theo trần ngày cho tới khi hoàn thành.
+- **Khai thác tự động Kho SĐT di động từ Danh bạ Đối Tác cho Zalo (185.082+ SĐT):**
+  - Tự lọc chỉ giữ **SĐT di động VN 10 số** (`03/05/07/08/09`), loại toàn bộ số máy bàn (`02x`) & tổng đài (`1800/1900`), ưu tiên đối tác `Có Zalo`, tự loại bạn bè cũ (khi kết bạn người lạ) và chống spam 14 ngày.
+  - Hỗ trợ **Lấy tất cả** (tối đa 10.000 SĐT/chiến dịch, mặc định bật sẵn) tự chạy dần theo trần an toàn mỗi ngày (`20 kết bạn/ngày/nick`, `30 nhắn người lạ/ngày/nick`) tới khi hoàn thành.
+  - AI CEO nhận sẵn thống kê SĐT di động theo *Ngành × Tỉnh* để lập chiến dịch Kết bạn / Nhắn người lạ bằng 1 câu lệnh.
+- **Mạng xã hội (Facebook · TikTok · YouTube) tối giản & Lịch đăng liên thông Việc định kỳ:**
+  - 3 mục **Facebook / TikTok / YouTube** chỉ lưu **Tên kênh + Link kênh** (không cấu hình OAuth/Token phức tạp). AI CEO luôn nhận sẵn danh sách link kênh đã lưu để truy cập và đăng bài đúng kênh.
+  - Tách riêng **Kho nội dung** (`/social/posts` — bấm trực tiếp vào từng bài để xem ảnh/video, chỉnh sửa, sao chép hoặc hẹn giờ đăng) và **Lịch đăng** (`/social/schedule` — gồm *Lịch đang lên* đồng bộ 2 chiều với **Việc định kỳ** `/recurring` + bài hẹn giờ 1 lần, và *Lịch sử lịch đăng*). Khi lập lịch đăng định kỳ cho Mạng xã hội, dùng tiền tố `[MXH]` kèm nền tảng + tên kênh + link kênh để hiển thị đồng bộ ở cả 2 trang.
