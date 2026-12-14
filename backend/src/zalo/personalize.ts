@@ -126,24 +126,77 @@ export interface VietnameseSalutation {
   organizationName?: string;
 }
 
-export function inferVietnameseSalutation(fullName?: string | null): VietnameseSalutation {
+export interface PersonalizeOptions {
+  /** Giới tính từ hồ sơ Zalo thật: 0 = Nam, 1 = Nữ, 2 = Không xác định */
+  gender?: number | null;
+  /** Tên công ty/đơn vị gốc (dùng cho biến {ten_don_vi} khi đã ưu tiên tên Zalo cá nhân) */
+  organizationName?: string | null;
+}
+
+const STRICT_SURNAMES = new Set([
+  'nguyen', 'tran', 'pham', 'huynh', 'phan', 'bui', 'dang', 'duong',
+  'truong', 'doan', 'trinh', 'luong', 'vo', 'vu', 'dinh', 'phung', 'quach',
+]);
+
+const FEMALE_ANH_MIDDLE = new Set([
+  'ngoc', 'ngo', 'phuong', 'lan', 'thu', 'thao', 'quynh', 'mai', 'hong',
+  'kim', 'bich', 'my', 'tram', 'van', 'kieu', 'truc', 'diep', 'huyen',
+  'thuy', 'nguyet', 'nhu', 'linh', 'yen', 'trang', 'ha', 'chau', 'chi',
+]);
+
+const MALE_ANH_MIDDLE = new Set([
+  'tuan', 'duc', 'viet', 'quoc', 'hoang', 'hung', 'duy', 'huy', 'cong',
+  'manh', 'quang', 'the', 'tien', 'trung', 'hai', 'nam', 'minh', 'gia', 'bao',
+]);
+
+function extractPreferredGivenName(parts: string[], normParts: string[]): string {
+  if (parts.length <= 1) return parts[0] || '';
+  const lastNorm = normParts[normParts.length - 1] || '';
+  const prevNorm = normParts[normParts.length - 2] || '';
+
+  if (parts.length === 2) {
+    // Tên Zalo 2 từ kiểu tên kép ("Ngọc Anh", "Ngo Anh", "Tuấn Anh", "Hồng Nhung", "Thu Trang"...)
+    if (lastNorm === 'anh' && !STRICT_SURNAMES.has(prevNorm)) {
+      return `${parts[0]} ${parts[1]}`;
+    }
+    if (!STRICT_SURNAMES.has(normParts[0])) {
+      return `${parts[0]} ${parts[1]}`;
+    }
+    return parts[1];
+  }
+
+  // Tên đầy đủ 3–4 từ: giữ 2 từ cuối nếu kết thúc bằng "Anh" (VD: "Nguyễn Thị Ngọc Anh" -> "Ngọc Anh")
+  if (lastNorm === 'anh' && prevNorm !== 'thi' && prevNorm !== 'van' && !STRICT_SURNAMES.has(prevNorm)) {
+    return `${parts[parts.length - 2]} ${parts[parts.length - 1]}`;
+  }
+  return parts[parts.length - 1];
+}
+
+export function inferVietnameseSalutation(
+  fullName?: string | null,
+  gender?: number | null
+): VietnameseSalutation {
   const raw = (fullName || '').trim();
+  const genderPronoun = gender === 0 ? 'anh' : gender === 1 ? 'chị' : null;
+
   if (!raw || /^\d+$/.test(raw) || raw.toLowerCase().startsWith('zalo ')) {
-    return { pronoun: 'anh/chị', shortName: 'anh/chị', isOrganization: false };
+    return { pronoun: genderPronoun || 'anh/chị', shortName: genderPronoun || 'anh/chị', isOrganization: false };
   }
 
   const lower = normalizeToken(raw);
   if (/^(anh|mr\.?)\s+/.test(lower)) {
     const namePart = raw.replace(/^(anh|mr\.?)\s+/i, '').trim();
     if (!isOrganizationName(namePart)) {
-      const shortName = namePart.split(/\s+/).filter(Boolean).pop() || namePart || raw;
+      const np = namePart.split(/\s+/).filter(Boolean);
+      const shortName = extractPreferredGivenName(np, np.map(normalizeToken)) || namePart || raw;
       return { pronoun: 'anh', shortName, isOrganization: false };
     }
   }
   if (/^(chi|ms\.?|mrs\.?)\s+/.test(lower)) {
     const namePart = raw.replace(/^(chị|chi|ms\.?|mrs\.?)\s+/i, '').trim();
     if (!isOrganizationName(namePart)) {
-      const shortName = namePart.split(/\s+/).filter(Boolean).pop() || namePart || raw;
+      const np = namePart.split(/\s+/).filter(Boolean);
+      const shortName = extractPreferredGivenName(np, np.map(normalizeToken)) || namePart || raw;
       return { pronoun: 'chị', shortName, isOrganization: false };
     }
   }
@@ -151,23 +204,28 @@ export function inferVietnameseSalutation(fullName?: string | null): VietnameseS
   // Nếu là tên doanh nghiệp / dự án / tổ chức -> KHÔNG cắt từ cuối đoán giới tính!
   if (isOrganizationName(raw)) {
     return {
-      pronoun: 'anh/chị',
-      shortName: 'anh/chị',
+      pronoun: genderPronoun || 'anh/chị',
+      shortName: genderPronoun || 'anh/chị',
       isOrganization: true,
       organizationName: raw,
     };
   }
 
   const parts = raw.split(/\s+/).filter(Boolean);
-  const shortName = parts[parts.length - 1] || raw;
   const normParts = parts.map(normalizeToken);
   const viLowerParts = parts.map((p) => p.toLocaleLowerCase('vi'));
+  const shortName = extractPreferredGivenName(parts, normParts) || raw;
 
+  // Tầng 1: Ưu tiên giới tính thật từ hồ sơ Zalo (0 = Nam, 1 = Nữ)
+  if (genderPronoun) {
+    return { pronoun: genderPronoun, shortName, isOrganization: false };
+  }
+
+  // Tầng 2: Suy đoán thông minh theo tên đệm & tên riêng tiếng Việt
   if (normParts.includes('thi')) {
     return { pronoun: 'chị', shortName, isOrganization: false };
   }
 
-  // Phân biệt "Vân" (nữ) vs "Văn" (tên đệm nam)
   const lastViLower = viLowerParts[viLowerParts.length - 1] || '';
   if (lastViLower === 'vân') {
     return { pronoun: 'chị', shortName, isOrganization: false };
@@ -177,6 +235,16 @@ export function inferVietnameseSalutation(fullName?: string | null): VietnameseS
   }
 
   const lastToken = normParts[normParts.length - 1] || '';
+  const prevToken = normParts.length >= 2 ? normParts[normParts.length - 2] : '';
+  if (lastToken === 'anh' && prevToken) {
+    if (FEMALE_ANH_MIDDLE.has(prevToken)) {
+      return { pronoun: 'chị', shortName, isOrganization: false };
+    }
+    if (MALE_ANH_MIDDLE.has(prevToken)) {
+      return { pronoun: 'anh', shortName, isOrganization: false };
+    }
+  }
+
   if (FEMALE_TOKENS.has(lastToken)) {
     return { pronoun: 'chị', shortName, isOrganization: false };
   }
@@ -187,22 +255,34 @@ export function inferVietnameseSalutation(fullName?: string | null): VietnameseS
   return { pronoun: 'anh/chị', shortName, isOrganization: false };
 }
 
-export function personalizeZaloMessage(template: string, recipientName?: string | null): string {
-  const { pronoun, shortName, isOrganization, organizationName } = inferVietnameseSalutation(recipientName);
+const NAME_PLACEHOLDER_RE =
+  /\{ten\}|\[customer_name\]|\[(?:tên|ten)(?:\s+(?:doanh\s+nghiệp|doanh\s+nghiep|công\s+ty|cong\s+ty|khách\s+hàng|khach\s+hang|khách|khach|đối\s+tác|doi\s+tac|người\s+nhận|nguoi\s+nhan|riêng|rieng))?\]|\[name\]/gi;
+
+const PRONOUN_PLACEHOLDER_RE = /\{xung_ho\}|\[anh\/ch[ịi]\]|\[xưng\s*hô\]|\[xung\s*ho\]/gi;
+
+export function personalizeZaloMessage(
+  template: string,
+  recipientName?: string | null,
+  options?: PersonalizeOptions
+): string {
+  const { pronoun, shortName, isOrganization, organizationName } = inferVietnameseSalutation(
+    recipientName,
+    options?.gender
+  );
   const fullDisplay =
-    isOrganization || shortName === 'anh/chị' || shortName === 'bạn'
+    isOrganization || shortName === 'anh/chị' || shortName === 'anh' || shortName === 'chị' || shortName === 'bạn'
       ? shortName
       : pronoun === 'anh/chị'
         ? `anh/chị ${shortName}`
         : `${pronoun} ${shortName}`;
-  const orgDisplay = organizationName || (recipientName || '').trim() || 'đơn vị';
+  const orgDisplay =
+    (options?.organizationName || '').trim() || organizationName || (recipientName || '').trim() || 'đơn vị';
 
   return template
     .replace(/\r\n/g, '\n')
     .replace(/\{ten_don_vi\}/gi, orgDisplay)
-    .replace(/\{ten\}/gi, fullDisplay)
-    .replace(/\[customer_name\]/gi, fullDisplay)
-    .replace(/\{xung_ho\}/gi, pronoun)
+    .replace(NAME_PLACEHOLDER_RE, fullDisplay)
+    .replace(PRONOUN_PLACEHOLDER_RE, pronoun)
     .replace(/\[icon\]/gi, () => RANDOM_ICONS[Math.floor(Math.random() * RANDOM_ICONS.length)])
     .split('\n')
     .map((line) => line.replace(/[ \t]{2,}/g, ' ').trimEnd())

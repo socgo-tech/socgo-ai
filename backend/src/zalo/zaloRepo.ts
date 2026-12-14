@@ -675,6 +675,34 @@ class ZaloRepository {
   }
 
   /** Tìm ảnh đại diện Zalo theo danh sách UID (bạn bè đã đồng bộ, rồi hội thoại). */
+  async findFriendProfileByUid(
+    uid: string
+  ): Promise<{ displayName: string; gender: number; avatar: string | null } | null> {
+    const clean = String(uid || '').replace(/^(group_|friend_|peer_)/, '').trim();
+    if (!clean) return null;
+    const cid = await this.ensureCompanyId();
+    const res = await getPool().query<{
+      display_name: string | null;
+      zalo_name: string | null;
+      gender: number | null;
+      avatar: string | null;
+    }>(
+      `SELECT display_name, zalo_name, gender, avatar
+         FROM public.zalo_friends
+        WHERE company_id = $1 AND zalo_user_id = $2
+        ORDER BY updated_at DESC
+        LIMIT 1`,
+      [cid, clean]
+    );
+    const row = res.rows[0];
+    if (!row) return null;
+    return {
+      displayName: (row.display_name || row.zalo_name || '').trim(),
+      gender: typeof row.gender === 'number' ? row.gender : 2,
+      avatar: row.avatar || null,
+    };
+  }
+
   async findAvatarsByUids(uids: string[]): Promise<Map<string, string>> {
     const out = new Map<string, string>();
     const clean = Array.from(new Set(uids.filter(Boolean)));

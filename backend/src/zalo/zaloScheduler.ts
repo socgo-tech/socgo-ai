@@ -368,7 +368,9 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
   // Choose content (use variant occasionally if provided)
   const rawTemplate =
     camp.variant_content && camp.sent_count % 2 === 1 ? camp.variant_content : camp.message_content;
-  const finalMsg = personalizeZaloMessage(rawTemplate, target.name || chosenAcc.name);
+  let finalMsg = personalizeZaloMessage(rawTemplate, target.name || chosenAcc.name, {
+    organizationName: target.name || undefined,
+  });
 
   let sendOk = false;
   let countQuota = true;
@@ -377,9 +379,39 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
   let resolvedUid = target.uid || target.group_id || '';
   let resolvedName = target.name || target.group_link || target.phone || resolvedUid || 'Đối tượng Zalo';
   let resolvedAvatar: string | null = null;
+  let resolvedGender: number | null = null;
 
   const taskType = effectiveTaskType(camp.task_type, target);
   try {
+    // Ưu tiên tra cứu hồ sơ Zalo THẬT (tên Zalo + giới tính) TRƯỚC khi cá nhân hóa tin nhắn
+    if ((taskType === 'message' || taskType === 'friend') && !target.is_self && resolvedUid !== 'self') {
+      if (resolvedUid) {
+        const friendProf = await zaloRepo.findFriendProfileByUid(resolvedUid).catch(() => null);
+        if (friendProf) {
+          resolvedGender = friendProf.gender;
+          if (friendProf.avatar) resolvedAvatar = friendProf.avatar;
+          const profileName = friendProf.displayName || target.name || chosenAcc.name;
+          if (friendProf.displayName) resolvedName = friendProf.displayName;
+          finalMsg = personalizeZaloMessage(rawTemplate, profileName, {
+            gender: resolvedGender,
+            organizationName: target.name || undefined,
+          });
+        }
+      } else if (target.phone) {
+        const found = await zaloPersonalService.findUserByPhone(chosenAcc.id, target.phone);
+        resolvedUid = found.uid;
+        resolvedGender = found.gender;
+        resolvedAvatar = found.avatar || null;
+        const hasRealZaloName = Boolean(found.displayName && found.displayName !== found.phone);
+        const profileName = hasRealZaloName ? found.displayName : target.name || found.displayName;
+        if (hasRealZaloName) resolvedName = found.displayName;
+        finalMsg = personalizeZaloMessage(rawTemplate, profileName, {
+          gender: resolvedGender,
+          organizationName: target.name || undefined,
+        });
+      }
+    }
+
     if (taskType === 'join_group') {
       const link = target.group_link || '';
       if (!link) throw new Error('Thiếu liên kết nhóm Zalo (https://zalo.me/g/...).');
@@ -403,9 +435,9 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
       const friendGreeting = splitZaloMessageParts(finalMsg, 5).join(' ') || finalMsg;
       const res = await zaloPersonalService.sendFriendRequest(chosenAcc.id, {
         phone: target.phone,
-        userId: target.uid,
+        userId: resolvedUid || target.uid,
         message: friendGreeting,
-        displayName: target.name,
+        displayName: resolvedName || target.name,
       });
       resolvedUid = res.uid || resolvedUid;
       resolvedName = res.displayName || resolvedName;
@@ -434,14 +466,10 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
       resolvedUid = gid;
     } else {
       // Direct message (friend / stranger / self-test)
-      let threadId = target.uid || '';
+      let threadId = resolvedUid || target.uid || '';
       if (target.is_self || threadId === 'self') {
         threadId = chosenAcc.zalo_id || '';
         resolvedName = target.name || `${chosenAcc.name} (Chính mình)`;
-      } else if (!threadId && target.phone) {
-        const found = await zaloPersonalService.findUserByPhone(chosenAcc.id, target.phone);
-        threadId = found.uid;
-        resolvedName = target.name || found.displayName;
       }
       if (!threadId) throw new Error('Không tìm thấy UID người nhận Zalo.');
       const { sentParts } = await sendCampaignContent(chosenAcc.id, threadId, false, finalMsg, camp.attachments);

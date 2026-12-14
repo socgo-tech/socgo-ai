@@ -1089,6 +1089,7 @@ class ZaloPersonalService {
       uid: String(result.uid || result.userId || result.id || ''),
       displayName: result.display_name || result.zalo_name || result.displayName || cleanPhone,
       avatar: result.avatar || null,
+      gender: typeof result.gender === 'number' ? result.gender : 2,
       phone: cleanPhone,
     };
   }

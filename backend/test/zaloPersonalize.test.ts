@@ -144,4 +144,29 @@ describe('Zalo personalization & multi-message splitting', () => {
     expect(detectProvinceFromText('gui tin cho doi tac du lich o TP.HCM')?.province).toBe('TP. Hồ Chí Minh');
     expect(detectProvinceFromText('gui tin cho doi tac toan quoc tai ha noi')).toBeNull();
   });
+
+  it('uses real Zalo profile gender, keeps compound names like Ngọc Anh / Ngo Anh, and replaces [Tên Doanh Nghiệp]', () => {
+    const tpl =
+      'Chào [Tên Doanh Nghiệp],\n\nChúng tôi rất vui được kết nối với {xung_ho}! SocGO xin giới thiệu dịch vụ hỗ trợ phát triển doanh nghiệp du lịch của {xung_ho}.';
+
+    expect(personalizeZaloMessage(tpl, 'Ngọc Anh', { gender: 1, organizationName: 'Du Lịch ABC' })).toBe(
+      'Chào chị Ngọc Anh,\n\nChúng tôi rất vui được kết nối với chị! SocGO xin giới thiệu dịch vụ hỗ trợ phát triển doanh nghiệp du lịch của chị.'
+    );
+
+    expect(personalizeZaloMessage(tpl, 'Ngo Anh', { gender: 1 })).toBe(
+      'Chào chị Ngo Anh,\n\nChúng tôi rất vui được kết nối với chị! SocGO xin giới thiệu dịch vụ hỗ trợ phát triển doanh nghiệp du lịch của chị.'
+    );
+
+    expect(personalizeZaloMessage('Chào {ten}, {xung_ho} rảnh không?', 'Nguyễn Thị Ngọc Anh')).toBe(
+      'Chào chị Ngọc Anh, chị rảnh không?'
+    );
+
+    expect(personalizeZaloMessage('Chào [Tên Khách Hàng], [Anh/Chị] xem nhé!', 'Tuấn Anh', { gender: 0 })).toBe(
+      'Chào anh Tuấn Anh, anh xem nhé!'
+    );
+
+    expect(
+      personalizeZaloMessage('Chào [Tên Doanh Nghiệp], bên {ten_don_vi} quan tâm không?', 'Khu Công Nghiệp Đông Mai')
+    ).toBe('Chào anh/chị, bên Khu Công Nghiệp Đông Mai quan tâm không?');
+  });
 });
