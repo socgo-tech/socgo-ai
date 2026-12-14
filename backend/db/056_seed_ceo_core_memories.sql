@@ -4,11 +4,28 @@
 -- Chi chen neu chua ton tai tieu de tuong ung (khong ghi de chinh sua cua Giam doc).
 -- ============================================================================
 
+-- Chuan hoa company_id default va du lieu cu (neu 054 da chay truoc do)
+ALTER TABLE public.ceo_memories
+  ALTER COLUMN company_id SET DEFAULT '11111111-1111-4111-8111-111111111111';
+ALTER TABLE public.ceo_memory_summaries
+  ALTER COLUMN company_id SET DEFAULT '11111111-1111-4111-8111-111111111111';
+UPDATE public.ceo_memories
+   SET company_id = '11111111-1111-4111-8111-111111111111'::uuid
+ WHERE company_id = '11111111-1111-4111-8111-000000000001'::uuid;
+UPDATE public.ceo_memory_summaries
+   SET company_id = '11111111-1111-4111-8111-111111111111'::uuid
+ WHERE company_id = '11111111-1111-4111-8111-000000000001'::uuid
+   AND NOT EXISTS (
+     SELECT 1 FROM public.ceo_memory_summaries s2
+      WHERE s2.company_id = '11111111-1111-4111-8111-111111111111'::uuid
+        AND s2.thread_key = public.ceo_memory_summaries.thread_key
+   );
+
 INSERT INTO public.ceo_memories (
   company_id, project_id, category, title, content, tags, importance, pinned, status
 )
 SELECT
-  '11111111-1111-4111-8111-000000000001'::uuid,
+  '11111111-1111-4111-8111-111111111111'::uuid,
   NULL,
   v.category,
   v.title,
@@ -124,7 +141,7 @@ FROM (
 WHERE NOT EXISTS (
   SELECT 1
     FROM public.ceo_memories m
-   WHERE m.company_id = '11111111-1111-4111-8111-000000000001'::uuid
+   WHERE m.company_id = '11111111-1111-4111-8111-111111111111'::uuid
      AND m.title = v.title
      AND m.status = 'active'
 );

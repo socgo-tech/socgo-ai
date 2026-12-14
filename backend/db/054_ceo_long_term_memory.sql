@@ -7,7 +7,7 @@
 
 CREATE TABLE IF NOT EXISTS public.ceo_memories (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  company_id UUID NOT NULL DEFAULT '11111111-1111-4111-8111-000000000001',
+  company_id UUID NOT NULL DEFAULT '11111111-1111-4111-8111-111111111111',
   project_id UUID NULL,
   category TEXT NOT NULL CHECK (category IN (
     'hard_rule',
@@ -38,7 +38,7 @@ CREATE INDEX IF NOT EXISTS idx_ceo_memories_project
 
 CREATE TABLE IF NOT EXISTS public.ceo_memory_summaries (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  company_id UUID NOT NULL DEFAULT '11111111-1111-4111-8111-000000000001',
+  company_id UUID NOT NULL DEFAULT '11111111-1111-4111-8111-111111111111',
   thread_key TEXT NOT NULL,
   project_id UUID NULL,
   summary TEXT NOT NULL DEFAULT '',

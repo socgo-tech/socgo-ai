@@ -233,7 +233,7 @@ UPDATE task_templates
 -- Nap tri thuc 12 Mau viec san cho AI CEO (khong tao trung neu da co)
 INSERT INTO public.knowledge (company_id, layer, title, content, tags, verified)
 SELECT
-  '11111111-1111-4111-8111-000000000001'::uuid,
+  '11111111-1111-4111-8111-111111111111'::uuid,
   'ceo',
   'Danh mục 12 Mẫu việc chuẩn SocGO (/templates) & cách kích hoạt theo Deadline',
   'Hệ thống có 12 Mẫu việc chuẩn sẵn sàng chạy 1 chạm hoặc gọi bằng mã trong chat:
@@ -252,6 +252,6 @@ Khi Giám đốc nhắc mã mẫu hoặc chọn mẫu kèm deadline (Gấp / Hô
   TRUE
 WHERE NOT EXISTS (
   SELECT 1 FROM public.knowledge
-   WHERE company_id = '11111111-1111-4111-8111-000000000001'::uuid
+   WHERE company_id = '11111111-1111-4111-8111-111111111111'::uuid
      AND title = 'Danh mục 12 Mẫu việc chuẩn SocGO (/templates) & cách kích hoạt theo Deadline'
 );

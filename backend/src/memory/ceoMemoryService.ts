@@ -1,4 +1,5 @@
 import { getPool } from '../db/pgClient.js';
+import { config } from '../config.js';
 import { repo } from '../db/index.js';
 import { resolveGeminiApiKey, resolveOpenAiApiKey } from '../routes/settings.js';
 import { logInfo, logWarn } from '../utils/logger.js';
@@ -77,7 +78,7 @@ const VALID_CATEGORIES = new Set<CeoMemoryCategory>([
   'lesson_learned',
 ]);
 
-const DEFAULT_COMPANY_ID = '11111111-1111-4111-8111-000000000001';
+const DEFAULT_COMPANY_ID = config.defaultCompanyId;
 
 const STOPWORDS = new Set([
   'cua', 'cho', 'voi', 'trong', 'nhung', 'cac', 'nay', 'kia', 'mot', 'hai', 'ba',
