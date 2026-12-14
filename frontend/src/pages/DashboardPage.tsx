@@ -421,46 +421,47 @@ export function DashboardPage() {
                 </div>
                 <div className="v2-composer-footer">
                   <div className="v2-composer-tools">
-                    <label
-                      className="btn ghost sm v2-composer-attach"
-                      style={{ cursor: 'pointer' }}
-                      title="Đính kèm tệp hoặc dán ảnh (Ctrl+V)"
-                    >
-                      <Paperclip className="icon" style={{ width: 15, height: 15 }} />
-                      <span>Đính kèm</span>
-                      <input
-                        type="file"
-                        multiple
-                        hidden
-                        onChange={(e) => {
-                          attachments.addFiles(e.target.files, 'picker');
-                          e.target.value = '';
-                        }}
-                      />
-                    </label>
-                    <button
-                      type="button"
-                      className={`btn ghost sm v2-composer-tpl-btn ${tplPickerOpen ? 'is-active' : ''}`}
-                      title="Chọn nhanh Mẫu việc chuẩn cho AI CEO"
-                      onClick={() => setTplPickerOpen(true)}
-                    >
-                      <Layers className="icon" style={{ width: 14, height: 14 }} />
-                      <span className="v2-tpl-pc">Chọn mẫu</span>
-                      <span className="v2-tpl-mb">Mẫu</span>
-                    </button>
-                    <select
-                      className="field v2-composer-project"
-                      aria-label="Chọn dự án"
-                      value={selectedProjectId}
-                      onChange={(e) => setSelectedProjectId(e.target.value)}
-                    >
-                      <option value="">Tất cả dự án</option>
-                      {projects.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name}
-                        </option>
-                      ))}
-                    </select>
+                    <div className="v2-composer-row-main">
+                      <label
+                        className="btn ghost sm v2-composer-icon-btn v2-composer-attach"
+                        style={{ cursor: 'pointer' }}
+                        title="Đính kèm tệp hoặc dán ảnh (Ctrl+V)"
+                        aria-label="Đính kèm tệp hoặc dán ảnh"
+                      >
+                        <Paperclip className="icon" style={{ width: 16, height: 16 }} />
+                        <input
+                          type="file"
+                          multiple
+                          hidden
+                          onChange={(e) => {
+                            attachments.addFiles(e.target.files, 'picker');
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        className={`btn ghost sm v2-composer-icon-btn v2-composer-tpl-btn ${tplPickerOpen ? 'is-active' : ''}`}
+                        title="Chọn nhanh Mẫu việc chuẩn cho AI CEO"
+                        aria-label="Chọn mẫu việc"
+                        onClick={() => setTplPickerOpen(true)}
+                      >
+                        <Layers className="icon" style={{ width: 16, height: 16 }} />
+                      </button>
+                      <select
+                        className="field v2-composer-project"
+                        aria-label="Chọn dự án"
+                        value={selectedProjectId}
+                        onChange={(e) => setSelectedProjectId(e.target.value)}
+                      >
+                        <option value="">Tất cả dự án</option>
+                        {projects.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                     <div className="v2-composer-approve-group">
                       <button
                         type="button"

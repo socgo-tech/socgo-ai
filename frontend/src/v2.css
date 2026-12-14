@@ -10088,81 +10088,6 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
     flex-wrap: wrap;
     gap: 8px 12px;
   }
-  .v2-composer-footer {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
-    padding: 10px;
-    border-top: 1px solid var(--border);
-  }
-  .v2-composer-tools,
-  .v2-composer-approve-group {
-    display: contents;
-  }
-  .v2-composer-footer .v2-composer-attach,
-  .v2-composer-footer .v2-composer-project,
-  .v2-composer-footer .v2-composer-approve-btn,
-  .v2-composer-footer .v2-composer-delay {
-    display: inline-flex;
-    width: 100%;
-    max-width: none;
-    min-width: 0;
-    height: 40px;
-    min-height: 40px;
-    margin: 0;
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    background: var(--surface);
-    font-size: 13px;
-    font-weight: 500;
-  }
-  .v2-composer-footer .v2-composer-attach,
-  .v2-composer-footer .v2-composer-approve-btn {
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    padding: 0 10px;
-    color: var(--text);
-  }
-  .v2-composer-footer .v2-composer-project,
-  .v2-composer-footer .v2-composer-delay {
-    padding: 0 10px;
-    color: var(--ink);
-  }
-  .v2-composer-footer .v2-composer-approve-btn.is-on {
-    border-color: color-mix(in srgb, var(--success, #16a34a) 40%, var(--border));
-    background: color-mix(in srgb, var(--success, #16a34a) 9%, var(--surface));
-    color: var(--success, #15803d);
-  }
-  /* auto-approve off: no timing select, toggle takes the whole row */
-  .v2-composer-footer .v2-composer-approve-btn:last-child {
-    grid-column: 1 / -1;
-  }
-  .v2-composer-submit {
-    grid-column: 1 / -1;
-    height: 44px;
-    border-radius: 10px;
-    justify-content: center;
-    font-size: 14px;
-  }
-  /* Quick suggestions: one clean swipeable row */
-  .v2-suggestions {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    scrollbar-width: none;
-    margin-right: -16px;
-    padding-right: 16px;
-  }
-  .v2-suggestions::-webkit-scrollbar {
-    display: none;
-  }
-  .v2-suggestion {
-    flex: 0 0 auto;
-    white-space: nowrap;
-    height: 34px;
-    border-radius: 999px;
-    padding: 0 12px;
-  }
 }
 
 /* ==========================================================================
@@ -16708,20 +16633,34 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
   margin-bottom: 12px;
   gap: 8px;
 }
-.v2-composer-tpl-btn {
+.v2-composer-row-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.v2-composer-icon-btn {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 34px !important;
+  height: 34px !important;
+  min-width: 34px !important;
+  min-height: 34px !important;
+  padding: 0 !important;
+  border-radius: 8px !important;
   border: 1px solid var(--border) !important;
   background: var(--surface, #fff) !important;
-  color: var(--ink) !important;
-  white-space: nowrap;
+  color: var(--muted, #475569) !important;
+  flex: 0 0 34px !important;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
-.v2-composer-tpl-btn:hover,
+.v2-composer-icon-btn:hover,
 .v2-composer-tpl-btn.is-active {
   border-color: var(--primary) !important;
   color: var(--primary-text, var(--primary)) !important;
   background: var(--primary-soft, #eff6ff) !important;
-}
-.v2-tpl-mb {
-  display: none;
 }
 
 @media (max-width: 768px) {
@@ -16732,57 +16671,77 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
     margin-bottom: 10px;
   }
   .v2-composer-footer {
+    display: flex !important;
     flex-direction: column !important;
     align-items: stretch !important;
     gap: 8px !important;
+    padding: 10px !important;
+    border-top: 1px solid var(--border);
   }
   .v2-composer-tools {
     display: flex !important;
-    flex-wrap: wrap !important;
-    align-items: center !important;
-    gap: 6px !important;
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 8px !important;
     width: 100%;
   }
-  .v2-composer-attach,
-  .v2-composer-tpl-btn {
-    height: 34px !important;
-    padding: 0 10px !important;
-    flex: 0 0 auto;
+  .v2-composer-row-main {
+    display: flex !important;
+    align-items: center !important;
+    gap: 8px !important;
+    width: 100%;
   }
-  .v2-tpl-pc {
-    display: none;
-  }
-  .v2-tpl-mb {
-    display: inline;
+  .v2-composer-icon-btn {
+    width: 38px !important;
+    height: 38px !important;
+    min-width: 38px !important;
+    min-height: 38px !important;
+    flex: 0 0 38px !important;
+    border-radius: 9px !important;
   }
   .v2-composer-project {
-    flex: 1 1 130px !important;
+    flex: 1 1 0 !important;
+    width: 100% !important;
     min-width: 0 !important;
-    max-width: 100% !important;
-    height: 34px !important;
-    font-size: 12.5px !important;
+    max-width: none !important;
+    height: 38px !important;
+    min-height: 38px !important;
+    padding: 0 10px !important;
+    border-radius: 9px !important;
+    font-size: 13px !important;
   }
   .v2-composer-approve-group {
-    width: 100%;
     display: flex !important;
-    align-items: center;
-    gap: 6px;
+    align-items: center !important;
+    gap: 8px !important;
+    width: 100% !important;
   }
   .v2-composer-approve-btn {
-    flex: 0 0 auto;
-    height: 34px !important;
+    flex: 1 1 auto !important;
+    justify-content: center !important;
+    height: 38px !important;
+    min-height: 38px !important;
+    padding: 0 10px !important;
+    border-radius: 9px !important;
+    font-size: 13px !important;
   }
   .v2-composer-delay {
-    flex: 1 1 auto !important;
-    min-width: 0 !important;
-    height: 34px !important;
-    font-size: 12.5px !important;
+    display: block !important;
+    flex: 0 0 112px !important;
+    width: 112px !important;
+    height: 38px !important;
+    min-height: 38px !important;
+    padding: 0 8px !important;
+    border-radius: 9px !important;
+    font-size: 13px !important;
   }
   .v2-composer-submit {
     width: 100% !important;
     justify-content: center !important;
-    height: 40px !important;
+    height: 42px !important;
+    min-height: 42px !important;
     font-size: 14px !important;
+    font-weight: 600 !important;
     border-radius: 10px !important;
   }
   .v2-suggestions {
@@ -16798,5 +16757,8 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
   .v2-suggestion {
     flex: 0 0 auto !important;
     white-space: nowrap;
+    height: 34px;
+    border-radius: 999px;
+    padding: 0 12px;
   }
 }
