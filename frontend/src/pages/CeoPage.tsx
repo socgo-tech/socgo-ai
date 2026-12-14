@@ -838,16 +838,8 @@ export function CeoPage() {
         </header>
 
         {/* Compact Filter & Search Bar */}
-        <div
-          className="between wrap ceo-filter-bar"
-          style={{
-            gap: 8,
-            padding: '8px 16px',
-            borderBottom: '1px solid var(--border)',
-            background: 'var(--surface-subtle, #f8fafc)',
-          }}
-        >
-          <div className="row wrap" style={{ gap: 4 }}>
+        <div className="between wrap ceo-filter-bar">
+          <div className="row wrap ceo-filter-tabs">
             {(
               [
                 { id: 'all', label: 'Tất cả' },
@@ -865,22 +857,33 @@ export function CeoPage() {
               </button>
             ))}
           </div>
-          <div className="row" style={{ gap: 8 }}>
+          <div className="ceo-filter-tools">
             {totalMessages > 0 && (
-              <span className="tiny muted">
-                Hiển thị {messages.length}/{totalMessages} tin
+              <span className="tiny muted ceo-msg-count">
+                <span className="ceo-msg-count-prefix">Hiển thị </span>
+                {messages.length}/{totalMessages} tin
               </span>
             )}
-            <div className="row" style={{ gap: 5, position: 'relative' }}>
-              <Search style={{ width: 13, height: 13, color: 'var(--muted)' }} />
+            <div className="ceo-search-box">
+              <Search className="ceo-search-ico" aria-hidden="true" />
               <input
                 type="search"
-                className="field"
-                style={{ padding: '4px 8px', fontSize: 12, width: 'clamp(130px, 15vw, 185px)' }}
+                className="field ceo-search-input"
                 placeholder="Tìm trong lịch sử chat..."
+                aria-label="Tìm trong lịch sử chat"
                 value={chatSearch}
                 onChange={(e) => setChatSearch(e.target.value)}
               />
+              {chatSearch && (
+                <button
+                  type="button"
+                  className="ceo-search-clear"
+                  aria-label="Xóa từ khóa tìm kiếm"
+                  onClick={() => setChatSearch('')}
+                >
+                  <X style={{ width: 13, height: 13 }} />
+                </button>
+              )}
             </div>
           </div>
         </div>
