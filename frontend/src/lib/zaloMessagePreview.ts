@@ -251,12 +251,30 @@ export function previewPersonalizedMessage(template: string, sampleName?: string
         : `${pronoun} ${shortName}`;
   const orgDisplay = raw || 'đơn vị';
 
-  return (template || '')
+  const protectedPhrases: string[] = [];
+  let replaced = (template || '')
     .replace(/\r\n/g, '\n')
+    .replace(/^["“]([\s\S]+)["”]$/, '$1')
     .replace(/\{ten_don_vi\}/gi, orgDisplay)
     .replace(NAME_PLACEHOLDER_RE, fullDisplay)
     .replace(PRONOUN_PLACEHOLDER_RE, pronoun)
-    .replace(/\[icon\]/gi, '😊')
+    .replace(/\[icon\]/gi, '😊');
+
+  if (pronoun && pronoun !== 'bạn') {
+    const capPronoun = pronoun === 'anh/chị' ? 'Anh/chị' : pronoun.charAt(0).toUpperCase() + pronoun.slice(1);
+    replaced = replaced.replace(
+      /(^|[\s,(«“"])(bạn\s+bè|kết\s+bạn|tình\s+bạn|người\s+bạn|làm\s+bạn|đôi\s+bạn)(?=$|[\s,.!?…:;)"”»])/gi,
+      (_m, pre: string, phrase: string) => {
+        const idx = protectedPhrases.push(phrase) - 1;
+        return `${pre}__ZALO_KEEP_${idx}__`;
+      }
+    );
+    replaced = replaced.replace(/(^|[.!?…\n]\s*)Bạn(?=\s|[,.!?…:;]|$)/g, `$1${capPronoun}`);
+    replaced = replaced.replace(/(^|[\s,(«“"])bạn(?=\s|[,.!?…:;)"”»]|$)/g, `$1${pronoun}`);
+    replaced = replaced.replace(/__ZALO_KEEP_(\d+)__/g, (_m, i) => protectedPhrases[Number(i)] || '');
+  }
+
+  return replaced
     .split('\n')
     .map((line) => line.replace(/[ \t]{2,}/g, ' ').trimEnd())
     .join('\n')

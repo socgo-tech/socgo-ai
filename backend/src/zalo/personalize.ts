@@ -526,10 +526,12 @@ export function extractCleanZaloMessageFromDraft(rawOutput?: string | null): str
     }
   }
 
-  const joined = kept
-    .join('\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+  const joined = cleanQuoteAndLabelNoise(
+    kept
+      .join('\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim()
+  );
 
   if (!joined || isInvalidZaloCampaignMessage(joined)) {
     return '';

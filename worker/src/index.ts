@@ -1359,7 +1359,30 @@ function extractCleanZaloMessageFromDraft(rawOutput?: string | null): string {
     const cleanedLine = plain.replace(/^(?:tin(?:\s*nhắn)?|đoạn)\s*\d+\s*[:\-–]\s*/i, '').trim();
     if (cleanedLine) kept.push(cleanedLine);
   }
-  const joined = kept.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  // Bóc dấu ngoặc kép thừa & dòng nhãn ngắn ("Chúc ngủ ngon") đứng ngay trước dòng bọc ngoặc kép
+  const cleanedBlocks = kept
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .split(/\n[ \t]*-{3,}[ \t]*\n|\n[ \t]*\n+/)
+    .map((block) => {
+      const bLines = block
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l, i, arr) => {
+          if (!l) return true;
+          if (i === 0 && arr.length >= 2 && l.length <= 35 && !/[.!?…]$/.test(l) && /^["“«]/.test(arr[1] || '')) {
+            return false;
+          }
+          return true;
+        });
+      const bJoined = bLines.join('\n').trim();
+      if ((bJoined.startsWith('"') && bJoined.endsWith('"')) || (bJoined.startsWith('“') && bJoined.endsWith('”'))) {
+        return bJoined.slice(1, -1).trim();
+      }
+      return bJoined;
+    })
+    .filter(Boolean);
+  const joined = cleanedBlocks.length > 1 ? cleanedBlocks.join('\n---\n') : cleanedBlocks[0] || '';
   return joined && !looksLikeTaskInstruction(joined) ? joined : '';
 }
 
