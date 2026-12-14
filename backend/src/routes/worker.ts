@@ -54,6 +54,7 @@ import {
   extractCleanZaloMessageFromDraft,
   isInvalidZaloCampaignMessage,
   parseDirectoryTargetCap,
+  parseZaloScheduleWindow,
 } from '../zalo/personalize.js';
 
 export const workerRouter = Router();
@@ -3094,6 +3095,11 @@ workerRouter.post('/zalo/launch-campaign', async (req, res, next) => {
     }
 
     const groupSuffix = selectedGroupNames.length > 0 ? ` · Nhóm: ${selectedGroupNames.join(', ')}` : '';
+    const parsedSchedule = parseZaloScheduleWindow(
+      `${directorProjectText || ''}\n${sourceTask.title || ''}\n${sourceTask.goal || ''}\n${sourceTask.inputs || ''}`,
+      body.start_time || '07:00',
+      body.end_time || '21:00'
+    );
     const campaign = await zaloRepo.createCampaign({
       code,
       title: effectiveCampaignTitle,
@@ -3107,8 +3113,8 @@ workerRouter.post('/zalo/launch-campaign', async (req, res, next) => {
       targets: dedupTargets,
       target_count: dedupTargets.length,
       message_content: effectiveMessageContent,
-      start_time: body.start_time,
-      end_time: body.end_time,
+      start_time: parsedSchedule.startTime,
+      end_time: parsedSchedule.endTime,
       daily_limit: body.daily_limit,
       min_delay_sec: minDelay,
       max_delay_sec: maxDelay,

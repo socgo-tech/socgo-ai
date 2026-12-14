@@ -470,6 +470,76 @@ export function parseDirectoryTargetCap(normalizedText: string): number {
   return Math.max(1, Math.min(10000, Number(m[1])));
 }
 
+/**
+ * Đọc khung giờ bắt đầu / kết thúc từ câu lệnh của Giám đốc (VD: "hạn 23h hôm nay",
+ * "chạy đến 22h30", "từ 6h đến 23h", "khung giờ 08:00-23:30", "11h tối").
+ * Nếu câu lệnh không nêu giờ ngoài khung mặc định thì giữ nguyên 07:00–21:00.
+ */
+export function parseZaloScheduleWindow(
+  rawText?: string | null,
+  defaultStart = '07:00',
+  defaultEnd = '21:00'
+): { startTime: string; endTime: string } {
+  const norm = normalizeToken(rawText || '').replace(/\s+/g, ' ').trim();
+  if (!norm) return { startTime: defaultStart, endTime: defaultEnd };
+
+  const fmt = (h: number, m: number) => {
+    if (h === 24 && m === 0) return '23:59';
+    const ch = Math.max(0, Math.min(23, h));
+    const cm = Math.max(0, Math.min(59, m));
+    return `${String(ch).padStart(2, '0')}:${String(cm).padStart(2, '0')}`;
+  };
+  const to24h = (h: number, period?: string) => {
+    if (!period) return h;
+    if (/^(toi|dem|chieu|pm)$/.test(period) && h >= 1 && h <= 11) return h + 12;
+    return h;
+  };
+
+  let startTime = defaultStart;
+  let endTime = defaultEnd;
+
+  // 1. Dạng khoảng rõ ràng: "từ 6h đến 23h", "06:30 - 23:30", "8h–22h30"
+  const rangeRe =
+    /(?:tu|khung\s*gio)?\s*(\d{1,2})\s*(?:h|:|gio)\s*(\d{2})?\s*(sang|chieu|toi|dem|am|pm)?\s*(?:den|toi|[-–—])\s*(\d{1,2})\s*(?:h|:|gio)\s*(\d{2})?\s*(sang|chieu|toi|dem|am|pm)?\b/i;
+  const rm = rangeRe.exec(norm);
+  if (rm) {
+    const sh = to24h(Number(rm[1]), rm[3]);
+    const sm = rm[2] ? Number(rm[2]) : 0;
+    const eh = to24h(Number(rm[4]), rm[6]);
+    const em = rm[5] ? Number(rm[5]) : 0;
+    if (sh >= 0 && sh <= 23 && eh >= 0 && eh <= 24) {
+      return { startTime: fmt(sh, sm), endTime: fmt(eh, em) };
+    }
+  }
+
+  // 2. Giờ kết thúc / hạn chót: "hạn 23h", "đến 23h", "tới 22h30", "trước 23:00", "23h hôm nay", "11h tối"
+  const endRe =
+    /(?:han(?:\s*chot)?|den|toi|truoc|ket\s*thuc|chay\s*den|chay\s*toi)\s*(\d{1,2})\s*(?:h|:|gio)\s*(\d{2})?\s*(sang|chieu|toi|dem|am|pm)?\b|\b(\d{1,2})\s*(?:h|:|gio)\s*(\d{2})?\s*(toi|dem|pm)\b/i;
+  const emMatch = endRe.exec(norm);
+  if (emMatch) {
+    const rawH = Number(emMatch[1] ?? emMatch[4]);
+    const rawM = Number(emMatch[2] ?? emMatch[5] ?? 0);
+    const period = emMatch[3] ?? emMatch[6];
+    const eh = to24h(rawH, period);
+    if (eh >= 1 && eh <= 24) {
+      endTime = fmt(eh, rawM);
+    }
+  }
+
+  // 3. Giờ bắt đầu riêng lẻ: "bắt đầu 6h", "từ 05:30"
+  const startRe = /(?:bat\s*dau|tu)\s*(\d{1,2})\s*(?:h|:|gio)\s*(\d{2})?\s*(sang|am)?\b/i;
+  const smMatch = startRe.exec(norm);
+  if (smMatch) {
+    const sh = Number(smMatch[1]);
+    const sm = smMatch[2] ? Number(smMatch[2]) : 0;
+    if (sh >= 0 && sh <= 23) {
+      startTime = fmt(sh, sm);
+    }
+  }
+
+  return { startTime, endTime };
+}
+
 export function buildAiCskhDraftReply(peerName: string, lastIncomingMessage: string): string {
   const { pronoun, shortName, isOrganization } = inferVietnameseSalutation(peerName);
   const greeting =

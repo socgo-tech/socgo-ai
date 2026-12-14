@@ -5,6 +5,7 @@ import {
   isInvalidZaloCampaignMessage,
   isOrganizationName,
   parseDirectoryTargetCap,
+  parseZaloScheduleWindow,
   personalizeZaloMessage,
   splitZaloMessageParts,
 } from '../src/zalo/personalize.js';
@@ -187,5 +188,21 @@ describe('Zalo personalization & multi-message splitting', () => {
     expect(
       personalizeZaloMessage('Chào [Tên Doanh Nghiệp], bên {ten_don_vi} quan tâm không?', 'Khu Công Nghiệp Đông Mai')
     ).toBe('Chào anh/chị, bên Khu Công Nghiệp Đông Mai quan tâm không?');
+  });
+
+  it('parses custom schedule windows from Director prompts (e.g. hạn 23h hôm nay, 11h tối, 06:00-23:30)', () => {
+    expect(
+      parseZaloScheduleWindow(
+        'chạy chiến dịch zalo cho Hải SocGo, hạn 23h hôm nay, nhắn tin danh bạ Ngành Du lịch.'
+      )
+    ).toEqual({ startTime: '07:00', endTime: '23:00' });
+
+    expect(parseZaloScheduleWindow('chạy đến 23h30 nhé')).toEqual({ startTime: '07:00', endTime: '23:30' });
+    expect(parseZaloScheduleWindow('chạy tới 11h tối')).toEqual({ startTime: '07:00', endTime: '23:00' });
+    expect(parseZaloScheduleWindow('từ 6h đến 22h30')).toEqual({ startTime: '06:00', endTime: '22:30' });
+    expect(parseZaloScheduleWindow('nhắn tin danh bạ bất động sản')).toEqual({
+      startTime: '07:00',
+      endTime: '21:00',
+    });
   });
 });
