@@ -6,6 +6,7 @@ import {
   ArrowRight,
   BarChart3,
   Check,
+  ChevronDown,
   ChevronRight,
   Clock,
   FolderKanban,
@@ -15,6 +16,7 @@ import {
   Paperclip,
   Search,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Users,
   X,
@@ -113,6 +115,7 @@ export function DashboardPage() {
   const [templates, setTemplates] = useState<TaskTemplate[]>([]);
   const [tplPickerOpen, setTplPickerOpen] = useState(false);
   const [tplSearch, setTplSearch] = useState('');
+  const [composerOptsOpen, setComposerOptsOpen] = useState(false);
 
   useEffect(() => {
     api
@@ -421,103 +424,78 @@ export function DashboardPage() {
                 </div>
                 <div className="v2-composer-footer">
                   <div className="v2-composer-tools">
-                    <div className="v2-composer-row-main">
-                      <label
-                        className="btn ghost sm v2-composer-icon-btn v2-composer-attach"
-                        style={{ cursor: 'pointer' }}
-                        title="Đính kèm tệp hoặc dán ảnh (Ctrl+V)"
-                        aria-label="Đính kèm tệp hoặc dán ảnh"
-                      >
-                        <Paperclip className="icon" style={{ width: 16, height: 16 }} />
-                        <input
-                          type="file"
-                          multiple
-                          hidden
-                          onChange={(e) => {
-                            attachments.addFiles(e.target.files, 'picker');
-                            e.target.value = '';
-                          }}
-                        />
-                      </label>
-                      <button
-                        type="button"
-                        className={`btn ghost sm v2-composer-icon-btn v2-composer-tpl-btn ${tplPickerOpen ? 'is-active' : ''}`}
-                        title="Chọn nhanh Mẫu việc chuẩn cho AI CEO"
-                        aria-label="Chọn mẫu việc"
-                        onClick={() => setTplPickerOpen(true)}
-                      >
-                        <Layers className="icon" style={{ width: 16, height: 16 }} />
-                      </button>
-                      <select
-                        className="field v2-composer-project"
-                        aria-label="Chọn dự án"
-                        value={selectedProjectId}
-                        onChange={(e) => setSelectedProjectId(e.target.value)}
-                      >
-                        <option value="">Tất cả dự án</option>
-                        {projects.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.name}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="v2-composer-approve-group">
-                      <button
-                        type="button"
-                        className={`v2-composer-approve-btn ${autoApproveEnabled ? 'is-on' : ''} ${
-                          autoApproveEnabled && autoApproveScope === 'full' ? 'is-full' : ''
-                        }`}
-                        disabled={savingAutoApprove}
-                        aria-pressed={autoApproveEnabled}
-                        title={
-                          autoApproveEnabled
-                            ? autoApproveScope === 'full'
-                              ? 'Đang bật Tự duyệt toàn bộ — không hỏi duyệt lại (bấm để tắt)'
-                              : 'Đang bật Tự động duyệt (bấm để tắt)'
-                            : 'Đang tắt Tự động duyệt (bấm để bật nhanh)'
-                        }
-                        onClick={() => void handleToggleAutoApprove()}
-                      >
-                        <ShieldCheck style={{ width: 14, height: 14 }} />
-                        <span>Tự duyệt</span>
-                        <span className="v2-composer-approve-state">
-                          {autoApproveEnabled
-                            ? autoApproveScope === 'full'
-                              ? 'Toàn bộ'
-                              : 'Bật'
-                            : 'Tắt'}
-                        </span>
-                      </button>
-                      {autoApproveEnabled && (
-                        <select
-                          className="field v2-composer-delay"
-                          aria-label="Chế độ hoặc thời gian chờ tự động duyệt"
-                          value={encodeComposerAutoValue(autoApproveScope, autoApproveDelay)}
-                          disabled={savingAutoApprove}
-                          onChange={(e) => void handleChangeComposerAutoMode(e.target.value)}
+                    <label
+                      className="btn ghost sm v2-composer-icon-btn v2-composer-attach"
+                      style={{ cursor: 'pointer' }}
+                      title="Đính kèm tệp hoặc dán ảnh (Ctrl+V)"
+                      aria-label="Đính kèm tệp hoặc dán ảnh"
+                    >
+                      <Paperclip className="icon" style={{ width: 16, height: 16 }} />
+                      <input
+                        type="file"
+                        multiple
+                        hidden
+                        onChange={(e) => {
+                          attachments.addFiles(e.target.files, 'picker');
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      className={`btn ghost sm v2-composer-icon-btn v2-composer-tpl-btn ${tplPickerOpen ? 'is-active' : ''}`}
+                      title="Chọn nhanh Mẫu việc chuẩn cho AI CEO"
+                      aria-label="Chọn mẫu việc"
+                      onClick={() => setTplPickerOpen(true)}
+                    >
+                      <Layers className="icon" style={{ width: 16, height: 16 }} />
+                    </button>
+                    {(() => {
+                      const activeProject = selectedProjectId
+                        ? projects.find((p) => p.id === selectedProjectId)
+                        : null;
+                      const autoLabel = !autoApproveEnabled
+                        ? 'Tùy chọn'
+                        : autoApproveScope === 'full'
+                          ? 'Toàn bộ'
+                          : autoApproveDelay === 0
+                            ? 'Ngay'
+                            : autoApproveDelay >= 60
+                              ? `${Math.round(autoApproveDelay / 60)}g`
+                              : `${autoApproveDelay}p`;
+                      const optsTitle = activeProject
+                        ? `Dự án: ${activeProject.name} · Tự duyệt: ${autoApproveEnabled ? autoLabel : 'Tắt'}`
+                        : `Tất cả dự án · Tự duyệt: ${autoApproveEnabled ? autoLabel : 'Tắt'}`;
+                      return (
+                        <button
+                          type="button"
+                          className={`v2-composer-opts-btn ${autoApproveEnabled ? 'is-on' : ''} ${
+                            autoApproveEnabled && autoApproveScope === 'full' ? 'is-full' : ''
+                          } ${activeProject ? 'has-project' : ''}`}
+                          title={optsTitle}
+                          aria-label="Tùy chọn dự án và tự duyệt"
+                          onClick={() => setComposerOptsOpen(true)}
                         >
-                          <option value="full">Toàn bộ</option>
-                          <option value="0">Ngay</option>
-                          <option value="5">Sau 5p</option>
-                          <option value="15">Sau 15p</option>
-                          <option value="30">Sau 30p</option>
-                          <option value="60">Sau 1g</option>
-                          <option value="180">Sau 3g</option>
-                          <option value="360">Sau 6g</option>
-                          <option value="1440">Sau 24g</option>
-                          {autoApproveScope !== 'full' &&
-                            ![0, 5, 15, 30, 60, 180, 360, 1440].includes(autoApproveDelay) && (
-                              <option value={String(autoApproveDelay)}>Sau {autoApproveDelay}p</option>
-                            )}
-                        </select>
-                      )}
-                    </div>
+                          {autoApproveEnabled ? (
+                            <ShieldCheck className="v2-opts-ico" style={{ width: 14, height: 14 }} />
+                          ) : (
+                            <SlidersHorizontal className="v2-opts-ico" style={{ width: 14, height: 14 }} />
+                          )}
+                          <span className="v2-opts-label">
+                            {activeProject ? activeProject.name : autoLabel}
+                          </span>
+                          {activeProject && autoApproveEnabled && (
+                            <span className="v2-opts-dot" aria-hidden="true" />
+                          )}
+                          <ChevronDown className="v2-opts-caret" style={{ width: 13, height: 13 }} />
+                        </button>
+                      );
+                    })()}
                   </div>
 
                   <button className="btn primary v2-composer-submit" type="submit" disabled={sending}>
-                    {sending ? 'Đang gửi...' : 'Giao việc'}
-                    <ArrowRight className="icon" style={{ width: 16, height: 16 }} />
+                    <span>{sending ? 'Đang gửi...' : 'Giao việc'}</span>
+                    <ArrowRight className="icon" style={{ width: 15, height: 15 }} />
                   </button>
                 </div>
               </div>
@@ -1027,6 +1005,83 @@ export function DashboardPage() {
                     {tpl.description && <div className="ceo-tpl-card-desc">{tpl.description}</div>}
                   </button>
                 ))}
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal Tùy chọn giao việc (Dự án & Tự duyệt) */}
+      <Dialog open={composerOptsOpen} onOpenChange={setComposerOptsOpen}>
+        <DialogContent
+          title="Tùy chọn giao việc"
+          description="Chọn dự án liên quan và chế độ tự động duyệt cho AI CEO."
+          className="modalbox v2-modal v2-composer-opts-modal"
+        >
+          <div className="stack" style={{ gap: 16, marginTop: 6 }}>
+            <div className="stack" style={{ gap: 6 }}>
+              <label htmlFor="v2-opts-project" className="small strong">
+                Dự án áp dụng
+              </label>
+              <select
+                id="v2-opts-project"
+                className="field"
+                value={selectedProjectId}
+                onChange={(e) => setSelectedProjectId(e.target.value)}
+              >
+                <option value="">Tất cả dự án (tự tạo dự án mới nếu cần)</option>
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="stack" style={{ gap: 8 }}>
+              <div className="between" style={{ gap: 10 }}>
+                <span className="small strong">Chế độ tự động duyệt</span>
+                <button
+                  type="button"
+                  className={`v2-composer-approve-btn ${autoApproveEnabled ? 'is-on' : ''} ${
+                    autoApproveEnabled && autoApproveScope === 'full' ? 'is-full' : ''
+                  }`}
+                  disabled={savingAutoApprove}
+                  aria-pressed={autoApproveEnabled}
+                  onClick={() => void handleToggleAutoApprove()}
+                >
+                  <ShieldCheck style={{ width: 14, height: 14 }} />
+                  <span>{autoApproveEnabled ? 'Đang bật' : 'Đang tắt'}</span>
+                </button>
+              </div>
+              {autoApproveEnabled && (
+                <select
+                  className="field"
+                  aria-label="Chế độ hoặc thời gian chờ tự động duyệt"
+                  value={encodeComposerAutoValue(autoApproveScope, autoApproveDelay)}
+                  disabled={savingAutoApprove}
+                  onChange={(e) => void handleChangeComposerAutoMode(e.target.value)}
+                >
+                  <option value="full">Toàn bộ (Không hỏi lại Giám đốc)</option>
+                  <option value="0">Duyệt ngay lập tức</option>
+                  <option value="5">Tự duyệt sau 5 phút</option>
+                  <option value="15">Tự duyệt sau 15 phút</option>
+                  <option value="30">Tự duyệt sau 30 phút</option>
+                  <option value="60">Tự duyệt sau 1 giờ</option>
+                  <option value="180">Tự duyệt sau 3 giờ</option>
+                  <option value="360">Tự duyệt sau 6 giờ</option>
+                  <option value="1440">Tự duyệt sau 24 giờ</option>
+                  {autoApproveScope !== 'full' &&
+                    ![0, 5, 15, 30, 60, 180, 360, 1440].includes(autoApproveDelay) && (
+                      <option value={String(autoApproveDelay)}>Tự duyệt sau {autoApproveDelay} phút</option>
+                    )}
+                </select>
+              )}
+            </div>
+
+            <div className="row" style={{ justifyContent: 'flex-end', marginTop: 4 }}>
+              <button type="button" className="btn primary" onClick={() => setComposerOptsOpen(false)}>
+                Xong
+              </button>
             </div>
           </div>
         </DialogContent>

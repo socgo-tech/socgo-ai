@@ -16633,13 +16633,6 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
   margin-bottom: 12px;
   gap: 8px;
 }
-.v2-composer-row-main {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: 0 1 auto;
-  min-width: 0;
-}
 .v2-composer-icon-btn {
   display: inline-flex !important;
   align-items: center !important;
@@ -16649,7 +16642,7 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
   min-width: 34px !important;
   min-height: 34px !important;
   padding: 0 !important;
-  border-radius: 8px !important;
+  border-radius: 9px !important;
   border: 1px solid var(--border) !important;
   background: var(--surface, #fff) !important;
   color: var(--muted, #475569) !important;
@@ -16662,6 +16655,59 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
   color: var(--primary-text, var(--primary)) !important;
   background: var(--primary-soft, #eff6ff) !important;
 }
+.v2-composer-opts-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 34px;
+  min-height: 34px;
+  max-width: 210px;
+  min-width: 0;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface, #fff);
+  color: var(--muted, #475569);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  flex: 0 1 auto;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.v2-composer-opts-btn:hover {
+  border-color: var(--border-strong);
+  color: var(--ink);
+}
+.v2-composer-opts-btn.is-on {
+  border-color: color-mix(in srgb, var(--success, #16a34a) 38%, var(--border));
+  background: color-mix(in srgb, var(--success, #16a34a) 8%, var(--surface, #fff));
+  color: var(--success, #15803d);
+}
+.v2-composer-opts-btn.is-on.is-full {
+  border-color: color-mix(in srgb, var(--primary, #2563eb) 36%, var(--border));
+  background: color-mix(in srgb, var(--primary, #2563eb) 7%, var(--surface, #fff));
+  color: var(--primary-text, #1d4ed8);
+}
+.v2-opts-ico,
+.v2-opts-caret {
+  flex: 0 0 auto;
+}
+.v2-opts-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.v2-opts-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+  flex: 0 0 auto;
+}
+.v2-composer-opts-modal {
+  max-width: 440px !important;
+}
 
 @media (max-width: 768px) {
   .v2-ceo-card {
@@ -16672,77 +16718,48 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
   }
   .v2-composer-footer {
     display: flex !important;
-    flex-direction: column !important;
-    align-items: stretch !important;
-    gap: 8px !important;
-    padding: 10px !important;
+    flex-direction: row !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    flex-wrap: nowrap !important;
+    gap: 6px !important;
+    padding: 8px 10px !important;
     border-top: 1px solid var(--border);
   }
   .v2-composer-tools {
     display: flex !important;
-    flex-direction: column !important;
-    align-items: stretch !important;
-    gap: 8px !important;
-    width: 100%;
-  }
-  .v2-composer-row-main {
-    display: flex !important;
+    flex-direction: row !important;
     align-items: center !important;
-    gap: 8px !important;
-    width: 100%;
+    flex-wrap: nowrap !important;
+    gap: 6px !important;
+    flex: 1 1 auto !important;
+    min-width: 0 !important;
   }
   .v2-composer-icon-btn {
-    width: 38px !important;
-    height: 38px !important;
-    min-width: 38px !important;
-    min-height: 38px !important;
-    flex: 0 0 38px !important;
-    border-radius: 9px !important;
+    width: 34px !important;
+    height: 34px !important;
+    min-width: 34px !important;
+    min-height: 34px !important;
+    flex: 0 0 34px !important;
   }
-  .v2-composer-project {
-    flex: 1 1 0 !important;
-    width: 100% !important;
-    min-width: 0 !important;
-    max-width: none !important;
-    height: 38px !important;
-    min-height: 38px !important;
-    padding: 0 10px !important;
-    border-radius: 9px !important;
-    font-size: 13px !important;
-  }
-  .v2-composer-approve-group {
-    display: flex !important;
-    align-items: center !important;
-    gap: 8px !important;
-    width: 100% !important;
-  }
-  .v2-composer-approve-btn {
-    flex: 1 1 auto !important;
-    justify-content: center !important;
-    height: 38px !important;
-    min-height: 38px !important;
-    padding: 0 10px !important;
-    border-radius: 9px !important;
-    font-size: 13px !important;
-  }
-  .v2-composer-delay {
-    display: block !important;
-    flex: 0 0 112px !important;
-    width: 112px !important;
-    height: 38px !important;
-    min-height: 38px !important;
+  .v2-composer-opts-btn {
+    height: 34px !important;
+    min-height: 34px !important;
     padding: 0 8px !important;
-    border-radius: 9px !important;
-    font-size: 13px !important;
+    font-size: 12px !important;
+    max-width: 132px !important;
   }
   .v2-composer-submit {
-    width: 100% !important;
-    justify-content: center !important;
-    height: 42px !important;
-    min-height: 42px !important;
-    font-size: 14px !important;
+    flex: 0 0 auto !important;
+    width: auto !important;
+    height: 34px !important;
+    min-height: 34px !important;
+    padding: 0 12px !important;
+    font-size: 13px !important;
     font-weight: 600 !important;
-    border-radius: 10px !important;
+    border-radius: 9px !important;
+    gap: 5px !important;
+    white-space: nowrap !important;
   }
   .v2-suggestions {
     flex-wrap: nowrap !important;
