@@ -1248,6 +1248,53 @@ workerRouter.post('/ceo/claim', async (_req, res, next) => {
       return;
     }
 
+    // Gộp các tin nhắn Giám đốc gửi liên tiếp trong cùng luồng trong vòng 3 phút (vd: tin giao việc + "Làm ngay")
+    // thành 1 yêu cầu duy nhất để tránh lệch mạch hoặc bốc nhầm đề xuất CEO cũ.
+    try {
+      const burstRes = await getPool().query<{ id: string; content: string; attachments: string[] | null }>(
+        message.project_id
+          ? `UPDATE public.ceo_messages
+                SET status = 'read', claimed_at = NOW()
+              WHERE id IN (
+                SELECT id FROM public.ceo_messages
+                 WHERE company_id = $1 AND sender = 'director' AND status = 'new'
+                   AND id <> $2 AND project_id = $4
+                   AND created_at >= $3::timestamptz - INTERVAL '3 minutes'
+                   AND created_at <= $3::timestamptz + INTERVAL '3 minutes'
+                 ORDER BY created_at ASC
+                 LIMIT 5
+              )
+              RETURNING id, content, attachments`
+          : `UPDATE public.ceo_messages
+                SET status = 'read', claimed_at = NOW()
+              WHERE id IN (
+                SELECT id FROM public.ceo_messages
+                 WHERE company_id = $1 AND sender = 'director' AND status = 'new'
+                   AND id <> $2 AND project_id IS NULL
+                   AND created_at >= $3::timestamptz - INTERVAL '3 minutes'
+                   AND created_at <= $3::timestamptz + INTERVAL '3 minutes'
+                 ORDER BY created_at ASC
+                 LIMIT 5
+              )
+              RETURNING id, content, attachments`,
+        message.project_id
+          ? [message.company_id, message.id, message.created_at, message.project_id]
+          : [message.company_id, message.id, message.created_at]
+      );
+      if (burstRes.rows.length > 0) {
+        const extraTexts = burstRes.rows.map((r) => (r.content || '').trim()).filter(Boolean);
+        if (extraTexts.length > 0) {
+          message.content = [message.content, ...extraTexts].filter(Boolean).join('\n');
+        }
+        const extraAtts = burstRes.rows.flatMap((r) => (Array.isArray(r.attachments) ? r.attachments : []));
+        if (extraAtts.length > 0) {
+          message.attachments = [...(message.attachments || []), ...extraAtts];
+        }
+      }
+    } catch {
+      // Không để lỗi gộp tin phụ làm gián đoạn luồng chính
+    }
+
     const [company, departments, agents, projects, knowledge, upgrades, crmSummary, zaloAccountsRaw, zaloFriendsRaw, zaloGroupsRaw, directoryEmailFacets, directoryPhoneFacets, socialAccountsRaw, settings] =
       await Promise.all([
         repo.getCompany(),
@@ -2733,13 +2780,13 @@ workerRouter.post('/zalo/launch-campaign', async (req, res, next) => {
       (/\bnhom\s*[:\-–]/.test(groupMentionHaystack) && !hasDirIndustry);
 
     const isDirectoryPhoneCampaign =
-      body.target_mode === 'business_directory' ||
-      (!explicitGroupIntent &&
-        (hasDirIndustry ||
-          /\b(doi tac|doanh nghiep|danh ba doi tac|nguoi la)\b/.test(groupMentionHaystack) ||
-          ((hasDirProvince || Boolean(dirRegion)) && !/\b(ban be|ban be zalo)\b/.test(groupMentionHaystack))));
+      !explicitGroupIntent &&
+      (body.target_mode === 'business_directory' ||
+        hasDirIndustry ||
+        /\b(doi tac|doanh nghiep|danh ba doi tac|nguoi la)\b/.test(groupMentionHaystack) ||
+        ((hasDirProvince || Boolean(dirRegion)) && !/\b(ban be|ban be zalo)\b/.test(groupMentionHaystack)));
 
-    const isGroupCampaign = !isDirectoryPhoneCampaign && explicitGroupIntent;
+    const isGroupCampaign = explicitGroupIntent;
 
     let effectiveCampaignType: 'message' | 'friend' | 'group' | 'post' = isGroupCampaign
       ? 'group'

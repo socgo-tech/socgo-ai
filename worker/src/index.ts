@@ -675,11 +675,18 @@ async function handleAutoCeo(): Promise<void> {
       Array.isArray(context.recentMessages) && context.recentMessages.length > 0
         ? context.recentMessages[context.recentMessages.length - 1]
         : null;
-    const isConfirmationTurn =
+    const isShortConfirmText =
       /^(ok|oke|okay|uk|uh|dong y|duyet|chot|lam di|chay di|trien khai|gui di|giao di|trien khai di|chay luon|lam luon|yes|chuan|duoc|lam ngay|chay ngay|trien khai ngay)[!.\s]*$/i.test(
         normDirectorMsg
-      ) &&
-      Boolean(lastPrevMsg && lastPrevMsg.sender === 'ceo');
+      );
+    const lastPrevAgeMs =
+      lastPrevMsg?.created_at ? Math.abs(Date.now() - new Date(lastPrevMsg.created_at).getTime()) : Number.POSITIVE_INFINITY;
+    // Chỉ coi là chốt đề xuất của CEO khi tin liền trước thực sự là của CEO và mới trong vòng 15 phút (cấm bốc nhầm đề xuất cũ cả tiếng trước!)
+    const isConfirmingRecentDirector =
+      isShortConfirmText && Boolean(lastPrevMsg && lastPrevMsg.sender === 'director' && lastPrevAgeMs <= 5 * 60_000);
+    const isConfirmationTurn =
+      (isShortConfirmText && Boolean(lastPrevMsg && lastPrevMsg.sender === 'ceo' && lastPrevAgeMs <= 15 * 60_000)) ||
+      isConfirmingRecentDirector;
 
     // Phát hiện lệnh yêu cầu thực thi NGAY trong chính câu giao việc ("triển khai ngay", "làm ngay", "chạy ngay", "gấp", "làm luôn"...)
     const isImmediateExecuteTurn =
@@ -693,9 +700,11 @@ async function handleAutoCeo(): Promise<void> {
     if (isConfirmationTurn && lastPrevMsg) {
       prompt +=
         `\n\n## [LỆNH CHỐT BẮT BUỘC — GIÁM ĐỐC ĐÃ ĐỒNG Ý]\n` +
-        `Giám đốc vừa trả lời "${message.content}" để CHỐT ĐỒNG Ý với đề xuất ngay trước đó của bạn:\n` +
+        (isConfirmingRecentDirector
+          ? `Giám đốc vừa thúc giục "${message.content}" cho CHÍNH YÊU CẦU MỚI NHẤT Giám đốc vừa gửi ngay trước đó:\n`
+          : `Giám đốc vừa trả lời "${message.content}" để CHỐT ĐỒNG Ý với đề xuất ngay trước đó của bạn:\n`) +
         `"${lastPrevMsg.content.slice(0, 600)}"\n` +
-        `BẮT BUỘC: Trả về JSON có ĐẦY ĐỦ object "plan" (gồm title, goal, due_date="${vnTodayDate}", allocations, tasks cụ thể) HOẶC "template_action" / "recurring_action" để hệ thống TẠO DỰ ÁN & CHẠY NGAY. TUYỆT ĐỐI CẤM trả "plan": null và CẤM hỏi lại "Anh có đồng ý không?" hay hỏi lại deadline!`;
+        `BẮT BUỘC: Chỉ thực thi ĐÚNG yêu cầu trên (TUYỆT ĐỐI KHÔNG lấy nhầm dự án/chiến dịch cũ từ các lượt trước đó!). Trả về JSON có ĐẦY ĐỦ object "plan" (gồm title, goal, due_date="${vnTodayDate}", allocations, tasks cụ thể) HOẶC "template_action" / "recurring_action" để hệ thống TẠO DỰ ÁN & CHẠY NGAY. TUYỆT ĐỐI CẤM trả "plan": null và CẤM hỏi lại "Anh có đồng ý không?" hay hỏi lại deadline!`;
     } else if (isImmediateExecuteTurn) {
       prompt +=
         `\n\n## [LỆNH TRIỂN KHAI NGAY — CẤM HỎI LẠI DEADLINE]\n` +
@@ -1283,13 +1292,14 @@ async function runZaloCampaignTask(claimedData: ClaimedTaskPayload, taskDir: str
   });
 
   const titleNorm = normalizeVi(task.title || '');
+  const explicitGroupIntent =
+    /\b(tuong tac nhom|thanh vien nhom|nhom zalo)\b/.test(searchNorm) || /\bnhom\s*[:\-–]/.test(searchNorm);
   const hasDirectoryHint =
+    !explicitGroupIntent &&
     /\b(danh ba doi tac|doi tac|doanh nghiep|nguoi la|y te|lam dep|xay dung|noi that|van tai|logistics|bat dong san|thuong mai|san xuat|du lich|giao duc|nha hang|cong nghe)\b/.test(
       searchNorm
     );
-  const isGroupCampaign =
-    !hasDirectoryHint &&
-    (/\b(tuong tac nhom|thanh vien nhom|nhom zalo)\b/.test(searchNorm) || /\bnhom\s*[:\-–]/.test(searchNorm));
+  const isGroupCampaign = explicitGroupIntent;
   const taskType: 'message' | 'friend' | 'group' | 'post' = isGroupCampaign
     ? 'group'
     : titleNorm.includes('ket ban') || searchNorm.includes('ket ban')
