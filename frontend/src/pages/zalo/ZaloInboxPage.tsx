@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, NavLink, useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
   AtSign,
@@ -34,6 +34,7 @@ import { api, withMediaToken } from '@/lib/api';
 import { useRealtime } from '@/context/RealtimeContext';
 import { useToast } from '@/context/ToastContext';
 import { ZaloCustomerProfileCard } from '@/components/ZaloCustomerProfileCard';
+import { ZaloNavTabs } from '@/components/ZaloNavTabs';
 import {
   INITIAL_DATE_RANGE,
   isDateRangeActive,
@@ -1382,35 +1383,19 @@ export function ZaloInboxPage() {
 
   return (
     <>
-      {/* Compact Zalo Module Top Strip (42px — maximizes chat viewport!) */}
-      <div className="zalo-topstrip">
-        <div className="zalo-topstrip-links">
-          <NavLink to="/zalo" end className={({ isActive }) => `zalo-topstrip-link ${isActive ? 'active' : ''}`}>
-            Tổng quan
-          </NavLink>
-          <NavLink to="/zalo/accounts" className={({ isActive }) => `zalo-topstrip-link ${isActive ? 'active' : ''}`}>
-            Tài khoản Zalo ({accounts.filter((a) => isZaloOnline(a.status)).length})
-          </NavLink>
-          <NavLink to="/zalo/campaigns" className={({ isActive }) => `zalo-topstrip-link ${isActive ? 'active' : ''}`}>
-            Chiến dịch
-          </NavLink>
-          <NavLink to="/zalo/inbox" className={({ isActive }) => `zalo-topstrip-link ${isActive ? 'active' : ''}`}>
-            Hộp thư hợp nhất
-          </NavLink>
-          <NavLink to="/zalo/groups" className={({ isActive }) => `zalo-topstrip-link ${isActive ? 'active' : ''}`}>
-            Nhóm & Danh bạ
-          </NavLink>
-        </div>
+      {/* Unified Zalo Navigation Bar (matches all other Zalo tabs on PC & Mobile; auto-hides when chatting full-screen on Mobile) */}
+      <div className={`zalo-topstrip ${mobileChatOpen ? 'is-chat-open' : ''}`}>
+        <ZaloNavTabs />
 
         <button
           type="button"
-          className="btn ghost sm"
+          className="btn ghost sm zalo-desktop-only"
           onClick={handleManualRefresh}
           disabled={refreshing}
           title="Làm mới hội thoại"
         >
           <RefreshCw className="icon" style={{ width: 14, height: 14 }} />
-          <span className="desktop-only">{refreshing ? 'Đang tải...' : 'Làm mới'}</span>
+          <span>{refreshing ? 'Đang tải...' : 'Làm mới'}</span>
         </button>
       </div>
 
@@ -1514,6 +1499,23 @@ export function ZaloInboxPage() {
                   </>
                 )}
                 <ChevronDown style={{ width: 15, height: 15, flexShrink: 0, opacity: 0.7 }} />
+              </button>
+
+              <button
+                type="button"
+                className="zm-head-icon-btn"
+                onClick={handleManualRefresh}
+                disabled={refreshing}
+                title="Làm mới hội thoại"
+                aria-label="Làm mới hội thoại"
+              >
+                <RefreshCw
+                  style={{
+                    width: 15,
+                    height: 15,
+                    animation: refreshing ? 'spin 1s linear infinite' : undefined,
+                  }}
+                />
               </button>
 
               <button
@@ -1855,86 +1857,27 @@ export function ZaloInboxPage() {
                   </div>
                 )}
 
-                <div className="zalo-composer-bar">
-                  <div className="row" style={{ gap: 4 }}>
-                    <input
-                      ref={imageInputRef}
-                      type="file"
-                      accept="image/png,image/jpeg,image/gif,image/webp"
-                      multiple
-                      hidden
-                      onChange={(e) => {
-                        void handleAttachFiles(e.target.files, 'picker', 'image');
-                        e.target.value = '';
-                      }}
-                    />
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      multiple
-                      hidden
-                      onChange={(e) => {
-                        void handleAttachFiles(e.target.files, 'picker', 'general');
-                        e.target.value = '';
-                      }}
-                    />
-                    <button
-                      type="button"
-                      className="btn ghost sm"
-                      disabled={uploadingFiles || sending}
-                      onClick={() => imageInputRef.current?.click()}
-                      title="Gửi hình ảnh qua Zalo"
-                    >
-                      <ImageIcon className="icon" style={{ width: 15, height: 15 }} />
-                      Ảnh
-                    </button>
-                    <button
-                      type="button"
-                      className="btn ghost sm"
-                      disabled={uploadingFiles || sending}
-                      onClick={() => fileInputRef.current?.click()}
-                      title="Đính kèm tệp (PDF, Word, Excel, ZIP...)"
-                    >
-                      <Paperclip className="icon" style={{ width: 15, height: 15 }} />
-                      Tệp
-                    </button>
-                    <button
-                      type="button"
-                      className="btn ghost sm"
-                      disabled={sending || !activeConv}
-                      onClick={triggerAtButton}
-                      title="Tag tên thành viên (@)"
-                    >
-                      <AtSign className="icon" style={{ width: 14, height: 14 }} />
-                      Tag tên
-                    </button>
-                    <button
-                      type="button"
-                      className="btn ghost sm"
-                      disabled={!aiDraft.trim()}
-                      onClick={() => insertIntoComposer(aiDraft)}
-                      title="Chèn gợi ý AI CSKH vào ô chat"
-                    >
-                      <Sparkles className="icon" style={{ width: 14, height: 14 }} />
-                      Gợi ý AI
-                    </button>
-                    <button
-                      type="button"
-                      className="btn ghost sm"
-                      disabled={(!chatInput.trim() && pendingFiles.length === 0) || sending}
-                      onClick={() =>
-                        void sendZaloMessage(chatInputRef.current?.value ?? chatInput, 'request_approval', true)
-                      }
-                      title="Gửi sang trang Phê duyệt mức đỏ thay vì gửi ngay"
-                    >
-                      <ShieldCheck className="icon" style={{ width: 14, height: 14 }} />
-                      Trình duyệt
-                    </button>
-                  </div>
-                  <span className="tiny muted desktop-only">
-                    {uploadingFiles ? 'Đang tải tệp...' : 'Enter gửi · Gõ @ tag tên'}
-                  </span>
-                </div>
+                <input
+                  ref={imageInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/gif,image/webp"
+                  multiple
+                  hidden
+                  onChange={(e) => {
+                    void handleAttachFiles(e.target.files, 'picker', 'image');
+                    e.target.value = '';
+                  }}
+                />
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  hidden
+                  onChange={(e) => {
+                    void handleAttachFiles(e.target.files, 'picker', 'general');
+                    e.target.value = '';
+                  }}
+                />
 
                 {/* Active Tagged Members Indicator */}
                 {activeTaggedMentions.length > 0 && (
@@ -2047,7 +1990,8 @@ export function ZaloInboxPage() {
                   </div>
                 )}
 
-                <div className="zalo-composer-input-row">
+                <div className="zalo-composer-input-row zalo-composer-shell">
+                  {/* Mobile left: + quick attach toggle */}
                   <button
                     type="button"
                     className={`zm-composer-btn zm-mobile-only ${mobileAttachMenuOpen ? 'active' : ''}`}
@@ -2061,11 +2005,52 @@ export function ZaloInboxPage() {
                       <Plus style={{ width: 19, height: 19 }} />
                     )}
                   </button>
+
+                  {/* PC left: compact icon-only attach & @mention */}
+                  <div className="zalo-composer-left zalo-desktop-only">
+                    <button
+                      type="button"
+                      className="zalo-comp-ico-btn"
+                      disabled={uploadingFiles || sending}
+                      onClick={() => imageInputRef.current?.click()}
+                      title="Gửi hình ảnh qua Zalo"
+                      aria-label="Gửi hình ảnh"
+                    >
+                      <ImageIcon style={{ width: 16, height: 16 }} />
+                    </button>
+                    <button
+                      type="button"
+                      className="zalo-comp-ico-btn"
+                      disabled={uploadingFiles || sending}
+                      onClick={() => fileInputRef.current?.click()}
+                      title="Đính kèm tệp (PDF, Word, Excel, ZIP...)"
+                      aria-label="Đính kèm tệp"
+                    >
+                      <Paperclip style={{ width: 16, height: 16 }} />
+                    </button>
+                    {activeConv.conversation_type === 'GROUP' && (
+                      <button
+                        type="button"
+                        className="zalo-comp-ico-btn"
+                        disabled={sending}
+                        onClick={triggerAtButton}
+                        title="Tag tên thành viên (@)"
+                        aria-label="Tag tên thành viên"
+                      >
+                        <AtSign style={{ width: 16, height: 16 }} />
+                      </button>
+                    )}
+                  </div>
+
                   <textarea
                     ref={chatInputRef}
                     rows={1}
                     aria-label={`Nhập tin nhắn tới ${activeConv.peer_name}`}
-                    placeholder={`Nhập @, tin nhắn tới ${activeConv.peer_name}...`}
+                    placeholder={
+                      activeConv.conversation_type === 'GROUP'
+                        ? 'Nhập tin nhắn, gõ @ để tag...'
+                        : 'Nhập tin nhắn...'
+                    }
                     value={chatInput}
                     disabled={sending}
                     onChange={(e) => {
@@ -2113,27 +2098,45 @@ export function ZaloInboxPage() {
                       }
                     }}
                   />
-                  <button
-                    type="button"
-                    className="zm-composer-btn zm-composer-ai-btn zm-mobile-only"
-                    title="Gợi ý AI CSKH"
-                    aria-label="Mở gợi ý AI CSKH"
-                    onClick={() => {
-                      setMobileAttachMenuOpen(false);
-                      openPanelOnTab('ai');
-                    }}
-                  >
-                    <Sparkles style={{ width: 17, height: 17 }} />
-                  </button>
-                  <button
-                    type="submit"
-                    className="btn primary zalo-send-btn"
-                    style={{ minHeight: 38, padding: '6px 14px' }}
-                    disabled={sending || uploadingFiles || (!chatInput.trim() && pendingFiles.length === 0)}
-                  >
-                    <Send className="icon" style={{ width: 15, height: 15 }} />
-                    <span className="zalo-send-label">{sending ? 'Đang gửi...' : 'Gửi'}</span>
-                  </button>
+                  {/* Right: AI CSKH + Approval (PC) + Primary Send */}
+                  <div className="zalo-composer-right">
+                    <button
+                      type="button"
+                      className="zalo-comp-ico-btn ai"
+                      title={aiDraft.trim() ? 'Chèn gợi ý AI CSKH vào ô chat' : 'Mở trợ lý AI CSKH'}
+                      aria-label="Gợi ý AI CSKH"
+                      onClick={() => {
+                        setMobileAttachMenuOpen(false);
+                        if (window.innerWidth > 900 && aiDraft.trim()) {
+                          insertIntoComposer(aiDraft);
+                        } else {
+                          openPanelOnTab('ai');
+                        }
+                      }}
+                    >
+                      <Sparkles style={{ width: 16, height: 16 }} />
+                    </button>
+                    <button
+                      type="button"
+                      className="zalo-comp-ico-btn zalo-desktop-only"
+                      disabled={(!chatInput.trim() && pendingFiles.length === 0) || sending}
+                      onClick={() =>
+                        void sendZaloMessage(chatInputRef.current?.value ?? chatInput, 'request_approval', true)
+                      }
+                      title="Gửi sang trang Phê duyệt mức đỏ thay vì gửi ngay"
+                      aria-label="Trình duyệt mức đỏ"
+                    >
+                      <ShieldCheck style={{ width: 16, height: 16 }} />
+                    </button>
+                    <button
+                      type="submit"
+                      className="btn primary zalo-send-btn"
+                      disabled={sending || uploadingFiles || (!chatInput.trim() && pendingFiles.length === 0)}
+                    >
+                      <Send className="icon" style={{ width: 15, height: 15 }} />
+                      <span className="zalo-send-label">{sending ? 'Đang gửi...' : 'Gửi'}</span>
+                    </button>
+                  </div>
                 </div>
               </form>
             </>
