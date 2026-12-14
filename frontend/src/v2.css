@@ -16702,3 +16702,101 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
     font-size: 16px !important;
   }
 }
+
+/* ---- Dashboard AI CEO Card: Clean Desktop & Mobile Layout with Template Picker ---- */
+.v2-ceo-head {
+  margin-bottom: 12px;
+  gap: 8px;
+}
+.v2-composer-tpl-btn {
+  border: 1px solid var(--border) !important;
+  background: var(--surface, #fff) !important;
+  color: var(--ink) !important;
+  white-space: nowrap;
+}
+.v2-composer-tpl-btn:hover,
+.v2-composer-tpl-btn.is-active {
+  border-color: var(--primary) !important;
+  color: var(--primary-text, var(--primary)) !important;
+  background: var(--primary-soft, #eff6ff) !important;
+}
+.v2-tpl-mb {
+  display: none;
+}
+
+@media (max-width: 768px) {
+  .v2-ceo-card {
+    padding: 14px !important;
+  }
+  .v2-ceo-head {
+    margin-bottom: 10px;
+  }
+  .v2-composer-footer {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 8px !important;
+  }
+  .v2-composer-tools {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    align-items: center !important;
+    gap: 6px !important;
+    width: 100%;
+  }
+  .v2-composer-attach,
+  .v2-composer-tpl-btn {
+    height: 34px !important;
+    padding: 0 10px !important;
+    flex: 0 0 auto;
+  }
+  .v2-tpl-pc {
+    display: none;
+  }
+  .v2-tpl-mb {
+    display: inline;
+  }
+  .v2-composer-project {
+    flex: 1 1 130px !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    height: 34px !important;
+    font-size: 12.5px !important;
+  }
+  .v2-composer-approve-group {
+    width: 100%;
+    display: flex !important;
+    align-items: center;
+    gap: 6px;
+  }
+  .v2-composer-approve-btn {
+    flex: 0 0 auto;
+    height: 34px !important;
+  }
+  .v2-composer-delay {
+    flex: 1 1 auto !important;
+    min-width: 0 !important;
+    height: 34px !important;
+    font-size: 12.5px !important;
+  }
+  .v2-composer-submit {
+    width: 100% !important;
+    justify-content: center !important;
+    height: 40px !important;
+    font-size: 14px !important;
+    border-radius: 10px !important;
+  }
+  .v2-suggestions {
+    flex-wrap: nowrap !important;
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+  }
+  .v2-suggestions::-webkit-scrollbar {
+    display: none;
+  }
+  .v2-suggestion {
+    flex: 0 0 auto !important;
+    white-space: nowrap;
+  }
+}

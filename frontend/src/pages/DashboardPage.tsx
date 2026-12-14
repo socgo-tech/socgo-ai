@@ -9,9 +9,11 @@ import {
   ChevronRight,
   Clock,
   FolderKanban,
+  Layers,
   Lock,
   MessageCircle,
   Paperclip,
+  Search,
   ShieldCheck,
   Sparkles,
   Users,
@@ -35,8 +37,45 @@ import { VoiceMicButton, voicePlaceholder } from '@/components/VoiceButtons';
 import { MAX_ATTACHMENT_SIZE_BYTES } from '@/lib/attachments';
 import { useRealtime } from '@/context/RealtimeContext';
 import { useToast } from '@/context/ToastContext';
-import { APPROVAL_STATUS_META } from '@/lib/utils';
-import type { Approval, ApprovalStatus, Project, ReportSummary, Task } from '@/types';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
+import { APPROVAL_STATUS_META, normalizeVi } from '@/lib/utils';
+import type { Approval, ApprovalStatus, Project, ReportSummary, Task, TaskTemplate } from '@/types';
+
+const TPL_VAR_NAMES: Record<string, string> = {
+  chu_de: 'Chủ đề',
+  nganh_nghe: 'Ngành nghề',
+  khu_vuc: 'Khu vực',
+  so_luong: 'Số lượng',
+  tai_khoan_zalo: 'Tài khoản Zalo',
+  ten_nhom: 'Tên nhóm Zalo',
+  doi_tuong: 'Đối tượng',
+  noi_dung: 'Nội dung',
+  nen_tang: 'Nền tảng',
+  lich_chay: 'Lịch chạy',
+  han_chot: 'Hạn chót',
+};
+
+function buildQuickTemplatePrompt(tpl: TaskTemplate): string {
+  const vars = (tpl.required_vars || []).map((v) => {
+    const label = TPL_VAR_NAMES[v] || v;
+    const def =
+      v === 'so_luong'
+        ? tpl.code.includes('DOI_TAC')
+          ? 'tất cả'
+          : '3'
+        : v === 'tai_khoan_zalo'
+          ? 'Hải Socgo'
+          : v === 'nen_tang'
+            ? 'Facebook'
+            : v === 'khu_vuc'
+              ? 'Hà Nội'
+              : v === 'lich_chay'
+                ? 'T2, T4, T6 lúc 08:30'
+                : '...';
+    return `${label}: ${def}`;
+  });
+  return vars.length > 0 ? `Chạy mẫu ${tpl.code} — ${vars.join(' | ')}` : `Chạy mẫu ${tpl.code} — ${tpl.name}`;
+}
 
 const SUGGESTIONS = [
   {
@@ -71,6 +110,16 @@ export function DashboardPage() {
   const [quickText, setQuickText] = useState('');
   const [selectedProjectId, setSelectedProjectId] = useState('');
   const [sending, setSending] = useState(false);
+  const [templates, setTemplates] = useState<TaskTemplate[]>([]);
+  const [tplPickerOpen, setTplPickerOpen] = useState(false);
+  const [tplSearch, setTplSearch] = useState('');
+
+  useEffect(() => {
+    api
+      .listTemplates(true)
+      .then((list) => setTemplates(list || []))
+      .catch(() => {});
+  }, []);
   const [autoApproveEnabled, setAutoApproveEnabled] = useState(true);
   const [autoApproveDelay, setAutoApproveDelay] = useState(0);
   const [autoApproveScope, setAutoApproveScope] = useState<AutoApproveScope>('all');
@@ -318,25 +367,21 @@ export function DashboardPage() {
         <div className="v2-primary-col">
           {/* 1. Giao việc cho AI CEO */}
           <section className="card v2-ceo-card" aria-labelledby="ceo-title">
-            <div className="between">
+            <div className="between v2-ceo-head">
               <div className="row">
-                <AiAvatar name="AI CEO" size={44} status="active" rounded="squircle" />
+                <AiAvatar name="AI CEO" size={40} status="active" rounded="squircle" />
                 <div>
                   <h2 id="ceo-title">Giao việc cho AI CEO</h2>
                   <div className="small" style={{ color: 'var(--success)' }}>
                     <span className="v2-dot" style={{ width: 6, height: 6, marginRight: 6 }} />
-                    Sẵn sàng nhận việc
+                    Sẵn sàng
                   </div>
                 </div>
               </div>
               <Link className="link-btn" to="/ceo">
-                Mở phòng họp <ChevronRight className="icon" style={{ width: 15, height: 15 }} />
+                Phòng họp <ChevronRight className="icon" style={{ width: 15, height: 15 }} />
               </Link>
             </div>
-
-            <p className="muted small" style={{ margin: '14px 0' }}>
-              Chỉ cần nêu mục tiêu. AI CEO sẽ lập kế hoạch, phân công và báo cáo lại cho anh.
-            </p>
 
             <form
               onSubmit={(e) => {
@@ -359,7 +404,7 @@ export function DashboardPage() {
                   aria-label="Yêu cầu giao cho AI CEO"
                   placeholder={voicePlaceholder(
                     voice.state,
-                    'Ví dụ: Lập kế hoạch tuyển 20 tài xế đối tác tại miền Bắc trong tháng 1/2027… (Enter để gửi, Ctrl+V dán ảnh)'
+                    'Nhập yêu cầu cho AI CEO… (Enter gửi, Ctrl+V dán ảnh)'
                   )}
                   value={quickText}
                   onChange={(e) => setQuickText(e.target.value)}
@@ -393,6 +438,16 @@ export function DashboardPage() {
                         }}
                       />
                     </label>
+                    <button
+                      type="button"
+                      className={`btn ghost sm v2-composer-tpl-btn ${tplPickerOpen ? 'is-active' : ''}`}
+                      title="Chọn nhanh Mẫu việc chuẩn cho AI CEO"
+                      onClick={() => setTplPickerOpen(true)}
+                    >
+                      <Layers className="icon" style={{ width: 14, height: 14 }} />
+                      <span className="v2-tpl-pc">Chọn mẫu</span>
+                      <span className="v2-tpl-mb">Mẫu</span>
+                    </button>
                     <select
                       className="field v2-composer-project"
                       aria-label="Chọn dự án"
@@ -441,7 +496,7 @@ export function DashboardPage() {
                           disabled={savingAutoApprove}
                           onChange={(e) => void handleChangeComposerAutoMode(e.target.value)}
                         >
-                          <option value="full">Toàn bộ (Ko hỏi lại)</option>
+                          <option value="full">Toàn bộ</option>
                           <option value="0">Ngay</option>
                           <option value="5">Sau 5p</option>
                           <option value="15">Sau 15p</option>
@@ -910,6 +965,71 @@ export function DashboardPage() {
           </section>
         </div>
       )}
+
+      {/* Modal Chọn nhanh Mẫu việc gọi AI CEO */}
+      <Dialog open={tplPickerOpen} onOpenChange={setTplPickerOpen}>
+        <DialogContent
+          title="Chọn Mẫu việc gọi AI CEO"
+          description="Chọn 1 mẫu bên dưới để điền sẵn câu lệnh chuẩn vào ô giao việc."
+          className="modalbox v2-modal ceo-tpl-modal"
+        >
+          <div className="ceo-tpl-modal-shell">
+            <div className="cmem-search-box" style={{ flex: '0 0 auto' }}>
+              <Search className="cmem-search-ico" aria-hidden="true" />
+              <input
+                type="text"
+                className="field cmem-search-input"
+                placeholder="Tìm mã hoặc tên mẫu (VD: ZALO, EMAIL, VIDEO)..."
+                value={tplSearch}
+                onChange={(e) => setTplSearch(e.target.value)}
+              />
+              {tplSearch && (
+                <button
+                  type="button"
+                  className="cmem-search-clear"
+                  aria-label="Xóa tìm kiếm"
+                  onClick={() => setTplSearch('')}
+                >
+                  <X style={{ width: 13, height: 13 }} />
+                </button>
+              )}
+            </div>
+
+            <div className="ceo-tpl-grid">
+              {templates
+                .filter((tpl) => {
+                  const q = normalizeVi(tplSearch).trim();
+                  if (!q) return true;
+                  return (
+                    normalizeVi(tpl.code).includes(q) ||
+                    normalizeVi(tpl.name).includes(q) ||
+                    normalizeVi(tpl.description || '').includes(q)
+                  );
+                })
+                .map((tpl) => (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    className="ceo-tpl-card"
+                    onClick={() => {
+                      setQuickText(buildQuickTemplatePrompt(tpl));
+                      setTplPickerOpen(false);
+                      setTplSearch('');
+                      window.requestAnimationFrame(() => quickTextareaRef.current?.focus());
+                    }}
+                  >
+                    <div className="between" style={{ gap: 6, width: '100%' }}>
+                      <code className="tpl-code-chip" style={{ fontSize: 11 }}>{tpl.code}</code>
+                      <span className="tiny muted">~{tpl.estimated_minutes} phút</span>
+                    </div>
+                    <div className="ceo-tpl-card-name">{tpl.name}</div>
+                    {tpl.description && <div className="ceo-tpl-card-desc">{tpl.description}</div>}
+                  </button>
+                ))}
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
     </>
   );
 }
