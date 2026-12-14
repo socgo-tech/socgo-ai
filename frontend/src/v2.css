@@ -22939,12 +22939,12 @@ button.zcd-kpi.clickable.is-error.active {
 /* Hide verbose page & panel header subtitle notes on Mobile for cleaner UI */
 @media (max-width: 767px) {
 
-  .pagehead p.muted,
-  .zo-panel-head p.muted,
-  .zo-head p.muted,
-  .zcl-head p.muted,
-  .zcs-head p.muted,
-  .emc-head p.muted {
+  .pagehead p,
+  .zo-panel-head p,
+  .zo-head p,
+  .zcl-head p,
+  .zcs-head p,
+  .emc-head p {
     display: none !important;
   }
 
