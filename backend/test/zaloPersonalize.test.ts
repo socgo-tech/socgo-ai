@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  extractCleanZaloMessageFromDraft,
   inferVietnameseSalutation,
+  isInvalidZaloCampaignMessage,
   isOrganizationName,
+  parseDirectoryTargetCap,
   personalizeZaloMessage,
   splitZaloMessageParts,
 } from '../src/zalo/personalize.js';
@@ -84,5 +87,42 @@ describe('Zalo personalization & multi-message splitting', () => {
     expect(parts).toHaveLength(5);
     expect(parts[0]).toBe('Tin 1');
     expect(parts[4]).toBe('Tin 5\nTin 6');
+  });
+
+  it('blocks markdown header placeholders like **Tin nhắn mẫu:** from being sent', () => {
+    expect(isInvalidZaloCampaignMessage('**Tin nhắn mẫu:**')).toBe(true);
+    expect(isInvalidZaloCampaignMessage('Nội dung tin nhắn:')).toBe(true);
+    expect(isInvalidZaloCampaignMessage('### Mẫu 1:')).toBe(true);
+    expect(isInvalidZaloCampaignMessage('Chào {ten}, tải app SocGO nhận quà liền tay nhé!')).toBe(false);
+  });
+
+  it('extracts clean multi-part Zalo message from AI Content markdown draft', () => {
+    const aiDraft = [
+      '**Tin nhắn mẫu:**',
+      '',
+      'Tin 1: Chào {ten} 😊',
+      '',
+      'Tin 2: Hiện SocGO đang có chương trình tải app nhận quà liền tay siêu hấp dẫn.',
+      '',
+      'Tin 3: Mời bạn bè cùng tải, niềm vui nhân đôi — {xung_ho} dùng thử nhé!',
+      '',
+      '**Lưu ý:** Giữ giãn cách 90-120s để an toàn tài khoản.',
+    ].join('\n');
+
+    const cleaned = extractCleanZaloMessageFromDraft(aiDraft);
+    expect(cleaned).not.toContain('Tin nhắn mẫu');
+    expect(cleaned).not.toContain('Lưu ý');
+    expect(splitZaloMessageParts(cleaned)).toEqual([
+      'Chào {ten} 😊',
+      'Hiện SocGO đang có chương trình tải app nhận quà liền tay siêu hấp dẫn.',
+      'Mời bạn bè cùng tải, niềm vui nhân đôi — {xung_ho} dùng thử nhé!',
+    ]);
+  });
+
+  it('parses directory target caps including 250 danh bạ / công ty / đến 250 danh bạ', () => {
+    expect(parseDirectoryTargetCap('len chien dich nhan tin ban be, danh ba cac cty bat dong san tai ha noi, chon 250 danh ba')).toBe(250);
+    expect(parseDirectoryTargetCap('gui tin nhan den 250 danh ba bat dong san')).toBe(250);
+    expect(parseDirectoryTargetCap('gui 120 cong ty van tai')).toBe(120);
+    expect(parseDirectoryTargetCap('lay tat ca danh ba bat dong san')).toBe(0);
   });
 });

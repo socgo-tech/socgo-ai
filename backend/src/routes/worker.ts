@@ -49,6 +49,11 @@ import {
   queryDirectoryEmailTargets,
 } from '../business/directoryEmailSync.js';
 import { getDirectoryPhoneFacets, queryDirectoryPhoneTargets } from '../business/directoryZaloTargets.js';
+import {
+  extractCleanZaloMessageFromDraft,
+  isInvalidZaloCampaignMessage,
+  parseDirectoryTargetCap,
+} from '../zalo/personalize.js';
 
 export const workerRouter = Router();
 
@@ -2753,18 +2758,25 @@ workerRouter.post('/zalo/launch-campaign', async (req, res, next) => {
       const n = normalizeViText(s || '').trim();
       if (!n || n.length < 3) return true;
       if (accountNameNormSet.has(n)) return true;
+      if (isInvalidZaloCampaignMessage(s)) return true;
       return isTaskInstructionLike(s);
     };
 
     const directorExplicitMessage = extractDirectorExplicitMessage(directorProjectText);
+    const cleanedBodyMsg = extractCleanZaloMessageFromDraft(body.message_content || '') || (body.message_content || '').trim();
+    const wantsAiCraftedMsg =
+      Boolean(body.content_task_id) ||
+      /\b(tach tin|ca nhan hoa|soan noi dung|viet noi dung)\b/.test(groupMentionHaystack);
     const effectiveMessageContent =
-      directorExplicitMessage && !isInvalidOrAccountNameMsg(directorExplicitMessage)
-        ? directorExplicitMessage
-        : (body.message_content || '').trim();
+      wantsAiCraftedMsg && cleanedBodyMsg && !isInvalidOrAccountNameMsg(cleanedBodyMsg)
+        ? cleanedBodyMsg
+        : directorExplicitMessage && !isInvalidOrAccountNameMsg(directorExplicitMessage)
+          ? directorExplicitMessage
+          : cleanedBodyMsg;
 
     if (!effectiveMessageContent || isInvalidOrAccountNameMsg(effectiveMessageContent)) {
       throw new AppError(
-        `Nội dung tin nhắn Zalo bị chặn vì không hợp lệ hoặc trùng tên tài khoản/mô tả việc ("${(effectiveMessageContent || body.message_content || '').slice(0, 100)}"). Vui lòng kiểm tra lại nội dung tin nhắn gốc của Giám đốc.`,
+        `Nội dung tin nhắn Zalo bị chặn vì không hợp lệ, là tiêu đề mẫu ("${(effectiveMessageContent || body.message_content || '').slice(0, 100)}") hoặc trùng tên tài khoản/mô tả việc. Vui lòng kiểm tra lại nội dung tin nhắn.`,
         400,
         'INVALID_ZALO_MESSAGE_CONTENT'
       );
@@ -2823,14 +2835,8 @@ workerRouter.post('/zalo/launch-campaign', async (req, res, next) => {
       }
     } else if (isDirectoryPhoneCampaign) {
       // Mặc định lấy TẤT CẢ SĐT di động sạch (tối đa 10.000) để Zalo Scheduler tự chạy rải đều 30 tin/ngày đến khi xong;
-      // chỉ cắt số lượng khi Giám đốc nêu rõ số cụ thể (VD: "chỉ 50 người").
-      const wantsAllDir = /\b(tat ca|toan bo|gui het|lay het)\b/.test(groupMentionHaystack);
-      const capMatchDir = !wantsAllDir
-        ? /(?:chi|toi da|cho|toi|gui|nhan|ket ban|voi|chon)\s+(\d{1,5})\s+(?:nguoi|doi tac|doanh nghiep|khach|so|sdt)\b/i.exec(
-            groupMentionHaystack
-          )
-        : null;
-      const dirCap = capMatchDir ? Math.max(1, Math.min(10000, Number(capMatchDir[1]))) : 0;
+      // chỉ cắt số lượng khi Giám đốc nêu rõ số cụ thể (VD: "chọn 250 danh bạ", "chỉ 50 người").
+      const dirCap = parseDirectoryTargetCap(groupMentionHaystack);
       const dirRes = await queryDirectoryPhoneTargets({
         industry: hasDirIndustry ? dirIndustry : undefined,
         province: hasDirProvince ? dirProvince : undefined,

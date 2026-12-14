@@ -22,6 +22,7 @@ import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { AiAvatar } from '@/components/AiAvatar';
 import { OutputMedia } from '@/components/OutputMedia';
 import { TaskDetailDrawer } from '@/components/TaskDetailDrawer';
+import { ZaloCampaignProjectPanel } from '@/components/ZaloCampaignProjectPanel';
 import { TaskCardTimer } from '@/components/TaskStatusTimer';
 import { AUTONOMY_META, formatDateVi, formatTimeVi, TASK_STATUS_META } from '@/lib/utils';
 import type { Agent, ProjectDetail, ProjectStatus, Task } from '@/types';
@@ -248,6 +249,17 @@ export function ProjectDetailPage() {
               <div className="delta">Cần Giám đốc phản hồi</div>
             </section>
           </div>
+
+          <ZaloCampaignProjectPanel
+            campaignIds={Array.from(
+              new Set(
+                project.tasks
+                  .map((t: Task) => t.zalo_campaign?.id)
+                  .filter((id): id is string => Boolean(id))
+              )
+            )}
+            onChanged={loadData}
+          />
 
           <div className="split">
             <section className="card">

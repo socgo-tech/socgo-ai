@@ -234,6 +234,134 @@ export function splitZaloMessageParts(text: string, maxParts = 5): string[] {
   return [...rawParts.slice(0, maxParts - 1), rawParts.slice(maxParts - 1).join('\n')];
 }
 
+const INVALID_HEADER_RE =
+  /^(tin\s*nhan(\s*mau|\s*gui|\s*zalo)?|noi\s*dung(\s*tin\s*nhan|\s*gui|\s*zalo|\s*mau)?|mau\s*tin(\s*nhan)?|kich\s*ban(\s*tin\s*nhan|\s*zalo)?|loi\s*nhan|ban\s*mau|phien\s*ban(\s*\d+)?|tin\s*\d+|doan\s*\d+|buoc\s*\d+|luu\s*y|ghi\s*chu|giai\s*thich)\s*[:\-–]?$/i;
+
+const DRAFT_INTRO_LINE_RE =
+  /^(duoi\s*day\s*la|sau\s*day\s*la|day\s*la|em\s*gui|minh\s*gui|goi\s*y|tin\s*nhan\s*mau|noi\s*dung\s*tin\s*nhan|noi\s*dung\s*gui|mau\s*tin\s*nhan|kich\s*ban\s*tin\s*nhan|kich\s*ban\s*zalo|phien\s*ban\s*\d+|mau\s*\d+)\b.*[:：]?$/i;
+
+const DRAFT_OUTRO_LINE_RE =
+  /^(luu\s*y|ghi\s*chu|giai\s*thich|huong\s*dan|meo|ly\s*do|muc\s*tieu|tong\s*ket|cach\s*gui|de\s*xuat)\s*[:：\-–]/i;
+
+/**
+ * Kiểm tra chuỗi có phải là tiêu đề Markdown / nhãn rỗng (VD: "**Tin nhắn mẫu:**")
+ * thay vì nội dung tin nhắn thật hay không.
+ */
+export function isInvalidZaloCampaignMessage(text?: string | null): boolean {
+  const raw = (text || '').trim();
+  if (!raw) return true;
+  const stripped = raw
+    .replace(/[*_`~#>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (stripped.length < 4) return true;
+
+  const norm = normalizeToken(stripped);
+  if (INVALID_HEADER_RE.test(norm)) return true;
+
+  // Một dòng duy nhất kết thúc bằng dấu ":" và ngắn (< 60 ký tự) thường là tiêu đề mục
+  const lines = raw
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length === 1 && /[:：]\s*$/.test(stripped) && stripped.length <= 60) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Trích xuất nội dung tin nhắn Zalo sạch từ bản nháp Markdown của AI Content.
+ * - Loại bỏ các dòng tiêu đề ("**Tin nhắn mẫu:**", "### ...", "Dưới đây là...") và ghi chú cuối ("Lưu ý:...").
+ * - Giữ nguyên cấu trúc tách 2–5 tin nhắn ngắn (ngăn cách bằng dòng trống \n\n).
+ */
+export function extractCleanZaloMessageFromDraft(rawOutput?: string | null): string {
+  let text = (rawOutput || '').replace(/\r\n/g, '\n').trim();
+  if (!text) return '';
+
+  // Nếu AI bọc trong code fence (```text ... ```), ưu tiên lấy nội dung bên trong
+  const fenced = /```(?:text|txt|markdown|md)?\s*\n([\s\S]*?)```/i.exec(text);
+  if (fenced && fenced[1]?.trim()) {
+    text = fenced[1].trim();
+  }
+
+  const lines = text.split('\n');
+  const kept: string[] = [];
+  let started = false;
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    const plain = trimmed
+      .replace(/^#+\s*/, '')
+      .replace(/^\*{1,3}([^*]+?)\*{1,3}/, '$1')
+      .replace(/^_{1,2}([^_]+?)_{1,2}/, '$1')
+      .replace(/^>\s*/, '')
+      .trim();
+    const normPlain = normalizeToken(plain);
+
+    if (!trimmed) {
+      if (started) kept.push('');
+      continue;
+    }
+
+    // Dừng lại nếu gặp phần Lưu ý / Ghi chú / Giải thích sau khi đã có nội dung
+    if (started && DRAFT_OUTRO_LINE_RE.test(normPlain)) {
+      break;
+    }
+
+    // Bỏ qua các dòng tiêu đề Markdown / dòng mở đầu trước khi vào nội dung chính
+    if (!started) {
+      if (
+        trimmed.startsWith('#') ||
+        /^[-=*_]{3,}$/.test(trimmed) ||
+        INVALID_HEADER_RE.test(normPlain) ||
+        DRAFT_INTRO_LINE_RE.test(normPlain) ||
+        (/[:：]\s*$/.test(plain) && plain.length <= 60)
+      ) {
+        continue;
+      }
+      started = true;
+    } else if (INVALID_HEADER_RE.test(normPlain)) {
+      // Bỏ nhãn "Tin 1:", "Tin 2:" đứng riêng 1 dòng nếu AI viết nhãn cho từng tin
+      continue;
+    }
+
+    // Bỏ tiền tố "Tin 1: ", "**Tin 1:** " ở đầu dòng nếu AI tự đánh số tin ngắn
+    const cleanedLine = plain.replace(/^(?:tin(?:\s*nhắn)?|đoạn)\s*\d+\s*[:\-–]\s*/i, '').trim();
+    if (cleanedLine) {
+      kept.push(cleanedLine);
+    }
+  }
+
+  const joined = kept
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  if (!joined || isInvalidZaloCampaignMessage(joined)) {
+    return '';
+  }
+  return joined;
+}
+
+/**
+ * Đọc giới hạn số lượng đối tượng từ câu lệnh Danh bạ Đối Tác (VD: "chọn 250 danh bạ", "đến 250 công ty", "chỉ 50 người").
+ * Trả về 0 nếu không giới hạn (hoặc Giám đốc yêu cầu "tất cả" / "toàn bộ").
+ */
+export function parseDirectoryTargetCap(normalizedText: string): number {
+  const text = (normalizedText || '').trim();
+  if (!text) return 0;
+  if (/\b(tat ca|toan bo|gui het|lay het)\b/.test(text)) {
+    return 0;
+  }
+  const m =
+    /(?:chi|toi da|cho|toi|den|gui|nhan|ket ban|voi|chon|lay)\s+(\d{1,5})\s+(?:nguoi|doi tac|doanh nghiep|khach|so|sdt|danh ba|cong ty|cty|lien he|don vi)\b/i.exec(
+      text
+    );
+  if (!m) return 0;
+  return Math.max(1, Math.min(10000, Number(m[1])));
+}
+
 export function buildAiCskhDraftReply(peerName: string, lastIncomingMessage: string): string {
   const { pronoun, shortName, isOrganization } = inferVietnameseSalutation(peerName);
   const greeting =

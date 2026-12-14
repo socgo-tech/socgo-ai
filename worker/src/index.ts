@@ -1282,8 +1282,74 @@ function extractExplicitMessageContent(text: string, blockedLabels: string[] = [
 }
 
 function looksLikeTaskInstruction(text: string): boolean {
-  const n = normalizeVi(text || '');
-  return /^(soan noi dung|lap danh sach|xac dinh danh sach|tao chien dich|chay chien dich|kiem tra|chuan bi|thuc hien chien dich)\b/.test(n);
+  const raw = (text || '').trim();
+  if (!raw) return true;
+  const stripped = raw.replace(/[*_`~#>]/g, '').replace(/\s+/g, ' ').trim();
+  if (stripped.length < 4) return true;
+  const n = normalizeVi(stripped);
+  if (/^(soan noi dung|lap danh sach|xac dinh danh sach|tao chien dich|chay chien dich|kiem tra|chuan bi|thuc hien chien dich)\b/.test(n)) {
+    return true;
+  }
+  if (/^(tin\s*nhan(\s*mau|\s*gui|\s*zalo)?|noi\s*dung(\s*tin\s*nhan|\s*gui|\s*zalo|\s*mau)?|mau\s*tin(\s*nhan)?|kich\s*ban(\s*tin\s*nhan|\s*zalo)?|loi\s*nhan|ban\s*mau|phien\s*ban(\s*\d+)?|tin\s*\d+|doan\s*\d+)\s*[:\-–]?$/i.test(n)) {
+    return true;
+  }
+  const nonEmptyLines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (nonEmptyLines.length === 1 && /[:：]\s*$/.test(stripped) && stripped.length <= 60) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Trích xuất nội dung tin nhắn Zalo sạch từ kết quả phiếu AI Content (bỏ tiêu đề Markdown "**Tin nhắn mẫu:**",
+ * bỏ ghi chú cuối "Lưu ý:...", giữ nguyên xuống dòng trống \n\n để tách thành 2-3 tin nhắn ngắn).
+ */
+function extractCleanZaloMessageFromDraft(rawOutput?: string | null): string {
+  let text = (rawOutput || '').replace(/\r\n/g, '\n').trim();
+  if (!text) return '';
+  const fenced = /```(?:text|txt|markdown|md)?\s*\n([\s\S]*?)```/i.exec(text);
+  if (fenced && fenced[1]?.trim()) {
+    text = fenced[1].trim();
+  }
+  const introRe = /^(duoi\s*day\s*la|sau\s*day\s*la|day\s*la|em\s*gui|minh\s*gui|goi\s*y|tin\s*nhan\s*mau|noi\s*dung\s*tin\s*nhan|noi\s*dung\s*gui|mau\s*tin\s*nhan|kich\s*ban\s*tin\s*nhan|kich\s*ban\s*zalo|phien\s*ban\s*\d+|mau\s*\d+)\b.*[:：]?$/i;
+  const outroRe = /^(luu\s*y|ghi\s*chu|giai\s*thich|huong\s*dan|meo|ly\s*do|muc\s*tieu|tong\s*ket|cach\s*gui|de\s*xuat)\s*[:：\-–]/i;
+
+  const lines = text.split('\n');
+  const kept: string[] = [];
+  let started = false;
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    const plain = trimmed
+      .replace(/^#+\s*/, '')
+      .replace(/^\*{1,3}([^*]+?)\*{1,3}/, '$1')
+      .replace(/^_{1,2}([^_]+?)_{1,2}/, '$1')
+      .replace(/^>\s*/, '')
+      .trim();
+    const normPlain = normalizeVi(plain);
+    if (!trimmed) {
+      if (started) kept.push('');
+      continue;
+    }
+    if (started && outroRe.test(normPlain)) break;
+    if (!started) {
+      if (
+        trimmed.startsWith('#') ||
+        /^[-=*_]{3,}$/.test(trimmed) ||
+        looksLikeTaskInstruction(plain) ||
+        introRe.test(normPlain) ||
+        (/[:：]\s*$/.test(plain) && plain.length <= 60)
+      ) {
+        continue;
+      }
+      started = true;
+    } else if (looksLikeTaskInstruction(plain)) {
+      continue;
+    }
+    const cleanedLine = plain.replace(/^(?:tin(?:\s*nhắn)?|đoạn)\s*\d+\s*[:\-–]\s*/i, '').trim();
+    if (cleanedLine) kept.push(cleanedLine);
+  }
+  const joined = kept.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  return joined && !looksLikeTaskInstruction(joined) ? joined : '';
 }
 
 async function runZaloCampaignTask(claimedData: ClaimedTaskPayload, taskDir: string): Promise<void> {
@@ -1323,11 +1389,20 @@ async function runZaloCampaignTask(claimedData: ClaimedTaskPayload, taskDir: str
   const delaySec = Math.max(10, Math.min(3600, extractDelaySeconds(`${task.title} ${task.goal} ${task.inputs}`)));
 
   const accountNamesBlocked = zaloCtx.accounts.map((a) => a.name || '').filter(Boolean);
+  const contentDep = dependency_outputs.find((d) => typeof d.id === 'string' && !d.id.endsWith('-input'));
+  const depCleanMsg = contentDep ? extractCleanZaloMessageFromDraft(contentDep.output_text) : '';
+  const wantsAiCrafted = Boolean(contentDep) || /\b(tach tin|ca nhan hoa)\b/.test(searchNorm);
+
   const explicitVerbatimMsg = extractExplicitMessageContent(
     `${task.inputs}\n${task.goal}\n${task.title}\n${task.project?.goal || ''}`,
     accountNamesBlocked
   );
-  let messageContent = looksLikeTaskInstruction(explicitVerbatimMsg) ? '' : explicitVerbatimMsg;
+  let messageContent =
+    wantsAiCrafted && depCleanMsg
+      ? depCleanMsg
+      : looksLikeTaskInstruction(explicitVerbatimMsg)
+        ? ''
+        : explicitVerbatimMsg;
   const hasLockedVerbatimMsg = Boolean(messageContent);
   let explicitTargets: { uid?: string; phone?: string; name?: string; basis?: string }[] = [];
 
@@ -1346,11 +1421,11 @@ async function runZaloCampaignTask(claimedData: ClaimedTaskPayload, taskDir: str
       'CHỈ trả về MỘT khối JSON hợp lệ:',
       '```json',
       '{',
-      '  "message_content": "Nội dung tin nhắn thuần túy gửi khách/bạn bè (không kèm markdown tiêu đề hay giải thích)",',
+      '  "message_content": "Nội dung tin nhắn thuần túy gửi khách/bạn bè (KHÔNG kèm tiêu đề như Tin nhắn mẫu:, giữ nguyên \\n\\n nếu nội dung tách thành 2–3 tin nhắn ngắn)",',
       '  "targets": []',
       '}',
       '```',
-      'Lưu ý: Chỉ điền mảng targets [{uid, phone, name}] nếu phiếu trước ĐÃ LỌC một nhóm con cụ thể; nếu gửi cho toàn bộ bạn bè / bạn bè đã đồng bộ thì giữ "targets": [].',
+      'Lưu ý: Chỉ điền mảng targets [{uid, phone, name}] nếu phiếu trước ĐÃ LỌC một nhóm con cụ thể; nếu gửi cho toàn bộ bạn bè / danh bạ đối tác thì giữ "targets": [].',
     ]
       .filter(Boolean)
       .join('\n');
@@ -1362,8 +1437,9 @@ async function runZaloCampaignTask(claimedData: ClaimedTaskPayload, taskDir: str
           targets?: { uid?: string; phone?: string; name?: string; basis?: string }[];
         }>(extractRes.stdout)
       : null;
-    if (!hasLockedVerbatimMsg && parsed?.message_content?.trim() && !looksLikeTaskInstruction(parsed.message_content)) {
-      messageContent = parsed.message_content.trim();
+    const parsedClean = extractCleanZaloMessageFromDraft(parsed?.message_content || '') || (parsed?.message_content || '').trim();
+    if (!hasLockedVerbatimMsg && parsedClean && !looksLikeTaskInstruction(parsedClean)) {
+      messageContent = parsedClean;
     }
     if (!isGroupCampaign && !hasDirectoryHint && Array.isArray(parsed?.targets) && parsed.targets.length > 0 && parsed.targets.length < 50) {
       explicitTargets = parsed.targets.filter((t) => Boolean(t.uid || t.phone || t.name));
@@ -1371,11 +1447,7 @@ async function runZaloCampaignTask(claimedData: ClaimedTaskPayload, taskDir: str
   }
 
   if (!messageContent || looksLikeTaskInstruction(messageContent)) {
-    const depFirstLine = (dependency_outputs[0]?.output_text || '')
-      .split('\n')
-      .map((l) => l.trim())
-      .find((l) => l.length > 4 && !l.startsWith('#') && !looksLikeTaskInstruction(l));
-    messageContent = depFirstLine || '';
+    messageContent = depCleanMsg || extractCleanZaloMessageFromDraft(dependency_outputs[0]?.output_text || '');
   }
 
   if (!messageContent || looksLikeTaskInstruction(messageContent)) {
@@ -1390,7 +1462,6 @@ async function runZaloCampaignTask(claimedData: ClaimedTaskPayload, taskDir: str
     return;
   }
 
-  const contentDep = dependency_outputs.find((d) => typeof d.id === 'string' && !d.id.endsWith('-input'));
   const targetMode: 'friends' | 'crm' | 'explicit' | 'group_members' | 'business_directory' = hasDirectoryHint
     ? 'business_directory'
     : isGroupCampaign
@@ -1398,6 +1469,8 @@ async function runZaloCampaignTask(claimedData: ClaimedTaskPayload, taskDir: str
     : explicitTargets.length > 0
     ? 'explicit'
     : 'friends';
+  const minDelay = Math.max(10, Math.min(delaySec, 90));
+  const maxDelay = Math.max(minDelay + 15, delaySec);
   let launchRes;
   try {
     launchRes = await workerApi.launchZaloCampaign({
@@ -1409,11 +1482,11 @@ async function runZaloCampaignTask(claimedData: ClaimedTaskPayload, taskDir: str
       target_mode: targetMode,
       targets: targetMode === 'explicit' ? explicitTargets : [],
       message_content: messageContent,
-      min_delay_sec: delaySec,
-      max_delay_sec: delaySec,
+      min_delay_sec: minDelay,
+      max_delay_sec: maxDelay,
       daily_limit: 30,
       start_time: '07:00',
-      end_time: '23:00',
+      end_time: '21:00',
     });
   } catch (launchErr) {
     const errMsg = launchErr instanceof Error ? launchErr.message : String(launchErr);
