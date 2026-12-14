@@ -55,7 +55,7 @@ export function EmailCreateCampaignPage() {
   const [dirIndustry, setDirIndustry] = useState('');
   const [dirLocation, setDirLocation] = useState(''); // '' | 'region:Miền Bắc' | 'province:Hà Nội'
   const [dirLimit, setDirLimit] = useState(200);
-  const [dirTakeAll, setDirTakeAll] = useState(false);
+  const [dirTakeAll, setDirTakeAll] = useState(true);
   const [dirExcludeDays, setDirExcludeDays] = useState(7);
   const [dirLoading, setDirLoading] = useState(false);
   const [dirTotalMatched, setDirTotalMatched] = useState(0);
@@ -552,7 +552,9 @@ export function EmailCreateCampaignPage() {
                       <strong style={{ color: 'var(--ink)' }}>
                         {dirLoading
                           ? 'Đang lọc danh sách đối tác...'
-                          : `Tìm thấy ${dirTotalMatched.toLocaleString('vi-VN')} email khớp · Lấy ${dirTargets.length} đối tác đầu tiên`}
+                          : dirTakeAll
+                          ? `Đã chọn toàn bộ ${dirTargets.length.toLocaleString('vi-VN')} email khớp · Gửi dần ${dailyLimit}/ngày (≈ ${Math.max(1, Math.ceil(dirTargets.length / Math.max(1, Number(dailyLimit) || 80)))} ngày tới khi xong)`
+                          : `Tìm thấy ${dirTotalMatched.toLocaleString('vi-VN')} email khớp · Đang chọn ${dirTargets.length.toLocaleString('vi-VN')} đối tác đầu tiên`}
                       </strong>
                       <span className="muted">
                         {dirIndustry || 'Tất cả ngành'} · {locationDisplay}

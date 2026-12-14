@@ -261,7 +261,7 @@ export function ZaloCreateCampaignPage() {
   const [dirIndustry, setDirIndustry] = useState('');
   const [dirLocation, setDirLocation] = useState(''); // '' | 'region:Miền Bắc' | 'province:Hà Nội'
   const [dirLimit, setDirLimit] = useState(initialTask === 'friend' ? 50 : 100);
-  const [dirTakeAll, setDirTakeAll] = useState(false);
+  const [dirTakeAll, setDirTakeAll] = useState(true);
   const [dirExcludeFriends, setDirExcludeFriends] = useState(initialTask === 'friend');
   const [dirExcludeDays, setDirExcludeDays] = useState(14);
   const [dirLoading, setDirLoading] = useState(false);
@@ -1115,7 +1115,7 @@ export function ZaloCreateCampaignPage() {
                   <p className="zcs-hint">{SOURCE_HINT[taskType]}</p>
                 </div>
                 <span className={`badge ${previewTargets.length > 0 ? 'blue' : 'neutral'}`}>
-                  {previewTargets.length} đã chọn
+                  {previewTargets.length.toLocaleString('vi-VN')} đã chọn
                 </span>
               </div>
 
@@ -1457,7 +1457,9 @@ export function ZaloCreateCampaignPage() {
                     ) : (
                       <div className="stack" style={{ gap: 6 }}>
                         <div className="tiny strong" style={{ color: 'var(--ink)' }}>
-                          Tìm thấy {dirTotalMatched.toLocaleString('vi-VN')} SĐT di động sạch · Sẽ lấy {dirTargets.length} đối tác đầu tiên
+                          {dirTakeAll
+                            ? `Đã chọn toàn bộ ${dirTargets.length.toLocaleString('vi-VN')} SĐT di động sạch · Chạy dần ${taskType === 'friend' ? 20 : 30}/ngày/nick (≈ ${Math.max(1, Math.ceil(dirTargets.length / Math.max(1, (taskType === 'friend' ? 20 : 30) * Math.max(1, selectedAccountIds.length))))} ngày tới khi xong)`
+                            : `Tìm thấy ${dirTotalMatched.toLocaleString('vi-VN')} SĐT di động sạch · Đang chọn ${dirTargets.length.toLocaleString('vi-VN')} đối tác đầu tiên`}
                         </div>
                         <div className="stack" style={{ gap: 4, maxHeight: 160, overflowY: 'auto' }}>
                           {dirTargets.slice(0, 8).map((d) => (
