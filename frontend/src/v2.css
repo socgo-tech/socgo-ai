@@ -4412,28 +4412,58 @@ table td {
   line-height: 1.38;
   word-break: break-word;
 }
+.zo-recent-type-pill {
+  font-size: 12.5px;
+  color: var(--ink);
+}
+.zo-recent-prog-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.zo-recent-pct {
+  font-variant-numeric: tabular-nums;
+}
+.zo-recent-detail-ico {
+  display: none;
+}
 .zo-recent-date,
 .zo-recent-act {
   white-space: nowrap;
 }
 @media (max-width: 767px) {
+  .zo-panel-head {
+    align-items: flex-start;
+    gap: 10px;
+  }
+  .zo-panel-head .zo-text-link {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    margin-top: 2px;
+  }
   .zo-recent-table thead {
     display: none;
   }
   .zo-recent-table,
   .zo-recent-table tbody {
-    display: block;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
     width: 100% !important;
   }
   .zo-recent-table tr {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 6px 10px;
-    padding: 11px 0;
-    border-bottom: 1px solid var(--border);
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 9px 8px;
+    padding: 12px 13px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--surface, #fff);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
   }
   .zo-recent-table tbody tr:last-child {
-    border-bottom: 0;
+    border-bottom: 1px solid var(--border);
   }
   .zo-recent-table td {
     display: block;
@@ -4442,12 +4472,78 @@ table td {
     border: 0 !important;
     min-width: 0;
   }
-  .zo-recent-table td:nth-child(1) { grid-column: 1 / -1; }
-  .zo-recent-table td:nth-child(2) { grid-column: 1; align-self: center; }
-  .zo-recent-table td:nth-child(3) { grid-column: 2; justify-self: end; align-self: center; }
-  .zo-recent-table td:nth-child(4) { grid-column: 1 / -1; }
-  .zo-recent-table td:nth-child(5) { grid-column: 1; align-self: center; }
-  .zo-recent-table td:nth-child(6) { grid-column: 2; justify-self: end; align-self: center; }
+  /* Tier 1: Title + code/account (left) & Status badge (top-right) */
+  .zo-recent-table td:nth-child(1) {
+    grid-column: 1 / 3;
+    grid-row: 1;
+  }
+  .zo-recent-title {
+    font-size: 14px;
+    line-height: 1.35;
+    margin-bottom: 3px;
+  }
+  .zo-recent-table td:nth-child(3) {
+    grid-column: 3;
+    grid-row: 1;
+    justify-self: end;
+    align-self: start;
+  }
+  /* Tier 2: Full-width progress with count + % */
+  .zo-recent-table td:nth-child(4) {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  .zo-recent-table .zo-quota-track {
+    height: 6px;
+    border-radius: 999px;
+  }
+  /* Tier 3: Footer — Type chip + Date (left) & Detail CTA (right) */
+  .zo-recent-table td:nth-child(2) {
+    grid-column: 1;
+    grid-row: 3;
+    align-self: center;
+    padding-top: 2px !important;
+  }
+  .zo-recent-type-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: var(--surface-subtle, #f1f5f9);
+    border: 1px solid var(--border);
+    color: var(--muted, #475569);
+    font-size: 11.5px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .zo-recent-table td:nth-child(5) {
+    grid-column: 2;
+    grid-row: 3;
+    align-self: center;
+    padding-top: 2px !important;
+    font-size: 11.5px;
+  }
+  .zo-recent-table td:nth-child(6) {
+    grid-column: 3;
+    grid-row: 3;
+    justify-self: end;
+    align-self: center;
+    padding-top: 2px !important;
+  }
+  .zo-recent-detail-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 4px 10px;
+    border-radius: 8px;
+    background: var(--primary-soft, #eff6ff);
+    color: var(--primary-text, var(--primary));
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .zo-recent-detail-ico {
+    display: inline-block;
+  }
 }
 
 /* Live Fleet Account List */

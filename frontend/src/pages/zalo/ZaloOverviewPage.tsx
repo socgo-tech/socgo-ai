@@ -364,13 +364,20 @@ export function ZaloOverviewPage() {
                               {c.code} · {c.account_ids.length || 'Tự chọn'} tài khoản
                             </div>
                           </td>
-                          <td className="small">{ZALO_TASK_TYPE_LABELS[c.task_type] || c.task_type}</td>
-                          <td>
+                          <td className="zo-recent-type">
+                            <span className="zo-recent-type-pill">
+                              {ZALO_TASK_TYPE_LABELS[c.task_type] || c.task_type}
+                            </span>
+                          </td>
+                          <td className="zo-recent-status">
                             <span className={`badge ${st.badge}`}>{st.label}</span>
                           </td>
                           <td className="zo-recent-prog">
-                            <div className="tiny strong" style={{ fontVariantNumeric: 'tabular-nums' }}>
-                              {c.sent_count}/{c.target_count}
+                            <div className="zo-recent-prog-top">
+                              <span className="tiny strong" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                                {c.sent_count}/{c.target_count}
+                              </span>
+                              <span className="tiny muted zo-recent-pct">{pct}%</span>
                             </div>
                             <div className="zo-quota-track" style={{ marginTop: 4 }}>
                               <i style={{ width: `${pct}%` }} />
@@ -378,8 +385,9 @@ export function ZaloOverviewPage() {
                           </td>
                           <td className="tiny muted zo-recent-date">{formatDateVi(c.updated_at)}</td>
                           <td className="zo-recent-act" style={{ textAlign: 'right' }}>
-                            <Link className="zo-text-link" to={`/zalo/campaigns/${c.id}`}>
+                            <Link className="zo-text-link zo-recent-detail-btn" to={`/zalo/campaigns/${c.id}`}>
                               Chi tiết
+                              <ArrowUpRight className="zo-recent-detail-ico" style={{ width: 13, height: 13 }} />
                             </Link>
                           </td>
                         </tr>
