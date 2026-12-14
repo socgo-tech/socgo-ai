@@ -46,13 +46,13 @@ import type {
   ZaloTaskType,
 } from '@/types';
 
-type TargetSourceMode = 'contacts' | 'crm' | 'groups' | 'manual' | 'group_members' | 'group_links' | 'from_account_groups';
+type TargetSourceMode = 'contacts' | 'directory' | 'crm' | 'groups' | 'manual' | 'group_members' | 'group_links' | 'from_account_groups';
 
 // Nguồn đối tượng phù hợp từng loại chiến dịch
 const SOURCES_BY_TASK: Record<ZaloTaskType, TargetSourceMode[]> = {
-  // Kết bạn: người CHƯA là bạn -> không lấy từ danh bạ bạn bè
-  friend: ['crm', 'manual', 'group_members'],
-  message: ['contacts', 'crm', 'manual'],
+  // Kết bạn: người CHƯA là bạn -> lấy từ Danh bạ Đối Tác, CRM, tệp Excel hoặc thành viên nhóm
+  friend: ['directory', 'crm', 'manual', 'group_members'],
+  message: ['contacts', 'directory', 'crm', 'manual'],
   // Tương tác nhóm: chọn nhóm -> chọn thành viên -> nhắn tin hoặc kết bạn
   group: ['group_members'],
   post: ['groups'],
@@ -60,8 +60,8 @@ const SOURCES_BY_TASK: Record<ZaloTaskType, TargetSourceMode[]> = {
 };
 
 const SOURCE_HINT: Record<ZaloTaskType, string> = {
-  friend: 'Người chưa kết bạn: lấy từ CRM, tệp Excel hoặc thành viên nhóm.',
-  message: 'Lấy từ danh bạ Zalo, CRM hoặc tệp Excel.',
+  friend: 'Người chưa kết bạn: lấy từ Danh bạ Đối Tác (SĐT di động), CRM, tệp Excel hoặc thành viên nhóm.',
+  message: 'Lấy từ danh bạ Zalo, Danh bạ Đối Tác (người lạ), CRM hoặc tệp Excel.',
   group: 'Chọn nhóm, tích thành viên rồi chọn nhắn tin hoặc kết bạn.',
   post: 'Chỉ hiện nhóm cho phép đăng bài.',
   join_group: 'Dán link nhóm, tải tệp hoặc lấy link mời từ nick khác.',
@@ -250,6 +250,78 @@ export function ZaloCreateCampaignPage() {
 
   // Step 2: Targets
   const [targetSourceMode, setTargetSourceMode] = useState<TargetSourceMode>(SOURCES_BY_TASK[initialTask][0]);
+
+  // Nguồn Danh bạ Đối Tác (SĐT di động VN đã lọc sạch máy bàn/tổng đài, phân loại theo Ngành × Tỉnh/Miền)
+  const [dirFacets, setDirFacets] = useState<{
+    total_businesses_with_mobile: number;
+    by_industry: { name: string; count: number }[];
+    by_province: { name: string; region: string; count: number }[];
+    by_region: { name: string; count: number }[];
+  } | null>(null);
+  const [dirIndustry, setDirIndustry] = useState('');
+  const [dirLocation, setDirLocation] = useState(''); // '' | 'region:Miền Bắc' | 'province:Hà Nội'
+  const [dirLimit, setDirLimit] = useState(initialTask === 'friend' ? 20 : 30);
+  const [dirExcludeFriends, setDirExcludeFriends] = useState(initialTask === 'friend');
+  const [dirExcludeDays, setDirExcludeDays] = useState(14);
+  const [dirLoading, setDirLoading] = useState(false);
+  const [dirTotalMatched, setDirTotalMatched] = useState(0);
+  const [dirTargets, setDirTargets] = useState<
+    {
+      phone: string;
+      name: string;
+      company: string;
+      industry_group: string;
+      province: string;
+      has_zalo_url: boolean;
+    }[]
+  >([]);
+
+  useEffect(() => {
+    api
+      .zaloDirectoryFacets()
+      .then((f) => setDirFacets(f))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (taskType === 'friend') {
+      setDirExcludeFriends(true);
+      setDirLimit((prev) => (prev > 30 ? 20 : prev));
+    }
+  }, [taskType]);
+
+  useEffect(() => {
+    if (targetSourceMode !== 'directory') return;
+    let cancelled = false;
+    setDirLoading(true);
+    const province = dirLocation.startsWith('province:') ? dirLocation.slice('province:'.length) : undefined;
+    const region = dirLocation.startsWith('region:') ? dirLocation.slice('region:'.length) : undefined;
+    api
+      .zaloDirectoryTargets({
+        industry: dirIndustry || undefined,
+        province,
+        region,
+        limit: Math.max(1, Math.min(200, Number(dirLimit) || 20)),
+        excludeFriends: dirExcludeFriends,
+        excludeRecentDays: dirExcludeDays,
+      })
+      .then((res) => {
+        if (cancelled) return;
+        setDirTotalMatched(res.total_matched);
+        setDirTargets(res.targets);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setDirTotalMatched(0);
+        setDirTargets([]);
+      })
+      .finally(() => {
+        if (!cancelled) setDirLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [targetSourceMode, dirIndustry, dirLocation, dirLimit, dirExcludeFriends, dirExcludeDays]);
   // Kết bạn từ thành viên nhóm
   const [gmGroupKey, setGmGroupKey] = useState('');
   const [gmMembers, setGmMembers] = useState<ZaloGroupMember[]>([]);
@@ -602,6 +674,13 @@ export function ZaloCreateCampaignPage() {
     if (targetSourceMode === 'group_members') {
       return Object.values(pickedMembers).map((t) => (taskType === 'group' ? { ...t, action: gmAction } : t));
     }
+    if (targetSourceMode === 'directory') {
+      return dirTargets.map((d) => ({
+        phone: d.phone,
+        name: d.name,
+        basis: `Danh bạ Đối Tác (${d.industry_group} · ${d.province})`,
+      }));
+    }
     if (targetSourceMode === 'contacts') {
       const selectedSet = new Set(selectedContactKeys);
       const seenUid = new Set<string>();
@@ -808,6 +887,19 @@ export function ZaloCreateCampaignPage() {
       return `Danh sách liên kết nhóm Zalo (${cnt} nhóm)`;
     }
     if (targetSourceMode === 'contacts') return `Danh bạ Zalo đã đồng bộ (${selectedContactKeys.length} liên hệ)`;
+    if (targetSourceMode === 'directory') {
+      const f = [
+        dirIndustry ? `Ngành: ${dirIndustry}` : '',
+        dirLocation.startsWith('province:')
+          ? `Tỉnh: ${dirLocation.slice('province:'.length)}`
+          : dirLocation.startsWith('region:')
+          ? dirLocation.slice('region:'.length)
+          : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      return `Danh bạ Đối Tác (${dirTargets.length} SĐT di động${f ? ` · ${f}` : ''})`;
+    }
     if (targetSourceMode === 'crm') return `Khách hàng CRM (${selectedCrmIds.length} khách đã chọn)`;
     if (targetSourceMode === 'groups') return `${selectedGroupIds.length} nhóm Zalo đã chọn`;
     if (targetSourceMode === 'group_members')
@@ -1048,7 +1140,9 @@ export function ZaloCreateCampaignPage() {
                     <option key={m} value={m}>
                       {m === 'contacts'
                         ? `Danh bạ Zalo (${contacts.length})`
-                        : m === 'crm'
+                        : m === 'directory'
+                          ? `Danh bạ Đối Tác – SĐT di động (${(dirFacets?.total_businesses_with_mobile ?? 0).toLocaleString('vi-VN')})`
+                          : m === 'crm'
                           ? `Khách hàng CRM (${crmReachableCustomers.length})`
                           : m === 'groups'
                             ? `Nhóm Zalo đã đồng bộ (${groups.length})`
@@ -1224,6 +1318,138 @@ export function ZaloCreateCampaignPage() {
                         })}
                     </div>
                   )}
+                </div>
+              )}
+
+              {targetSourceMode === 'directory' && (
+                <div className="stack" style={{ gap: 12 }}>
+                  <div className="grid2" style={{ gap: 10 }}>
+                    <label className="small strong">
+                      Ngành nghề (tự động phân loại)
+                      <select
+                        className="field"
+                        value={dirIndustry}
+                        onChange={(e) => setDirIndustry(e.target.value)}
+                      >
+                        <option value="">
+                          Tất cả ngành ({(dirFacets?.total_businesses_with_mobile ?? 0).toLocaleString('vi-VN')} SĐT)
+                        </option>
+                        {(dirFacets?.by_industry || []).map((ind) => (
+                          <option key={ind.name} value={ind.name}>
+                            {ind.name} ({ind.count.toLocaleString('vi-VN')})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="small strong">
+                      Vị trí địa lý (Miền / Tỉnh thành)
+                      <select
+                        className="field"
+                        value={dirLocation}
+                        onChange={(e) => setDirLocation(e.target.value)}
+                      >
+                        <option value="">Toàn quốc</option>
+                        {(dirFacets?.by_region || []).length > 0 && (
+                          <optgroup label="Theo Miền">
+                            {(dirFacets?.by_region || []).map((r) => (
+                              <option key={r.name} value={`region:${r.name}`}>
+                                {r.name} ({r.count.toLocaleString('vi-VN')})
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {(dirFacets?.by_province || []).length > 0 && (
+                          <optgroup label="Theo Tỉnh / Thành phố">
+                            {(dirFacets?.by_province || []).map((p) => (
+                              <option key={p.name} value={`province:${p.name}`}>
+                                {p.name} ({p.count.toLocaleString('vi-VN')})
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                      </select>
+                    </label>
+                  </div>
+
+                  <div className="grid2" style={{ gap: 10, alignItems: 'end' }}>
+                    <label className="small strong">
+                      Số lượng SĐT lấy vào chiến dịch
+                      <input
+                        className="field"
+                        type="number"
+                        min={1}
+                        max={200}
+                        value={dirLimit}
+                        onChange={(e) => setDirLimit(Number(e.target.value))}
+                      />
+                    </label>
+
+                    <div className="stack" style={{ gap: 6 }}>
+                      <label className="row tiny" style={{ gap: 7, cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={dirExcludeFriends}
+                          onChange={(e) => setDirExcludeFriends(e.target.checked)}
+                        />
+                        Chỉ lấy người lạ (loại số đã kết bạn Zalo)
+                      </label>
+                      <label className="row tiny" style={{ gap: 7, cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={dirExcludeDays > 0}
+                          onChange={(e) => setDirExcludeDays(e.target.checked ? 14 : 0)}
+                        />
+                        Bỏ qua SĐT đã nhắn/kết bạn trong 14 ngày qua
+                      </label>
+                    </div>
+                  </div>
+
+                  <div
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: 10,
+                      border: '1px solid var(--border)',
+                      background: 'var(--bg-soft, #f8fafc)',
+                    }}
+                  >
+                    {dirLoading ? (
+                      <div className="tiny muted">Đang lọc SĐT di động sạch từ Danh bạ Đối Tác...</div>
+                    ) : dirTargets.length === 0 ? (
+                      <div className="tiny muted">
+                        Chưa tìm thấy SĐT di động phù hợp với bộ lọc này (đã tự động loại số máy bàn 02x và tổng đài).
+                      </div>
+                    ) : (
+                      <div className="stack" style={{ gap: 6 }}>
+                        <div className="tiny strong" style={{ color: 'var(--ink)' }}>
+                          Tìm thấy {dirTotalMatched.toLocaleString('vi-VN')} SĐT di động sạch · Sẽ lấy {dirTargets.length} đối tác đầu tiên
+                        </div>
+                        <div className="stack" style={{ gap: 4, maxHeight: 160, overflowY: 'auto' }}>
+                          {dirTargets.slice(0, 8).map((d) => (
+                            <div key={d.phone} className="between tiny" style={{ gap: 8 }}>
+                              <span className="truncate">
+                                <strong>{d.company || d.name}</strong> · <code>{d.phone}</code>
+                                {d.has_zalo_url && (
+                                  <span className="badge green" style={{ marginLeft: 6, fontSize: 10, padding: '1px 5px' }}>
+                                    Có Zalo
+                                  </span>
+                                )}
+                              </span>
+                              <span className="muted" style={{ whiteSpace: 'nowrap' }}>
+                                {d.industry_group} · {d.province}
+                              </span>
+                            </div>
+                          ))}
+                          {dirTargets.length > 8 && (
+                            <div className="tiny muted">… và {dirTargets.length - 8} đối tác khác</div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                  <div className="tiny muted">
+                    Hệ thống tự động loại số máy bàn (024/028…), tổng đài (1800/1900) và ưu tiên đối tác đã có Zalo lên đầu.
+                  </div>
                 </div>
               )}
 

@@ -46,6 +46,7 @@ import {
   normalizeProvinceAndRegion,
   queryDirectoryEmailTargets,
 } from '../business/directoryEmailSync.js';
+import { getDirectoryPhoneFacets, queryDirectoryPhoneTargets } from '../business/directoryZaloTargets.js';
 
 export const workerRouter = Router();
 
@@ -1245,7 +1246,7 @@ workerRouter.post('/ceo/claim', async (_req, res, next) => {
       return;
     }
 
-    const [company, departments, agents, projects, knowledge, upgrades, crmSummary, zaloAccountsRaw, zaloFriendsRaw, zaloGroupsRaw, directoryEmailFacets, settings] =
+    const [company, departments, agents, projects, knowledge, upgrades, crmSummary, zaloAccountsRaw, zaloFriendsRaw, zaloGroupsRaw, directoryEmailFacets, directoryPhoneFacets, settings] =
       await Promise.all([
         repo.getCompany(),
         repo.listDepartments(),
@@ -1258,6 +1259,7 @@ workerRouter.post('/ceo/claim', async (_req, res, next) => {
         zaloRepo.listFriends().catch(() => []),
         zaloRepo.listGroups().catch(() => []),
         getDirectoryEmailFacets().catch(() => null),
+        getDirectoryPhoneFacets().catch(() => null),
         repo.getSettings(),
       ]);
 
@@ -1466,6 +1468,7 @@ workerRouter.post('/ceo/claim', async (_req, res, next) => {
           zaloAccounts,
           zaloGroups,
           directoryEmailFacets,
+          directoryPhoneFacets,
           aiConnections,
           recentMessages: recentMessages.map((m) => ({ sender: m.sender, content: m.content, created_at: m.created_at })),
           today: new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10),
@@ -2650,6 +2653,24 @@ workerRouter.post('/zalo/launch-campaign', async (req, res, next) => {
 
     let effectiveCampaignType: 'message' | 'friend' | 'group' | 'post' = isGroupCampaign ? 'group' : body.task_type;
     let selectedGroupNames: string[] = [];
+    let directoryTargetNote = '';
+
+    // Nhận diện yêu cầu lấy SĐT di động từ Danh bạ Đối Tác (người lạ / đối tác theo ngành nghề & tỉnh thành)
+    const dirIndustry = classifyIndustryGroup(groupMentionHaystack, '', '');
+    const hasDirIndustry = dirIndustry !== 'Dịch vụ & Khác';
+    const { province: dirProvince } = normalizeProvinceAndRegion(groupMentionHaystack, '');
+    const hasDirProvince = dirProvince !== 'Chưa xác định';
+    const dirRegion = groupMentionHaystack.includes('mien bac')
+      ? 'Miền Bắc'
+      : groupMentionHaystack.includes('mien trung')
+      ? 'Miền Trung'
+      : groupMentionHaystack.includes('mien nam')
+      ? 'Miền Nam'
+      : '';
+    const isDirectoryPhoneCampaign =
+      !isGroupCampaign &&
+      (/\b(doi tac|doanh nghiep|danh ba doi tac|nguoi la)\b/.test(groupMentionHaystack) ||
+        (body.task_type === 'friend' && (hasDirIndustry || hasDirProvince || Boolean(dirRegion))));
 
     // Phiếu ghi rõ số điện thoại người nhận → CHỈ gửi đúng các số đó, tuyệt đối không gửi cả danh sách bạn bè
     // (12/12: SG-055 "gửi tới 0397 027 450" bị gửi nhầm cho 6 bạn bè vì AI trích xuất lỗi → rơi về "friends").
@@ -2660,6 +2681,46 @@ workerRouter.post('/zalo/launch-campaign', async (req, res, next) => {
         const fromAi = body.targets.find((t) => (t.phone || '').replace(/\D/g, '').endsWith(ph.slice(-9)));
         addTarget({ ...(fromAi?.uid ? { uid: fromAi.uid } : {}), phone: ph, name: fromAi?.name || ph, basis: `Số ghi trong phiếu ${sourceTask.code}` });
       }
+    } else if (isDirectoryPhoneCampaign) {
+      const capMatchDir = /(?:cho|toi|gui|nhan|ket ban|voi|chon)\s+(\d{1,3})\s+(?:nguoi|doi tac|doanh nghiep|khach|so|sdt)/i.exec(
+        groupMentionHaystack
+      );
+      const dirCap = capMatchDir
+        ? Math.max(1, Math.min(100, Number(capMatchDir[1])))
+        : effectiveCampaignType === 'friend'
+        ? 20
+        : 30;
+      const dirRes = await queryDirectoryPhoneTargets({
+        industry: hasDirIndustry ? dirIndustry : undefined,
+        province: hasDirProvince ? dirProvince : undefined,
+        region: !hasDirProvince && dirRegion ? dirRegion : undefined,
+        limit: dirCap,
+        excludeFriends: effectiveCampaignType === 'friend',
+        excludeRecentDays: 14,
+      });
+      for (const d of dirRes.targets) {
+        addTarget({
+          phone: d.phone,
+          name: d.name,
+          basis: `Danh bạ Đối Tác (${d.industry_group} · ${d.province})`,
+        });
+      }
+      if (dedupTargets.length === 0) {
+        throw new AppError(
+          `Không tìm thấy SĐT di động phù hợp trong Danh bạ Đối Tác (${[
+            hasDirIndustry ? dirIndustry : '',
+            hasDirProvince ? dirProvince : dirRegion,
+          ]
+            .filter(Boolean)
+            .join(' · ') || 'bộ lọc yêu cầu'}) — hệ thống KHÔNG tự chuyển sang nhắn bạn bè.`,
+          400,
+          'NO_DIRECTORY_ZALO_TARGETS'
+        );
+      }
+      const filterDesc = [hasDirIndustry ? `Ngành: ${dirIndustry}` : '', hasDirProvince ? `Tỉnh: ${dirProvince}` : dirRegion]
+        .filter(Boolean)
+        .join(' · ');
+      directoryTargetNote = ` · Danh bạ Đối Tác${filterDesc ? ` [${filterDesc}]` : ''}`;
     } else if (isGroupCampaign) {
       // CHIẾN DỊCH TƯƠNG TÁC NHÓM (Thành viên nhóm Zalo → Nhắn tin riêng / Kết bạn):
       // Bắt buộc lấy đúng THÀNH VIÊN trong nhóm Zalo đã chọn, TUYỆT ĐỐI KHÔNG rơi về danh sách Bạn bè Zalo!
@@ -2852,7 +2913,7 @@ workerRouter.post('/zalo/launch-campaign', async (req, res, next) => {
       source_task_id: sourceTask.id,
       content_task_id: body.content_task_id ?? null,
       account_ids: selectedIds,
-      target_source: `Phiếu ${sourceTask.code} (${selectedAccounts.map((a) => a.name).join(', ')})${groupSuffix}`,
+      target_source: `Phiếu ${sourceTask.code} (${selectedAccounts.map((a) => a.name).join(', ')})${groupSuffix}${directoryTargetNote}`,
       targets: dedupTargets,
       target_count: dedupTargets.length,
       message_content: body.message_content,

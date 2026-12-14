@@ -333,6 +333,11 @@ export const workerApi = {
             by_industry: { name: string; count: number }[];
             by_province: { name: string; region: string; count: number }[];
           } | null;
+          directoryPhoneFacets?: {
+            total_businesses_with_mobile: number;
+            by_industry: { name: string; count: number }[];
+            by_province: { name: string; region: string; count: number }[];
+          } | null;
           aiConnections?: CeoAiConnectionsSummary;
           recentMessages?: { sender: string; content: string; created_at: string }[];
           today?: string;

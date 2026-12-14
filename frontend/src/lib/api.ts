@@ -906,6 +906,52 @@ export const api = {
     const res = await request<{ data: ZaloGroup[] }>(`/zalo/groups${qs}`);
     return res.data;
   },
+  async zaloDirectoryFacets() {
+    const res = await request<{
+      data: {
+        total_businesses_with_mobile: number;
+        by_industry: { name: string; count: number }[];
+        by_province: { name: string; region: string; count: number }[];
+        by_region: { name: string; count: number }[];
+      };
+    }>('/zalo/directory-facets');
+    return res.data;
+  },
+  async zaloDirectoryTargets(params?: {
+    industry?: string;
+    province?: string;
+    region?: string;
+    search?: string;
+    limit?: number;
+    excludeFriends?: boolean;
+    excludeRecentDays?: number;
+  }) {
+    const qs = new URLSearchParams();
+    if (params?.industry) qs.set('industry', params.industry);
+    if (params?.province) qs.set('province', params.province);
+    if (params?.region) qs.set('region', params.region);
+    if (params?.search) qs.set('search', params.search);
+    if (params?.limit) qs.set('limit', String(params.limit));
+    if (params?.excludeFriends) qs.set('excludeFriends', '1');
+    if (params?.excludeRecentDays) qs.set('excludeRecentDays', String(params.excludeRecentDays));
+    const q = qs.toString() ? `?${qs.toString()}` : '';
+    const res = await request<{
+      data: {
+        total_matched: number;
+        targets: {
+          phone: string;
+          name: string;
+          company: string;
+          industry_group: string;
+          raw_industry: string;
+          province: string;
+          region: string;
+          has_zalo_url: boolean;
+        }[];
+      };
+    }>(`/zalo/directory-targets${q}`);
+    return res.data;
+  },
   async zaloUpdateGroup(id: string, post_permission: ZaloGroupPermission) {
     const res = await request<{ data: ZaloGroup }>(`/zalo/groups/${encodeURIComponent(id)}`, {
       method: 'PATCH',

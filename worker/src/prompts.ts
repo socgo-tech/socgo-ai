@@ -85,6 +85,11 @@ export function buildCeoPlanPrompt(
       by_industry: { name: string; count: number }[];
       by_province: { name: string; region: string; count: number }[];
     } | null;
+    directoryPhoneFacets?: {
+      total_businesses_with_mobile: number;
+      by_industry: { name: string; count: number }[];
+      by_province: { name: string; region: string; count: number }[];
+    } | null;
     aiConnections?: CeoAiConnectionsSummary;
     recentMessages?: { sender: string; content: string; created_at: string }[];
     today?: string;
@@ -195,6 +200,22 @@ export function buildCeoPlanPrompt(
         ].join('\n')
       : '';
 
+  const dirPhoneFacets = context.directoryPhoneFacets;
+  const directoryPhoneSummary =
+    dirPhoneFacets && dirPhoneFacets.total_businesses_with_mobile > 0
+      ? [
+          `Tổng cộng: ${dirPhoneFacets.total_businesses_with_mobile.toLocaleString('vi-VN')} đối tác có SĐT di động VN hợp lệ (đã lọc bỏ số máy bàn/tổng đài).`,
+          `- Theo ngành nghề: ${dirPhoneFacets.by_industry
+            .slice(0, 10)
+            .map((x) => `${x.name} (${x.count.toLocaleString('vi-VN')})`)
+            .join(', ')}`,
+          `- Theo tỉnh/thành: ${dirPhoneFacets.by_province
+            .slice(0, 10)
+            .map((x) => `${x.name} (${x.count.toLocaleString('vi-VN')})`)
+            .join(', ')}`,
+        ].join('\n')
+      : '';
+
   const currentProject = message.project_id
     ? context.projects.find((p) => p.id === message.project_id) || null
     : null;
@@ -226,6 +247,7 @@ export function buildCeoPlanPrompt(
     zaloAccountsList ? '\n## Tài khoản Zalo cá nhân đã tích hợp sẵn trong hệ thống SocGO:\n' + zaloAccountsList : '',
     zaloGroupsList ? '\n## Danh sách Nhóm Zalo đã đồng bộ (dùng để chọn đúng tên nhóm khi chạy chiến dịch tương tác nhóm):\n' + zaloGroupsList : '',
     directoryEmailSummary ? '\n## Kho Email Danh bạ Đối Tác (phân loại tự động theo Ngành nghề & Tỉnh/Thành — dùng trực tiếp cho chiến dịch Email):\n' + directoryEmailSummary : '',
+    directoryPhoneSummary ? '\n## Kho SĐT di động Danh bạ Đối Tác (dùng cho chiến dịch Zalo Kết bạn / Nhắn tin người lạ theo Ngành nghề & Tỉnh/Thành):\n' + directoryPhoneSummary : '',
     context.aiConnections
       ? [
           '',

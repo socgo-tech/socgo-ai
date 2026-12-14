@@ -19,6 +19,7 @@ import { zaloRadarService } from './zaloRadarService.js';
 import { zaloRepo } from './zaloRepo.js';
 import { extractSentMsgId, triggerZaloSchedulerTick } from './zaloScheduler.js';
 import { describeMedia, mediaKindOf, writeMediaMeta } from './campaignMedia.js';
+import { getDirectoryPhoneFacets, queryDirectoryPhoneTargets } from '../business/directoryZaloTargets.js';
 
 export const zaloRouter = Router();
 
@@ -1397,6 +1398,33 @@ zaloRouter.get('/groups/:groupId/members', (req, res, next) => handleGroupMember
 // "Quét lại thành viên": luôn bỏ cache, lấy mới từ Zalo
 zaloRouter.get('/groups/:groupId/sync-members', (req, res, next) => handleGroupMembers(req, res, next, true));
 zaloRouter.post('/groups/:groupId/sync-members', (req, res, next) => handleGroupMembers(req, res, next, true));
+
+zaloRouter.get('/directory-facets', async (req, res, next) => {
+  try {
+    const force = req.query.refresh === '1';
+    const data = await getDirectoryPhoneFacets(force);
+    res.json({ data });
+  } catch (err) {
+    next(err);
+  }
+});
+
+zaloRouter.get('/directory-targets', async (req, res, next) => {
+  try {
+    const data = await queryDirectoryPhoneTargets({
+      industry: typeof req.query.industry === 'string' ? req.query.industry : undefined,
+      province: typeof req.query.province === 'string' ? req.query.province : undefined,
+      region: typeof req.query.region === 'string' ? req.query.region : undefined,
+      search: typeof req.query.search === 'string' ? req.query.search : undefined,
+      limit: req.query.limit ? Number(req.query.limit) : undefined,
+      excludeFriends: req.query.excludeFriends === '1' || req.query.excludeFriends === 'true',
+      excludeRecentDays: req.query.excludeRecentDays ? Number(req.query.excludeRecentDays) : undefined,
+    });
+    res.json({ data });
+  } catch (err) {
+    next(err);
+  }
+});
 
 zaloRouter.get('/groups', async (req, res, next) => {
   try {
