@@ -15797,20 +15797,20 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
   display: flex;
   flex-direction: column;
   min-height: 0;
-  overflow: hidden;
+  overflow-y: auto;
   padding-top: 10px;
 }
 .cmem-shell {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  min-height: 0;
-  flex: 1 1 auto;
+  flex: 0 0 auto;
 }
 .cmem-kpis {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
+  flex: 0 0 auto;
 }
 .cmem-kpi {
   padding: 8px 11px;
@@ -15843,6 +15843,7 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  flex: 0 0 auto;
 }
 .cmem-search-box {
   position: relative;
@@ -15896,8 +15897,9 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
   align-items: center;
   gap: 6px;
   overflow-x: auto;
-  padding-bottom: 2px;
+  padding: 2px 0;
   scrollbar-width: none;
+  flex: 0 0 auto;
 }
 .cmem-tabs::-webkit-scrollbar { display: none; }
 .cmem-tab {
@@ -15946,6 +15948,7 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
   display: flex;
   flex-direction: column;
   gap: 9px;
+  flex: 0 0 auto;
 }
 .cmem-form-grid {
   display: grid;
@@ -15989,10 +15992,8 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
   display: flex;
   flex-direction: column;
   gap: 8px;
-  overflow-y: auto;
-  min-height: 0;
-  max-height: 46vh;
-  padding-right: 2px;
+  flex: 0 0 auto;
+  padding-bottom: 4px;
 }
 .cmem-card {
   padding: 12px 14px;
@@ -16119,9 +16120,6 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
   .cmem-form-grid {
     grid-template-columns: 1fr;
     gap: 8px;
-  }
-  .cmem-list {
-    max-height: 44dvh;
   }
   .cmem-card {
     padding: 11px 12px;
