@@ -15357,30 +15357,93 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
 
 @media (max-width: 767px) {
   .bd-add-full {
-    display: none;
-  }
-  .bd-add-short {
     display: inline;
   }
+  .bd-add-short {
+    display: none;
+  }
+  /* 1-row mobile action bar: 3 compact icon buttons + primary CTA */
   .bd-head-actions {
-    display: grid !important;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 6px;
+    display: flex !important;
+    align-items: center !important;
+    gap: 8px !important;
     width: 100%;
   }
-  .bd-head-actions .btn {
-    width: 100%;
-    justify-content: center;
-    padding: 8px 6px;
-    font-size: 12px;
-    gap: 4px;
+  .bd-head-actions .btn:not(.primary) {
+    width: 38px !important;
+    min-width: 38px !important;
+    height: 38px !important;
+    min-height: 38px !important;
+    padding: 0 !important;
+    flex: 0 0 38px !important;
+    border-radius: 10px !important;
+    justify-content: center !important;
+  }
+  .bd-head-actions .btn:not(.primary) span {
+    display: none !important;
+  }
+  .bd-head-actions .btn.primary {
+    flex: 1 1 auto !important;
+    height: 38px !important;
+    min-height: 38px !important;
+    padding: 0 14px !important;
+    border-radius: 10px !important;
+    font-size: 13.5px !important;
+    font-weight: 600 !important;
+    justify-content: center !important;
+    gap: 6px !important;
     white-space: nowrap;
-    min-width: 0;
   }
   .bd-head-actions .btn .icon {
-    width: 14px;
-    height: 14px;
+    width: 16px !important;
+    height: 16px !important;
     flex: 0 0 auto;
+  }
+
+  /* Compact 2-tier mobile KPI strip: Hero total row + sleek 2x2 grid */
+  .bd-kpi-strip {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 8px !important;
+  }
+  .bd-kpi-strip .bd-kpi-card {
+    padding: 9px 10px !important;
+    gap: 8px !important;
+    border-radius: 11px !important;
+    align-items: center !important;
+    text-align: left !important;
+  }
+  .bd-kpi-strip .bd-kpi-card .zg-kpi-ico {
+    width: 30px !important;
+    height: 30px !important;
+    border-radius: 8px !important;
+    flex: 0 0 30px !important;
+  }
+  .bd-kpi-strip .bd-kpi-card .bd-kpi-body {
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+  .bd-kpi-strip .bd-kpi-card .zg-kpi-num {
+    font-size: 16px !important;
+    line-height: 1.2 !important;
+  }
+  .bd-kpi-strip .bd-kpi-card:first-child {
+    grid-column: 1 / -1 !important;
+    padding: 10px 12px !important;
+  }
+  .bd-kpi-strip .bd-kpi-card:first-child .bd-kpi-body {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    gap: 10px;
+  }
+  .bd-kpi-strip .bd-kpi-card:first-child .tiny {
+    font-size: 13px !important;
+    font-weight: 600;
+    color: var(--ink) !important;
+  }
+  .bd-kpi-strip .bd-kpi-card:first-child .zg-kpi-num {
+    font-size: 19px !important;
   }
 }
 
