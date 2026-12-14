@@ -1222,11 +1222,24 @@ function extractDelaySeconds(text: string): number {
   return m[2].startsWith('p') || m[2] === 'm' ? val * 60 : val;
 }
 
-function extractQuotedMessage(text: string): string {
-  const matches = Array.from((text || '').matchAll(/["“«]([^"\n”»]{2,500})["”»]/g))
+function extractExplicitMessageContent(text: string): string {
+  const raw = text || '';
+  // Ưu tiên 1: "Nội dung tin nhắn zalo : ..." hoặc "Nội dung gửi: ..."
+  const labelMatch = /(?:nội dung tin nhắn(?:\s*zalo)?|nội dung gửi|lời nhắn)\s*[:\-–]\s*["“«]?([^"\n”»]{3,500})["”»]?/i.exec(raw);
+  if (labelMatch && labelMatch[1]?.trim()) {
+    const cleaned = labelMatch[1].trim().replace(/["”»]+$/, '').trim();
+    if (cleaned.length >= 3) return cleaned;
+  }
+  // Ưu tiên 2: chuỗi trong dấu ngoặc kép
+  const matches = Array.from(raw.matchAll(/["“«]([^"\n”»]{2,500})["”»]/g))
     .map((m) => m[1].trim())
     .filter((s) => s.length >= 2 && !s.toLowerCase().includes('zalo'));
   return matches[0] || '';
+}
+
+function looksLikeTaskInstruction(text: string): boolean {
+  const n = normalizeVi(text || '');
+  return /^(soan noi dung|lap danh sach|xac dinh danh sach|tao chien dich|chay chien dich|kiem tra|chuan bi|thuc hien chien dich)\b/.test(n);
 }
 
 async function runZaloCampaignTask(claimedData: ClaimedTaskPayload, taskDir: string): Promise<void> {
@@ -1246,19 +1259,24 @@ async function runZaloCampaignTask(claimedData: ClaimedTaskPayload, taskDir: str
   });
 
   const titleNorm = normalizeVi(task.title || '');
+  const hasDirectoryHint =
+    /\b(danh ba doi tac|doi tac|doanh nghiep|nguoi la|y te|lam dep|xay dung|noi that|van tai|logistics|bat dong san|thuong mai|san xuat|du lich|giao duc|nha hang|cong nghe)\b/.test(
+      searchNorm
+    );
   const isGroupCampaign =
-    /\b(tuong tac nhom|thanh vien nhom|trong nhom|nhom zalo)\b/.test(searchNorm) ||
-    /\bnhom\s*[:\-–]/.test(searchNorm);
+    !hasDirectoryHint &&
+    (/\b(tuong tac nhom|thanh vien nhom|nhom zalo)\b/.test(searchNorm) || /\bnhom\s*[:\-–]/.test(searchNorm));
   const taskType: 'message' | 'friend' | 'group' | 'post' = isGroupCampaign
     ? 'group'
-    : titleNorm.includes('ket ban')
+    : titleNorm.includes('ket ban') || searchNorm.includes('ket ban')
     ? 'friend'
     : titleNorm.includes('dang bai')
     ? 'post'
     : 'message';
   const delaySec = Math.max(10, Math.min(3600, extractDelaySeconds(`${task.title} ${task.goal} ${task.inputs}`)));
 
-  let messageContent = extractQuotedMessage(`${task.goal}\n${task.title}`);
+  let messageContent = extractExplicitMessageContent(`${task.inputs}\n${task.goal}\n${task.title}`);
+  if (looksLikeTaskInstruction(messageContent)) messageContent = '';
   let explicitTargets: { uid?: string; phone?: string; name?: string; basis?: string }[] = [];
 
   const extractorCli = pickReviewer();
@@ -1292,35 +1310,54 @@ async function runZaloCampaignTask(claimedData: ClaimedTaskPayload, taskDir: str
           targets?: { uid?: string; phone?: string; name?: string; basis?: string }[];
         }>(extractRes.stdout)
       : null;
-    if (parsed?.message_content?.trim()) {
+    if (parsed?.message_content?.trim() && !looksLikeTaskInstruction(parsed.message_content)) {
       messageContent = parsed.message_content.trim();
     }
-    if (!isGroupCampaign && Array.isArray(parsed?.targets) && parsed.targets.length > 0 && parsed.targets.length < 50) {
+    if (!isGroupCampaign && !hasDirectoryHint && Array.isArray(parsed?.targets) && parsed.targets.length > 0 && parsed.targets.length < 50) {
       explicitTargets = parsed.targets.filter((t) => Boolean(t.uid || t.phone || t.name));
     }
   }
 
-  if (!messageContent) {
+  if (!messageContent || looksLikeTaskInstruction(messageContent)) {
     const depFirstLine = (dependency_outputs[0]?.output_text || '')
       .split('\n')
       .map((l) => l.trim())
-      .find((l) => l.length > 4 && !l.startsWith('#'));
-    messageContent = depFirstLine || task.goal || task.title;
+      .find((l) => l.length > 4 && !l.startsWith('#') && !looksLikeTaskInstruction(l));
+    messageContent = depFirstLine || '';
+  }
+
+  if (!messageContent || looksLikeTaskInstruction(messageContent)) {
+    const errMsg = `Chặn gửi Zalo vì chưa trích xuất được nội dung tin nhắn sạch cho phiếu ${task.code} (tránh gửi nhầm câu lệnh mô tả việc ra ngoài).`;
+    await workerApi.finishRun(run.id, { status: 'failed', output: errMsg, error: errMsg });
+    await workerApi.blockTask(task.id, {
+      reason: errMsg,
+      actor: workerConfig.workerName,
+      createApproval: false,
+      workerId,
+    });
+    return;
   }
 
   const contentDep = dependency_outputs.find((d) => typeof d.id === 'string' && !d.id.endsWith('-input'));
+  const targetMode: 'friends' | 'crm' | 'explicit' | 'group_members' | 'business_directory' = hasDirectoryHint
+    ? 'business_directory'
+    : isGroupCampaign
+    ? 'group_members'
+    : explicitTargets.length > 0
+    ? 'explicit'
+    : 'friends';
   const launchRes = await workerApi.launchZaloCampaign({
     source_task_id: task.id,
     content_task_id: contentDep ? contentDep.id : null,
     title: task.title,
     task_type: taskType,
     account_query: matchedAcc?.name || '',
-    target_mode: isGroupCampaign ? 'group_members' : explicitTargets.length > 0 ? 'explicit' : 'friends',
-    targets: isGroupCampaign ? [] : explicitTargets,
+    target_mode: targetMode,
+    targets: targetMode === 'explicit' ? explicitTargets : [],
     message_content: messageContent,
     min_delay_sec: delaySec,
     max_delay_sec: delaySec,
-    daily_limit: 50,
+    daily_limit: 30,
     start_time: '07:00',
     end_time: '23:00',
   });

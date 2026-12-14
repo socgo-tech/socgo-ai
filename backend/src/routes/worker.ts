@@ -2451,7 +2451,7 @@ const launchZaloCampaignSchema = z.object({
   title: z.string().min(2).max(200),
   task_type: z.enum(['message', 'friend', 'group', 'post']).default('message'),
   account_query: z.string().nullish().transform((v) => v || ''),
-  target_mode: z.enum(['friends', 'crm', 'explicit', 'group_members']).default('friends'),
+  target_mode: z.enum(['friends', 'crm', 'explicit', 'group_members', 'business_directory']).default('friends'),
   targets: z
     .array(
       z.object({
@@ -2665,15 +2665,19 @@ workerRouter.post('/zalo/launch-campaign', async (req, res, next) => {
           .trim()
       : '';
 
-    const isGroupCampaign =
-      body.task_type === 'group' ||
-      body.target_mode === 'group_members' ||
-      /\b(tuong tac nhom|thanh vien nhom|trong nhom|nhom zalo)\b/.test(groupMentionHaystack) ||
-      /\bnhom\s*[:\-–]/.test(groupMentionHaystack);
-
-    let effectiveCampaignType: 'message' | 'friend' | 'group' | 'post' = isGroupCampaign ? 'group' : body.task_type;
-    let selectedGroupNames: string[] = [];
-    let directoryTargetNote = '';
+    // LỚP 1 AN TOÀN NỘI DUNG: Cấm tuyệt đối gửi nhầm tên phiếu / câu lệnh mô tả việc làm nội dung tin nhắn Zalo!
+    const normMsgContent = normalizeViText(body.message_content || '');
+    if (
+      /^(soan noi dung|lap danh sach|xac dinh danh sach|tao chien dich|chay chien dich|kiem tra|chuan bi|thuc hien chien dich)\b/.test(
+        normMsgContent
+      )
+    ) {
+      throw new AppError(
+        `Nội dung tin nhắn Zalo bị chặn vì có dạng mô tả công việc ("${body.message_content.slice(0, 100)}"), không phải lời nhắn gửi khách. Vui lòng kiểm tra lại nội dung tin nhắn gốc của Giám đốc.`,
+        400,
+        'INVALID_ZALO_MESSAGE_CONTENT'
+      );
+    }
 
     // Nhận diện yêu cầu lấy SĐT di động từ Danh bạ Đối Tác (người lạ / đối tác theo ngành nghề & tỉnh thành)
     const dirIndustry = classifyIndustryGroup(groupMentionHaystack, '', '');
@@ -2687,10 +2691,31 @@ workerRouter.post('/zalo/launch-campaign', async (req, res, next) => {
       : groupMentionHaystack.includes('mien nam')
       ? 'Miền Nam'
       : '';
+
+    const explicitGroupIntent =
+      body.task_type === 'group' ||
+      body.target_mode === 'group_members' ||
+      /\b(tuong tac nhom|thanh vien nhom|nhom zalo)\b/.test(groupMentionHaystack) ||
+      (/\bnhom\s*[:\-–]/.test(groupMentionHaystack) && !hasDirIndustry);
+
     const isDirectoryPhoneCampaign =
-      !isGroupCampaign &&
-      (/\b(doi tac|doanh nghiep|danh ba doi tac|nguoi la)\b/.test(groupMentionHaystack) ||
-        (body.task_type === 'friend' && (hasDirIndustry || hasDirProvince || Boolean(dirRegion))));
+      body.target_mode === 'business_directory' ||
+      (!explicitGroupIntent &&
+        (hasDirIndustry ||
+          /\b(doi tac|doanh nghiep|danh ba doi tac|nguoi la)\b/.test(groupMentionHaystack) ||
+          ((hasDirProvince || Boolean(dirRegion)) && !/\b(ban be|ban be zalo)\b/.test(groupMentionHaystack))));
+
+    const isGroupCampaign = !isDirectoryPhoneCampaign && explicitGroupIntent;
+
+    let effectiveCampaignType: 'message' | 'friend' | 'group' | 'post' = isGroupCampaign
+      ? 'group'
+      : isDirectoryPhoneCampaign
+      ? /\bket ban\b/.test(groupMentionHaystack)
+        ? 'friend'
+        : 'message'
+      : body.task_type;
+    let selectedGroupNames: string[] = [];
+    let directoryTargetNote = '';
 
     // Phiếu ghi rõ số điện thoại người nhận → CHỈ gửi đúng các số đó, tuyệt đối không gửi cả danh sách bạn bè
     // (12/12: SG-055 "gửi tới 0397 027 450" bị gửi nhầm cho 6 bạn bè vì AI trích xuất lỗi → rơi về "friends").
@@ -2702,14 +2727,15 @@ workerRouter.post('/zalo/launch-campaign', async (req, res, next) => {
         addTarget({ ...(fromAi?.uid ? { uid: fromAi.uid } : {}), phone: ph, name: fromAi?.name || ph, basis: `Số ghi trong phiếu ${sourceTask.code}` });
       }
     } else if (isDirectoryPhoneCampaign) {
-      const capMatchDir = /(?:cho|toi|gui|nhan|ket ban|voi|chon)\s+(\d{1,3})\s+(?:nguoi|doi tac|doanh nghiep|khach|so|sdt)/i.exec(
-        groupMentionHaystack
-      );
-      const dirCap = capMatchDir
-        ? Math.max(1, Math.min(100, Number(capMatchDir[1])))
-        : effectiveCampaignType === 'friend'
-        ? 20
-        : 30;
+      // Mặc định lấy TẤT CẢ SĐT di động sạch (tối đa 10.000) để Zalo Scheduler tự chạy rải đều 30 tin/ngày đến khi xong;
+      // chỉ cắt số lượng khi Giám đốc nêu rõ số cụ thể (VD: "chỉ 50 người").
+      const wantsAllDir = /\b(tat ca|toan bo|gui het|lay het)\b/.test(groupMentionHaystack);
+      const capMatchDir = !wantsAllDir
+        ? /(?:chi|toi da|cho|toi|gui|nhan|ket ban|voi|chon)\s+(\d{1,5})\s+(?:nguoi|doi tac|doanh nghiep|khach|so|sdt)\b/i.exec(
+            groupMentionHaystack
+          )
+        : null;
+      const dirCap = capMatchDir ? Math.max(1, Math.min(10000, Number(capMatchDir[1]))) : 10000;
       const dirRes = await queryDirectoryPhoneTargets({
         industry: hasDirIndustry ? dirIndustry : undefined,
         province: hasDirProvince ? dirProvince : undefined,
@@ -2770,11 +2796,14 @@ workerRouter.post('/zalo/launch-campaign', async (req, res, next) => {
         .filter((x) => x.score > 0)
         .sort((a, b) => b.score - a.score || (b.g.total_members || 0) - (a.g.total_members || 0));
 
+      // Yêu cầu khớp chặt (>= 75 điểm), CẤM bốc nhầm nhóm chỉ vì trùng 1 từ đơn chung chung như "làm"
       const matchedGroups =
         scoredGroups.length > 0
           ? scoredGroups.filter((x) => x.score >= 110).length > 0
             ? scoredGroups.filter((x) => x.score >= 110).slice(0, 3).map((x) => x.g)
-            : [scoredGroups[0].g]
+            : scoredGroups[0].score >= 75
+            ? [scoredGroups[0].g]
+            : []
           : [];
 
       if (matchedGroups.length === 0) {

@@ -563,7 +563,7 @@ export const workerApi = {
     title: string;
     task_type?: 'message' | 'friend' | 'group' | 'post';
     account_query?: string;
-    target_mode?: 'friends' | 'crm' | 'explicit' | 'group_members';
+    target_mode?: 'friends' | 'crm' | 'explicit' | 'group_members' | 'business_directory';
     targets?: { uid?: string; phone?: string; name?: string; basis?: string }[];
     message_content: string;
     min_delay_sec?: number;
