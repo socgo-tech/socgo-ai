@@ -4,6 +4,9 @@ import { repo } from '../db/index.js';
 import { AppError } from '../utils/errors.js';
 import { broadcastRealtime } from '../utils/realtime.js';
 import { getAllAgentScores } from '../utils/agentScoring.js';
+import { normalizeViText } from '../utils/orchestration.js';
+import { socialRepo } from '../social/socialRepo.js';
+import type { SocialPlatform, SocialPost } from '../social/types.js';
 
 export type RecurringFrequency = 'daily' | 'weekly' | 'monthly';
 
@@ -437,12 +440,114 @@ class RecurringTaskRepository {
         status: 'active',
       });
 
+      // Tự động bốc bài Sẵn sàng từ Kho nội dung nếu là lịch đăng Mạng xã hội / có yêu cầu dùng Kho nội dung
+      const fullText = `${rt.title || ''} ${rt.description || ''}`;
+      const hay = normalizeViText(fullText);
+      const isSocialSchedule =
+        hay.includes('[mxh]') ||
+        hay.includes('kho noi dung') ||
+        hay.includes('facebook') ||
+        hay.includes('fanpage') ||
+        hay.includes('tiktok') ||
+        hay.includes('youtube');
+      const explicitAiOnly =
+        hay.includes('ai marketing tu soan') && !hay.includes('kho noi dung') && !hay.includes('het kho');
+      const wantsLibrary = isSocialSchedule && !explicitAiOnly;
+
+      let pickedPost: SocialPost | null = null;
+      let extraInputs = '';
+      let extraGoal = '';
+      let inputFiles: string[] = [];
+      let libraryRunNote = '';
+
+      if (wantsLibrary) {
+        const detectedPlatform: SocialPlatform | undefined =
+          hay.includes('tiktok')
+            ? 'tiktok'
+            : hay.includes('youtube')
+            ? 'youtube'
+            : hay.includes('facebook') || hay.includes('fanpage')
+            ? 'facebook'
+            : undefined;
+        const explicitCodeMatch = /\b(MXH-\d+)\b/i.exec(fullText);
+        const topicMatch = /chu\s+de\s*[:\-]\s*([^)\n,;]+)/i.exec(hay);
+        const requestedTopic = topicMatch ? topicMatch[1].trim() : '';
+
+        const [allSocialPosts, allSocialAccounts] = await Promise.all([
+          socialRepo.listPosts(detectedPlatform).catch(() => []),
+          socialRepo.listAccounts(detectedPlatform).catch(() => []),
+        ]);
+
+        if (explicitCodeMatch) {
+          pickedPost =
+            allSocialPosts.find((p) => p.code.toUpperCase() === explicitCodeMatch[1].toUpperCase()) || null;
+        }
+        if (!pickedPost) {
+          // Ưu tiên bốc bài Sẵn sàng (status = 'draft') cũ nhất xếp hàng trước (FIFO), khớp chủ đề nếu có
+          const readyPosts = allSocialPosts
+            .filter((p) => p.status === 'draft')
+            .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
+
+          if (requestedTopic) {
+            pickedPost =
+              readyPosts.find((p) =>
+                (p.hashtags || []).some(
+                  (h) => h.startsWith('topic:') && normalizeViText(h.slice(6)).includes(requestedTopic)
+                )
+              ) || null;
+          }
+          if (!pickedPost) {
+            pickedPost = readyPosts[0] || null;
+          }
+        }
+
+        // Xác định link kênh Mạng xã hội đã lưu
+        const matchedAccount =
+          (pickedPost?.account_id ? allSocialAccounts.find((a) => a.id === pickedPost?.account_id) : null) ||
+          allSocialAccounts.find((a) => a.name && hay.includes(normalizeViText(a.name))) ||
+          allSocialAccounts[0] ||
+          null;
+        const channelText = matchedAccount
+          ? `${matchedAccount.name}${matchedAccount.profile_url ? ` (${matchedAccount.profile_url})` : ''}`
+          : '';
+
+        if (pickedPost) {
+          const cleanTags = (pickedPost.hashtags || []).filter((h) => !h.startsWith('topic:'));
+          inputFiles = Array.isArray(pickedPost.media_urls) ? pickedPost.media_urls.filter(Boolean) : [];
+          extraInputs = [
+            `\n--- NỘI DUNG TỰ ĐỘNG BỐC TỪ KHO NỘI DUNG [${pickedPost.code}] ---`,
+            channelText ? `Kênh đăng đã lưu: ${channelText}` : '',
+            `Tiêu đề bài: ${pickedPost.title}`,
+            pickedPost.caption ? `Caption:\n${pickedPost.caption}` : '',
+            cleanTags.length > 0 ? `Hashtags: ${cleanTags.join(' ')}` : '',
+            inputFiles.length > 0 ? `Tệp đính kèm (${inputFiles.length}): ${inputFiles.join(', ')}` : '',
+          ]
+            .filter(Boolean)
+            .join('\n');
+
+          // Chuyển trạng thái sang scheduled để kỳ sau không bốc trùng bài cũ
+          await socialRepo
+            .updatePost(pickedPost.id, {
+              status: 'scheduled',
+              scheduled_at: new Date(nowMs).toISOString(),
+              ...(matchedAccount && !pickedPost.account_id ? { account_id: matchedAccount.id } : {}),
+            })
+            .catch(() => {});
+          broadcastRealtime('social_posts', 'UPDATE', pickedPost.id);
+          libraryRunNote = `Đã bốc bài [${pickedPost.code}] "${pickedPost.title}" từ Kho nội dung`;
+        } else {
+          extraGoal = `\n[Dự phòng tự động] Kho nội dung hiện đã hết bài Sẵn sàng${requestedTopic ? ` cho chủ đề "${requestedTopic}"` : ''} — AI tự soạn nội dung mới phù hợp${channelText ? ` để đăng lên kênh ${channelText}` : ''}.`;
+          libraryRunNote = 'Kho nội dung đã hết bài Sẵn sàng → giao AI tự soạn bài mới';
+        }
+      }
+
       const task = await repo.createTask({
         project_id: project.id,
         assignee_agent_id: targetAgent?.id || null,
-        title: rt.title,
-        goal: rt.description || `Thực hiện công việc định kỳ ngày ${todayYmd}: ${rt.title}`,
-        inputs: `Việc định kỳ (${rt.frequency} · ${rt.run_time} giờ VN) · Kỳ ${todayYmd}`,
+        title: pickedPost ? `${rt.title} — [${pickedPost.code}] ${pickedPost.title}`.slice(0, 200) : rt.title,
+        goal: `${rt.description || `Thực hiện công việc định kỳ ngày ${todayYmd}: ${rt.title}`}${extraGoal}`,
+        inputs: `Việc định kỳ (${rt.frequency} · ${rt.run_time} giờ VN) · Kỳ ${todayYmd}${extraInputs}`,
+        input_files: inputFiles,
         expected_output: 'Hoàn thành đúng yêu cầu và báo cáo ngắn gọn kết quả.',
         acceptance_criteria: 'Đúng nội dung yêu cầu, hoàn thành trong ngày.',
         autonomy: 'green',
@@ -454,7 +559,7 @@ class RecurringTaskRepository {
         task_id: task.id,
         actor: 'system',
         action: 'CREATE_TASK',
-        note: `Tự động tạo & tự duyệt từ Việc định kỳ "${rt.title}" (kỳ ${periodKey}).`,
+        note: `Tự động tạo & tự duyệt từ Việc định kỳ "${rt.title}" (kỳ ${periodKey})${libraryRunNote ? ` · ${libraryRunNote}` : ''}.`,
       });
 
       await pool.query(
@@ -462,7 +567,12 @@ class RecurringTaskRepository {
          SET project_id = $2, task_id = $3, status = 'created',
              note = $4
          WHERE id = $1`,
-        [runId, project.id, task.id, `Đã tạo ${project.code} / ${task.code} (tự duyệt, hạn ${todayYmd})`]
+        [
+          runId,
+          project.id,
+          task.id,
+          `${libraryRunNote ? `${libraryRunNote} → ` : ''}Đã tạo ${project.code} / ${task.code} (tự duyệt, hạn ${todayYmd})`,
+        ]
       );
 
       const nextRunAt = computeNextRunAt(

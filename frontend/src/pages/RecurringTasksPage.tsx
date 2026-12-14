@@ -18,7 +18,50 @@ import { useRealtime } from '@/context/RealtimeContext';
 import { useToast } from '@/context/ToastContext';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { formatDateVi, formatTimeVi } from '@/lib/utils';
+import { CONTENT_TOPICS } from './social/socialTopics';
 import type { Agent, Department, RecurringFrequency, RecurringTask, RecurringTaskRun } from '@/types';
+
+type ContentMode = 'general' | 'library' | 'ai_social';
+type SocialPlatformKey = 'facebook' | 'tiktok' | 'youtube';
+
+const PLATFORM_LABELS: Record<SocialPlatformKey, string> = {
+  facebook: 'Facebook',
+  tiktok: 'TikTok',
+  youtube: 'YouTube',
+};
+
+function detectSocialConfig(title: string, description: string): {
+  contentMode: ContentMode;
+  socialPlatform: SocialPlatformKey;
+  socialTopic: string;
+  cleanDescription: string;
+} {
+  const combined = `${title} ${description}`.toLowerCase();
+  const socialPlatform: SocialPlatformKey = combined.includes('tiktok')
+    ? 'tiktok'
+    : combined.includes('youtube')
+      ? 'youtube'
+      : 'facebook';
+
+  const topicMatch = description.match(/Chủ đề:\s*([^·\n)]+)/i);
+  const socialTopic = topicMatch ? topicMatch[1].trim() : '';
+
+  const isSocial = /\[mxh\]|kho nội dung|facebook|fanpage|tiktok|youtube/i.test(combined);
+  let contentMode: ContentMode = 'general';
+  if (isSocial) {
+    const isAiOnly =
+      /ai marketing tự soạn/i.test(combined) && !/kho nội dung|hết kho/i.test(combined);
+    contentMode = isAiOnly ? 'ai_social' : 'library';
+  }
+
+  const cleanDescription = description
+    .split('\n')
+    .filter((line) => !/^Nguồn nội dung:/i.test(line.trim()))
+    .join('\n')
+    .trim();
+
+  return { contentMode, socialPlatform, socialTopic, cleanDescription };
+}
 
 const WEEKDAY_LABELS: Record<number, string> = {
   1: 'T2',
@@ -47,6 +90,9 @@ function formatDateTimeVn(iso: string | null | undefined): string {
 const EMPTY_FORM = {
   title: '',
   description: '',
+  contentMode: 'general' as ContentMode,
+  socialPlatform: 'facebook' as SocialPlatformKey,
+  socialTopic: '',
   department_id: '',
   agent_id: '',
   frequency: 'weekly' as RecurringFrequency,
@@ -110,9 +156,13 @@ export function RecurringTasksPage() {
 
   const openEdit = (rt: RecurringTask) => {
     setEditingId(rt.id);
+    const detected = detectSocialConfig(rt.title, rt.description || '');
     setForm({
       title: rt.title,
-      description: rt.description || '',
+      description: detected.cleanDescription,
+      contentMode: detected.contentMode,
+      socialPlatform: detected.socialPlatform,
+      socialTopic: detected.socialTopic,
       department_id: rt.department_id || '',
       agent_id: rt.agent_id || '',
       frequency: rt.frequency,
@@ -142,9 +192,27 @@ export function RecurringTasksPage() {
     }
     setSaving(true);
     try {
+      let finalTitle = form.title.trim();
+      let finalDesc = form.description
+        .split('\n')
+        .filter((line) => !/^Nguồn nội dung:/i.test(line.trim()))
+        .join('\n')
+        .trim();
+
+      if (form.contentMode === 'library') {
+        if (!/^\[MXH\]/i.test(finalTitle)) finalTitle = `[MXH] ${finalTitle}`;
+        const topicPart = form.socialTopic ? ` · Chủ đề: ${form.socialTopic}` : '';
+        const metaLine = `Nguồn nội dung: Lấy lần lượt bài Sẵn sàng từ Kho nội dung (Nền tảng: ${PLATFORM_LABELS[form.socialPlatform]}${topicPart}), hết kho → AI tự soạn mới.`;
+        finalDesc = finalDesc ? `${metaLine}\n${finalDesc}` : metaLine;
+      } else if (form.contentMode === 'ai_social') {
+        if (!/^\[MXH\]/i.test(finalTitle)) finalTitle = `[MXH] ${finalTitle}`;
+        const metaLine = `Nguồn nội dung: AI Marketing tự soạn bài mới mỗi kỳ (Nền tảng: ${PLATFORM_LABELS[form.socialPlatform]}).`;
+        finalDesc = finalDesc ? `${metaLine}\n${finalDesc}` : metaLine;
+      }
+
       const payload = {
-        title: form.title.trim(),
-        description: form.description.trim(),
+        title: finalTitle,
+        description: finalDesc,
         department_id: form.department_id || null,
         agent_id: form.agent_id || null,
         frequency: form.frequency,
@@ -379,10 +447,14 @@ export function RecurringTasksPage() {
                     type="button"
                     onClick={() => {
                       setEditingId(null);
+                      const detected = detectSocialConfig(tpl.title, tpl.desc);
                       setForm({
                         ...EMPTY_FORM,
                         title: tpl.title,
-                        description: tpl.desc,
+                        description: detected.cleanDescription,
+                        contentMode: detected.contentMode,
+                        socialPlatform: detected.socialPlatform,
+                        socialTopic: detected.socialTopic,
                         frequency: tpl.freq,
                         days_of_week: tpl.days,
                         run_time: tpl.time,
@@ -527,6 +599,82 @@ export function RecurringTasksPage() {
                 placeholder="VD: Đăng 3 bài Fanpage SocGO đầu tuần"
               />
             </label>
+
+            <div className="zjg-field">
+              <span>Nguồn nội dung</span>
+              <div className="row wrap" style={{ gap: 6, marginTop: 4 }}>
+                {(
+                  [
+                    { id: 'general', label: 'Công việc thường' },
+                    { id: 'library', label: 'Lấy từ Kho nội dung' },
+                    { id: 'ai_social', label: 'AI tự soạn bài MXH' },
+                  ] as Array<{ id: ContentMode; label: string }>
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`btn sm ${form.contentMode === opt.id ? 'primary' : ''}`}
+                    onClick={() => setForm((f) => ({ ...f, contentMode: opt.id }))}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {form.contentMode !== 'general' && (
+              <div
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 10,
+                  background: 'var(--surface-subtle, #f8fafc)',
+                  border: '1px solid var(--border)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
+                }}
+              >
+                <div className={form.contentMode === 'library' ? 'grid2' : ''}>
+                  <label className="zjg-field">
+                    <span>Nền tảng Mạng xã hội</span>
+                    <select
+                      className="field"
+                      value={form.socialPlatform}
+                      onChange={(e) =>
+                        setForm((f) => ({ ...f, socialPlatform: e.target.value as SocialPlatformKey }))
+                      }
+                    >
+                      <option value="facebook">Facebook</option>
+                      <option value="tiktok">TikTok</option>
+                      <option value="youtube">YouTube</option>
+                    </select>
+                  </label>
+
+                  {form.contentMode === 'library' && (
+                    <label className="zjg-field">
+                      <span>Chủ đề trong Kho nội dung</span>
+                      <select
+                        className="field"
+                        value={form.socialTopic}
+                        onChange={(e) => setForm((f) => ({ ...f, socialTopic: e.target.value }))}
+                      >
+                        <option value="">Tất cả chủ đề</option>
+                        {CONTENT_TOPICS.map((t) => (
+                          <option key={t} value={t}>
+                            {t}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                </div>
+                <div className="tiny muted" style={{ lineHeight: 1.45 }}>
+                  {form.contentMode === 'library'
+                    ? 'Tới giờ chạy, hệ thống tự lấy 1 bài Sẵn sàng trong Kho nội dung (kèm ảnh/video & link kênh đã lưu). Nếu kho hết bài, AI Marketing tự soạn bài mới.'
+                    : 'Mỗi kỳ AI Marketing sẽ tự động sáng tạo bài viết mới phù hợp với nền tảng đã chọn.'}
+                </div>
+              </div>
+            )}
 
             <label className="zjg-field">
               <span>Nội dung / Yêu cầu chi tiết</span>
