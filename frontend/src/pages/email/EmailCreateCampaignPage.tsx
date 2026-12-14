@@ -499,15 +499,24 @@ export function EmailCreateCampaignPage() {
                       <input
                         id="email-dir-qty"
                         className="field emcreate-qty-input"
-                        type="number"
-                        min={1}
-                        max={25000}
+                        type="text"
+                        inputMode="numeric"
                         disabled={dirTakeAll}
                         placeholder={dirTakeAll ? 'Toàn bộ' : 'VD: 200'}
-                        value={dirTakeAll ? dirTargets.length || '' : dirLimit}
+                        value={
+                          dirTakeAll
+                            ? dirTargets.length > 0
+                              ? dirTargets.length.toLocaleString('vi-VN')
+                              : ''
+                            : dirLimit > 0
+                            ? dirLimit.toLocaleString('vi-VN')
+                            : ''
+                        }
                         onChange={(e) => {
+                          const raw = e.target.value.replace(/\D/g, '');
+                          const n = raw ? Math.min(25_000, Number(raw)) : 0;
                           setDirTakeAll(false);
-                          setDirLimit(Number(e.target.value));
+                          setDirLimit(n);
                         }}
                       />
                     </div>
