@@ -452,18 +452,71 @@ export function CeoMemoryDialog({ open, onOpenChange, onCountChange }: Props) {
                 <Loader2 className="voice-spin" style={{ width: 20, height: 20 }} />
               </div>
             ) : filteredMemories.length === 0 ? (
-              <div className="empty" style={{ padding: 32 }}>
-                <Brain style={{ width: 30, height: 30, opacity: 0.32, marginBottom: 6 }} />
-                <div className="small strong">
+              <div className="cmem-empty">
+                <div className="cmem-empty-ico" aria-hidden="true">
+                  <Brain style={{ width: 24, height: 24 }} />
+                </div>
+                <div className="cmem-empty-title">
                   {memories.length === 0
                     ? 'Chưa có ký ức dài hạn nào'
-                    : 'Không tìm thấy ký ức phù hợp trong nhóm này'}
+                    : 'Chưa có ký ức nào trong nhóm này'}
                 </div>
-                <p className="tiny muted" style={{ marginTop: 4, maxWidth: 380 }}>
+                <p className="cmem-empty-desc">
                   {memories.length === 0
-                    ? 'Bấm Ôn lịch sử chat hoặc Thêm quy tắc ở trên để nạp bộ nhớ nền cho AI CEO.'
-                    : 'Thử chọn tab Tất cả hoặc xóa từ khóa tìm kiếm.'}
+                    ? 'Bấm Ôn lịch sử chat để AI CEO tự học từ các chỉ đạo cũ, hoặc bấm Thêm quy tắc để nạp trực tiếp.'
+                    : 'Anh có thể chuyển sang tab Tất cả hoặc thêm mới một quy tắc cho nhóm này.'}
                 </p>
+                <div className="row wrap" style={{ gap: 8, justifyContent: 'center', marginTop: 4 }}>
+                  {memories.length === 0 ? (
+                    <>
+                      <button
+                        type="button"
+                        className="btn primary sm"
+                        onClick={() => {
+                          setShowAdd(true);
+                          setEditingId(null);
+                        }}
+                      >
+                        <Plus style={{ width: 14, height: 14 }} />
+                        <span>Thêm quy tắc</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="btn sm"
+                        disabled={backfilling}
+                        onClick={() => void handleBackfill()}
+                      >
+                        <Sparkles style={{ width: 14, height: 14 }} />
+                        <span>Ôn lịch sử chat</span>
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        className="btn sm"
+                        onClick={() => {
+                          setCategoryFilter('');
+                          setSearch('');
+                        }}
+                      >
+                        Xem tất cả ({memories.length})
+                      </button>
+                      <button
+                        type="button"
+                        className="btn primary sm"
+                        onClick={() => {
+                          if (categoryFilter) setNewCategory(categoryFilter as CeoMemoryCategory);
+                          setShowAdd(true);
+                          setEditingId(null);
+                        }}
+                      >
+                        <Plus style={{ width: 14, height: 14 }} />
+                        <span>Thêm vào nhóm này</span>
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
             ) : (
               filteredMemories.map((m) => {

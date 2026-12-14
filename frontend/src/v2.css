@@ -16042,6 +16042,41 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
 .cmem-del-btn {
   color: var(--danger, #dc2626) !important;
 }
+.cmem-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 28px 20px;
+  gap: 8px;
+  border-radius: 12px;
+  border: 1px dashed var(--border);
+  background: var(--surface-subtle, #f8fafc);
+}
+.cmem-empty-ico {
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  background: rgba(0, 86, 224, 0.08);
+  color: var(--primary-text, #003cb3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 2px;
+}
+.cmem-empty-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.cmem-empty-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--muted);
+  max-width: 380px;
+}
 
 @media (max-width: 640px) {
   .cmem-modal {
