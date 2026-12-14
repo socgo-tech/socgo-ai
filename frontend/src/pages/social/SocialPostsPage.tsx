@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import {
   CalendarClock,
   CheckCircle2,
+  Copy,
   ExternalLink,
   ImagePlus,
   Plus,
@@ -69,6 +70,72 @@ export function SocialPostsPage() {
     (searchParams.get('platform') as SocialPlatform) || ''
   );
   const [statusFilter, setStatusFilter] = useState<'' | SocialPostStatus>('');
+
+  // Modal xem chi tiết / chỉnh sửa / hẹn lịch đăng khi kích vào 1 bài trong Kho nội dung
+  const [detailPost, setDetailPost] = useState<SocialPost | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editCaption, setEditCaption] = useState('');
+  const [editHashtags, setEditHashtags] = useState('');
+  const [editAccountId, setEditAccountId] = useState('');
+  const [editScheduledAt, setEditScheduledAt] = useState('');
+  const [savingDetail, setSavingDetail] = useState(false);
+
+  const openDetail = (p: SocialPost) => {
+    setDetailPost(p);
+    setEditTitle(p.title || '');
+    setEditCaption(p.caption || '');
+    setEditHashtags((p.hashtags || []).join(' '));
+    setEditAccountId(p.account_id || '');
+    if (p.scheduled_at) {
+      const dt = new Date(new Date(p.scheduled_at).getTime() + 7 * 3600_000);
+      setEditScheduledAt(dt.toISOString().slice(0, 16));
+    } else {
+      setEditScheduledAt('');
+    }
+  };
+
+  const handleSaveDetail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!detailPost) return;
+    setSavingDetail(true);
+    try {
+      const hashtags = editHashtags
+        .split(/[\s,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .map((s) => (s.startsWith('#') ? s : `#${s}`));
+      const scheduledIso = editScheduledAt ? new Date(`${editScheduledAt}:00+07:00`).toISOString() : null;
+      const patch: Record<string, unknown> = {
+        title: editTitle.trim() || detailPost.title,
+        caption: editCaption,
+        hashtags,
+        account_id: editAccountId || null,
+        scheduled_at: scheduledIso,
+      };
+      if (scheduledIso && detailPost.status === 'draft') {
+        patch.status = 'scheduled';
+      }
+      await api.socialUpdatePost(detailPost.id, patch);
+      setDetailPost(null);
+      await loadData();
+      showToast(scheduledIso ? 'Đã lưu nội dung và cập nhật lịch đăng!' : 'Đã lưu thay đổi nội dung.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không thể lưu thay đổi.');
+    } finally {
+      setSavingDetail(false);
+    }
+  };
+
+  const handleCopyCaption = async () => {
+    const full = [editCaption.trim(), editHashtags.trim()].filter(Boolean).join('\n\n');
+    if (!full) return;
+    try {
+      await navigator.clipboard.writeText(full);
+      showToast('Đã sao chép nội dung & hashtag!');
+    } catch {
+      showToast('Không thể sao chép tự động — anh bôi đen để copy nhé.');
+    }
+  };
   const [query, setQuery] = useState('');
   const [dateRange, setDateRange] = useState<DateRangeValue>(INITIAL_DATE_RANGE);
 
@@ -379,7 +446,12 @@ export function SocialPostsPage() {
                   const st = STATUS_META[p.status];
                   const pl = PLATFORM_BADGE[p.platform];
                   return (
-                    <tr key={p.id}>
+                    <tr
+                      key={p.id}
+                      style={{ cursor: 'pointer' }}
+                      title="Bấm để xem chi tiết, sửa nội dung hoặc hẹn lịch đăng"
+                      onClick={() => openDetail(p)}
+                    >
                       <td style={{ maxWidth: 360 }}>
                         <div className="row" style={{ gap: 7 }}>
                           <span className="tasks-code-chip">{p.code}</span>
@@ -407,7 +479,7 @@ export function SocialPostsPage() {
                       <td className="tiny muted">
                         {p.views_count} view · {p.likes_count} like
                       </td>
-                      <td>
+                      <td onClick={(e) => e.stopPropagation()}>
                         <div className="row" style={{ gap: 5, justifyContent: 'flex-end' }}>
                           {p.status !== 'published' && (
                             <button
@@ -691,6 +763,201 @@ export function SocialPostsPage() {
               </div>
             </div>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal xem chi tiết, chỉnh sửa & hẹn lịch đăng khi kích vào 1 bài trong Kho nội dung */}
+      <Dialog open={Boolean(detailPost)} onOpenChange={(open) => !open && setDetailPost(null)}>
+        <DialogContent
+          className="v2-modal-lg"
+          title={detailPost ? `${detailPost.code} · Chi tiết & Sửa nội dung` : 'Chi tiết nội dung'}
+          description={
+            detailPost
+              ? `${PLATFORM_BADGE[detailPost.platform].label} · ${STATUS_META[detailPost.status].label}`
+              : undefined
+          }
+        >
+          {detailPost && (
+            <form className="task-modal-form" onSubmit={handleSaveDetail}>
+              <div className="task-modal-fields">
+                {/* Xem trước Ảnh / Video đính kèm */}
+                {detailPost.media_urls && detailPost.media_urls.length > 0 && (
+                  <div className="tm-field">
+                    <span className="tm-label">Ảnh / Video đính kèm ({detailPost.media_urls.length})</span>
+                    <div className="row wrap" style={{ gap: 10 }}>
+                      {detailPost.media_urls.map((rawUrl, i) => {
+                        const src = withMediaToken(rawUrl);
+                        const isVideo = /\.(mp4|webm|mov|m4v)(\?|$)/i.test(rawUrl);
+                        return isVideo ? (
+                          <video
+                            key={i}
+                            src={src}
+                            controls
+                            style={{
+                              maxWidth: 260,
+                              maxHeight: 180,
+                              borderRadius: 10,
+                              border: '1px solid var(--border)',
+                              background: '#000',
+                            }}
+                          />
+                        ) : (
+                          <a key={i} href={src} target="_blank" rel="noreferrer">
+                            <img
+                              src={src}
+                              alt={`Media ${i + 1}`}
+                              style={{
+                                width: 120,
+                                height: 90,
+                                objectFit: 'cover',
+                                borderRadius: 10,
+                                border: '1px solid var(--border)',
+                              }}
+                            />
+                          </a>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <div className="st-form-grid2">
+                  <label className="tm-field">
+                    <span className="tm-label">Tiêu đề *</span>
+                    <input
+                      className="field"
+                      required
+                      value={editTitle}
+                      onChange={(e) => setEditTitle(e.target.value)}
+                    />
+                  </label>
+
+                  <label className="tm-field">
+                    <span className="tm-label">Kênh đăng ({PLATFORM_BADGE[detailPost.platform].label})</span>
+                    <select
+                      className="field"
+                      value={editAccountId}
+                      onChange={(e) => setEditAccountId(e.target.value)}
+                    >
+                      <option value="">— Chọn kênh đã lưu —</option>
+                      {accounts
+                        .filter((a) => a.platform === detailPost.platform)
+                        .map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.name}
+                          </option>
+                        ))}
+                    </select>
+                  </label>
+                </div>
+
+                <div className="tm-field">
+                  <div className="between" style={{ marginBottom: 4 }}>
+                    <span className="tm-label" style={{ margin: 0 }}>
+                      Nội dung / Caption
+                    </span>
+                    <button type="button" className="btn ghost sm" onClick={() => void handleCopyCaption()}>
+                      <Copy style={{ width: 12, height: 12 }} />
+                      Sao chép nội dung
+                    </button>
+                  </div>
+                  <textarea
+                    className="field"
+                    rows={5}
+                    value={editCaption}
+                    onChange={(e) => setEditCaption(e.target.value)}
+                  />
+                </div>
+
+                <div className="st-form-grid2">
+                  <label className="tm-field">
+                    <span className="tm-label">Hashtags</span>
+                    <input
+                      className="field"
+                      placeholder="#SocGO #DatXeGiaTot"
+                      value={editHashtags}
+                      onChange={(e) => setEditHashtags(e.target.value)}
+                    />
+                  </label>
+
+                  <label className="tm-field">
+                    <span className="tm-label">Hẹn giờ đăng (đưa sang mục Lịch đăng)</span>
+                    <input
+                      className="field"
+                      type="datetime-local"
+                      value={editScheduledAt}
+                      onChange={(e) => setEditScheduledAt(e.target.value)}
+                    />
+                  </label>
+                </div>
+
+                {detailPost.error_msg && (
+                  <div
+                    className="tiny"
+                    style={{
+                      padding: '8px 12px',
+                      borderRadius: 8,
+                      background: '#fef2f2',
+                      border: '1px solid #fecaca',
+                      color: '#b91c1c',
+                    }}
+                  >
+                    Lỗi đăng gần nhất: {detailPost.error_msg}
+                  </div>
+                )}
+
+                {detailPost.published_url && (
+                  <div className="tiny">
+                    Link bài đã đăng:{' '}
+                    <a href={detailPost.published_url} target="_blank" rel="noreferrer" className="blue">
+                      {detailPost.published_url}
+                    </a>
+                  </div>
+                )}
+              </div>
+
+              <div className="v2-modal-foot">
+                <div className="row wrap" style={{ gap: 8 }}>
+                  <button
+                    type="button"
+                    className="btn ghost"
+                    style={{ color: 'var(--danger)' }}
+                    onClick={async () => {
+                      const target = detailPost;
+                      setDetailPost(null);
+                      await handleDelete(target);
+                    }}
+                  >
+                    <Trash2 style={{ width: 14, height: 14 }} />
+                    Xóa bài
+                  </button>
+                  {detailPost.status !== 'published' && (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={async () => {
+                        const target = detailPost;
+                        setDetailPost(null);
+                        await handleMarkPublished(target);
+                      }}
+                    >
+                      <CheckCircle2 style={{ width: 14, height: 14, color: 'var(--success)' }} />
+                      Đánh dấu đã đăng
+                    </button>
+                  )}
+                </div>
+
+                <div className="row" style={{ gap: 8 }}>
+                  <button type="button" className="btn" onClick={() => setDetailPost(null)}>
+                    Đóng
+                  </button>
+                  <button type="submit" className="btn primary" disabled={savingDetail}>
+                    {savingDetail ? 'Đang lưu...' : 'Lưu thay đổi'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          )}
         </DialogContent>
       </Dialog>
     </div>
