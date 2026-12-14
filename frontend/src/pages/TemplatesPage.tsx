@@ -5,9 +5,11 @@ import {
   Copy,
   Edit3,
   Film,
+  HelpCircle,
   Layers,
   Mail,
   MessageCircle,
+  MessageSquare,
   Play,
   Plus,
   Power,
@@ -32,13 +34,49 @@ const CATEGORY_META: Record<TemplateCategory, { label: string; color: string; ic
 };
 
 const VAR_LABELS: Record<string, { label: string; placeholder: string; type?: 'text' | 'number' }> = {
-  chu_de: { label: 'Chủ đề', placeholder: 'VD: Khuyến mãi đặt xe dịp Tết 2027' },
+  chu_de: { label: 'Chủ đề / Nội dung chính', placeholder: 'VD: Giới thiệu dịch vụ đặt xe SocGO' },
   thoi_luong: { label: 'Thời lượng (giây, tối đa 120s)', placeholder: 'VD: 30', type: 'number' },
-  so_luong: { label: 'Số lượng', placeholder: 'VD: 3', type: 'number' },
-  doi_tuong: { label: 'Đối tượng nhận (chỉ gửi đúng người này)', placeholder: 'VD: Nhóm khách Hot CRM hoặc SĐT cụ thể' },
+  so_luong: { label: 'Số lượng (nhập số hoặc "tất cả")', placeholder: 'VD: 10 hoặc tất cả' },
+  doi_tuong: { label: 'Đối tượng nhận (chỉ gửi đúng người này)', placeholder: 'VD: socgogroup@gmail.com hoặc Bạn bè Zalo' },
+  nganh_nghe: { label: 'Ngành nghề (Danh bạ Đối Tác)', placeholder: 'VD: Xây dựng & Nội thất, Vận tải & Logistics, Tất cả' },
+  khu_vuc: { label: 'Khu vực / Tỉnh thành', placeholder: 'VD: Hà Nội, TP. Hồ Chí Minh, Miền Bắc, Toàn quốc' },
+  tai_khoan_zalo: { label: 'Tài khoản Zalo gửi', placeholder: 'VD: Hải Socgo hoặc Nhật Socgo' },
+  ten_nhom: { label: 'Tên nhóm Zalo', placeholder: 'VD: Làm Affiliate AI' },
+  nen_tang: { label: 'Nền tảng Mạng xã hội', placeholder: 'VD: Facebook, TikTok hoặc YouTube' },
+  lich_chay: { label: 'Lịch chạy định kỳ (giờ VN)', placeholder: 'VD: T2, T4, T6 lúc 08:30' },
   kenh: { label: 'Kênh', placeholder: 'VD: Fanpage SocGO' },
   ghi_chu: { label: 'Ghi chú thêm', placeholder: 'VD: Tông giọng thân thiện' },
 };
+
+type DeadlinePreset = 'urgent' | 'today' | 'tomorrow' | '3days' | 'weekend' | 'custom';
+
+function addDaysVn(days: number): string {
+  return new Date(Date.now() + 7 * 3600_000 + days * 86_400_000).toISOString().slice(0, 10);
+}
+
+function getWeekendVn(): string {
+  const vnNow = new Date(Date.now() + 7 * 3600_000);
+  const dow = vnNow.getUTCDay(); // 0=CN..6=T7
+  const diff = dow === 0 ? 0 : 7 - dow;
+  return addDaysVn(diff);
+}
+
+function formatDeadlinePreset(preset: DeadlinePreset, estMin: number, customDate: string): { due: string; label: string } {
+  if (preset === 'urgent') {
+    const mins = Math.max(10, estMin || 15);
+    const target = new Date(Date.now() + 7 * 3600_000 + mins * 60_000);
+    const hhmm = target.toISOString().slice(11, 16);
+    return { due: todayVn(), label: `Gấp — hoàn thành trong ~${mins} phút (trước ${hhmm} hôm nay)` };
+  }
+  if (preset === 'today') return { due: todayVn(), label: `Trong hôm nay (${todayVn()})` };
+  if (preset === 'tomorrow') return { due: addDaysVn(1), label: `Ngày mai (${addDaysVn(1)})` };
+  if (preset === '3days') return { due: addDaysVn(3), label: `Trong 3 ngày tới (${addDaysVn(3)})` };
+  if (preset === 'weekend') {
+    const d = getWeekendVn();
+    return { due: d, label: `Cuối tuần này (${d})` };
+  }
+  return { due: customDate || todayVn(), label: `Hạn ngày ${customDate || todayVn()}` };
+}
 
 const EMPTY_STEP: TaskTemplateStep = {
   title: '',
@@ -93,11 +131,13 @@ export function TemplatesPage() {
   const [form, setForm] = useState<FormState>(defaultForm());
   const [saving, setSaving] = useState(false);
 
-  // Run Trial modal
+  // Run modal
   const [runTarget, setRunTarget] = useState<TaskTemplate | null>(null);
   const [runVars, setRunVars] = useState<Record<string, string>>({});
   const [runDueDate, setRunDueDate] = useState(todayVn());
+  const [deadlinePreset, setDeadlinePreset] = useState<DeadlinePreset>('today');
   const [running, setRunning] = useState(false);
+  const [showGuide, setShowGuide] = useState(true);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -244,12 +284,30 @@ export function TemplatesPage() {
     const initial: Record<string, string> = {};
     for (const v of tpl.required_vars || []) {
       if (v === 'thoi_luong') initial[v] = '30';
-      else if (v === 'so_luong') initial[v] = '3';
+      else if (v === 'so_luong') initial[v] = tpl.code.includes('DOI_TAC') ? 'tất cả' : '3';
+      else if (v === 'nen_tang') initial[v] = 'Facebook';
+      else if (v === 'tai_khoan_zalo') initial[v] = 'Hải Socgo';
+      else if (v === 'khu_vuc') initial[v] = 'Hà Nội';
+      else if (v === 'lich_chay') initial[v] = 'T2, T4, T6 lúc 08:30';
       else initial[v] = '';
     }
     setRunVars(initial);
+    setDeadlinePreset('today');
     setRunDueDate(todayVn());
     setRunTarget(tpl);
+  };
+
+  const handleCopyCeoCommand = async (tpl: TaskTemplate) => {
+    const varHints = (tpl.required_vars || [])
+      .map((v) => `${VAR_LABELS[v]?.label || v}: [...]`)
+      .join(', ');
+    const cmd = `Chạy mẫu ${tpl.code} (${varHints || tpl.name}), hạn hôm nay.`;
+    try {
+      await navigator.clipboard.writeText(cmd);
+      showToast(`Đã copy lệnh gọi AI CEO cho mẫu ${tpl.code}`);
+    } catch {
+      showToast(cmd);
+    }
   };
 
   const handleRunSubmit = async (e: React.FormEvent) => {
@@ -270,9 +328,11 @@ export function TemplatesPage() {
     }
     setRunning(true);
     try {
+      const dl = formatDeadlinePreset(deadlinePreset, runTarget.estimated_minutes || 15, runDueDate);
       const res = await api.runTemplate(runTarget.id, {
         bien: runVars,
-        han_chot: runDueDate || null,
+        han_chot: dl.due,
+        deadline_label: dl.label,
       });
       showToast(`Đã chạy mẫu ${runTarget.code} → tạo dự án ${res.project.code} (${res.tasks.length} phiếu)`);
       setRunTarget(null);
@@ -326,11 +386,53 @@ export function TemplatesPage() {
             Quy trình dựng sẵn — nhắn CEO <strong>&ldquo;mẫu VIDEO30...&rdquo;</strong> để chạy ngay.
           </p>
         </div>
-        <button type="button" className="btn primary tpl-add-btn" onClick={openCreate}>
-          <Plus className="icon" />
-          <span>Tạo mẫu</span>
-        </button>
+        <div className="row" style={{ gap: 8 }}>
+          <button
+            type="button"
+            className="btn ghost"
+            onClick={() => setShowGuide((v) => !v)}
+          >
+            <HelpCircle className="icon" />
+            <span>{showGuide ? 'Ẩn hướng dẫn' : 'Cách dùng'}</span>
+          </button>
+          <button type="button" className="btn primary tpl-add-btn" onClick={openCreate}>
+            <Plus className="icon" />
+            <span>Tạo mẫu</span>
+          </button>
+        </div>
       </div>
+
+      {showGuide && (
+        <section
+          className="card"
+          style={{
+            padding: '12px 16px',
+            marginBottom: 14,
+            background: 'rgba(0, 86, 224, 0.04)',
+            borderColor: 'rgba(0, 86, 224, 0.18)',
+          }}
+        >
+          <div className="between wrap" style={{ gap: 8, marginBottom: 6 }}>
+            <strong className="small" style={{ color: 'var(--primary-text, #003cb3)' }}>
+              Hướng dẫn sử dụng nhanh — Chỉ cần chọn mẫu, AI CEO tự biết giao cho ai &amp; bám đúng Deadline
+            </strong>
+          </div>
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
+              gap: 10,
+            }}
+          >
+            <div className="tiny" style={{ lineHeight: 1.5, color: 'var(--ink)' }}>
+              <strong>Cách 1 · Chạy 1 chạm ngay tại đây:</strong> Bấm <b>Chạy mẫu</b> → điền 2–3 ô ngắn → chọn nhanh <b>Deadline</b> (Gấp / Hôm nay / Ngày mai…) → hệ thống tự tạo Dự án, giao đúng nhân sự AI &amp; ghi vào luồng chat CEO.
+            </div>
+            <div className="tiny" style={{ lineHeight: 1.5, color: 'var(--ink)' }}>
+              <strong>Cách 2 · Gọi tắt trong Chat AI CEO:</strong> Bấm icon <b>Copy lệnh</b> trên thẻ mẫu hoặc nhắn thẳng: <i>&ldquo;Chạy mẫu EMAIL_DOI_TAC ngành Xây dựng ở Hà Nội, lấy tất cả, hạn hôm nay&rdquo;</i>.
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* KPI Strip */}
       <div className="tpl-kpi-strip">
@@ -481,10 +583,19 @@ export function TemplatesPage() {
                       type="button"
                       className="btn primary sm"
                       onClick={() => openRunModal(tpl)}
-                      title="Nhập biến và chạy ngay"
+                      title="Nhập biến, chọn Deadline và chạy ngay"
                     >
                       <Play style={{ width: 13, height: 13 }} />
-                      Chạy thử
+                      Chạy mẫu
+                    </button>
+                    <button
+                      type="button"
+                      className="btn sm"
+                      onClick={() => void handleCopyCeoCommand(tpl)}
+                      title="Copy câu lệnh gọi mẫu này trong Chat AI CEO"
+                      aria-label="Copy lệnh gọi AI CEO"
+                    >
+                      <MessageSquare style={{ width: 13, height: 13 }} />
                     </button>
                     <button
                       type="button"
@@ -560,15 +671,48 @@ export function TemplatesPage() {
                 </div>
               )}
 
-              <label className="field-group">
-                <span className="field-label">Hạn chót hoàn thành</span>
-                <input
-                  type="date"
-                  className="field"
-                  value={runDueDate}
-                  onChange={(e) => setRunDueDate(e.target.value)}
-                />
-              </label>
+              <div className="field-group">
+                <span className="field-label">Chọn nhanh Deadline cam kết</span>
+                <div className="row wrap" style={{ gap: 6 }}>
+                  {(
+                    [
+                      { id: 'urgent', label: `Gấp (~${runTarget.estimated_minutes || 15}p)` },
+                      { id: 'today', label: 'Trong hôm nay' },
+                      { id: 'tomorrow', label: 'Ngày mai' },
+                      { id: '3days', label: '3 ngày tới' },
+                      { id: 'weekend', label: 'Cuối tuần' },
+                      { id: 'custom', label: 'Chọn ngày khác' },
+                    ] as Array<{ id: DeadlinePreset; label: string }>
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      className={`btn sm ${deadlinePreset === opt.id ? 'primary' : ''}`}
+                      onClick={() => {
+                        setDeadlinePreset(opt.id);
+                        if (opt.id !== 'custom') {
+                          setRunDueDate(formatDeadlinePreset(opt.id, runTarget.estimated_minutes || 15, runDueDate).due);
+                        }
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                {deadlinePreset === 'custom' && (
+                  <input
+                    type="date"
+                    className="field"
+                    style={{ marginTop: 6 }}
+                    value={runDueDate}
+                    onChange={(e) => setRunDueDate(e.target.value)}
+                  />
+                )}
+                <div className="tiny muted" style={{ marginTop: 4 }}>
+                  Cam kết giao cho AI CEO:{' '}
+                  <strong>{formatDeadlinePreset(deadlinePreset, runTarget.estimated_minutes || 15, runDueDate).label}</strong>
+                </div>
+              </div>
 
               <div className="tiny muted">
                 Hệ thống sẽ tự tạo dự án gồm <strong>{runTarget.steps.length} phiếu</strong>, tự duyệt và đưa vào hàng đợi Worker ngay.

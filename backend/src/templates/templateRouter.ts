@@ -63,6 +63,7 @@ templateRouter.post('/:id/run', async (req, res, next) => {
     const result = await templateRepo.runTemplate(req.params.id, {
       bien: body.bien || body.vars || {},
       han_chot: body.han_chot ?? body.due_date ?? null,
+      deadline_label: body.deadline_label ?? null,
     });
     res.status(201).json({ data: result });
   } catch (err) {

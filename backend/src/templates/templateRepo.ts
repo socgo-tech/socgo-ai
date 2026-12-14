@@ -222,7 +222,12 @@ class TaskTemplateRepository {
 
   async runTemplate(
     idOrCode: string,
-    payload: { bien?: Record<string, unknown>; han_chot?: string | null; yeu_cau_goc?: string | null }
+    payload: {
+      bien?: Record<string, unknown>;
+      han_chot?: string | null;
+      deadline_label?: string | null;
+      yeu_cau_goc?: string | null;
+    }
   ): Promise<{
     template: TaskTemplateRow;
     project: { id: string; code: string; name: string };
@@ -312,12 +317,14 @@ class TaskTemplateRepository {
     }, existingProjects.length);
     const prjCode = `PRJ-${String(maxPrj + 1).padStart(3, '0')}`;
 
+    const deadlineText = (payload.deadline_label || '').trim() || `Hạn ngày ${dueDate}`;
     const subjectTag = vars.chu_de ? `: ${vars.chu_de}` : '';
     const firstAgent = tpl.steps[0] ? resolveStepAgent(tpl.steps[0]) : null;
+    const baseGoal = interpolate(tpl.description || tpl.name, vars);
     const project = await repo.createProject({
       code: prjCode,
       name: `[Mẫu ${tpl.code}] ${tpl.name}${subjectTag}`.slice(0, 180),
-      goal: interpolate(tpl.description || tpl.name, vars),
+      goal: `${baseGoal} · Deadline: ${deadlineText}`,
       pm_agent_id: firstAgent?.id || null,
       start_date: todayVnYmd(),
       due_date: dueDate,
@@ -344,9 +351,9 @@ class TaskTemplateRepository {
         assignee_agent_id: assignee?.id || null,
         title,
         goal,
-        inputs: `Chạy từ mẫu ${tpl.code} (${tpl.name}) · Biến: ${JSON.stringify(vars)}${rawRequestNote}`,
+        inputs: `Chạy từ mẫu ${tpl.code} (${tpl.name}) · Deadline cam kết: ${deadlineText} · Biến: ${JSON.stringify(vars)}${rawRequestNote}`,
         expected_output: expected,
-        acceptance_criteria: 'Đúng yêu cầu mẫu, đúng giới hạn kỹ thuật, hoàn thành trước hạn.',
+        acceptance_criteria: `Đúng yêu cầu mẫu, đúng giới hạn kỹ thuật, hoàn thành trước hạn (${deadlineText}).`,
         autonomy,
         status: autonomy === 'red' ? 'PENDING_APPROVAL' : 'QUEUED',
         depends_on: deps,
@@ -389,6 +396,18 @@ class TaskTemplateRepository {
        RETURNING *`,
       [tpl.id]
     );
+
+    // Ghi nhận thông báo giao việc vào luồng chat dự án để AI CEO & Giám đốc theo dõi liền mạch
+    await repo
+      .createCeoMessage({
+        project_id: project.id,
+        sender: 'ceo',
+        content: `Đã kích hoạt **Mẫu việc ${tpl.code}** (${tpl.name}) → Dự án **${project.code}**.\n• **Deadline cam kết:** ${deadlineText}\n• **Số phiếu triển khai:** ${createdTasks.length} bước (${createdTasks.map((t) => `${t.code}: ${t.title}`).join(' → ')})`,
+        attachments: [],
+        status: 'done',
+      })
+      .then((m) => broadcastRealtime('ceo_messages', 'INSERT', m.id))
+      .catch(() => {});
 
     broadcastRealtime('projects', 'INSERT', project.id);
     broadcastRealtime('tasks', 'INSERT', createdIds[0] || project.id);

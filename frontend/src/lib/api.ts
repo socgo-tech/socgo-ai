@@ -1726,7 +1726,10 @@ export const api = {
       method: 'DELETE',
     });
   },
-  async runTemplate(id: string, payload: { bien: Record<string, string>; han_chot?: string | null }) {
+  async runTemplate(
+    id: string,
+    payload: { bien: Record<string, string>; han_chot?: string | null; deadline_label?: string | null }
+  ) {
     const res = await request<{ data: { template: TaskTemplate; project: Project; tasks: Task[] } }>(
       `/templates/${encodeURIComponent(id)}/run`,
       {
