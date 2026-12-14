@@ -377,6 +377,41 @@ zaloRouter.post('/campaigns', async (req, res, next) => {
       }
       parsedTargets = expanded;
     }
+
+    // Chế độ Đăng nhóm (post): BẮT BUỘC xác thực nhóm thuộc đúng tài khoản Zalo đã chọn & ghim account_id
+    if (body.task_type === 'post' && parsedTargets.length > 0) {
+      const allGroups = await zaloRepo.listGroups();
+      const allowedAccIds = new Set(body.account_ids);
+      const validatedTargets: ZaloCampaignTarget[] = [];
+      for (const t of parsedTargets) {
+        const gid = String(t.group_id || t.uid || '').trim();
+        if (!gid) {
+          validatedTargets.push(t);
+          continue;
+        }
+        const matchingRows = allGroups.filter(
+          (g) =>
+            g.group_id === gid &&
+            g.is_joined !== false &&
+            (allowedAccIds.size === 0 || allowedAccIds.has(g.account_id))
+        );
+        if (matchingRows.length === 0) {
+          throw new AppError(
+            `Tài khoản Zalo đã chọn không phải thành viên của nhóm "${t.name || gid}". Vui lòng chọn đúng tài khoản thuộc nhóm đó.`,
+            400,
+            'GROUP_ACCOUNT_MISMATCH'
+          );
+        }
+        const preferred =
+          (t.account_id ? matchingRows.find((g) => g.account_id === t.account_id) : undefined) || matchingRows[0];
+        validatedTargets.push({
+          ...t,
+          group_id: gid,
+          account_id: preferred.account_id,
+        });
+      }
+      parsedTargets = validatedTargets;
+    }
     body.message_content = effectiveMessage;
 
     // Every outbound Zalo campaign is ALWAYS level = 'red' and starts in 'pending_approval' (unless explicit draft)

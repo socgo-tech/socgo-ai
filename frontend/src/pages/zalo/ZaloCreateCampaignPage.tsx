@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Building2,
@@ -406,17 +406,24 @@ export function ZaloCreateCampaignPage() {
     groups.forEach((g) => m.set(g.account_id, g.account_name || 'Tài khoản Zalo'));
     return Array.from(m.entries());
   }, [groups]);
+  const postAccountGroups = useMemo(() => {
+    if (taskType !== 'post') return groups;
+    if (!groupAccountFilter) return [];
+    return groups.filter((g) => g.account_id === groupAccountFilter && g.is_joined !== false);
+  }, [groups, taskType, groupAccountFilter]);
+
   const visibleGroups = useMemo(() => {
     const q = normalizeVi(groupQuery.trim());
-    return groups
+    const base = taskType === 'post' ? postAccountGroups : groups;
+    return base
       .filter((g) => {
-        if (groupAccountFilter && g.account_id !== groupAccountFilter) return false;
+        if (taskType !== 'post' && groupAccountFilter && g.account_id !== groupAccountFilter) return false;
         if (groupOnlySelected && !selectedGroupIds.includes(g.group_id)) return false;
         if (q && !normalizeVi(g.group_name || '').includes(q)) return false;
         return true;
       })
       .sort((a, b) => b.total_members - a.total_members);
-  }, [groups, groupQuery, groupAccountFilter, groupOnlySelected, selectedGroupIds]);
+  }, [groups, postAccountGroups, taskType, groupQuery, groupAccountFilter, groupOnlySelected, selectedGroupIds]);
   const selectableVisibleGroups = useMemo(
     () => visibleGroups.filter((g) => !(g.post_permission === 'readonly' && taskType === 'post')),
     [visibleGroups, taskType]
@@ -424,10 +431,42 @@ export function ZaloCreateCampaignPage() {
   const allVisibleGroupsSelected =
     selectableVisibleGroups.length > 0 && selectableVisibleGroups.every((g) => selectedGroupIds.includes(g.group_id));
   const someVisibleGroupsSelected = selectableVisibleGroups.some((g) => selectedGroupIds.includes(g.group_id));
-  const selectedGroupMembers = useMemo(
-    () => groups.filter((g) => selectedGroupIds.includes(g.group_id)).reduce((n, g) => n + (g.total_members || 0), 0),
-    [groups, selectedGroupIds]
-  );
+  const selectedGroupMembers = useMemo(() => {
+    const base = taskType === 'post' ? postAccountGroups : groups;
+    return base
+      .filter((g) => selectedGroupIds.includes(g.group_id))
+      .reduce((n, g) => n + (g.total_members || 0), 0);
+  }, [groups, postAccountGroups, taskType, selectedGroupIds]);
+
+  const selectPostAccount = useCallback((accId: string) => {
+    setGroupAccountFilter(accId);
+    setSelectedAccountIds(accId ? [accId] : []);
+    setSelectedGroupIds([]);
+    setGroupOnlySelected(false);
+  }, []);
+
+  // Khi chuyển sang chế độ Đăng nhóm: bắt buộc chọn đích danh 1 tài khoản Zalo (không hiển thị gộp tất cả nick)
+  useEffect(() => {
+    if (taskType !== 'post') return;
+    if (accounts.length === 0) return;
+    const validCurrent = groupAccountFilter && accounts.some((a) => a.id === groupAccountFilter);
+    if (validCurrent) {
+      if (selectedAccountIds.length !== 1 || selectedAccountIds[0] !== groupAccountFilter) {
+        setSelectedAccountIds([groupAccountFilter]);
+      }
+      return;
+    }
+    const onlineWithGroups = accounts.find(
+      (a) => a.status === 'active' && a.enabled && groups.some((g) => g.account_id === a.id && g.is_joined !== false)
+    );
+    const firstOnline = accounts.find((a) => a.status === 'active' && a.enabled);
+    const fallback = onlineWithGroups || firstOnline || accounts[0];
+    if (fallback) {
+      setGroupAccountFilter(fallback.id);
+      setSelectedAccountIds([fallback.id]);
+      setSelectedGroupIds([]);
+    }
+  }, [taskType, accounts, groups, groupAccountFilter, selectedAccountIds]);
 
   const crmReachableCustomers = useMemo(
     () => crmCustomers.filter((c) => Boolean((c.zalo_uid || '').trim() || (c.phone || '').trim())),
@@ -746,11 +785,18 @@ export function ZaloCreateCampaignPage() {
     if (targetSourceMode === 'groups' || taskType === 'post' || taskType === 'group') {
       if (selectedGroupIds.length > 0) {
         return selectedGroupIds.map((gid) => {
-          const g = groups.find((x) => x.group_id === gid);
+          const g =
+            (taskType === 'post' && groupAccountFilter
+              ? groups.find((x) => x.group_id === gid && x.account_id === groupAccountFilter)
+              : undefined) || groups.find((x) => x.group_id === gid);
+          const pinnedAccountId = taskType === 'post' ? groupAccountFilter || g?.account_id : undefined;
+          const accName =
+            accounts.find((a) => a.id === pinnedAccountId)?.name || g?.account_name || '';
           return {
             group_id: gid,
+            ...(pinnedAccountId ? { account_id: pinnedAccountId } : {}),
             name: g?.group_name || `Nhóm ${gid}`,
-            basis: 'Nhóm đã tham gia',
+            basis: accName ? `Nhóm thuộc tài khoản ${accName}` : 'Nhóm đã tham gia',
           };
         });
       }
@@ -775,6 +821,10 @@ export function ZaloCreateCampaignPage() {
   };
 
   const toggleAccount = (id: string) => {
+    if (taskType === 'post') {
+      selectPostAccount(id);
+      return;
+    }
     setSelectedAccountIds((prev) =>
       prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
     );
@@ -1941,6 +1991,63 @@ export function ZaloCreateCampaignPage() {
                     </div>
                   ) : (
                     <>
+                      {taskType === 'post' && (
+                        <div
+                          style={{
+                            border: '1px solid #dbe4f0',
+                            background: '#f8fafc',
+                            borderRadius: 10,
+                            padding: '10px 12px',
+                            marginBottom: 10,
+                          }}
+                        >
+                          <div className="between wrap" style={{ gap: 6, marginBottom: 8 }}>
+                            <span className="small strong">Chọn tài khoản Zalo đăng nhóm (bắt buộc)</span>
+                            <span className="tiny muted">Chỉ hiện đúng nhóm thuộc tài khoản này</span>
+                          </div>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                            {accounts.map((acc) => {
+                              const accGroupCount = groups.filter(
+                                (g) => g.account_id === acc.id && g.is_joined !== false && g.post_permission !== 'readonly'
+                              ).length;
+                              const isSelected = groupAccountFilter === acc.id;
+                              const isOnline = acc.status === 'active' && acc.enabled;
+                              return (
+                                <button
+                                  key={acc.id}
+                                  type="button"
+                                  onClick={() => selectPostAccount(acc.id)}
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: 6,
+                                    padding: '6px 11px',
+                                    borderRadius: 999,
+                                    border: `1px solid ${isSelected ? '#2563eb' : '#cbd5e1'}`,
+                                    background: isSelected ? '#eff6ff' : '#fff',
+                                    color: isSelected ? '#1d4ed8' : '#334155',
+                                    fontSize: 12.5,
+                                    fontWeight: isSelected ? 700 : 500,
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  <span
+                                    style={{
+                                      width: 7,
+                                      height: 7,
+                                      borderRadius: '50%',
+                                      background: isOnline ? '#16a34a' : '#94a3b8',
+                                    }}
+                                  />
+                                  <span>{acc.name}</span>
+                                  <span style={{ fontSize: 11, opacity: 0.78 }}>({accGroupCount} nhóm)</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
                       <div className="zgp-toolbar">
                         <div className="tasks-search-box" style={{ flex: '1 1 240px' }}>
                           <Search className="tasks-search-ico" />
@@ -1952,7 +2059,7 @@ export function ZaloCreateCampaignPage() {
                             onChange={(e) => setGroupQuery(e.target.value)}
                           />
                         </div>
-                        {groupAccounts.length > 1 && (
+                        {taskType !== 'post' && groupAccounts.length > 1 && (
                           <select
                             className="field"
                             style={{ width: 'auto', minWidth: 170 }}
@@ -1973,7 +2080,7 @@ export function ZaloCreateCampaignPage() {
                             className={!groupOnlySelected ? 'active' : ''}
                             onClick={() => setGroupOnlySelected(false)}
                           >
-                            Tất cả ({groups.length})
+                            Tất cả ({taskType === 'post' ? postAccountGroups.length : groups.length})
                           </button>
                           <button
                             type="button"
