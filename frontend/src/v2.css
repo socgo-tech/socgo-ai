@@ -22914,3 +22914,15 @@ button.zcd-kpi.clickable.is-error.active {
     border-radius: 50% !important;
   }
 }
+
+/* Hide verbose page & panel header subtitle notes on Mobile for cleaner UI */
+@media (max-width: 767px) {
+  .pagehead p.muted,
+  .zo-panel-head p.muted,
+  .zo-head p.muted,
+  .zcl-head p.muted,
+  .zcs-head p.muted,
+  .emc-head p.muted {
+    display: none !important;
+  }
+}
