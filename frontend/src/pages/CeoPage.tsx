@@ -14,6 +14,7 @@ import {
   FileText,
   FolderKanban,
   History,
+  Layers,
   Loader2,
   Lock,
   Menu,
@@ -45,13 +46,50 @@ import { useVoiceInput } from '@/hooks/useVoiceInput';
 import { SpeakButton, VoiceMicButton, voicePlaceholder } from '@/components/VoiceButtons';
 import { MAX_ATTACHMENT_SIZE_BYTES } from '@/lib/attachments';
 import { OutputMedia, findUploadRefs, isMediaRef } from '@/components/OutputMedia';
-import type { CeoMessage, CeoMonitorLog, Project } from '@/types';
+import type { CeoMessage, CeoMonitorLog, Project, TaskTemplate } from '@/types';
 
 const STARTER_PROMPTS = [
   'Báo cáo tiến độ công việc hôm nay và các việc đang bị chặn.',
   'Lập kế hoạch triển khai mục tiêu tuần này cho các phòng ban.',
   'Đề xuất phương án tăng tốc thu hút tài xế mới trên Zalo & Facebook.',
 ];
+
+const TPL_VAR_NAMES: Record<string, string> = {
+  chu_de: 'Chủ đề',
+  so_luong: 'Số lượng',
+  nganh_nghe: 'Ngành nghề',
+  khu_vuc: 'Khu vực',
+  tai_khoan_zalo: 'Tài khoản Zalo',
+  ten_nhom: 'Tên nhóm Zalo',
+  nen_tang: 'Nền tảng MXH',
+  doi_tuong: 'Đối tượng nhận',
+  lich_chay: 'Lịch chạy',
+  thoi_luong: 'Thời lượng (giây)',
+};
+
+function buildTemplateChatPrompt(tpl: TaskTemplate): string {
+  const vars = (tpl.required_vars || []).map((v) => {
+    const label = TPL_VAR_NAMES[v] || v;
+    const def =
+      v === 'so_luong'
+        ? tpl.code.includes('DOI_TAC')
+          ? 'tất cả'
+          : '3'
+        : v === 'tai_khoan_zalo'
+          ? 'Hải Socgo'
+          : v === 'nen_tang'
+            ? 'Facebook'
+            : v === 'khu_vuc'
+              ? 'Hà Nội'
+              : v === 'lich_chay'
+                ? 'T2, T4, T6 lúc 08:30'
+                : '...';
+    return `${label}: ${def}`;
+  });
+  return vars.length > 0
+    ? `Chạy mẫu ${tpl.code} (${vars.join(', ')}), hạn hôm nay.`
+    : `Chạy mẫu ${tpl.code}, hạn hôm nay.`;
+}
 
 function isLongOrSystemReport(content: string): boolean {
   const s = (content || '').trim();
@@ -81,6 +119,9 @@ export function CeoPage() {
   const [expandedMsgIds, setExpandedMsgIds] = useState<Record<string, boolean>>({});
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [memoryCount, setMemoryCount] = useState<number>(0);
+  const [templates, setTemplates] = useState<TaskTemplate[]>([]);
+  const [tplPickerOpen, setTplPickerOpen] = useState(false);
+  const [tplSearch, setTplSearch] = useState('');
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectQuery, setProjectQuery] = useState('');
   const [filterProjectId, setFilterProjectId] = useState<string>(initialProjectId);
@@ -211,6 +252,13 @@ export function CeoPage() {
   useEffect(() => {
     void loadData({ reset: true });
   }, [loadData]);
+
+  useEffect(() => {
+    api
+      .listTemplates(true)
+      .then((list) => setTemplates(list || []))
+      .catch(() => {});
+  }, []);
 
   useRealtime(['ceo_messages', 'approvals', 'ceo_monitor_logs', 'projects', 'tasks', 'settings'], loadData);
 
@@ -1215,6 +1263,77 @@ export function CeoPage() {
                     }}
                   />
                 </label>
+
+                <div className="ceo-tpl-picker-wrap">
+                  <button
+                    type="button"
+                    className={`ceo-tool-btn ${tplPickerOpen ? 'is-active' : ''}`}
+                    title="Chèn nhanh Mẫu việc vào khung chat AI CEO"
+                    onClick={() => setTplPickerOpen((v) => !v)}
+                  >
+                    <Layers style={{ width: 14, height: 14, flex: 'none' }} />
+                    <span className="ceo-tool-label">Mẫu việc</span>
+                  </button>
+
+                  {tplPickerOpen && (
+                    <div className="ceo-tpl-popover" role="dialog" aria-label="Chọn nhanh Mẫu việc">
+                      <div className="ceo-tpl-pop-head">
+                        <strong className="small">Chọn Mẫu việc gọi AI CEO</strong>
+                        <button
+                          type="button"
+                          className="btn ghost sm"
+                          style={{ padding: '2px 6px' }}
+                          onClick={() => setTplPickerOpen(false)}
+                          aria-label="Đóng"
+                        >
+                          <X style={{ width: 13, height: 13 }} />
+                        </button>
+                      </div>
+                      <input
+                        type="text"
+                        className="field"
+                        style={{ padding: '5px 9px', fontSize: 12.5, marginBottom: 6 }}
+                        placeholder="Tìm mã hoặc tên mẫu (VD: EMAIL, ZALO, VIDEO)..."
+                        value={tplSearch}
+                        onChange={(e) => setTplSearch(e.target.value)}
+                      />
+                      <div className="ceo-tpl-pop-list">
+                        {templates
+                          .filter((t) => {
+                            const q = normalizeVi(tplSearch.trim());
+                            if (!q) return true;
+                            return normalizeVi(`${t.code} ${t.name} ${t.description}`).includes(q);
+                          })
+                          .map((tpl) => (
+                            <button
+                              key={tpl.id}
+                              type="button"
+                              className="ceo-tpl-pop-item"
+                              onClick={() => {
+                                setText(buildTemplateChatPrompt(tpl));
+                                setTplPickerOpen(false);
+                                setTplSearch('');
+                                window.requestAnimationFrame(() => textareaRef.current?.focus());
+                              }}
+                            >
+                              <div className="row" style={{ gap: 6, justifyContent: 'space-between', width: '100%' }}>
+                                <code className="tpl-code-chip" style={{ fontSize: 11 }}>{tpl.code}</code>
+                                <span className="tiny muted">~{tpl.estimated_minutes}p</span>
+                              </div>
+                              <div className="small strong" style={{ color: 'var(--ink)', marginTop: 2 }}>
+                                {tpl.name}
+                              </div>
+                            </button>
+                          ))}
+                        {templates.length === 0 && (
+                          <div className="tiny muted" style={{ padding: 12, textAlign: 'center' }}>
+                            Chưa có mẫu việc nào.
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
 
                 <select
                   className="ceo-scope-select"

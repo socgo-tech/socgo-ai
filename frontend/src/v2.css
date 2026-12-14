@@ -16291,3 +16291,57 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
     min-height: 38px;
   }
 }
+
+/* Quick Template Picker Popover inside CEO Chat Composer */
+.ceo-tpl-picker-wrap {
+  position: relative;
+  display: inline-flex;
+}
+.ceo-tool-btn.is-active {
+  background: rgba(0, 86, 224, 0.1) !important;
+  color: var(--primary-text, #003cb3) !important;
+  border-color: rgba(0, 86, 224, 0.28) !important;
+}
+.ceo-tpl-popover {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 0;
+  z-index: 60;
+  width: min(360px, calc(100vw - 28px));
+  padding: 10px;
+  border-radius: 12px;
+  background: var(--surface, #fff);
+  border: 1px solid var(--border);
+  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.16);
+}
+.ceo-tpl-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 7px;
+}
+.ceo-tpl-pop-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 280px;
+  overflow-y: auto;
+}
+.ceo-tpl-pop-item {
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle, #f8fafc);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.ceo-tpl-pop-item:hover {
+  border-color: var(--primary, #0056e0);
+  background: rgba(0, 86, 224, 0.05);
+}
