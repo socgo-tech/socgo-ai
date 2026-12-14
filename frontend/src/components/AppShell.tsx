@@ -824,47 +824,24 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {/* Emergency Stop Confirm Dialog */}
       <Dialog open={stopConfirmOpen} onOpenChange={setStopConfirmOpen}>
         <DialogContent
-          title="Dừng khẩn cấp hệ thống gửi"
-          description="Thao tác tức thì — có thể chọn chạy lại từng mục bất cứ lúc nào."
+          title="Dừng khẩn cấp?"
+          description="Tạm dừng ngay Zalo, Email, MXH & việc định kỳ. Việc nội bộ vẫn chạy bình thường."
           className="modalbox v2-modal em-stop-modal"
         >
           <form onSubmit={handleConfirmEmergencyStop} className="em-stop-form">
-            <div className="em-stop-banner">
-              <span className="em-stop-emblem" aria-hidden="true">
-                <AlertOctagon style={{ width: 20, height: 20 }} />
-              </span>
-              <div className="em-stop-banner-body">
-                <div className="em-stop-banner-title">Tạm dừng ngay toàn bộ hoạt động gửi ra ngoài</div>
-                <div className="em-stop-scope-grid">
-                  <div className="em-stop-scope-item is-stop">
-                    <span className="em-scope-dot" />
-                    <div>
-                      <strong>Dừng ngay</strong>
-                      <span>Zalo · Email · MXH · Việc định kỳ</span>
-                    </div>
-                  </div>
-                  <div className="em-stop-scope-item is-safe">
-                    <span className="em-scope-dot" />
-                    <div>
-                      <strong>Vẫn chạy</strong>
-                      <span>Việc nội bộ & Phòng họp AI CEO</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
             <div className="em-stop-reason-box">
               <label htmlFor="em-stop-reason-input" className="em-stop-label">
                 Lý do dừng <span className="muted">(tuỳ chọn)</span>
               </label>
+              <input
+                id="em-stop-reason-input"
+                className="field em-stop-input"
+                placeholder="VD: Kiểm tra lại nội dung hoặc đối tượng gửi..."
+                value={stopReason}
+                onChange={(e) => setStopReason(e.target.value)}
+              />
               <div className="em-stop-presets">
-                {[
-                  'Kiểm tra lại nội dung',
-                  'Sai đối tượng gửi',
-                  'Điều chỉnh khung giờ',
-                  'Tạm nghỉ bảo trì',
-                ].map((preset) => (
+                {['Kiểm tra nội dung', 'Sai đối tượng', 'Đổi khung giờ'].map((preset) => (
                   <button
                     key={preset}
                     type="button"
@@ -875,13 +852,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   </button>
                 ))}
               </div>
-              <input
-                id="em-stop-reason-input"
-                className="field em-stop-input"
-                placeholder="Hoặc nhập lý do cụ thể..."
-                value={stopReason}
-                onChange={(e) => setStopReason(e.target.value)}
-              />
             </div>
 
             <div className="em-stop-actions">
@@ -890,11 +860,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 className="btn em-stop-cancel"
                 onClick={() => setStopConfirmOpen(false)}
               >
-                Huỷ bỏ
+                Huỷ
               </button>
               <button type="submit" className="btn em-danger-btn em-stop-confirm" disabled={stopBusy}>
-                <AlertOctagon style={{ width: 16, height: 16 }} />
-                {stopBusy ? 'Đang dừng hệ thống...' : 'Xác nhận dừng hết'}
+                <AlertOctagon style={{ width: 15, height: 15 }} />
+                {stopBusy ? 'Đang dừng...' : 'Dừng tất cả'}
               </button>
             </div>
           </form>

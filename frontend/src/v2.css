@@ -23111,7 +23111,7 @@ button.zcd-kpi.clickable.is-error.active {
    Emergency Stop Confirmation Modal — Executive Critical Action Design
    ========================================================================== */
 .em-stop-modal {
-  max-width: 480px !important;
+  max-width: 430px !important;
   width: calc(100vw - 24px) !important;
 }
 .em-stop-form {
@@ -23326,7 +23326,7 @@ button.zcd-kpi.clickable.is-error.active {
    Emergency Stop Confirmation Modal — Executive Critical Action Design
    ========================================================================== */
 .em-stop-modal {
-  max-width: 480px !important;
+  max-width: 430px !important;
   width: calc(100vw - 24px) !important;
 }
 .em-stop-form {
