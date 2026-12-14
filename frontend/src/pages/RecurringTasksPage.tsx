@@ -281,13 +281,141 @@ export function RecurringTasksPage() {
             <div>Đang tải danh sách việc định kỳ...</div>
           </div>
         ) : items.length === 0 ? (
-          <div className="empty" style={{ padding: 48 }}>
-            <CalendarClock style={{ width: 32, height: 32, opacity: 0.35, marginBottom: 8 }} />
-            <div className="strong small">Chưa có việc định kỳ nào</div>
-            <p className="tiny muted" style={{ marginTop: 4, maxWidth: 420 }}>
-              Anh có thể bấm <b>Tạo việc định kỳ</b> ở trên hoặc nhắn thẳng cho AI CEO kiểu:{' '}
-              <i>"Mỗi sáng thứ 2 lúc 8h đăng 3 bài Fanpage"</i>.
-            </p>
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              textAlign: 'center',
+              padding: '44px 24px 36px',
+              gap: 12,
+            }}
+          >
+            <div
+              style={{
+                width: 56,
+                height: 56,
+                borderRadius: 16,
+                background: 'rgba(0, 86, 224, 0.08)',
+                color: 'var(--primary-text, #003cb3)',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <CalendarClock style={{ width: 26, height: 26 }} />
+            </div>
+
+            <div style={{ maxWidth: 460 }}>
+              <h2 style={{ margin: 0, fontSize: 16, fontWeight: 700, color: 'var(--ink)' }}>
+                Chưa có việc định kỳ nào
+              </h2>
+              <p className="small muted" style={{ margin: '6px 0 0', lineHeight: 1.55 }}>
+                Thiết lập 1 lần để AI CEO &amp; các phòng ban tự động chạy đúng giờ hằng ngày, hằng tuần hoặc hằng tháng — hoặc nhắn thẳng cho AI CEO.
+              </p>
+            </div>
+
+            <div className="row wrap" style={{ gap: 10, justifyContent: 'center', marginTop: 4 }}>
+              <button type="button" className="btn primary" onClick={openCreate}>
+                <Plus className="icon" />
+                Tạo việc định kỳ mới
+              </button>
+              <Link to="/ceo" className="btn">
+                Nhắn giao qua AI CEO
+              </Link>
+            </div>
+
+            {/* 3 mẫu gợi ý 1 chạm */}
+            <div
+              style={{
+                width: '100%',
+                maxWidth: 780,
+                marginTop: 18,
+                paddingTop: 18,
+                borderTop: '1px solid var(--border)',
+              }}
+            >
+              <div className="tiny muted strong" style={{ marginBottom: 10, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                Hoặc chọn nhanh mẫu lịch phổ biến
+              </div>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                  gap: 10,
+                  textAlign: 'left',
+                }}
+              >
+                {(
+                  [
+                    {
+                      title: '[MXH] Đăng bài Fanpage Facebook định kỳ',
+                      desc: 'Lấy bài sẵn sàng từ Kho nội dung Mạng xã hội và đăng lên Fanpage SocGO đúng lịch.',
+                      freq: 'weekly' as RecurringFrequency,
+                      days: [1, 3, 5],
+                      time: '08:30',
+                      badge: 'Hằng tuần · T2, T4, T6 · 08:30',
+                    },
+                    {
+                      title: 'Tổng hợp báo cáo tiến độ buổi sáng',
+                      desc: 'AI CEO rà soát tiến độ các dự án đang chạy, việc tồn đọng và gửi báo cáo ngắn cho Giám đốc.',
+                      freq: 'daily' as RecurringFrequency,
+                      days: [1, 2, 3, 4, 5],
+                      time: '08:00',
+                      badge: 'Hằng ngày · 08:00',
+                    },
+                    {
+                      title: 'Chăm sóc đối tác & khách hàng định kỳ',
+                      desc: 'Gửi email hoặc tin nhắn Zalo chăm sóc nhóm đối tác theo ngành nghề ưu tiên trong tuần.',
+                      freq: 'weekly' as RecurringFrequency,
+                      days: [2, 5],
+                      time: '09:30',
+                      badge: 'Hằng tuần · T3, T6 · 09:30',
+                    },
+                  ]
+                ).map((tpl) => (
+                  <button
+                    key={tpl.title}
+                    type="button"
+                    onClick={() => {
+                      setEditingId(null);
+                      setForm({
+                        ...EMPTY_FORM,
+                        title: tpl.title,
+                        description: tpl.desc,
+                        frequency: tpl.freq,
+                        days_of_week: tpl.days,
+                        run_time: tpl.time,
+                        start_date: new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10),
+                      });
+                      setModalOpen(true);
+                    }}
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 6,
+                      padding: '13px 14px',
+                      borderRadius: 12,
+                      border: '1px solid var(--border)',
+                      background: 'var(--surface-subtle, #f8fafc)',
+                      cursor: 'pointer',
+                      textAlign: 'left',
+                      transition: 'border-color 0.15s, background 0.15s',
+                    }}
+                  >
+                    <span className="badge blue" style={{ alignSelf: 'flex-start', fontSize: 11 }}>
+                      {tpl.badge}
+                    </span>
+                    <strong className="small" style={{ color: 'var(--ink)', lineHeight: 1.35 }}>
+                      {tpl.title}
+                    </strong>
+                    <span className="tiny muted" style={{ lineHeight: 1.45 }}>
+                      {tpl.desc}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
         ) : (
           <div className="rt-list">
