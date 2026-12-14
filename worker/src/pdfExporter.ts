@@ -37,7 +37,12 @@ export function shouldAutoExportPdf(task: {
   expected_output?: string | null;
 }): boolean {
   const hay = `${task.title || ''} ${task.goal || ''} ${task.expected_output || ''}`;
-  return /\bpdf\b|xuất\s+file\s+pdf|xuất\s+pdf|file\s+pdf/i.test(hay);
+  // Quy tắc cứng Giám đốc đã ghim: MẶC ĐỊNH xuất PDF cho mọi tài liệu/báo cáo kết quả,
+  // chỉ bỏ qua nếu yêu cầu rõ chỉ xuất file markdown/json/csv thô.
+  if (/\b(chỉ\s+xuất\s+(?:file\s+)?(?:md|markdown|json|csv)|only\s+markdown)\b/i.test(hay)) {
+    return false;
+  }
+  return true;
 }
 
 export function wantsLandscape16x9(task: {

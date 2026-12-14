@@ -2320,7 +2320,15 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
       }
     }
 
-    const afterFiles = listWorkspaceFiles(taskDir).filter((f) => !beforeFiles.has(f));
+    let afterFiles = listWorkspaceFiles(taskDir).filter((f) => !beforeFiles.has(f));
+    const hasPdfOutput = afterFiles.some((f) => /\.pdf$/i.test(f));
+    const wantsMdExplicitly = /\b(markdown|\.md\b|file\s+md)\b/i.test(
+      `${task.title || ''} ${task.goal || ''} ${task.expected_output || ''}`
+    );
+    // Khi đã xuất được file PDF thì mặc định ẩn tệp .md thô khỏi danh sách đính kèm gửi Giám đốc
+    if (hasPdfOutput && !wantsMdExplicitly) {
+      afterFiles = afterFiles.filter((f) => path.resolve(f) !== path.resolve(outputFile));
+    }
 
     let uploadedNames: string[] = [];
     try {
