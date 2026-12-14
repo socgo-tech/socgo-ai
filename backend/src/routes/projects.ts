@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { repo } from '../db/index.js';
+import { zaloRepo } from '../zalo/zaloRepo.js';
 import { AppError } from '../utils/errors.js';
 import { broadcastRealtime } from '../utils/realtime.js';
 
@@ -76,13 +77,31 @@ projectsRouter.get('/:id', async (req, res, next) => {
     const project = await repo.getProject(req.params.id);
     if (!project) throw new AppError('Không tìm thấy dự án.', 404, 'NOT_FOUND');
 
-    const [tasks, agents, approvals, knowledge, messages] = await Promise.all([
+    const [tasks, agents, approvals, knowledge, messages, zaloCampaigns] = await Promise.all([
       repo.listTasks({ projectId: project.id }),
       repo.listAgents(),
       repo.listApprovals({ projectId: project.id }),
       repo.listKnowledge({ projectId: project.id }),
       repo.listCeoMessages(project.id),
+      zaloRepo.listCampaigns().catch(() => []),
     ]);
+
+    const taskIdSet = new Set(tasks.map((t) => t.id));
+    const zaloCampaignByTaskId = new Map(
+      zaloCampaigns
+        .filter((c) => c.source_task_id && taskIdSet.has(c.source_task_id))
+        .map((c) => [
+          c.source_task_id as string,
+          {
+            id: c.id,
+            code: c.code,
+            title: c.title,
+            status: c.status,
+            sent_count: c.sent_count,
+            target_count: c.target_count,
+          },
+        ])
+    );
 
     const agentMap = new Map(agents.map((a) => [a.id, a]));
     const completed = tasks.filter((t) => t.status === 'COMPLETED').length;
@@ -130,6 +149,7 @@ projectsRouter.get('/:id', async (req, res, next) => {
         tasks: tasks.map((t) => ({
           ...t,
           assignee: t.assignee_agent_id ? agentMap.get(t.assignee_agent_id) || null : null,
+          zalo_campaign: zaloCampaignByTaskId.get(t.id) || null,
         })),
         agents: agents.filter((a) => involvedIds.has(a.id)),
         approvals,

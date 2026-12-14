@@ -115,7 +115,7 @@ export function ProjectDetailPage() {
     loadData();
   }, [loadData]);
 
-  useRealtime(['projects', 'tasks', 'approvals', 'knowledge'], loadData);
+  useRealtime(['projects', 'tasks', 'approvals', 'knowledge', 'zalo_campaigns'], loadData);
 
   if (loading) {
     return <div className="card empty">Đang tải chi tiết dự án...</div>;
@@ -310,6 +310,25 @@ export function ProjectDetailPage() {
                                 {t.output_files.length} tệp
                               </span>
                             )}
+                            {t.zalo_campaign && (
+                              <Link
+                                to={`/zalo/campaigns/${t.zalo_campaign.id}`}
+                                onClick={(e) => e.stopPropagation()}
+                                className="badge blue"
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: 3,
+                                  textDecoration: 'none',
+                                  fontSize: 11,
+                                  padding: '2px 7px',
+                                }}
+                                title={t.zalo_campaign.title}
+                              >
+                                Mở {t.zalo_campaign.code} ({t.zalo_campaign.sent_count}/{t.zalo_campaign.target_count})
+                                <ArrowUpRight style={{ width: 11, height: 11 }} />
+                              </Link>
+                            )}
                           </div>
                           <TaskCardTimer task={t} />
                         </div>
@@ -420,6 +439,25 @@ export function ProjectDetailPage() {
                             <Paperclip style={{ width: 11, height: 11 }} />
                             {t.output_files.length} tệp bàn giao
                           </span>
+                        )}
+                        {t.zalo_campaign && (
+                          <Link
+                            to={`/zalo/campaigns/${t.zalo_campaign.id}`}
+                            onClick={(e) => e.stopPropagation()}
+                            className="badge blue"
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 3,
+                              textDecoration: 'none',
+                              fontSize: 11,
+                              padding: '2px 8px',
+                            }}
+                            title={t.zalo_campaign.title}
+                          >
+                            Mở chiến dịch {t.zalo_campaign.code} ({t.zalo_campaign.sent_count}/{t.zalo_campaign.target_count})
+                            <ArrowUpRight style={{ width: 11, height: 11 }} />
+                          </Link>
                         )}
                       </div>
                       <TaskCardTimer task={t} />

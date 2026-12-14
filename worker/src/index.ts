@@ -1242,10 +1242,14 @@ function extractDelaySeconds(text: string): number {
 
 function extractExplicitMessageContent(text: string): string {
   const raw = text || '';
-  // Ưu tiên 1: "Nội dung tin nhắn zalo : ..." hoặc "Nội dung gửi: ..."
-  const labelMatch = /(?:nội dung tin nhắn(?:\s*zalo)?|nội dung gửi|lời nhắn)\s*[:\-–]\s*["“«]?([^"\n”»]{3,500})["”»]?/i.exec(raw);
+  // Ưu tiên 1: "Nội dung tin nhắn zalo : ..." hoặc "với nội dung, ..." hoặc "Nội dung gửi: ..."
+  const labelMatch = /(?:nội dung tin nhắn(?:\s*zalo)?|với\s+nội dung|nội dung gửi|lời nhắn)\s*[:,\-–]\s*["“«]?([^"\n”»]{3,500})["”»]?/i.exec(raw);
   if (labelMatch && labelMatch[1]?.trim()) {
-    const cleaned = labelMatch[1].trim().replace(/["”»]+$/, '').trim();
+    const cleaned = labelMatch[1]
+      .trim()
+      .replace(/(?:[.,;!\s]+)?\b(triển\s*khai\s*ngay|làm\s*ngay|chạy\s*ngay|gửi\s*ngay|làm\s*luôn|chạy\s*luôn|gấp)\b[.!\s]*$/i, '')
+      .replace(/["”»]+$/, '')
+      .trim();
     if (cleaned.length >= 3) return cleaned;
   }
   // Ưu tiên 2: chuỗi trong dấu ngoặc kép
@@ -1269,7 +1273,9 @@ async function runZaloCampaignTask(claimedData: ClaimedTaskPayload, taskDir: str
 
   const zaloRes = await workerApi.getZaloContext();
   const zaloCtx = zaloRes.data;
-  const searchNorm = normalizeVi(`${task.title} ${task.goal} ${task.inputs}`);
+  const searchNorm = normalizeVi(
+    `${task.title} ${task.goal} ${task.inputs} ${task.project?.name || ''} ${task.project?.goal || ''}`
+  );
   const matchedAcc = zaloCtx.accounts.find((a) => {
     const n = normalizeVi(a.name || '');
     const p = (a.phone || '').replace(/\s+/g, '');
@@ -1293,12 +1299,15 @@ async function runZaloCampaignTask(claimedData: ClaimedTaskPayload, taskDir: str
     : 'message';
   const delaySec = Math.max(10, Math.min(3600, extractDelaySeconds(`${task.title} ${task.goal} ${task.inputs}`)));
 
-  let messageContent = extractExplicitMessageContent(`${task.inputs}\n${task.goal}\n${task.title}`);
-  if (looksLikeTaskInstruction(messageContent)) messageContent = '';
+  const explicitVerbatimMsg = extractExplicitMessageContent(
+    `${task.inputs}\n${task.goal}\n${task.title}\n${task.project?.goal || ''}`
+  );
+  let messageContent = looksLikeTaskInstruction(explicitVerbatimMsg) ? '' : explicitVerbatimMsg;
+  const hasLockedVerbatimMsg = Boolean(messageContent);
   let explicitTargets: { uid?: string; phone?: string; name?: string; basis?: string }[] = [];
 
   const extractorCli = pickReviewer();
-  if (extractorCli) {
+  if (extractorCli && !(hasLockedVerbatimMsg && (isGroupCampaign || hasDirectoryHint))) {
     const depText = dependency_outputs
       .map((d) => `### [${d.code}] ${d.title}\n${(d.output_text || '').slice(0, 2500)}`)
       .join('\n\n');
@@ -1328,7 +1337,7 @@ async function runZaloCampaignTask(claimedData: ClaimedTaskPayload, taskDir: str
           targets?: { uid?: string; phone?: string; name?: string; basis?: string }[];
         }>(extractRes.stdout)
       : null;
-    if (parsed?.message_content?.trim() && !looksLikeTaskInstruction(parsed.message_content)) {
+    if (!hasLockedVerbatimMsg && parsed?.message_content?.trim() && !looksLikeTaskInstruction(parsed.message_content)) {
       messageContent = parsed.message_content.trim();
     }
     if (!isGroupCampaign && !hasDirectoryHint && Array.isArray(parsed?.targets) && parsed.targets.length > 0 && parsed.targets.length < 50) {

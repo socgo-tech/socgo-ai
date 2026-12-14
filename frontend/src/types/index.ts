@@ -128,6 +128,14 @@ export interface Task {
   autonomy: AutonomyLevel;
   depends_on: string[];
   status: TaskStatus;
+  zalo_campaign?: {
+    id: string;
+    code: string;
+    title: string;
+    status: string;
+    sent_count: number;
+    target_count: number;
+  } | null;
   rework_count: number;
   output_text: string;
   input_files?: string[] | null;

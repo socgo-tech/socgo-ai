@@ -2665,15 +2665,49 @@ workerRouter.post('/zalo/launch-campaign', async (req, res, next) => {
           .trim()
       : '';
 
-    // LỚP 1 AN TOÀN NỘI DUNG: Cấm tuyệt đối gửi nhầm tên phiếu / câu lệnh mô tả việc làm nội dung tin nhắn Zalo!
-    const normMsgContent = normalizeViText(body.message_content || '');
-    if (
-      /^(soan noi dung|lap danh sach|xac dinh danh sach|tao chien dich|chay chien dich|kiem tra|chuan bi|thuc hien chien dich)\b/.test(
-        normMsgContent
-      )
-    ) {
+    const extractDirectorExplicitMessage = (raw: string): string => {
+      const text = (raw || '').trim();
+      if (!text) return '';
+      const stripTrailingCommand = (s: string) =>
+        s
+          .replace(
+            /(?:[.,;!\s]+)?\b(triển\s*khai\s*ngay|làm\s*ngay|chạy\s*ngay|gửi\s*ngay|thực\s*hiện\s*ngay|bắt\s*đầu\s*ngay|triển\s*khai\s*luôn|làm\s*luôn|chạy\s*luôn|ngay\s*lập\s*tức|khẩn\s*cấp|gấp|deadline\s*[:\-–]?.*|hạn\s*chót\s*[:\-–]?.*)\b[.!\s]*$/i,
+            ''
+          )
+          .replace(/^["'«“]+|["'»”]+$/g, '')
+          .trim();
+
+      const patterns = [
+        /(?:nội\s*dung\s*tin\s*nhắn(?:\s*zalo)?|lời\s*nhắn(?:\s*zalo)?)\s*[:,\-–]\s*["'«“]?([^"\n»”]{4,600})["'»”]?/i,
+        /(?:với\s+nội\s*dung|nội\s*dung(?:\s*gửi|\s*zalo)?)\s*[:,\-–]\s*["'«“]?([^"\n»”]{4,600})["'»”]?/i,
+      ];
+      for (const re of patterns) {
+        const m = re.exec(text);
+        if (m && m[1]) {
+          const cleaned = stripTrailingCommand(m[1]);
+          if (cleaned.length >= 4) return cleaned;
+        }
+      }
+      return '';
+    };
+
+    // LỚP 1 AN TOÀN NỘI DUNG:
+    // (a) Nếu Giám đốc đã ghi rõ nội dung tin nhắn nguyên văn trong phòng chat dự án -> khóa cứng câu đó, không để AI viết lại sai ý!
+    // (b) Cấm tuyệt đối gửi nhầm tên phiếu / câu lệnh mô tả việc làm nội dung tin nhắn Zalo!
+    const isTaskInstructionLike = (s: string) =>
+      /^(soan noi dung|lap danh sach|xac dinh danh sach|tao chien dich|chay chien dich|kiem tra|chuan bi|thuc hien chien dich|gui tin nhan toi|gui tin nhan cho)\b/.test(
+        normalizeViText(s || '')
+      );
+
+    const directorExplicitMessage = extractDirectorExplicitMessage(directorProjectText);
+    const effectiveMessageContent =
+      directorExplicitMessage && !isTaskInstructionLike(directorExplicitMessage)
+        ? directorExplicitMessage
+        : (body.message_content || '').trim();
+
+    if (!effectiveMessageContent || isTaskInstructionLike(effectiveMessageContent)) {
       throw new AppError(
-        `Nội dung tin nhắn Zalo bị chặn vì có dạng mô tả công việc ("${body.message_content.slice(0, 100)}"), không phải lời nhắn gửi khách. Vui lòng kiểm tra lại nội dung tin nhắn gốc của Giám đốc.`,
+        `Nội dung tin nhắn Zalo bị chặn vì có dạng mô tả công việc ("${(effectiveMessageContent || body.message_content || '').slice(0, 100)}"), không phải lời nhắn gửi khách. Vui lòng kiểm tra lại nội dung tin nhắn gốc của Giám đốc.`,
         400,
         'INVALID_ZALO_MESSAGE_CONTENT'
       );
@@ -2919,21 +2953,51 @@ workerRouter.post('/zalo/launch-campaign', async (req, res, next) => {
     const maxDelay = Math.max(minDelay, body.max_delay_sec);
     const code = await zaloRepo.nextCampaignCode();
 
+    const accLabelShort = selectedAccounts.map((a) => a.name).join(', ');
+    const normBodyTitle = normalizeViText(body.title || '').trim();
+    const isGenericCampaignTitle =
+      normBodyTitle.length <= 28 &&
+      /^(gui tin nhan|nhan tin|chay chien dich|tao chien dich|ket ban|tuong tac nhom|chien dich)\s*(zalo)?$/i.test(
+        normBodyTitle
+      );
+    const actionPrefix =
+      effectiveCampaignType === 'friend'
+        ? 'Kết bạn Zalo'
+        : effectiveCampaignType === 'group'
+        ? 'Tương tác nhóm Zalo'
+        : 'Nhắn tin Zalo';
+    let effectiveCampaignTitle = (body.title || '').trim();
+    if (!effectiveCampaignTitle || isGenericCampaignTitle) {
+      if (isDirectoryPhoneCampaign) {
+        const filterShort = [hasDirIndustry ? dirIndustry : '', hasDirProvince ? dirProvince : dirRegion]
+          .filter(Boolean)
+          .join(' · ');
+        effectiveCampaignTitle = `${actionPrefix} · Danh bạ ${filterShort || 'Đối Tác'} (${accLabelShort})`;
+      } else if (isGroupCampaign && selectedGroupNames.length > 0) {
+        const firstGrp = selectedGroupNames[0].replace(/\s*\(\d+.*$/, '').trim();
+        effectiveCampaignTitle = `${actionPrefix} · ${firstGrp} (${accLabelShort})`;
+      } else if (taskPhones.length > 0) {
+        effectiveCampaignTitle = `${actionPrefix} · ${taskPhones.slice(0, 2).join(', ')} (${accLabelShort})`;
+      } else {
+        effectiveCampaignTitle = `${effectiveCampaignTitle || actionPrefix} (${accLabelShort})`;
+      }
+    }
+
     let approvalId = approvedTaskApproval?.id || null;
     let initialStatus: 'running' | 'pending_approval' = 'running';
 
     if (!approvedTaskApproval) {
       const approval = await repo.createApproval({
         project_id: sourceTask.project_id,
-        title: `[Kênh Zalo] ${code} – ${body.title}`,
+        title: `[Kênh Zalo] ${code} – ${effectiveCampaignTitle}`,
         content: [
-          `Chiến dịch Zalo (${code}) từ phiếu ${sourceTask.code}: ${body.title}`,
-          `Tài khoản gửi: ${selectedAccounts.map((a) => a.name).join(', ')}`,
+          `Chiến dịch Zalo (${code}) từ phiếu ${sourceTask.code}: ${effectiveCampaignTitle}`,
+          `Tài khoản gửi: ${accLabelShort}`,
           `Số đối tượng: ${dedupTargets.length}`,
           `Giãn cách: ${minDelay}–${maxDelay} giây · Khung giờ: ${body.start_time}–${body.end_time}`,
           '',
           'Nội dung xem trước:',
-          body.message_content,
+          effectiveMessageContent,
         ].join('\n'),
         level: 'red',
         plan_version: 1,
@@ -2955,17 +3019,17 @@ workerRouter.post('/zalo/launch-campaign', async (req, res, next) => {
     const groupSuffix = selectedGroupNames.length > 0 ? ` · Nhóm: ${selectedGroupNames.join(', ')}` : '';
     const campaign = await zaloRepo.createCampaign({
       code,
-      title: body.title,
+      title: effectiveCampaignTitle,
       task_type: effectiveCampaignType,
       status: initialStatus,
       approval_id: approvalId,
       source_task_id: sourceTask.id,
       content_task_id: body.content_task_id ?? null,
       account_ids: selectedIds,
-      target_source: `Phiếu ${sourceTask.code} (${selectedAccounts.map((a) => a.name).join(', ')})${groupSuffix}${directoryTargetNote}`,
+      target_source: `Phiếu ${sourceTask.code} (${accLabelShort})${groupSuffix}${directoryTargetNote}`,
       targets: dedupTargets,
       target_count: dedupTargets.length,
-      message_content: body.message_content,
+      message_content: effectiveMessageContent,
       start_time: body.start_time,
       end_time: body.end_time,
       daily_limit: body.daily_limit,
