@@ -664,6 +664,31 @@ async function handleAutoCeo(): Promise<void> {
         'BẮT BUỘC mở và đọc từng tệp (ảnh: dùng công cụ Read để xem) trước khi lập kế hoạch; ghi rõ yêu cầu rút ra từ ảnh vào mục tiêu/đầu vào của từng phiếu.';
     }
 
+    // Phát hiện lượt Giám đốc chốt xác nhận ("oke", "ok", "đồng ý", "làm đi"...) sau câu hỏi xác nhận của CEO
+    const normDirectorMsg = (message.content || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/g, 'd')
+      .trim();
+    const lastPrevMsg =
+      Array.isArray(context.recentMessages) && context.recentMessages.length > 0
+        ? context.recentMessages[context.recentMessages.length - 1]
+        : null;
+    const isConfirmationTurn =
+      /^(ok|oke|okay|uk|uh|dong y|duyet|chot|lam di|chay di|trien khai|gui di|giao di|trien khai di|chay luon|lam luon|yes|chuan|duoc)[!.\s]*$/i.test(
+        normDirectorMsg
+      ) &&
+      Boolean(lastPrevMsg && lastPrevMsg.sender === 'ceo');
+
+    if (isConfirmationTurn && lastPrevMsg) {
+      prompt +=
+        `\n\n## [LỆNH CHỐT BẮT BUỘC — GIÁM ĐỐC ĐÃ ĐỒNG Ý]\n` +
+        `Giám đốc vừa trả lời "${message.content}" để CHỐT ĐỒNG Ý với đề xuất ngay trước đó của bạn:\n` +
+        `"${lastPrevMsg.content.slice(0, 600)}"\n` +
+        `BẮT BUỘC: Trả về JSON có ĐẦY ĐỦ object "plan" (gồm title, goal, due_date, allocations, tasks cụ thể) HOẶC "template_action" / "recurring_action" để hệ thống TẠO DỰ ÁN & CHẠY NGAY. TUYỆT ĐỐI CẤM trả "plan": null và CẤM hỏi lại "Anh có đồng ý không?"!`;
+    }
+
     let usedCli: string = ceoCli || 'direct-api';
     let res: CliRunResult = { ok: false, stdout: '', stderr: 'No CLI available', exitCode: 1, timedOut: false, limited: Boolean(!ceoCli) };
     if (ceoCli) {
@@ -734,7 +759,7 @@ async function handleAutoCeo(): Promise<void> {
       return;
     }
 
-    const parsed = extractJson<{
+    let parsed = extractJson<{
       reply_text?: string;
       plan?: Record<string, unknown>;
       recurring_action?: Record<string, unknown> | null;
@@ -742,6 +767,39 @@ async function handleAutoCeo(): Promise<void> {
       emergency_action?: { action: 'stop' | 'resume'; reason?: string; resume_all?: boolean } | null;
       improvement_lesson?: { agent_name: string; title: string; content: string } | null;
     }>(res.stdout);
+
+    // Lưới an toàn: nếu Giám đốc đã chốt ("oke"/"đồng ý") mà AI vẫn trả plan: null (lặp câu hỏi cũ) → ép tạo plan ngay 1 lần nữa
+    if (
+      isConfirmationTurn &&
+      !parsed?.plan &&
+      !parsed?.template_action &&
+      !parsed?.recurring_action &&
+      !parsed?.emergency_action &&
+      !shuttingDown
+    ) {
+      log('Auto-CEO: phát hiện lặp câu hỏi khi Giám đốc đã chốt "oke" → tự động ép lập kế hoạch ngay');
+      const retryPrompt =
+        prompt +
+        '\n\n[CẢNH BÁO HỆ THỐNG]: Phản hồi trước của bạn bị TỪ CHỐI vì trả "plan": null dù Giám đốc đã chốt đồng ý! Hãy trả về JSON hợp lệ có đầy đủ object "plan" (hoặc "template_action") với danh sách tasks cụ thể để thực thi ngay. KHÔNG hỏi lại!';
+      const retryDirect = hasAnyDirectApiReady() ? await tryRunDirectApi(retryPrompt, false) : null;
+      if (retryDirect) {
+        const retryParsed = extractJson<NonNullable<typeof parsed>>(retryDirect.stdout);
+        if (retryParsed?.plan || retryParsed?.template_action || retryParsed?.recurring_action) {
+          parsed = retryParsed;
+        }
+      } else if (ceoCli) {
+        const retryCli = await runCli(ceoCli, retryPrompt, ceoDir, workerConfig.execTimeoutMs, {
+          model: workerConfig.execModel,
+          maxTurns: 3,
+        });
+        if (retryCli.ok) {
+          const retryParsed = extractJson<NonNullable<typeof parsed>>(retryCli.stdout);
+          if (retryParsed?.plan || retryParsed?.template_action || retryParsed?.recurring_action) {
+            parsed = retryParsed;
+          }
+        }
+      }
+    }
 
     if (parsed?.plan) {
       await workerApi.replyCeo({
