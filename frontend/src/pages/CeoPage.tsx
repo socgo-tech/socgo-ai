@@ -154,6 +154,8 @@ export function CeoPage() {
   const [autoApproveScope, setAutoApproveScope] = useState<AutoApproveScope>('all');
   const [savingAutoApprove, setSavingAutoApprove] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const chatSearchInputRef = useRef<HTMLInputElement>(null);
 
   const loadData = useCallback(async (opts?: { reset?: boolean }) => {
     try {
@@ -804,14 +806,35 @@ export function CeoPage() {
           <div className="row ceo-stage-actions" style={{ gap: 4, flex: '0 0 auto' }}>
             <button
               type="button"
+              className={`btn ghost sm ceo-mb-search-btn ${mobileSearchOpen || chatSearch.trim() ? 'is-active' : ''}`}
+              title={mobileSearchOpen ? 'Đóng tìm kiếm' : 'Tìm trong lịch sử chat'}
+              aria-label={mobileSearchOpen ? 'Đóng tìm kiếm' : 'Tìm trong lịch sử chat'}
+              onClick={() => {
+                setMobileSearchOpen((prev) => {
+                  const next = !prev;
+                  if (next) {
+                    window.requestAnimationFrame(() => chatSearchInputRef.current?.focus());
+                  }
+                  return next;
+                });
+              }}
+            >
+              {mobileSearchOpen ? (
+                <X style={{ width: 15, height: 15 }} />
+              ) : (
+                <Search style={{ width: 15, height: 15 }} />
+              )}
+            </button>
+            <button
+              type="button"
               className="btn ghost sm ceo-mon-btn"
               title="Trí nhớ dài hạn AI CEO (Bộ não 4 tầng)"
               onClick={() => setMemoryOpen(true)}
             >
-              <Brain style={{ width: 14, height: 14 }} />
+              <Brain style={{ width: 15, height: 15 }} />
               <span className="ceo-mon-label">Trí nhớ CEO</span>
               {memoryCount > 0 && (
-                <span className="badge blue" style={{ marginLeft: 2 }}>
+                <span className="badge blue ceo-mon-badge" style={{ marginLeft: 2 }}>
                   {memoryCount}
                 </span>
               )}
@@ -822,30 +845,31 @@ export function CeoPage() {
               title="Nhật ký giám sát CEO"
               onClick={() => setMonitorOpen(true)}
             >
-              <Activity style={{ width: 14, height: 14 }} />
+              <Activity style={{ width: 15, height: 15 }} />
               <span className="ceo-mon-label">Giám sát CEO</span>
               {monitorLogs[0]?.incidents_count ? (
-                <span className="badge orange" style={{ marginLeft: 2 }}>
+                <span className="badge orange ceo-mon-badge" style={{ marginLeft: 2 }}>
                   {monitorLogs[0].incidents_count}
                 </span>
               ) : null}
             </button>
-            <Link to="/tasks" className="btn ghost sm ceo-board-link">
-              Bảng công việc
-              <ArrowRight style={{ width: 13, height: 13 }} />
+            <Link to="/tasks" className="btn ghost sm ceo-board-link" title="Bảng công việc">
+              <FolderKanban className="ceo-board-ico-mb" style={{ width: 15, height: 15 }} />
+              <span className="ceo-board-label-pc">Bảng công việc</span>
+              <ArrowRight className="ceo-board-label-pc" style={{ width: 13, height: 13 }} />
             </Link>
           </div>
         </header>
 
         {/* Compact Filter & Search Bar */}
-        <div className="between wrap ceo-filter-bar">
+        <div className={`between wrap ceo-filter-bar ${mobileSearchOpen ? 'is-mb-search' : ''}`}>
           <div className="row wrap ceo-filter-tabs">
             {(
               [
-                { id: 'all', label: 'Tất cả' },
-                { id: 'chat', label: 'Trao đổi trực tiếp' },
-                { id: 'reports', label: 'Báo cáo & Kế hoạch' },
-              ] as Array<{ id: 'all' | 'chat' | 'reports'; label: string }>
+                { id: 'all', label: 'Tất cả', short: 'Tất cả' },
+                { id: 'chat', label: 'Trao đổi trực tiếp', short: 'Trao đổi' },
+                { id: 'reports', label: 'Báo cáo & Kế hoạch', short: 'Báo cáo' },
+              ] as Array<{ id: 'all' | 'chat' | 'reports'; label: string; short: string }>
             ).map((tab) => (
               <button
                 key={tab.id}
@@ -853,7 +877,8 @@ export function CeoPage() {
                 className={`btn sm ${chatFilter === tab.id ? 'primary' : 'ghost'}`}
                 onClick={() => setChatFilter(tab.id)}
               >
-                {tab.label}
+                <span className="ceo-tab-pc">{tab.label}</span>
+                <span className="ceo-tab-mb">{tab.short}</span>
               </button>
             ))}
           </div>
@@ -861,12 +886,14 @@ export function CeoPage() {
             {totalMessages > 0 && (
               <span className="tiny muted ceo-msg-count">
                 <span className="ceo-msg-count-prefix">Hiển thị </span>
-                {messages.length}/{totalMessages} tin
+                {messages.length}/{totalMessages}
+                <span className="ceo-msg-count-suffix"> tin</span>
               </span>
             )}
             <div className="ceo-search-box">
               <Search className="ceo-search-ico" aria-hidden="true" />
               <input
+                ref={chatSearchInputRef}
                 type="search"
                 className="field ceo-search-input"
                 placeholder="Tìm trong lịch sử chat..."
@@ -874,12 +901,18 @@ export function CeoPage() {
                 value={chatSearch}
                 onChange={(e) => setChatSearch(e.target.value)}
               />
-              {chatSearch && (
+              {(chatSearch || mobileSearchOpen) && (
                 <button
                   type="button"
                   className="ceo-search-clear"
                   aria-label="Xóa từ khóa tìm kiếm"
-                  onClick={() => setChatSearch('')}
+                  onClick={() => {
+                    if (chatSearch) {
+                      setChatSearch('');
+                    } else {
+                      setMobileSearchOpen(false);
+                    }
+                  }}
                 >
                   <X style={{ width: 13, height: 13 }} />
                 </button>

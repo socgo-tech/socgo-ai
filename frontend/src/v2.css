@@ -22938,6 +22938,7 @@ button.zcd-kpi.clickable.is-error.active {
 
 /* Hide verbose page & panel header subtitle notes on Mobile for cleaner UI */
 @media (max-width: 767px) {
+
   .pagehead p.muted,
   .zo-panel-head p.muted,
   .zo-head p.muted,
@@ -22974,5 +22975,134 @@ button.zcd-kpi.clickable.is-error.active {
     width: 13px !important;
     height: 13px !important;
     flex: 0 0 auto !important;
+  }
+}
+
+/* ==========================================================================
+   AI CEO Chat Room — Compact 2-Row Mobile Header (Desktop unchanged)
+   ========================================================================== */
+.ceo-mb-search-btn,
+.ceo-board-ico-mb,
+.ceo-tab-mb {
+  display: none !important;
+}
+
+@media (max-width: 768px) {
+  .ceo-stage-head {
+    min-height: 50px !important;
+    padding: 8px 10px !important;
+    gap: 8px !important;
+  }
+  .ceo-stage-head .tiny.muted {
+    display: none !important;
+  }
+  .ceo-stage-actions {
+    gap: 5px !important;
+  }
+  .ceo-mb-search-btn,
+  .ceo-board-ico-mb {
+    display: inline-flex !important;
+  }
+  .ceo-board-label-pc,
+  .ceo-mon-label,
+  .ceo-tab-pc,
+  .ceo-msg-count-prefix,
+  .ceo-msg-count-suffix {
+    display: none !important;
+  }
+  .ceo-tab-mb {
+    display: inline !important;
+  }
+  .ceo-mb-search-btn,
+  .ceo-mon-btn,
+  .ceo-board-link {
+    position: relative !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    width: 34px !important;
+    height: 34px !important;
+    min-width: 34px !important;
+    min-height: 34px !important;
+    padding: 0 !important;
+    border-radius: 9px !important;
+    border: 1px solid var(--border) !important;
+    background: var(--surface, #fff) !important;
+    color: var(--muted, #475569) !important;
+  }
+  .ceo-mb-search-btn.is-active {
+    border-color: var(--primary, #0056e0) !important;
+    background: var(--primary-soft, #eff6ff) !important;
+    color: var(--primary-text, #0056e0) !important;
+  }
+  .ceo-mon-btn .ceo-mon-badge {
+    position: absolute !important;
+    top: -4px !important;
+    right: -4px !important;
+    margin: 0 !important;
+    min-width: 17px !important;
+    height: 16px !important;
+    padding: 0 4px !important;
+    border-radius: 999px !important;
+    font-size: 9.5px !important;
+    font-weight: 700 !important;
+    line-height: 16px !important;
+    justify-content: center !important;
+  }
+  .ceo-mon-btn .ceo-mon-badge::before {
+    display: none !important;
+  }
+
+  /* Row 2: Compact single horizontal row (3 short tabs + count, OR search input) */
+  .ceo-filter-bar {
+    display: flex !important;
+    flex-direction: row !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    flex-wrap: nowrap !important;
+    gap: 8px !important;
+    padding: 6px 10px !important;
+    min-height: 42px !important;
+  }
+  .ceo-filter-tabs {
+    display: inline-flex !important;
+    flex-wrap: nowrap !important;
+    align-items: center !important;
+    gap: 4px !important;
+    flex: 1 1 auto !important;
+    min-width: 0 !important;
+  }
+  .ceo-filter-tabs .btn {
+    padding: 5px 10px !important;
+    min-height: 28px !important;
+    font-size: 12px !important;
+    border-radius: 999px !important;
+    white-space: nowrap !important;
+  }
+  .ceo-filter-tools {
+    width: auto !important;
+    flex: 0 0 auto !important;
+    display: flex !important;
+    align-items: center !important;
+  }
+  .ceo-filter-bar:not(.is-mb-search) .ceo-search-box {
+    display: none !important;
+  }
+  .ceo-filter-bar.is-mb-search .ceo-filter-tabs,
+  .ceo-filter-bar.is-mb-search .ceo-msg-count {
+    display: none !important;
+  }
+  .ceo-filter-bar.is-mb-search .ceo-filter-tools {
+    width: 100% !important;
+    flex: 1 1 auto !important;
+  }
+  .ceo-filter-bar.is-mb-search .ceo-search-box {
+    display: flex !important;
+    width: 100% !important;
+  }
+  .ceo-msg-count {
+    font-size: 11px !important;
+    white-space: nowrap !important;
+    font-variant-numeric: tabular-nums;
   }
 }
