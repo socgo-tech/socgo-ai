@@ -15782,3 +15782,323 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
     font-size: 18px;
   }
 }
+
+/* ============================================================
+   Trí nhớ dài hạn AI CEO Modal (.cmem-*) — PC & Mobile Responsive
+   ============================================================ */
+.cmem-modal {
+  max-width: 780px !important;
+  width: min(780px, calc(100vw - 24px)) !important;
+  max-height: 88vh;
+  display: flex !important;
+  flex-direction: column;
+}
+.cmem-modal .v2-modal-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  padding-top: 10px;
+}
+.cmem-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+.cmem-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.cmem-kpi {
+  padding: 8px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle, #f8fafc);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.cmem-kpi-lbl {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cmem-kpi-val {
+  font-size: 18px;
+  font-weight: 800;
+  line-height: 1.15;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.cmem-kpi-val.is-blue { color: var(--primary-text, #003cb3); }
+.cmem-kpi-val.is-red { color: #dc2626; }
+
+.cmem-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.cmem-search-box {
+  position: relative;
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.cmem-search-ico {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+  pointer-events: none;
+}
+.cmem-search-input {
+  width: 100%;
+  padding-left: 31px !important;
+  padding-right: 28px !important;
+  height: 35px;
+  font-size: 13px !important;
+}
+.cmem-search-clear {
+  position: absolute;
+  right: 7px;
+  top: 50%;
+  transform: translateY(-50%);
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+}
+.cmem-search-clear:hover {
+  background: rgba(15, 23, 42, 0.06);
+  color: var(--ink);
+}
+.cmem-toolbar-btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+.cmem-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  scrollbar-width: none;
+}
+.cmem-tabs::-webkit-scrollbar { display: none; }
+.cmem-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  white-space: nowrap;
+  padding: 6px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface, #fff);
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.cmem-tab:hover {
+  border-color: var(--primary, #0056e0);
+  color: var(--ink);
+}
+.cmem-tab.active {
+  background: var(--primary, #0056e0);
+  border-color: var(--primary, #0056e0);
+  color: #fff;
+}
+.cmem-tab-cnt {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.07);
+  color: inherit;
+  font-variant-numeric: tabular-nums;
+}
+.cmem-tab.active .cmem-tab-cnt {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.cmem-form {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--surface-subtle, #f8fafc);
+  border: 1px solid rgba(0, 86, 224, 0.24);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.cmem-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.cmem-form-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cmem-summary {
+  border-radius: 10px;
+  background: rgba(0, 86, 224, 0.045);
+  border: 1px solid rgba(0, 86, 224, 0.16);
+  overflow: hidden;
+  flex: 0 0 auto;
+}
+.cmem-summary-head {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  padding: 9px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+}
+.cmem-summary-body {
+  padding: 0 12px 10px;
+  border-top: 1px solid rgba(0, 86, 224, 0.1);
+  padding-top: 8px;
+}
+
+.cmem-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  min-height: 0;
+  max-height: 46vh;
+  padding-right: 2px;
+}
+.cmem-card {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface, #fff);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color 0.14s ease;
+}
+.cmem-card.is-pinned {
+  border-color: rgba(0, 86, 224, 0.34);
+  background: linear-gradient(180deg, rgba(0, 86, 224, 0.025) 0%, #fff 100%);
+}
+.cmem-card.is-editing {
+  border-color: var(--primary, #0056e0);
+  background: var(--surface-subtle, #f8fafc);
+  gap: 9px;
+}
+.cmem-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.cmem-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+.cmem-card-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.35;
+}
+.cmem-card-body {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.cmem-del-btn {
+  color: var(--danger, #dc2626) !important;
+}
+
+@media (max-width: 640px) {
+  .cmem-modal {
+    width: calc(100vw - 14px) !important;
+    max-width: calc(100vw - 14px) !important;
+    max-height: 92dvh !important;
+    border-radius: 16px !important;
+  }
+  .cmem-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .cmem-kpi {
+    padding: 7px 10px;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .cmem-kpi-val {
+    font-size: 15px;
+  }
+  .cmem-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 7px;
+  }
+  .cmem-search-box {
+    flex: 0 0 auto;
+    width: 100%;
+  }
+  .cmem-toolbar-btns {
+    display: grid;
+    grid-template-columns: 1fr 1fr auto;
+    width: 100%;
+  }
+  .cmem-toolbar-btns .btn {
+    justify-content: center;
+    min-height: 36px;
+  }
+  .cmem-form-grid {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  .cmem-list {
+    max-height: 44dvh;
+  }
+  .cmem-card {
+    padding: 11px 12px;
+  }
+  .cmem-card-top {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+  .cmem-card-actions {
+    justify-content: flex-end;
+    padding-top: 6px;
+    border-top: 1px dashed var(--border);
+  }
+}
