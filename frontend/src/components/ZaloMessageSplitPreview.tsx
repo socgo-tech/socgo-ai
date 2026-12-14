@@ -1,37 +1,89 @@
-import React, { useMemo, useState } from 'react';
-import { Scissors, Sparkles } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import { Plus, Sparkles, X } from 'lucide-react';
 import { previewPersonalizedMessage, splitZaloMessageParts } from '@/lib/zaloMessagePreview';
 
 interface Props {
   value: string;
   onChange: (next: string) => void;
-  textareaRef?: React.RefObject<HTMLTextAreaElement | null>;
   sampleTargetName?: string;
   isFriendRequest?: boolean;
+  maxParts?: number;
+}
+
+const DELIMITER = '\n---\n';
+
+function parseEditableParts(value: string, maxParts: number): string[] {
+  const normalized = (value || '').replace(/\r\n/g, '\n');
+  if (!normalized.trim()) return [''];
+  if (/\n[ \t]*-{3,}[ \t]*\n/.test(normalized)) {
+    const parts = normalized.split(/\n[ \t]*-{3,}[ \t]*\n/);
+    return parts.slice(0, maxParts);
+  }
+  return [normalized];
 }
 
 /**
- * Thanh công cụ tách tin ngắn + chèn biến + khung xem trước dạng bong bóng chat Zalo.
+ * Trình soạn tin nhắn Zalo trực quan theo từng bong bóng (Tin 1, Tin 2, Tin 3...):
+ * - Gõ Enter trong mỗi ô chỉ xuống dòng bên trong chính tin đó.
+ * - Bấm "+ Thêm tin ngắn tiếp theo" để tạo tin mới gửi nối tiếp cách nhau 2–5 giây như người bạn đang nhắn.
+ * - Lưu tường minh bằng dấu phân cách `\n---\n`, không bao giờ tự cắt bừa văn bản dài.
  */
-export function ZaloMessageSplitTools({
+export function ZaloMultiMessageComposer({
   value,
   onChange,
-  textareaRef,
   sampleTargetName,
   isFriendRequest = false,
+  maxParts = 4,
 }: Props) {
-  const [sampleMode, setSampleMode] = useState<'target' | 'person' | 'org'>(sampleTargetName ? 'target' : 'person');
+  const [activeIdx, setActiveIdx] = useState(0);
+  const [sampleMode, setSampleMode] = useState<'person' | 'target' | 'org'>('person');
+  const refs = useRef<Array<HTMLTextAreaElement | null>>([]);
 
-  const insertAtCursor = (snippet: string) => {
-    const el = textareaRef?.current;
+  const parts = useMemo(() => parseEditableParts(value, maxParts), [value, maxParts]);
+  const safeActiveIdx = Math.min(activeIdx, Math.max(0, parts.length - 1));
+
+  const commitParts = (nextParts: string[]) => {
+    if (nextParts.length <= 1) {
+      onChange(nextParts[0] || '');
+    } else {
+      onChange(nextParts.join(DELIMITER));
+    }
+  };
+
+  const updatePart = (idx: number, text: string) => {
+    const next = [...parts];
+    next[idx] = text;
+    commitParts(next);
+  };
+
+  const addPart = () => {
+    if (parts.length >= maxParts) return;
+    const next = [...parts, ''];
+    commitParts(next);
+    const newIdx = next.length - 1;
+    setActiveIdx(newIdx);
+    requestAnimationFrame(() => refs.current[newIdx]?.focus());
+  };
+
+  const removePart = (idx: number) => {
+    if (parts.length <= 1) return;
+    const next = parts.filter((_, i) => i !== idx);
+    commitParts(next);
+    setActiveIdx(Math.max(0, idx - 1));
+  };
+
+  const insertToken = (snippet: string) => {
+    const idx = safeActiveIdx;
+    const el = refs.current[idx];
+    const current = parts[idx] || '';
     if (!el) {
-      onChange(`${value}${snippet}`);
+      updatePart(idx, `${current}${snippet}`);
       return;
     }
-    const start = el.selectionStart ?? value.length;
-    const end = el.selectionEnd ?? value.length;
-    const next = value.slice(0, start) + snippet + value.slice(end);
-    onChange(next);
+    const start = el.selectionStart ?? current.length;
+    const end = el.selectionEnd ?? current.length;
+    const nextText = current.slice(0, start) + snippet + current.slice(end);
+    updatePart(idx, nextText);
     requestAnimationFrame(() => {
       el.focus();
       const pos = start + snippet.length;
@@ -39,48 +91,111 @@ export function ZaloMessageSplitTools({
     });
   };
 
-  const handleInsertSplit = () => {
-    const el = textareaRef?.current;
-    const start = el?.selectionStart ?? value.length;
-    const before = value.slice(0, start);
-    const needsLeadingNewline = before.length > 0 && !before.endsWith('\n');
-    const snippet = needsLeadingNewline ? '\n\n' : '\n';
-    insertAtCursor(snippet);
-  };
-
   const sampleName =
     sampleMode === 'target' && sampleTargetName
       ? sampleTargetName
       : sampleMode === 'org'
         ? 'Khu Công Nghiệp Đông Mai'
-        : 'Nguyễn Văn Hùng';
+        : 'Ngọc Anh';
 
   const previewParts = useMemo(() => {
-    const rendered = previewPersonalizedMessage(value, sampleName);
-    return splitZaloMessageParts(rendered, 5);
-  }, [value, sampleName]);
+    const nonEmpty = parts.map((p) => p.trim()).filter(Boolean);
+    if (nonEmpty.length === 0) return [];
+    if (nonEmpty.length === 1) {
+      return splitZaloMessageParts(previewPersonalizedMessage(nonEmpty[0], sampleName), maxParts);
+    }
+    return nonEmpty.map((p) => previewPersonalizedMessage(p, sampleName));
+  }, [parts, sampleName, maxParts]);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 6 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      {/* Danh sách từng ô Tin 1, Tin 2, Tin 3 */}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+        {parts.map((partText, idx) => (
+          <div
+            key={idx}
+            style={{
+              border: `1px solid ${safeActiveIdx === idx ? '#93c5fd' : '#e2e8f0'}`,
+              borderRadius: 10,
+              padding: '8px 10px',
+              background: '#fff',
+            }}
+          >
+            <div className="between" style={{ marginBottom: 5 }}>
+              <span style={{ fontSize: 11.5, fontWeight: 700, color: '#1d4ed8' }}>
+                {parts.length > 1 ? `Tin ${idx + 1}` : 'Nội dung tin nhắn'}
+                {idx > 0 && (
+                  <span style={{ fontWeight: 400, color: '#64748b', marginLeft: 6 }}>
+                    (gửi nối tiếp sau 2–5 giây)
+                  </span>
+                )}
+              </span>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <span style={{ fontSize: 11, color: '#94a3b8' }}>{partText.length} ký tự</span>
+                {parts.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => removePart(idx)}
+                    title={`Xóa Tin ${idx + 1}`}
+                    aria-label={`Xóa Tin ${idx + 1}`}
+                    style={{
+                      border: 0,
+                      background: '#fee2e2',
+                      color: '#dc2626',
+                      borderRadius: 999,
+                      width: 20,
+                      height: 20,
+                      display: 'inline-grid',
+                      placeItems: 'center',
+                      cursor: 'pointer',
+                      padding: 0,
+                    }}
+                  >
+                    <X style={{ width: 12, height: 12 }} />
+                  </button>
+                )}
+              </div>
+            </div>
+            <textarea
+              ref={(el) => {
+                refs.current[idx] = el;
+              }}
+              className="field"
+              rows={parts.length > 1 ? 2 : 4}
+              onFocus={() => setActiveIdx(idx)}
+              placeholder={
+                idx === 0
+                  ? 'VD Tin 1: Chào {ten} 😊'
+                  : idx === 1
+                    ? 'VD Tin 2: Bên em là SocGO, đang có giải pháp hỗ trợ phát triển doanh nghiệp...'
+                    : 'VD Tin 3: {xung_ho} có muốn em gửi thêm thông tin chi tiết không ạ?'
+              }
+              value={partText}
+              onChange={(e) => updatePart(idx, e.target.value)}
+            />
+          </div>
+        ))}
+      </div>
+
+      {/* Thanh công cụ: + Thêm tin ngắn + chèn biến */}
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
-        {!isFriendRequest && (
+        {!isFriendRequest && parts.length < maxParts && (
           <button
             type="button"
             className="btn ghost"
-            style={{ padding: '4px 9px', fontSize: 12, height: 'auto' }}
-            onClick={handleInsertSplit}
-            title="Chèn dòng trống để tách thành tin nhắn ngắn tiếp theo (gửi cách nhau 2–5 giây)"
+            style={{ padding: '4px 10px', fontSize: 12, height: 'auto', borderColor: '#bfdbfe', color: '#1d4ed8' }}
+            onClick={addPart}
           >
-            <Scissors style={{ width: 13, height: 13 }} />
-            + Tách tin ngắn
+            <Plus style={{ width: 13, height: 13 }} />
+            Thêm tin ngắn tiếp theo ({parts.length}/{maxParts})
           </button>
         )}
         <button
           type="button"
           className="btn ghost"
           style={{ padding: '3px 7px', fontSize: 11.5, height: 'auto' }}
-          onClick={() => insertAtCursor('{ten}')}
-          title="Tên + xưng hô (cá nhân: anh Hùng / chị Mai; doanh nghiệp: anh/chị)"
+          onClick={() => insertToken('{ten}')}
+          title="Tên Zalo + xưng hô (VD: chị Ngọc Anh, anh Hùng, hoặc anh/chị)"
         >
           {'{ten}'}
         </button>
@@ -88,8 +203,8 @@ export function ZaloMessageSplitTools({
           type="button"
           className="btn ghost"
           style={{ padding: '3px 7px', fontSize: 11.5, height: 'auto' }}
-          onClick={() => insertAtCursor('{xung_ho}')}
-          title="Xưng hô tự động (anh / chị / anh/chị)"
+          onClick={() => insertToken('{xung_ho}')}
+          title="Xưng hô theo giới tính Zalo (anh / chị / anh/chị)"
         >
           {'{xung_ho}'}
         </button>
@@ -97,8 +212,8 @@ export function ZaloMessageSplitTools({
           type="button"
           className="btn ghost"
           style={{ padding: '3px 7px', fontSize: 11.5, height: 'auto' }}
-          onClick={() => insertAtCursor('{ten_don_vi}')}
-          title="Tên gốc của công ty / đối tác"
+          onClick={() => insertToken('{ten_don_vi}')}
+          title="Tên công ty/đơn vị gốc trong Danh bạ"
         >
           {'{ten_don_vi}'}
         </button>
@@ -106,7 +221,7 @@ export function ZaloMessageSplitTools({
           type="button"
           className="btn ghost"
           style={{ padding: '3px 7px', fontSize: 11.5, height: 'auto' }}
-          onClick={() => insertAtCursor('[icon]')}
+          onClick={() => insertToken('[icon]')}
           title="Chèn biểu tượng cảm xúc ngẫu nhiên"
         >
           [icon]
@@ -115,10 +230,11 @@ export function ZaloMessageSplitTools({
 
       <span className="zcs-hint" style={{ fontWeight: 400 }}>
         {isFriendRequest
-          ? 'Lời mời kết bạn gửi 1 đoạn chào (nếu đã là bạn sẽ tự tách thành nhiều tin ngắn như chat thật).'
-          : 'Mẹo: Nhấn Enter 2 lần (để 1 dòng trống) hoặc bấm "+ Tách tin ngắn" để tách 1 tin dài thành 2–3 tin nhắn ngắn gửi nối tiếp (cách nhau 2–5 giây như bạn bè).'}
+          ? 'Lời mời kết bạn gửi 1 đoạn chào (nếu đã là bạn sẽ tự tách gửi lần lượt từng tin ngắn).'
+          : 'Khuyến nghị chia 2–3 tin ngắn (mỗi tin 1 ý) để khách đọc tự nhiên như người bạn đang nhắn. Bấm Enter trong ô chỉ xuống dòng trong cùng tin đó.'}
       </span>
 
+      {/* Khung Xem trước bong bóng Zalo */}
       {previewParts.length > 0 && (
         <div
           style={{
@@ -143,9 +259,39 @@ export function ZaloMessageSplitTools({
           >
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontWeight: 600, color: '#1e3a8a' }}>
               <Sparkles style={{ width: 13, height: 13 }} />
-              Xem trước ({previewParts.length > 1 ? `Tách thành ${previewParts.length} tin ngắn · cách 2–5s` : '1 tin nhắn'})
+              Xem trước ({previewParts.length > 1 ? `Gửi ${previewParts.length} tin ngắn nối tiếp · cách 2–5s` : '1 tin nhắn'})
             </span>
             <div style={{ display: 'inline-flex', gap: 4, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={() => setSampleMode('person')}
+                style={{
+                  border: '1px solid #cbd5e1',
+                  background: sampleMode === 'person' ? '#2563eb' : '#fff',
+                  color: sampleMode === 'person' ? '#fff' : '#334155',
+                  borderRadius: 999,
+                  padding: '2px 8px',
+                  fontSize: 11,
+                  cursor: 'pointer',
+                }}
+              >
+                Zalo Cá nhân
+              </button>
+              <button
+                type="button"
+                onClick={() => setSampleMode('org')}
+                style={{
+                  border: '1px solid #cbd5e1',
+                  background: sampleMode === 'org' ? '#2563eb' : '#fff',
+                  color: sampleMode === 'org' ? '#fff' : '#334155',
+                  borderRadius: 999,
+                  padding: '2px 8px',
+                  fontSize: 11,
+                  cursor: 'pointer',
+                }}
+              >
+                Zalo Doanh nghiệp
+              </button>
               {sampleTargetName && (
                 <button
                   type="button"
@@ -163,41 +309,11 @@ export function ZaloMessageSplitTools({
                   Đối tượng #1
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => setSampleMode('org')}
-                style={{
-                  border: '1px solid #cbd5e1',
-                  background: sampleMode === 'org' ? '#2563eb' : '#fff',
-                  color: sampleMode === 'org' ? '#fff' : '#334155',
-                  borderRadius: 999,
-                  padding: '2px 8px',
-                  fontSize: 11,
-                  cursor: 'pointer',
-                }}
-              >
-                Mẫu Doanh nghiệp
-              </button>
-              <button
-                type="button"
-                onClick={() => setSampleMode('person')}
-                style={{
-                  border: '1px solid #cbd5e1',
-                  background: sampleMode === 'person' ? '#2563eb' : '#fff',
-                  color: sampleMode === 'person' ? '#fff' : '#334155',
-                  borderRadius: 999,
-                  padding: '2px 8px',
-                  fontSize: 11,
-                  cursor: 'pointer',
-                }}
-              >
-                Mẫu Cá nhân
-              </button>
             </div>
           </div>
 
           <div style={{ fontSize: 11, color: '#64748b', marginBottom: 6 }}>
-            Người nhận mẫu: <b>{sampleName}</b>
+            Tên Zalo mẫu: <b>{sampleName}</b>
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'flex-end' }}>
@@ -241,3 +357,5 @@ export function ZaloMessageSplitTools({
     </div>
   );
 }
+
+export { ZaloMultiMessageComposer as ZaloMessageSplitTools };

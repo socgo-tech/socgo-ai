@@ -1302,7 +1302,10 @@ function looksLikeTaskInstruction(text: string): boolean {
     return true;
   }
   const phoneMatches = raw.match(/(?:\+84|84|0)(?:3|5|7|8|9)\d{8}\b/g) || [];
-  if (phoneMatches.length >= 2) {
+  const hasMultiTemplateList =
+    /(?:^|\n)\s*1\.\s*(?:doanh\s*nghi[ệe]p|m[ẫa]u|k[ịi]ch\s*b[ảa]n|kh[áa]ch\s*h[àa]ng|c[ôo]ng\s*ty)\b/i.test(raw) &&
+    /(?:^|\n)\s*2\.\s*(?:doanh\s*nghi[ệe]p|m[ẫa]u|k[ịi]ch\s*b[ảa]n|kh[áa]ch\s*h[àa]ng|c[ôo]ng\s*ty)\b/i.test(raw);
+  if (phoneMatches.length >= 2 || hasMultiTemplateList) {
     return true;
   }
   return false;

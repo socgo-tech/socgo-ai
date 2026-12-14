@@ -1,10 +1,10 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Play, RotateCcw, Trash2 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useToast } from '@/context/ToastContext';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { ZaloMediaPicker } from '@/components/ZaloMediaPicker';
-import { ZaloMessageSplitTools } from '@/components/ZaloMessageSplitPreview';
+import { ZaloMultiMessageComposer } from '@/components/ZaloMessageSplitPreview';
 import type { ZaloCampaign, ZaloCampaignMedia } from '@/types';
 
 interface EditForm {
@@ -49,7 +49,6 @@ export function ZaloCampaignEditDialog({
   const [form, setForm] = useState<EditForm | null>(null);
   const [saving, setSaving] = useState<'' | 'continue' | 'restart'>('');
   const [media, setMedia] = useState<ZaloCampaignMedia[]>([]);
-  const editMsgRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     setForm(campaign ? toForm(campaign) : null);
@@ -131,17 +130,9 @@ export function ZaloCampaignEditDialog({
             </label>
             <div className="zcl-field full">
               <span>Nội dung gửi</span>
-              <textarea
-                ref={editMsgRef}
-                className="field"
-                rows={5}
-                value={form.message_content}
-                onChange={(e) => setField('message_content', e.target.value)}
-              />
-              <ZaloMessageSplitTools
+              <ZaloMultiMessageComposer
                 value={form.message_content}
                 onChange={(v) => setField('message_content', v)}
-                textareaRef={editMsgRef}
                 sampleTargetName={editing.targets?.[0]?.name}
                 isFriendRequest={editing.task_type === 'friend'}
               />

@@ -84,10 +84,17 @@ describe('Zalo personalization & multi-message splitting', () => {
 
   it('also splits messages separated by --- delimiter and caps at maxParts', () => {
     const text = 'Tin 1\n---\nTin 2\n---\nTin 3\n---\nTin 4\n---\nTin 5\n---\nTin 6';
-    const parts = splitZaloMessageParts(text, 5);
-    expect(parts).toHaveLength(5);
+    const parts = splitZaloMessageParts(text, 4);
+    expect(parts).toHaveLength(4);
     expect(parts[0]).toBe('Tin 1');
-    expect(parts[4]).toBe('Tin 5\nTin 6');
+    expect(parts[3]).toBe('Tin 4\nTin 5\nTin 6');
+
+    // Bên trong mỗi tin vẫn giữ nguyên xuống dòng bình thường khi phân cách bằng ---
+    const withNewlines = 'Chào chị Ngọc Anh,\nDòng 2 của tin 1\n---\nTin 2 riêng biệt';
+    expect(splitZaloMessageParts(withNewlines)).toEqual([
+      'Chào chị Ngọc Anh,\nDòng 2 của tin 1',
+      'Tin 2 riêng biệt',
+    ]);
   });
 
   it('blocks markdown header placeholders like **Tin nhắn mẫu:** from being sent', () => {
@@ -100,6 +107,11 @@ describe('Zalo personalization & multi-message splitting', () => {
       )
     ).toBe(true);
     expect(isInvalidZaloCampaignMessage('4. **Mr Thắng (UID: 637373125542337203)**\nChào Mr Thắng!')).toBe(true);
+    expect(
+      isInvalidZaloCampaignMessage(
+        '1. Doanh nghiệp A\nXin chào [Tên Doanh Nghiệp A],\n\n2. Doanh nghiệp B\nChào [Tên Doanh Nghiệp B],'
+      )
+    ).toBe(true);
     expect(isInvalidZaloCampaignMessage('Chào {ten}, tải app SocGO nhận quà liền tay nhé!')).toBe(false);
   });
 
@@ -164,6 +176,13 @@ describe('Zalo personalization & multi-message splitting', () => {
     expect(personalizeZaloMessage('Chào [Tên Khách Hàng], [Anh/Chị] xem nhé!', 'Tuấn Anh', { gender: 0 })).toBe(
       'Chào anh Tuấn Anh, anh xem nhé!'
     );
+
+    expect(
+      personalizeZaloMessage('Chào [Tên Doanh Nghiệp A], bên {ten_don_vi} quan tâm không?', 'Ngọc Anh', {
+        gender: 1,
+        organizationName: 'Khu Công Nghiệp Đông Mai',
+      })
+    ).toBe('Chào chị Ngọc Anh, bên Khu Công Nghiệp Đông Mai quan tâm không?');
 
     expect(
       personalizeZaloMessage('Chào [Tên Doanh Nghiệp], bên {ten_don_vi} quan tâm không?', 'Khu Công Nghiệp Đông Mai')

@@ -29,7 +29,8 @@ import {
 } from '@/components/DateRangeFilter';
 import { getInitials, normalizeVi } from '@/lib/utils';
 import { ZaloMediaPicker } from '@/components/ZaloMediaPicker';
-import { ZaloMessageSplitTools } from '@/components/ZaloMessageSplitPreview';
+import { ZaloMultiMessageComposer } from '@/components/ZaloMessageSplitPreview';
+import { extractTemplatesFromAiOutput } from '@/lib/zaloMessagePreview';
 import { ZaloJoinGroupStudio } from '@/components/ZaloJoinGroupStudio';
 import { ZaloRadarHunterStudio } from '@/components/ZaloRadarHunterStudio';
 import '../email/email-campaigns.css';
@@ -207,7 +208,6 @@ const STEPS = [
 
 export function ZaloCreateCampaignPage() {
   const navigate = useNavigate();
-  const messageTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [searchParams] = useSearchParams();
   const { showToast } = useToast();
 
@@ -570,13 +570,21 @@ export function ZaloCreateCampaignPage() {
     setSelectedContentTaskId(taskId);
     const task = aiSources.find((t) => t.id === taskId);
     if (!task) return;
+    let toastMsg = `Đã nạp nội dung từ phiếu AI ${task.code}: ${task.title}`;
     if (task.output_text) {
-      setMessageContent(task.output_text.slice(0, 1500));
+      const extracted = extractTemplatesFromAiOutput(task.output_text);
+      setMessageContent((extracted.primary || task.output_text).slice(0, 1500));
+      if (extracted.variant) {
+        setVariantContent(extracted.variant.slice(0, 1500));
+      }
+      if (extracted.totalFound >= 2) {
+        toastMsg = `Phiếu ${task.code} có ${extracted.totalFound} mẫu — đã tự trích Mẫu #1 vào Nội dung chính${extracted.variant ? ' và Mẫu #2 vào Biến thể' : ''}.`;
+      }
     }
     if (task.output_files.length > 0) {
       setAttachments(task.output_files);
     }
-    showToast(`Đã nạp nội dung từ phiếu AI ${task.code}: ${task.title}`);
+    showToast(toastMsg);
   };
 
   const handleCsvUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -2466,22 +2474,10 @@ export function ZaloCreateCampaignPage() {
               </label>
 
               <div className="small strong">
-                <label htmlFor="zcs-message-content" style={{ display: 'block', marginBottom: 4 }}>
-                  Nội dung chính
-                </label>
-                <textarea
-                  id="zcs-message-content"
-                  ref={messageTextareaRef}
-                  className="field"
-                  rows={6}
-                  placeholder={'Ví dụ tách 2–3 tin ngắn:\nChào {ten} 😊\n\nBên em là SocGO, đang tuyển đối tác tài xế với chính sách linh hoạt.\n\n{xung_ho} có muốn em gửi thông tin đăng ký chi tiết không ạ?'}
-                  value={messageContent}
-                  onChange={(e) => setMessageContent(e.target.value)}
-                />
-                <ZaloMessageSplitTools
+                <span style={{ display: 'block', marginBottom: 6 }}>Nội dung chính</span>
+                <ZaloMultiMessageComposer
                   value={messageContent}
                   onChange={setMessageContent}
-                  textareaRef={messageTextareaRef}
                   sampleTargetName={previewTargets[0]?.name}
                   isFriendRequest={taskType === 'friend'}
                 />

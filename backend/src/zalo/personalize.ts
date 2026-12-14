@@ -256,7 +256,7 @@ export function inferVietnameseSalutation(
 }
 
 const NAME_PLACEHOLDER_RE =
-  /\{ten\}|\[customer_name\]|\[(?:tên|ten)(?:\s+(?:doanh\s+nghiệp|doanh\s+nghiep|công\s+ty|cong\s+ty|khách\s+hàng|khach\s+hang|khách|khach|đối\s+tác|doi\s+tac|người\s+nhận|nguoi\s+nhan|riêng|rieng))?\]|\[name\]/gi;
+  /\{ten\}|\[customer_name\]|\[(?:tên|ten)(?:\s+(?:doanh\s+nghiệp|doanh\s+nghiep|công\s+ty|cong\s+ty|khách\s+hàng|khach\s+hang|khách|khach|đối\s+tác|doi\s+tac|người\s+nhận|nguoi\s+nhan|riêng|rieng))?(?:\s+[A-Z0-9]{1,3})?\]|\[name\]/gi;
 
 const PRONOUN_PLACEHOLDER_RE = /\{xung_ho\}|\[anh\/ch[ịi]\]|\[xưng\s*hô\]|\[xung\s*ho\]/gi;
 
@@ -291,27 +291,38 @@ export function personalizeZaloMessage(
 }
 
 /**
- * Tách 1 nội dung dài thành nhiều tin nhắn ngắn (mặc định tối đa 5 tin) để gửi lần lượt như người thật nhắn.
- * Hỗ trợ 2 cách tách:
- *  - Dòng chỉ chứa dấu gạch ngang phân cách (---)
- *  - Dòng trống (nhấn Enter 2 lần tạo đoạn mới)
+ * Tách 1 nội dung chung thành 2–4 tin nhắn ngắn nối tiếp (cách nhau 2–5 giây như người bạn đang nhắn).
+ * - Ưu tiên tách TƯỜNG MINH theo dòng phân cách `---` (giữ nguyên mọi dấu xuống dòng bên trong từng tin).
+ * - Tương thích ngược với bản soạn AI có 2–3 đoạn ngắn ngăn bằng dòng trống `\n\n` (chỉ tách khi <= 3 đoạn ngắn,
+ *   mỗi đoạn <= 280 ký tự và KHÔNG phải danh sách đánh số 1. ... 2. ...).
  */
-export function splitZaloMessageParts(text: string, maxParts = 5): string[] {
+export function splitZaloMessageParts(text: string, maxParts = 4): string[] {
   const normalized = (text || '').replace(/\r\n/g, '\n').trim();
   if (!normalized) return [];
 
-  const rawParts = normalized
-    .split(/\n[ \t]*-{3,}[ \t]*\n|\n[ \t]*\n+/)
-    .map((p) => p.trim())
-    .filter(Boolean);
+  // 1. Phân tách tường minh bằng dòng `---`
+  if (/\n[ \t]*-{3,}[ \t]*\n/.test(normalized)) {
+    const explicitParts = normalized
+      .split(/\n[ \t]*-{3,}[ \t]*\n/)
+      .map((p) => p.trim())
+      .filter(Boolean);
+    if (explicitParts.length <= maxParts) return explicitParts;
+    return [...explicitParts.slice(0, maxParts - 1), explicitParts.slice(maxParts - 1).join('\n')];
+  }
 
-  if (rawParts.length <= 1) {
-    return rawParts;
+  // 2. Chỉ tách tự động theo dòng trống khi là 2–3 đoạn ngắn gọn, không phải danh sách đánh số nhiều mẫu
+  const isNumberedList = /(?:^|\n)\s*1\.\s+/.test(normalized) && /(?:^|\n)\s*2\.\s+/.test(normalized);
+  if (!isNumberedList) {
+    const paraParts = normalized
+      .split(/\n[ \t]*\n+/)
+      .map((p) => p.trim())
+      .filter(Boolean);
+    if (paraParts.length >= 2 && paraParts.length <= 3 && paraParts.every((p) => p.length <= 280)) {
+      return paraParts;
+    }
   }
-  if (rawParts.length <= maxParts) {
-    return rawParts;
-  }
-  return [...rawParts.slice(0, maxParts - 1), rawParts.slice(maxParts - 1).join('\n')];
+
+  return [normalized];
 }
 
 const INVALID_HEADER_RE =
@@ -355,7 +366,13 @@ export function isInvalidZaloCampaignMessage(text?: string | null): boolean {
   const phoneMatches = raw.match(/(?:\+84|84|0)(?:3|5|7|8|9)\d{8}\b/g) || [];
   const hasNumberedPeople = /(?:^|\n)\s*1\.\s*\*{0,2}[^\n]+(?:\+84|84|0\d{9}|UID)/i.test(raw) &&
     /(?:^|\n)\s*2\.\s*\*{0,2}[^\n]+/i.test(raw);
-  if (phoneMatches.length >= 2 || hasNumberedPeople) {
+  const hasMultiTemplateList =
+    /(?:^|\n)\s*1\.\s*(?:doanh\s*nghi[ệe]p|m[ẫa]u|k[ịi]ch\s*b[ảa]n|kh[áa]ch\s*h[àa]ng|c[ôo]ng\s*ty)\b/i.test(raw) &&
+    /(?:^|\n)\s*2\.\s*(?:doanh\s*nghi[ệe]p|m[ẫa]u|k[ịi]ch\s*b[ảa]n|kh[áa]ch\s*h[àa]ng|c[ôo]ng\s*ty)\b/i.test(raw);
+  const hasMultiSampleHeaders =
+    /(?:^|\n)\s*\*{0,2}(?:m[ẫa]u|k[ịi]ch\s*b[ảa]n|phi[êe]n\s*b[ảa]n)\s*1\b/i.test(raw) &&
+    /(?:^|\n)\s*\*{0,2}(?:m[ẫa]u|k[ịi]ch\s*b[ảa]n|phi[êe]n\s*b[ảa]n)\s*2\b/i.test(raw);
+  if (phoneMatches.length >= 2 || hasNumberedPeople || hasMultiTemplateList || hasMultiSampleHeaders) {
     return true;
   }
   return false;

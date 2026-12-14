@@ -85,16 +85,97 @@ export function isOrganizationNamePreview(fullName?: string | null): boolean {
   return false;
 }
 
-export function splitZaloMessageParts(text: string, maxParts = 5): string[] {
+export function splitZaloMessageParts(text: string, maxParts = 4): string[] {
   const normalized = (text || '').replace(/\r\n/g, '\n').trim();
   if (!normalized) return [];
-  const rawParts = normalized
-    .split(/\n[ \t]*-{3,}[ \t]*\n|\n[ \t]*\n+/)
-    .map((p) => p.trim())
-    .filter(Boolean);
-  if (rawParts.length <= 1) return rawParts;
-  if (rawParts.length <= maxParts) return rawParts;
-  return [...rawParts.slice(0, maxParts - 1), rawParts.slice(maxParts - 1).join('\n')];
+
+  if (/\n[ \t]*-{3,}[ \t]*\n/.test(normalized)) {
+    const explicitParts = normalized
+      .split(/\n[ \t]*-{3,}[ \t]*\n/)
+      .map((p) => p.trim())
+      .filter(Boolean);
+    if (explicitParts.length <= maxParts) return explicitParts;
+    return [...explicitParts.slice(0, maxParts - 1), explicitParts.slice(maxParts - 1).join('\n')];
+  }
+
+  const isNumberedList = /(?:^|\n)\s*1\.\s+/.test(normalized) && /(?:^|\n)\s*2\.\s+/.test(normalized);
+  if (!isNumberedList) {
+    const paraParts = normalized
+      .split(/\n[ \t]*\n+/)
+      .map((p) => p.trim())
+      .filter(Boolean);
+    if (paraParts.length >= 2 && paraParts.length <= 3 && paraParts.every((p) => p.length <= 280)) {
+      return paraParts;
+    }
+  }
+  return [normalized];
+}
+
+const NAME_PLACEHOLDER_RE =
+  /\{ten\}|\[customer_name\]|\[(?:tên|ten)(?:\s+(?:doanh\s+nghiệp|doanh\s+nghiep|công\s+ty|cong\s+ty|khách\s+hàng|khach\s+hang|khách|khach|đối\s+tác|doi\s+tac|người\s+nhận|nguoi\s+nhan|riêng|rieng))?(?:\s+[A-Z0-9]{1,3})?\]|\[name\]/gi;
+
+const PRONOUN_PLACEHOLDER_RE = /\{xung_ho\}|\[anh\/ch[ịi]\]|\[xưng\s*hô\]|\[xung\s*ho\]/gi;
+
+/**
+ * Khi chọn "Lấy từ kết quả AI", tự động bóc tách nếu AI viết nhiều mẫu đánh số (1. Doanh nghiệp A, 2. Doanh nghiệp B...)
+ * -> chỉ lấy Mẫu #1 sạch vào Nội dung chính (tách bằng --- nếu có 2-3 đoạn ngắn) và Mẫu #2 vào Biến thể.
+ */
+export function extractTemplatesFromAiOutput(raw: string): {
+  primary: string;
+  variant: string;
+  totalFound: number;
+} {
+  const text = (raw || '').replace(/\r\n/g, '\n').trim();
+  if (!text) return { primary: '', variant: '', totalFound: 0 };
+
+  const cleanOne = (block: string) => {
+    const lines = block
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l, idx) => {
+        if (!l) return true;
+        if (idx === 0 && /^(?:\d+\.\s*)?(?:doanh\s*nghi[ệe]p|m[ẫa]u|k[ịi]ch\s*b[ảa]n|phi[êe]n\s*b[ảa]n|kh[áa]ch\s*h[àa]ng)\b/i.test(l.replace(/[*#]/g, '').trim())) {
+          return false;
+        }
+        return true;
+      });
+    const normalized = lines
+      .join('\n')
+      .replace(NAME_PLACEHOLDER_RE, '{ten}')
+      .replace(PRONOUN_PLACEHOLDER_RE, '{xung_ho}')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+    const paras = normalized
+      .split(/\n[ \t]*\n+/)
+      .map((p) => p.trim())
+      .filter(Boolean);
+    if (paras.length >= 2 && paras.length <= 3 && paras.every((p) => p.length <= 280)) {
+      return paras.join('\n---\n');
+    }
+    return normalized;
+  };
+
+  // Kiểm tra danh sách nhiều mẫu đánh số: "1. Doanh nghiệp A ... 2. Doanh nghiệp B ..." hoặc "Mẫu 1: ... Mẫu 2: ..."
+  const multiSplitRe =
+    /(?:^|\n)(?=(?:\*{0,2}(?:m[ẫa]u|k[ịi]ch\s*b[ảa]n|phi[êe]n\s*b[ảa]n)\s*\d+\b|\d+\.\s*(?:\*{0,2})(?:doanh\s*nghi[ệe]p|m[ẫa]u|k[ịi]ch\s*b[ảa]n|kh[áa]ch\s*h[àa]ng|c[ôo]ng\s*ty)\b))/i;
+  const blocks = text
+    .split(multiSplitRe)
+    .map((b) => b.trim())
+    .filter((b) => b.length > 10);
+
+  if (blocks.length >= 2) {
+    return {
+      primary: cleanOne(blocks[0]),
+      variant: cleanOne(blocks[1]),
+      totalFound: blocks.length,
+    };
+  }
+
+  return {
+    primary: cleanOne(text),
+    variant: '',
+    totalFound: 1,
+  };
 }
 
 export function previewPersonalizedMessage(template: string, sampleName?: string | null): string {
@@ -149,9 +230,8 @@ export function previewPersonalizedMessage(template: string, sampleName?: string
   return (template || '')
     .replace(/\r\n/g, '\n')
     .replace(/\{ten_don_vi\}/gi, orgDisplay)
-    .replace(/\{ten\}/gi, fullDisplay)
-    .replace(/\[customer_name\]/gi, fullDisplay)
-    .replace(/\{xung_ho\}/gi, pronoun)
+    .replace(NAME_PLACEHOLDER_RE, fullDisplay)
+    .replace(PRONOUN_PLACEHOLDER_RE, pronoun)
     .replace(/\[icon\]/gi, '😊')
     .split('\n')
     .map((line) => line.replace(/[ \t]{2,}/g, ' ').trimEnd())
