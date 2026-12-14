@@ -4398,6 +4398,11 @@ table td {
 .zo-recent-table td:nth-child(1) {
   white-space: normal !important;
 }
+.zo-recent-table td:nth-child(2) {
+  white-space: normal !important;
+  line-height: 1.3;
+  word-break: break-word;
+}
 .zo-recent-title {
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -9573,22 +9578,24 @@ table td {
 .zcl-table th:nth-child(6), .zcl-table td:nth-child(6) { width: 9%; }
 .zcl-table th:nth-child(7), .zcl-table td:nth-child(7) { width: 10%; }
 .zcl-table th:nth-child(8), .zcl-table td:nth-child(8) { width: 11%; }
-.zcl-type-cell { overflow: hidden; }
+.zcl-type-cell {
+  white-space: normal !important;
+}
 .zcl-type-badge {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   max-width: 100%;
   padding: 3px 8px;
-  border-radius: 999px;
+  border-radius: 10px;
   font-size: 11.5px;
   font-weight: 600;
-  line-height: 1.3;
-  white-space: nowrap;
-  overflow: hidden;
+  line-height: 1.25;
+  white-space: normal;
+  word-break: break-word;
   border: 1px solid transparent;
 }
-.zcl-type-badge span { overflow: hidden; text-overflow: ellipsis; }
+.zcl-type-badge span { white-space: normal; }
 .zcl-type-ico { width: 12.5px; height: 12.5px; flex: 0 0 auto; }
 .zcl-type-badge.ztype-friend { background: #eef2ff; color: #3730a3; border-color: #c7d2fe; }
 .zcl-type-badge.ztype-message { background: #eff6ff; color: #1d4ed8; border-color: #bfdbfe; }
