@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
+  ArrowUpRight,
   Bot,
   Calendar,
   Check,
@@ -266,6 +267,30 @@ export function TaskDetailDrawer({
                   {task.tools.length > 0 ? task.tools.join(' · ') : task.executor || 'Mặc định'}
                 </span>
               </div>
+              {task.zalo_campaign && (
+                <div className="tasks-meta-item" style={{ gridColumn: '1 / -1' }}>
+                  <span className="tasks-meta-label">Chiến dịch Zalo</span>
+                  <div className="stack" style={{ gap: 4 }}>
+                    <div className="row wrap" style={{ gap: 8, alignItems: 'center' }}>
+                      <Link
+                        to={`/zalo/campaigns/${task.zalo_campaign.id}`}
+                        onClick={onClose}
+                        className="badge blue"
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: 4, textDecoration: 'none' }}
+                      >
+                        Mở chiến dịch {task.zalo_campaign.code} ({task.zalo_campaign.sent_count}/{task.zalo_campaign.target_count})
+                        <ArrowUpRight style={{ width: 12, height: 12 }} />
+                      </Link>
+                      <span className="tiny strong" style={{ color: 'var(--ink)' }}>
+                        {task.zalo_campaign.title}
+                      </span>
+                    </div>
+                    {task.zalo_campaign.target_source && (
+                      <div className="tiny muted">{task.zalo_campaign.target_source}</div>
+                    )}
+                  </div>
+                </div>
+              )}
               <div className="tasks-meta-item">
                 <span className="tasks-meta-label">
                   <Link2 style={{ width: 13, height: 13 }} /> Phụ thuộc

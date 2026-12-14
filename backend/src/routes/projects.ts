@@ -99,6 +99,7 @@ projectsRouter.get('/:id', async (req, res, next) => {
             status: c.status,
             sent_count: c.sent_count,
             target_count: c.target_count,
+            target_source: c.target_source,
           },
         ])
     );

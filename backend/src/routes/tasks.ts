@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { config } from '../config.js';
 import { repo } from '../db/index.js';
+import { zaloRepo } from '../zalo/zaloRepo.js';
 import { getPool } from '../db/pgClient.js';
 import { TASK_STATUSES, type AutonomyLevel, type TaskStatus } from '../types.js';
 import { AppError } from '../utils/errors.js';
@@ -233,14 +234,28 @@ tasksRouter.get('/:id', async (req, res, next) => {
     const task = await repo.getTask(req.params.id);
     if (!task) throw new AppError('Không tìm thấy phiếu công việc.', 404, 'NOT_FOUND');
 
-    const [logs, runs, approvals, agents, projects, allTasks] = await Promise.all([
+    const [logs, runs, approvals, agents, projects, allTasks, zaloCampaigns] = await Promise.all([
       repo.listTaskLogs(task.id),
       repo.listTaskRuns(task.id),
       repo.listApprovals({ taskId: task.id }),
       repo.listAgents(),
       repo.listProjects(),
       repo.listTasks({ projectId: task.project_id }),
+      zaloRepo.listCampaigns().catch(() => []),
     ]);
+
+    const linkedZalo = zaloCampaigns.find((c) => c.source_task_id === task.id) || null;
+    const zalo_campaign = linkedZalo
+      ? {
+          id: linkedZalo.id,
+          code: linkedZalo.code,
+          title: linkedZalo.title,
+          status: linkedZalo.status,
+          sent_count: linkedZalo.sent_count,
+          target_count: linkedZalo.target_count,
+          target_source: linkedZalo.target_source,
+        }
+      : null;
 
     const assignee = task.assignee_agent_id ? agents.find((a) => a.id === task.assignee_agent_id) || null : null;
     const project = projects.find((p) => p.id === task.project_id) || null;
@@ -255,6 +270,7 @@ tasksRouter.get('/:id', async (req, res, next) => {
         assignee,
         project,
         dependencies,
+        zalo_campaign,
         approvals,
         logs,
         runs,

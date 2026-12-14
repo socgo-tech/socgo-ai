@@ -170,6 +170,44 @@ export function ZaloCampaignDetailPage() {
   }, [logFilter]);
 
   // Lỗi phổ biến nhất để hiện cảnh báo + gợi ý
+  const selectedGroups = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const t of camp?.targets || []) {
+      const m = /^Thành viên nhóm(?:\s+Zalo)?[:\s]+(.+)$/i.exec((t.basis || '').trim());
+      if (m && m[1]?.trim()) {
+        const name = m[1].trim();
+        counts.set(name, (counts.get(name) || 0) + 1);
+      }
+    }
+    return Array.from(counts.entries()).map(([name, count]) => ({ name, count }));
+  }, [camp?.targets]);
+
+  const targetGroupLookup = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const t of camp?.targets || []) {
+      const m = /^Thành viên nhóm(?:\s+Zalo)?[:\s]+(.+)$/i.exec((t.basis || '').trim());
+      if (!m || !m[1]?.trim()) continue;
+      const grp = m[1].trim();
+      if (t.uid) map.set(`u:${t.uid}`, grp);
+      if (t.phone) map.set(`p:${t.phone.replace(/\D/g, '')}`, grp);
+      if (t.name) map.set(`n:${t.name.trim().toLowerCase()}`, grp);
+    }
+    return map;
+  }, [camp?.targets]);
+
+  const displayTargetSource = useMemo(() => {
+    const raw = (camp?.target_source || '').trim();
+    if (selectedGroups.length === 0) return raw || 'Danh sách đã chọn';
+    const grpLabel =
+      selectedGroups.length <= 2
+        ? selectedGroups.map((g) => g.name).join(', ')
+        : `${selectedGroups.slice(0, 2).map((g) => g.name).join(', ')} (+${selectedGroups.length - 2} nhóm)`;
+    if (raw && selectedGroups.some((g) => raw.toLowerCase().includes(g.name.toLowerCase()))) {
+      return raw;
+    }
+    return raw ? `${raw} · Nhóm: ${grpLabel}` : `Nhóm: ${grpLabel}`;
+  }, [camp?.target_source, selectedGroups]);
+
   const topError = useMemo(() => {
     const counts = new Map<string, number>();
     errLogs.forEach((l) => {
@@ -314,10 +352,29 @@ export function ZaloCampaignDetailPage() {
           <span title="Thời gian dự kiến gửi hết">
             <Clock /> Xong {etaText}
           </span>
-          <span title="Nguồn đối tượng" className="zcd-chip-src">
-            <Users /> {camp.target_source || 'Danh sách đã chọn'}
+          <span title={displayTargetSource} className="zcd-chip-src">
+            <Users /> {displayTargetSource}
           </span>
         </div>
+        {selectedGroups.length > 0 && (
+          <div
+            className="row wrap"
+            style={{
+              gap: 6,
+              marginTop: 10,
+              paddingTop: 10,
+              borderTop: '1px solid var(--border)',
+              alignItems: 'center',
+            }}
+          >
+            <span className="tiny strong muted">Nhóm Zalo đã chọn:</span>
+            {selectedGroups.map((g) => (
+              <span key={g.name} className="badge blue" style={{ fontSize: 11.5 }}>
+                {g.name} ({g.count} TV)
+              </span>
+            ))}
+          </div>
+        )}
       </section>
 
       {/* Chỉ số */}
@@ -524,6 +581,14 @@ export function ZaloCampaignDetailPage() {
                     <div className="zcd-log-sub">
                       {formatStamp(lg.sent_at)} · từ {lg.sender_name || '—'}
                       {lg.recipient_phone ? ` · ${lg.recipient_phone}` : ''}
+                      {(() => {
+                        const grp =
+                          (lg.recipient_zalo_id && targetGroupLookup.get(`u:${lg.recipient_zalo_id}`)) ||
+                          (lg.recipient_phone && targetGroupLookup.get(`p:${lg.recipient_phone.replace(/\D/g, '')}`)) ||
+                          (lg.recipient_name && targetGroupLookup.get(`n:${lg.recipient_name.trim().toLowerCase()}`)) ||
+                          '';
+                        return grp ? ` · Nhóm: ${grp}` : '';
+                      })()}
                     </div>
                     {err ? (
                       <div className="zcd-log-err" title={lg.error_msg || ''}>

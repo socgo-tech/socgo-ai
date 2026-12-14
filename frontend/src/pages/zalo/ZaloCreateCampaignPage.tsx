@@ -625,6 +625,9 @@ export function ZaloCreateCampaignPage() {
       else next[m.uid] = memberTarget(m);
       return next;
     });
+    if (gmGroup?.account_id) {
+      setSelectedAccountIds([gmGroup.account_id]);
+    }
   };
 
   const selectAllMembers = () => {
@@ -635,6 +638,9 @@ export function ZaloCreateCampaignPage() {
       });
       return next;
     });
+    if (gmGroup?.account_id) {
+      setSelectedAccountIds([gmGroup.account_id]);
+    }
   };
 
   const unselectGroupMembers = () => {
@@ -904,10 +910,24 @@ export function ZaloCreateCampaignPage() {
     }
     if (targetSourceMode === 'crm') return `Khách hàng CRM (${selectedCrmIds.length} khách đã chọn)`;
     if (targetSourceMode === 'groups') return `${selectedGroupIds.length} nhóm Zalo đã chọn`;
-    if (targetSourceMode === 'group_members')
+    if (targetSourceMode === 'group_members') {
+      const groupNames = Array.from(
+        new Set(
+          Object.values(pickedMembers)
+            .map((t) => (t.basis || '').replace(/^Thành viên nhóm(?:\s+Zalo)?[:\s]*/i, '').trim())
+            .filter(Boolean)
+        )
+      );
+      const groupSummary =
+        groupNames.length > 0
+          ? groupNames.length <= 2
+            ? `Nhóm: ${groupNames.join(', ')}`
+            : `Nhóm: ${groupNames.slice(0, 2).join(', ')} (+${groupNames.length - 2} nhóm)`
+          : 'Thành viên nhóm Zalo';
       return taskType === 'group'
-        ? `Thành viên nhóm Zalo (${pickedCount} người) · ${gmAction === 'friend' ? 'Kết bạn' : 'Gửi tin nhắn'}`
-        : `Thành viên nhóm Zalo (${pickedCount} người đã chọn)`;
+        ? `${groupSummary} (${pickedCount} người) · ${gmAction === 'friend' ? 'Kết bạn' : 'Gửi tin nhắn'}`
+        : `${groupSummary} (${pickedCount} người đã chọn)`;
+    }
     return 'Danh sách nhập tay / CSV có căn cứ liên hệ';
   })();
 

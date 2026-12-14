@@ -135,6 +135,7 @@ export interface Task {
     status: string;
     sent_count: number;
     target_count: number;
+    target_source?: string;
   } | null;
   rework_count: number;
   output_text: string;
