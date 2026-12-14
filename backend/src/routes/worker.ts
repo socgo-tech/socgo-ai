@@ -40,6 +40,7 @@ import { triggerZaloSchedulerTick } from '../zalo/zaloScheduler.js';
 import type { ZaloCampaignTarget } from '../zalo/types.js';
 import { emailRepo } from '../email/emailRepo.js';
 import { triggerEmailSchedulerTick } from '../email/emailScheduler.js';
+import { socialRepo } from '../social/socialRepo.js';
 import {
   classifyIndustryGroup,
   getDirectoryEmailFacets,
@@ -1246,7 +1247,7 @@ workerRouter.post('/ceo/claim', async (_req, res, next) => {
       return;
     }
 
-    const [company, departments, agents, projects, knowledge, upgrades, crmSummary, zaloAccountsRaw, zaloFriendsRaw, zaloGroupsRaw, directoryEmailFacets, directoryPhoneFacets, settings] =
+    const [company, departments, agents, projects, knowledge, upgrades, crmSummary, zaloAccountsRaw, zaloFriendsRaw, zaloGroupsRaw, directoryEmailFacets, directoryPhoneFacets, socialAccountsRaw, settings] =
       await Promise.all([
         repo.getCompany(),
         repo.listDepartments(),
@@ -1260,6 +1261,7 @@ workerRouter.post('/ceo/claim', async (_req, res, next) => {
         zaloRepo.listGroups().catch(() => []),
         getDirectoryEmailFacets().catch(() => null),
         getDirectoryPhoneFacets().catch(() => null),
+        socialRepo.listAccounts().catch(() => []),
         repo.getSettings(),
       ]);
 
@@ -1469,6 +1471,13 @@ workerRouter.post('/ceo/claim', async (_req, res, next) => {
           zaloGroups,
           directoryEmailFacets,
           directoryPhoneFacets,
+          socialChannels: socialAccountsRaw
+            .filter((s) => Boolean(s.name || s.profile_url))
+            .map((s) => ({
+              platform: s.platform,
+              name: s.name,
+              url: s.profile_url || '',
+            })),
           aiConnections,
           recentMessages: recentMessages.map((m) => ({ sender: m.sender, content: m.content, created_at: m.created_at })),
           today: new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10),

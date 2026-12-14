@@ -338,6 +338,7 @@ export const workerApi = {
             by_industry: { name: string; count: number }[];
             by_province: { name: string; region: string; count: number }[];
           } | null;
+          socialChannels?: { platform: string; name: string; url: string }[];
           aiConnections?: CeoAiConnectionsSummary;
           recentMessages?: { sender: string; content: string; created_at: string }[];
           today?: string;

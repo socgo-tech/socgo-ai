@@ -90,6 +90,7 @@ export function buildCeoPlanPrompt(
       by_industry: { name: string; count: number }[];
       by_province: { name: string; region: string; count: number }[];
     } | null;
+    socialChannels?: { platform: string; name: string; url: string }[];
     aiConnections?: CeoAiConnectionsSummary;
     recentMessages?: { sender: string; content: string; created_at: string }[];
     today?: string;
@@ -216,6 +217,13 @@ export function buildCeoPlanPrompt(
         ].join('\n')
       : '';
 
+  const socialChannelsList =
+    context.socialChannels && context.socialChannels.length > 0
+      ? context.socialChannels
+          .map((c) => `- [${c.platform.toUpperCase()}] ${c.name}${c.url ? ` — ${c.url}` : ''}`)
+          .join('\n')
+      : '';
+
   const currentProject = message.project_id
     ? context.projects.find((p) => p.id === message.project_id) || null
     : null;
@@ -248,6 +256,7 @@ export function buildCeoPlanPrompt(
     zaloGroupsList ? '\n## Danh sách Nhóm Zalo đã đồng bộ (dùng để chọn đúng tên nhóm khi chạy chiến dịch tương tác nhóm):\n' + zaloGroupsList : '',
     directoryEmailSummary ? '\n## Kho Email Danh bạ Đối Tác (phân loại tự động theo Ngành nghề & Tỉnh/Thành — dùng trực tiếp cho chiến dịch Email):\n' + directoryEmailSummary : '',
     directoryPhoneSummary ? '\n## Kho SĐT di động Danh bạ Đối Tác (dùng cho chiến dịch Zalo Kết bạn / Nhắn tin người lạ theo Ngành nghề & Tỉnh/Thành):\n' + directoryPhoneSummary : '',
+    socialChannelsList ? '\n## Kênh Mạng xã hội đã lưu sẵn link (Facebook / TikTok / YouTube — dùng đúng link này khi Giám đốc yêu cầu truy cập/đăng bài):\n' + socialChannelsList : '',
     context.aiConnections
       ? [
           '',
