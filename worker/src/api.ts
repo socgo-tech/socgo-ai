@@ -340,6 +340,12 @@ export const workerApi = {
           } | null;
           socialChannels?: { platform: string; name: string; url: string }[];
           aiConnections?: CeoAiConnectionsSummary;
+          ceoMemory?: {
+            coreRules: { id: string; category: string; title: string; content: string; pinned: boolean }[];
+            relevantMemories: { id: string; category: string; title: string; content: string; importance: number; pinned: boolean }[];
+            threadSummary: { summary: string; open_commitments: string; key_decisions: string; message_count: number; updated_at: string } | null;
+            companySummary: { summary: string; open_commitments: string; key_decisions: string } | null;
+          } | null;
           recentMessages?: { sender: string; content: string; created_at: string }[];
           today?: string;
         };

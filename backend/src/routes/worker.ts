@@ -21,6 +21,7 @@ import { broadcastRealtime } from '../utils/realtime.js';
 import { resolveUploadRefs, uploadRefToPath } from '../utils/uploadRefs.js';
 import { getBlockedExecutors } from '../utils/aiGateway.js';
 import { autoApproveIfFullMode, isFullAutoApproveEnabled } from '../utils/autoApprove.js';
+import { buildCeoMemoryContext } from '../memory/ceoMemoryService.js';
 import { decideApproval } from './approvals.js';
 import { claimBrowserJob, finishBrowserJob } from '../social/browserJobs.js';
 import { isFlowRunnerOnline, resolveGeminiApiKey, resolveOpenAiApiKey } from './settings.js';
@@ -1347,28 +1348,37 @@ workerRouter.post('/ceo/claim', async (_req, res, next) => {
       queryText: message.content,
     });
 
-    // Hội thoại gần đây (24h) CHỈ trong cùng luồng (Toàn công ty hoặc đúng project_id) để tránh trộn ngữ cảnh từ dự án khác
-    const recentMessages = await getPool()
-      .query<{ sender: string; content: string; created_at: string; attachments: string[] | null; has_plan: boolean }>(
-        message.project_id
-          ? `SELECT sender, LEFT(content, 500) AS content, created_at, attachments, (plan_data IS NOT NULL) AS has_plan
-               FROM public.ceo_messages
-              WHERE company_id = $1 AND id <> $2 AND project_id = $4
-                AND created_at <= $3 AND created_at > $3::timestamptz - interval '24 hours'
-              ORDER BY created_at DESC
-              LIMIT 6`
-          : `SELECT sender, LEFT(content, 500) AS content, created_at, attachments, (plan_data IS NOT NULL) AS has_plan
-               FROM public.ceo_messages
-              WHERE company_id = $1 AND id <> $2 AND project_id IS NULL
-                AND created_at <= $3 AND created_at > $3::timestamptz - interval '24 hours'
-              ORDER BY created_at DESC
-              LIMIT 6`,
-        message.project_id
-          ? [message.company_id, message.id, message.created_at, message.project_id]
-          : [message.company_id, message.id, message.created_at]
-      )
-      .then((r) => r.rows.reverse())
-      .catch(() => []);
+    // Tầng 1 (Working Memory): 12 tin gần nhất trong cùng luồng, lọc bỏ cảnh báo giám sát để giữ mạch hội thoại sạch
+    const [recentMessages, ceoMemory] = await Promise.all([
+      getPool()
+        .query<{ sender: string; content: string; created_at: string; attachments: string[] | null; has_plan: boolean }>(
+          message.project_id
+            ? `SELECT sender, LEFT(content, 600) AS content, created_at, attachments, (plan_data IS NOT NULL) AS has_plan
+                 FROM public.ceo_messages
+                WHERE company_id = $1 AND id <> $2 AND project_id = $4
+                  AND created_at <= $3
+                  AND content NOT LIKE '⚠️%'
+                ORDER BY created_at DESC
+                LIMIT 12`
+            : `SELECT sender, LEFT(content, 600) AS content, created_at, attachments, (plan_data IS NOT NULL) AS has_plan
+                 FROM public.ceo_messages
+                WHERE company_id = $1 AND id <> $2 AND project_id IS NULL
+                  AND created_at <= $3
+                  AND content NOT LIKE '⚠️%'
+                ORDER BY created_at DESC
+                LIMIT 12`,
+          message.project_id
+            ? [message.company_id, message.id, message.created_at, message.project_id]
+            : [message.company_id, message.id, message.created_at]
+        )
+        .then((r) => r.rows.reverse())
+        .catch(() => []),
+      buildCeoMemoryContext({
+        companyId: message.company_id,
+        projectId: message.project_id,
+        queryText: message.content || '',
+      }).catch(() => null),
+    ]);
 
     // Đính kèm danh sách tệp đầu ra gần nhất của từng dự án để AI CEO trả lời ngay khi Giám đốc hỏi "file PDF đâu?"
     const recentOutputsRes = await getPool()
@@ -1479,6 +1489,7 @@ workerRouter.post('/ceo/claim', async (_req, res, next) => {
               url: s.profile_url || '',
             })),
           aiConnections,
+          ceoMemory,
           recentMessages: recentMessages.map((m) => ({ sender: m.sender, content: m.content, created_at: m.created_at })),
           today: new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10),
         },

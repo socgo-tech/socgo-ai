@@ -9,6 +9,9 @@ import type {
   AssetItem,
   AuthUser,
   BusinessRecord,
+  CeoMemory,
+  CeoMemoryCategory,
+  CeoMemorySummary,
   CeoMessage,
   CeoMonitorLog,
   Company,
@@ -197,6 +200,71 @@ export const api = {
   async listCeoMessages(projectId?: string) {
     const qs = projectId ? `?projectId=${encodeURIComponent(projectId)}` : '';
     const res = await request<{ data: CeoMessage[] }>(`/ceo/messages${qs}`);
+    return res.data;
+  },
+  async listCeoMessagesPaged(opts: {
+    projectId?: string;
+    limit?: number;
+    before?: string;
+    q?: string;
+    filter?: 'all' | 'chat' | 'reports';
+  } = {}) {
+    const params = new URLSearchParams();
+    if (opts.projectId) params.set('projectId', opts.projectId);
+    params.set('limit', String(opts.limit ?? 25));
+    if (opts.before) params.set('before', opts.before);
+    if (opts.q?.trim()) params.set('q', opts.q.trim());
+    if (opts.filter && opts.filter !== 'all') params.set('filter', opts.filter);
+    return request<{
+      data: CeoMessage[];
+      meta: { has_more: boolean; next_before: string | null; total: number };
+    }>(`/ceo/messages?${params.toString()}`);
+  },
+  async listCeoMemories(opts: { category?: string; status?: string; q?: string } = {}) {
+    const params = new URLSearchParams();
+    if (opts.category) params.set('category', opts.category);
+    if (opts.status) params.set('status', opts.status);
+    if (opts.q?.trim()) params.set('q', opts.q.trim());
+    const qs = params.toString();
+    return request<{ data: CeoMemory[]; summaries: CeoMemorySummary[] }>(
+      `/ceo/memories${qs ? `?${qs}` : ''}`
+    );
+  },
+  async createCeoMemory(payload: {
+    category: CeoMemoryCategory;
+    title: string;
+    content: string;
+    importance?: number;
+    pinned?: boolean;
+  }) {
+    const res = await request<{ data: CeoMemory; superseded_count: number }>('/ceo/memories', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return res.data;
+  },
+  async updateCeoMemory(
+    id: string,
+    patch: Partial<Pick<CeoMemory, 'category' | 'title' | 'content' | 'importance' | 'pinned' | 'status'>>
+  ) {
+    const res = await request<{ data: CeoMemory }>(`/ceo/memories/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+    return res.data;
+  },
+  async deleteCeoMemory(id: string) {
+    return request<{ ok: boolean }>(`/ceo/memories/${id}`, { method: 'DELETE' });
+  },
+  async backfillCeoMemories() {
+    const res = await request<{
+      data: {
+        scanned_messages: number;
+        created_memories: number;
+        superseded_memories: number;
+        updated_summaries: number;
+      };
+    }>('/ceo/memories/backfill', { method: 'POST' });
     return res.data;
   },
   async sendCeoMessage(data: { content: string; projectId?: string | null; attachments?: string[] }) {

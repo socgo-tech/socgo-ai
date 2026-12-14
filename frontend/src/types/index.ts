@@ -1417,3 +1417,41 @@ export interface TestRunRecord {
   started_at: string;
   finished_at: string | null;
 }
+
+export type CeoMemoryCategory =
+  | 'hard_rule'
+  | 'director_preference'
+  | 'entity_fact'
+  | 'decision_log'
+  | 'lesson_learned';
+
+export interface CeoMemory {
+  id: string;
+  company_id: string;
+  project_id: string | null;
+  category: CeoMemoryCategory;
+  title: string;
+  content: string;
+  tags: string[];
+  importance: number;
+  pinned: boolean;
+  status: 'active' | 'superseded' | 'archived';
+  superseded_by: string | null;
+  source_message_id: string | null;
+  hit_count: number;
+  last_used_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CeoMemorySummary {
+  id: string;
+  thread_key: string;
+  project_id: string | null;
+  summary: string;
+  open_commitments: string;
+  key_decisions: string;
+  message_count: number;
+  last_message_at: string | null;
+  updated_at: string;
+}

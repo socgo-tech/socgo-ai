@@ -92,6 +92,12 @@ export function buildCeoPlanPrompt(
     } | null;
     socialChannels?: { platform: string; name: string; url: string }[];
     aiConnections?: CeoAiConnectionsSummary;
+    ceoMemory?: {
+      coreRules: { id: string; category: string; title: string; content: string; pinned: boolean }[];
+      relevantMemories: { id: string; category: string; title: string; content: string; importance: number; pinned: boolean }[];
+      threadSummary: { summary: string; open_commitments: string; key_decisions: string; message_count: number; updated_at: string } | null;
+      companySummary: { summary: string; open_commitments: string; key_decisions: string } | null;
+    } | null;
     recentMessages?: { sender: string; content: string; created_at: string }[];
     today?: string;
   }
@@ -251,6 +257,50 @@ export function buildCeoPlanPrompt(
     '',
     '## Tri thức nội bộ liên quan:',
     knowledgeList,
+    context.ceoMemory &&
+    (context.ceoMemory.coreRules.length > 0 ||
+      context.ceoMemory.relevantMemories.length > 0 ||
+      context.ceoMemory.threadSummary ||
+      context.ceoMemory.companySummary)
+      ? [
+          '',
+          '## Bộ nhớ dài hạn của AI CEO (đã tự học & cập nhật mới nhất — BẮT BUỘC ghi nhớ và tuân thủ):',
+          ...(context.ceoMemory.coreRules.length > 0
+            ? [
+                '### Quy tắc cứng & Thói quen của Giám đốc:',
+                ...context.ceoMemory.coreRules.map(
+                  (r) => `- ${r.pinned ? '📌 ' : ''}[${r.category}] ${r.title}: ${r.content}`
+                ),
+              ]
+            : []),
+          ...(context.ceoMemory.threadSummary
+            ? [
+                '### Tóm tắt cuốn chiếu của luồng trao đổi này (nhớ mạch nhiều ngày trước):',
+                context.ceoMemory.threadSummary.summary,
+                context.ceoMemory.threadSummary.key_decisions
+                  ? `• Quyết định đã chốt: ${context.ceoMemory.threadSummary.key_decisions}`
+                  : '',
+                context.ceoMemory.threadSummary.open_commitments
+                  ? `• Cam kết/việc đang mở: ${context.ceoMemory.threadSummary.open_commitments}`
+                  : '',
+              ].filter(Boolean)
+            : []),
+          ...(context.ceoMemory.companySummary
+            ? [
+                '### Bối cảnh chung Toàn công ty gần đây:',
+                context.ceoMemory.companySummary.summary,
+              ]
+            : []),
+          ...(context.ceoMemory.relevantMemories.length > 0
+            ? [
+                '### Ký ức dài hạn liên quan trực tiếp tới yêu cầu này:',
+                ...context.ceoMemory.relevantMemories.map(
+                  (m) => `- [${m.category}] ${m.title}: ${m.content}`
+                ),
+              ]
+            : []),
+        ].join('\n')
+      : '',
     crmCategoriesList ? '\n## Danh mục dữ liệu khách hàng CRM hiện có:\n' + crmCategoriesList : '',
     zaloAccountsList ? '\n## Tài khoản Zalo cá nhân đã tích hợp sẵn trong hệ thống SocGO:\n' + zaloAccountsList : '',
     zaloGroupsList ? '\n## Danh sách Nhóm Zalo đã đồng bộ (dùng để chọn đúng tên nhóm khi chạy chiến dịch tương tác nhóm):\n' + zaloGroupsList : '',

@@ -18,6 +18,18 @@ import {
   resumeEmergencyStop,
   triggerEmergencyStop,
 } from '../emergency/emergencyService.js';
+import {
+  backfillMemoriesFromHistory,
+  createOrUpsertCeoMemory,
+  deleteCeoMemory,
+  learnFromDirectorMessage,
+  listCeoMemories,
+  listCeoMemorySummaries,
+  refreshThreadSummaryIfNeeded,
+  updateCeoMemory,
+  type CeoMemoryCategory,
+  type CeoMemoryStatus,
+} from '../memory/ceoMemoryService.js';
 
 export const ceoRouter = Router();
 
@@ -77,11 +89,94 @@ const replySchema = z.object({
   plan: z.union([planObjectSchema, z.string().min(1)]).nullable().optional(),
 });
 
-// List all CEO messages (optionally filtered by projectId)
+// List CEO messages with optional cursor pagination, filter & full-DB search
 ceoRouter.get('/messages', async (req, res, next) => {
   try {
     const projectId = typeof req.query.projectId === 'string' && req.query.projectId ? req.query.projectId : undefined;
-    const messages = await repo.listCeoMessages(projectId);
+    const rawLimit = typeof req.query.limit === 'string' ? parseInt(req.query.limit, 10) : NaN;
+    const before = typeof req.query.before === 'string' && req.query.before ? req.query.before : undefined;
+    const search = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    const filter = typeof req.query.filter === 'string' ? req.query.filter : 'all';
+
+    let messages: Array<{
+      id: string;
+      company_id: string;
+      project_id: string | null;
+      sender: 'director' | 'ceo';
+      content: string;
+      attachments: string[];
+      plan_data: PlanPayload | null;
+      approval_id: string | null;
+      status: string;
+      created_at: string;
+    }> = [];
+    let hasMore = false;
+    let nextBefore: string | null = null;
+    let total = 0;
+
+    if (Number.isFinite(rawLimit) || before || search || filter !== 'all') {
+      const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 5), 100) : 25;
+      const where: string[] = [];
+      const params: unknown[] = [];
+      let idx = 1;
+
+      if (projectId) {
+        where.push(`project_id = $${idx++}`);
+        params.push(projectId);
+      }
+      if (before) {
+        where.push(`created_at < $${idx++}::timestamptz`);
+        params.push(before);
+      }
+      if (search) {
+        where.push(`content ILIKE $${idx++}`);
+        params.push(`%${search}%`);
+      }
+      if (filter === 'chat') {
+        where.push(`content NOT LIKE '⚠️%' AND content NOT LIKE '📊%' AND content NOT LIKE 'KÍNH GỬI GIÁM ĐỐC%' AND content NOT LIKE 'BÁO CÁO %'`);
+      } else if (filter === 'reports') {
+        where.push(`(plan_data IS NOT NULL OR content LIKE '⚠️%' OR content LIKE '📊%' OR content LIKE 'KÍNH GỬI GIÁM ĐỐC%' OR content LIKE 'BÁO CÁO %')`);
+      }
+
+      const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+      const countWhere: string[] = [];
+      const countParams: unknown[] = [];
+      let cIdx = 1;
+      if (projectId) {
+        countWhere.push(`project_id = $${cIdx++}`);
+        countParams.push(projectId);
+      }
+      if (search) {
+        countWhere.push(`content ILIKE $${cIdx++}`);
+        countParams.push(`%${search}%`);
+      }
+      if (filter === 'chat') {
+        countWhere.push(`content NOT LIKE '⚠️%' AND content NOT LIKE '📊%' AND content NOT LIKE 'KÍNH GỬI GIÁM ĐỐC%' AND content NOT LIKE 'BÁO CÁO %'`);
+      } else if (filter === 'reports') {
+        countWhere.push(`(plan_data IS NOT NULL OR content LIKE '⚠️%' OR content LIKE '📊%' OR content LIKE 'KÍNH GỬI GIÁM ĐỐC%' OR content LIKE 'BÁO CÁO %')`);
+      }
+      const countWhereSql = countWhere.length > 0 ? `WHERE ${countWhere.join(' AND ')}` : '';
+
+      const [rowsRes, countRes] = await Promise.all([
+        getPool().query(
+          `SELECT * FROM public.ceo_messages ${whereSql} ORDER BY created_at DESC, id DESC LIMIT $${idx}`,
+          [...params, limit + 1]
+        ),
+        getPool()
+          .query<{ total: number }>(`SELECT COUNT(*)::int AS total FROM public.ceo_messages ${countWhereSql}`, countParams)
+          .catch(() => ({ rows: [{ total: 0 }] })),
+      ]);
+
+      hasMore = rowsRes.rows.length > limit;
+      const sliced = hasMore ? rowsRes.rows.slice(0, limit) : rowsRes.rows;
+      messages = sliced.reverse();
+      nextBefore = hasMore && messages.length > 0 ? messages[0].created_at : null;
+      total = countRes.rows[0]?.total ?? messages.length;
+    } else {
+      messages = (await repo.listCeoMessages(projectId)) as typeof messages;
+      total = messages.length;
+    }
+
     const approvalIds = Array.from(
       new Set(messages.map((m) => m.approval_id).filter((id): id is string => Boolean(id)))
     );
@@ -98,7 +193,14 @@ ceoRouter.get('/messages', async (req, res, next) => {
       ...m,
       approval: m.approval_id ? approvalMap.get(m.approval_id) || null : null,
     }));
-    res.json({ data: enriched });
+    res.json({
+      data: enriched,
+      meta: {
+        has_more: hasMore,
+        next_before: nextBefore,
+        total,
+      },
+    });
   } catch (err) {
     next(err);
   }
@@ -122,6 +224,19 @@ ceoRouter.post('/messages', async (req, res, next) => {
     });
     if (body.clientRequestId) rememberClientRequest(body.clientRequestId, message);
     broadcastRealtime('ceo_messages', 'INSERT', message.id);
+
+    // Tự học ký ức dài hạn & nén tóm tắt cuốn chiếu ở nền (0ms trễ với giao diện chat)
+    void learnFromDirectorMessage({
+      companyId: message.company_id,
+      projectId: message.project_id,
+      messageId: message.id,
+      content: body.content,
+    }).catch(() => {});
+    void refreshThreadSummaryIfNeeded({
+      companyId: message.company_id,
+      projectId: message.project_id,
+      force: false,
+    }).catch(() => {});
 
     // Chế độ khẩn cấp qua chat CEO: xử lý TỨC THÌ 0ms không chờ worker/AI
     const normCmd = body.content
@@ -648,4 +763,96 @@ ceoRouter.get('/tts', async (req, res, next) => {
 
 ceoRouter.get('/asr-status', async (_req, res) => {
   res.json({ data: { available: await isVietAsrUp() } });
+});
+
+// ==================== TRÍ NHỚ DÀI HẠN AI CEO (BỘ NÃO 4 TẦNG) ====================
+const createMemorySchema = z.object({
+  category: z.enum(['hard_rule', 'director_preference', 'entity_fact', 'decision_log', 'lesson_learned']),
+  title: z.string().trim().min(2).max(160),
+  content: z.string().trim().min(2).max(1200),
+  importance: z.number().int().min(1).max(5).optional(),
+  pinned: z.boolean().optional(),
+  projectId: z.string().uuid().nullable().optional(),
+  tags: z.array(z.string()).optional(),
+});
+
+const updateMemorySchema = z.object({
+  category: z.enum(['hard_rule', 'director_preference', 'entity_fact', 'decision_log', 'lesson_learned']).optional(),
+  title: z.string().trim().min(2).max(160).optional(),
+  content: z.string().trim().min(2).max(1200).optional(),
+  importance: z.number().int().min(1).max(5).optional(),
+  pinned: z.boolean().optional(),
+  status: z.enum(['active', 'superseded', 'archived']).optional(),
+  tags: z.array(z.string()).optional(),
+});
+
+ceoRouter.get('/memories', async (req, res, next) => {
+  try {
+    const category = typeof req.query.category === 'string' ? req.query.category : undefined;
+    const status = (typeof req.query.status === 'string' ? req.query.status : 'active') as CeoMemoryStatus | 'all';
+    const search = typeof req.query.q === 'string' ? req.query.q : undefined;
+    const [memories, summaries] = await Promise.all([
+      listCeoMemories({ category, status, search, limit: 150 }),
+      listCeoMemorySummaries(),
+    ]);
+    res.json({ data: memories, summaries });
+  } catch (err) {
+    next(err);
+  }
+});
+
+ceoRouter.post('/memories', async (req, res, next) => {
+  try {
+    const body = createMemorySchema.parse(req.body);
+    const result = await createOrUpsertCeoMemory({
+      category: body.category as CeoMemoryCategory,
+      title: body.title,
+      content: body.content,
+      importance: body.importance ?? 4,
+      pinned: body.pinned ?? body.category === 'hard_rule',
+      projectId: body.projectId ?? null,
+      tags: body.tags ?? [],
+    });
+    res.status(201).json({ data: result.memory, superseded_count: result.supersededCount });
+  } catch (err) {
+    next(err);
+  }
+});
+
+ceoRouter.patch('/memories/:id', async (req, res, next) => {
+  try {
+    const id = z.string().uuid().parse(req.params.id);
+    const body = updateMemorySchema.parse(req.body);
+    const updated = await updateCeoMemory(id, body);
+    if (!updated) {
+      res.status(404).json({ error: { message: 'Không tìm thấy ký ức này.' } });
+      return;
+    }
+    res.json({ data: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+ceoRouter.delete('/memories/:id', async (req, res, next) => {
+  try {
+    const id = z.string().uuid().parse(req.params.id);
+    const ok = await deleteCeoMemory(id);
+    if (!ok) {
+      res.status(404).json({ error: { message: 'Không tìm thấy ký ức cần xóa.' } });
+      return;
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+ceoRouter.post('/memories/backfill', async (_req, res, next) => {
+  try {
+    const stats = await backfillMemoriesFromHistory();
+    res.json({ data: stats });
+  } catch (err) {
+    next(err);
+  }
 });

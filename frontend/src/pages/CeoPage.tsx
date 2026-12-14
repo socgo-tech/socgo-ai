@@ -3,13 +3,18 @@ import { Link, useSearchParams } from 'react-router-dom';
 import {
   Activity,
   ArrowRight,
+  Brain,
   Building2,
   Check,
   CheckCheck,
+  ChevronDown,
+  ChevronUp,
   Clock,
   ExternalLink,
   FileText,
   FolderKanban,
+  History,
+  Loader2,
   Lock,
   Menu,
   Paperclip,
@@ -33,6 +38,7 @@ import {
 } from '@/lib/autoApprove';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { AiAvatar } from '@/components/AiAvatar';
+import { CeoMemoryDialog } from '@/components/CeoMemoryDialog';
 import { AttachmentPreviewStrip } from '@/components/AttachmentPreviewStrip';
 import { useAttachments } from '@/hooks/useAttachments';
 import { useVoiceInput } from '@/hooks/useVoiceInput';
@@ -47,6 +53,15 @@ const STARTER_PROMPTS = [
   'Đề xuất phương án tăng tốc thu hút tài xế mới trên Zalo & Facebook.',
 ];
 
+function isLongOrSystemReport(content: string): boolean {
+  const s = (content || '').trim();
+  if (s.length > 420) return true;
+  if (/^(KÍNH GỬI GIÁM ĐỐC|BÁO CÁO |⚠️ \*\*\[Giám sát CEO\]|📊 \*\*Báo cáo)/i.test(s) && s.length > 180) {
+    return true;
+  }
+  return false;
+}
+
 export function CeoPage() {
   const { showToast } = useToast();
   const messagesContainerRef = useRef<HTMLDivElement>(null);
@@ -57,6 +72,15 @@ export function CeoPage() {
   const [searchParams] = useSearchParams();
   const initialProjectId = searchParams.get('projectId') || '';
   const [messages, setMessages] = useState<CeoMessage[]>([]);
+  const [hasMoreMessages, setHasMoreMessages] = useState(false);
+  const [nextBefore, setNextBefore] = useState<string | null>(null);
+  const [totalMessages, setTotalMessages] = useState(0);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [chatFilter, setChatFilter] = useState<'all' | 'chat' | 'reports'>('all');
+  const [chatSearch, setChatSearch] = useState('');
+  const [expandedMsgIds, setExpandedMsgIds] = useState<Record<string, boolean>>({});
+  const [memoryOpen, setMemoryOpen] = useState(false);
+  const [memoryCount, setMemoryCount] = useState<number>(0);
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectQuery, setProjectQuery] = useState('');
   const [filterProjectId, setFilterProjectId] = useState<string>(initialProjectId);
@@ -89,17 +113,50 @@ export function CeoPage() {
   const [savingAutoApprove, setSavingAutoApprove] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (opts?: { reset?: boolean }) => {
     try {
-      const [msgs, projs, monRes, settingsRes] = await Promise.all([
-        api.listCeoMessages(filterProjectId || undefined),
+      const [msgRes, projs, monRes, settingsRes, memRes] = await Promise.all([
+        api.listCeoMessagesPaged({
+          projectId: filterProjectId || undefined,
+          limit: 25,
+          q: chatSearch.trim() || undefined,
+          filter: chatFilter,
+        }),
         api.listProjects(),
         api.listCeoMonitorLogs(15).catch(() => ({ data: [], meta: { monitor_interval_minutes: 15, last_monitor_run_at: null, last_monitor_status: 'ok' } })),
         api.getSettings().catch(() => null),
+        api.listCeoMemories().catch(() => null),
       ]);
-      setMessages(msgs);
+      const latest = msgRes.data || [];
+      setTotalMessages(msgRes.meta?.total ?? latest.length);
+
+      if (opts?.reset) {
+        setMessages(latest);
+        setHasMoreMessages(Boolean(msgRes.meta?.has_more));
+        setNextBefore(msgRes.meta?.next_before ?? null);
+      } else {
+        setMessages((prev) => {
+          if (prev.length <= 25) {
+            setHasMoreMessages(Boolean(msgRes.meta?.has_more));
+            setNextBefore(msgRes.meta?.next_before ?? null);
+            return latest;
+          }
+          // Giữ lại các tin cũ hơn đã tải, chỉ cập nhật & nối thêm tin mới nhất ở cuối
+          const latestMap = new Map(latest.map((m) => [m.id, m]));
+          const merged = prev.map((m) => latestMap.get(m.id) || m);
+          const existingIds = new Set(merged.map((m) => m.id));
+          for (const m of latest) {
+            if (!existingIds.has(m.id)) merged.push(m);
+          }
+          return merged;
+        });
+      }
+
       setProjects(projs);
       setMonitorLogs(monRes.data || []);
+      if (memRes?.data) {
+        setMemoryCount(memRes.data.length);
+      }
       if (monRes.meta?.monitor_interval_minutes) {
         setMonitorIntervalMin(monRes.meta.monitor_interval_minutes);
       }
@@ -113,10 +170,46 @@ export function CeoPage() {
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Không thể tải hội thoại AI CEO.');
     }
-  }, [filterProjectId, showToast]);
+  }, [filterProjectId, chatSearch, chatFilter, showToast]);
+
+  const handleLoadOlder = async () => {
+    if (!nextBefore || loadingOlder) return;
+    setLoadingOlder(true);
+    const el = messagesContainerRef.current;
+    const prevScrollHeight = el ? el.scrollHeight : 0;
+    const prevScrollTop = el ? el.scrollTop : 0;
+    try {
+      const res = await api.listCeoMessagesPaged({
+        projectId: filterProjectId || undefined,
+        limit: 25,
+        before: nextBefore,
+        q: chatSearch.trim() || undefined,
+        filter: chatFilter,
+      });
+      const older = res.data || [];
+      setHasMoreMessages(Boolean(res.meta?.has_more));
+      setNextBefore(res.meta?.next_before ?? null);
+      if (older.length > 0) {
+        setMessages((prev) => {
+          const existing = new Set(prev.map((m) => m.id));
+          const uniqueOlder = older.filter((m) => !existing.has(m.id));
+          return [...uniqueOlder, ...prev];
+        });
+        window.requestAnimationFrame(() => {
+          if (el) {
+            el.scrollTop = prevScrollTop + (el.scrollHeight - prevScrollHeight);
+          }
+        });
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không tải thêm được tin nhắn cũ.');
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
 
   useEffect(() => {
-    loadData();
+    void loadData({ reset: true });
   }, [loadData]);
 
   useRealtime(['ceo_messages', 'approvals', 'ceo_monitor_logs', 'projects', 'tasks', 'settings'], loadData);
@@ -349,7 +442,6 @@ export function CeoPage() {
     if (!el) return;
     const threadChanged = prevThreadRef.current !== filterProjectId;
     prevThreadRef.current = filterProjectId;
-    // Dùng rAF để đợi DOM render xong tin nhắn mới rồi cuộn mượt xuống cuối (khắc phục lỗi messages.length cố định = 250)
     const raf = window.requestAnimationFrame(() => {
       el.scrollTo({
         top: el.scrollHeight,
@@ -357,7 +449,7 @@ export function CeoPage() {
       });
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [lastMessageId, messages.length, filterProjectId]);
+  }, [lastMessageId, filterProjectId]);
 
   const activeProject = useMemo(
     () => projects.find((p) => p.id === filterProjectId) || null,
@@ -664,6 +756,20 @@ export function CeoPage() {
             <button
               type="button"
               className="btn ghost sm ceo-mon-btn"
+              title="Trí nhớ dài hạn AI CEO (Bộ não 4 tầng)"
+              onClick={() => setMemoryOpen(true)}
+            >
+              <Brain style={{ width: 14, height: 14 }} />
+              <span className="ceo-mon-label">Trí nhớ CEO</span>
+              {memoryCount > 0 && (
+                <span className="badge blue" style={{ marginLeft: 2 }}>
+                  {memoryCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              className="btn ghost sm ceo-mon-btn"
               title="Nhật ký giám sát CEO"
               onClick={() => setMonitorOpen(true)}
             >
@@ -682,10 +788,79 @@ export function CeoPage() {
           </div>
         </header>
 
+        {/* Compact Filter & Search Bar */}
+        <div
+          className="between wrap"
+          style={{
+            gap: 8,
+            padding: '8px 20px',
+            borderBottom: '1px solid var(--border)',
+            background: 'var(--surface-subtle, #f8fafc)',
+          }}
+        >
+          <div className="row wrap" style={{ gap: 4 }}>
+            {(
+              [
+                { id: 'all', label: 'Tất cả' },
+                { id: 'chat', label: 'Trao đổi trực tiếp' },
+                { id: 'reports', label: 'Báo cáo & Kế hoạch' },
+              ] as Array<{ id: 'all' | 'chat' | 'reports'; label: string }>
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                className={`btn sm ${chatFilter === tab.id ? 'primary' : 'ghost'}`}
+                onClick={() => setChatFilter(tab.id)}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+          <div className="row" style={{ gap: 8 }}>
+            {totalMessages > 0 && (
+              <span className="tiny muted">
+                Hiển thị {messages.length}/{totalMessages} tin
+              </span>
+            )}
+            <div className="row" style={{ gap: 5, position: 'relative' }}>
+              <Search style={{ width: 13, height: 13, color: 'var(--muted)' }} />
+              <input
+                type="search"
+                className="field"
+                style={{ padding: '4px 8px', fontSize: 12, width: 190 }}
+                placeholder="Tìm trong lịch sử chat..."
+                value={chatSearch}
+                onChange={(e) => setChatSearch(e.target.value)}
+              />
+            </div>
+          </div>
+        </div>
+
         {/* Centered Editorial Message Stream */}
         <div className="ceo-stream" id="messages" ref={messagesContainerRef}>
           <div className="ceo-stream-inner">
             <LiveQueueBar />
+            {hasMoreMessages && (
+              <div style={{ display: 'flex', justifyContent: 'center', margin: '6px 0 12px' }}>
+                <button
+                  type="button"
+                  className="btn sm"
+                  disabled={loadingOlder}
+                  onClick={() => void handleLoadOlder()}
+                >
+                  {loadingOlder ? (
+                    <Loader2 className="voice-spin" style={{ width: 13, height: 13 }} />
+                  ) : (
+                    <History style={{ width: 13, height: 13 }} />
+                  )}
+                  <span>
+                    {loadingOlder
+                      ? 'Đang tải tin cũ hơn...'
+                      : `Xem thêm tin nhắn cũ hơn (còn ${Math.max(0, totalMessages - messages.length)} tin)`}
+                  </span>
+                </button>
+              </div>
+            )}
             {messages.length === 0 ? (
               <div className="ceo-empty">
                 <AiAvatar name="AI CEO" size={56} status="active" rounded="squircle" />
@@ -778,7 +953,62 @@ export function CeoPage() {
                             <SpeakButton id={msg.id} text={msg.content} />
                           </div>
 
-                          <div className="ceo-ai-prose">{msg.content}</div>
+                          {(() => {
+                            const collapsible = isLongOrSystemReport(msg.content);
+                            const expanded = Boolean(expandedMsgIds[msg.id]);
+                            if (!collapsible || expanded) {
+                              return (
+                                <>
+                                  <div className="ceo-ai-prose">{msg.content}</div>
+                                  {collapsible && (
+                                    <button
+                                      type="button"
+                                      className="btn ghost sm"
+                                      style={{ alignSelf: 'flex-start', padding: '2px 8px', fontSize: 12, marginTop: 2 }}
+                                      onClick={() =>
+                                        setExpandedMsgIds((prev) => ({ ...prev, [msg.id]: false }))
+                                      }
+                                    >
+                                      <ChevronUp style={{ width: 13, height: 13 }} />
+                                      <span>Thu gọn</span>
+                                    </button>
+                                  )}
+                                </>
+                              );
+                            }
+                            return (
+                              <>
+                                <div
+                                  className="ceo-ai-prose"
+                                  style={{
+                                    display: '-webkit-box',
+                                    WebkitLineClamp: 3,
+                                    WebkitBoxOrient: 'vertical',
+                                    overflow: 'hidden',
+                                  }}
+                                >
+                                  {msg.content}
+                                </div>
+                                <button
+                                  type="button"
+                                  className="btn ghost sm"
+                                  style={{
+                                    alignSelf: 'flex-start',
+                                    padding: '2px 8px',
+                                    fontSize: 12,
+                                    marginTop: 2,
+                                    color: 'var(--primary-text, #003cb3)',
+                                  }}
+                                  onClick={() =>
+                                    setExpandedMsgIds((prev) => ({ ...prev, [msg.id]: true }))
+                                  }
+                                >
+                                  <ChevronDown style={{ width: 13, height: 13 }} />
+                                  <span>Xem đầy đủ</span>
+                                </button>
+                              </>
+                            );
+                          })()}
 
                           <OutputMedia
                             files={[
@@ -1182,6 +1412,13 @@ export function CeoPage() {
           </div>
         </DialogContent>
       </Dialog>
+
+      {/* Modal Trí nhớ dài hạn AI CEO (Bộ não 4 tầng) */}
+      <CeoMemoryDialog
+        open={memoryOpen}
+        onOpenChange={setMemoryOpen}
+        onCountChange={setMemoryCount}
+      />
     </div>
   );
 }

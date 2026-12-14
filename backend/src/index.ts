@@ -39,6 +39,7 @@ import { assetRouter } from './assets/assetRouter.js';
 import { emergencyRouter } from './emergency/emergencyRouter.js';
 import { handleGetFullHealth, systemTestsRouter } from './health/healthRouter.js';
 import { startDailySelfTestScheduler } from './health/healthService.js';
+import { startCeoMemoryScheduler } from './memory/ceoMemoryService.js';
 import { errorHandler } from './utils/errors.js';
 import { logInfo, logWarn, requestLogger } from './utils/logger.js';
 import { closeAllSseClients, registerSseClient } from './utils/realtime.js';
@@ -209,6 +210,7 @@ async function bootstrap() {
     startAutoApprover();
     startRecurringTaskScheduler();
     startDailySelfTestScheduler();
+    startCeoMemoryScheduler();
   });
   // Giữ kết nối với Nginx lâu hơn keepalive của Nginx để tránh "upstream prematurely closed" → 502
   server.keepAliveTimeout = 75_000;
