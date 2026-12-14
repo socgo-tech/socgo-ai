@@ -16941,3 +16941,466 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
     overflow-x: visible !important;
   }
 }
+
+/* ==========================================================================
+   Zalo Unified Inbox — Mobile-First UX (10-50+ Zalo Accounts, Bottom Sheets)
+   ========================================================================== */
+.zm-account-bar,
+.zm-mobile-only,
+.zm-attach-tray,
+.zm-right-backdrop {
+  display: none;
+}
+
+/* Bottom Sheet Overlay & Container (shared by Account Switcher & Filter Sheet) */
+.zm-sheet-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 140;
+  background: rgba(15, 23, 42, 0.48);
+  backdrop-filter: blur(2px);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+.zm-sheet {
+  width: 100%;
+  max-width: 540px;
+  max-height: 82dvh;
+  background: var(--surface, #fff);
+  border-radius: 18px 18px 0 0;
+  box-shadow: 0 -10px 34px rgba(15, 23, 42, 0.22);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.zm-sheet-handle {
+  width: 38px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--border-strong, #cbd5e1);
+  margin: 9px auto 4px;
+  flex: 0 0 auto;
+}
+.zm-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 16px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 15px;
+  color: var(--ink);
+  flex: 0 0 auto;
+}
+.zm-sheet-search-wrap {
+  position: relative;
+  margin: 10px 14px 8px;
+  flex: 0 0 auto;
+}
+.zm-sheet-search-wrap input {
+  width: 100%;
+  height: 38px;
+  padding: 0 12px 0 34px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle, #f8fafc);
+  color: var(--ink);
+  font-size: 13.5px;
+  outline: none;
+}
+.zm-sheet-search-wrap input:focus {
+  border-color: var(--primary);
+  background: var(--surface, #fff);
+}
+.zm-sheet-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 14px 10px;
+  flex: 0 0 auto;
+}
+.zm-chip {
+  border: 1px solid var(--border);
+  background: var(--surface-subtle, #f8fafc);
+  color: var(--muted, #475569);
+  border-radius: 999px;
+  padding: 5px 11px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.zm-chip.active {
+  background: var(--primary, #0056e0);
+  border-color: var(--primary, #0056e0);
+  color: #ffffff;
+  font-weight: 600;
+}
+.zm-sheet-list {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 4px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.zm-acc-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+.zm-acc-row:hover {
+  background: var(--surface-subtle, #f8fafc);
+}
+.zm-acc-row.selected {
+  background: var(--primary-soft, #eff6ff);
+  border-color: color-mix(in srgb, var(--primary, #0056e0) 30%, transparent);
+}
+.zm-acc-row-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  color: inherit;
+  cursor: pointer;
+}
+.zm-pin-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 0;
+  background: transparent;
+  color: var(--muted, #94a3b8);
+  flex: 0 0 30px;
+  cursor: pointer;
+}
+.zm-pin-btn.pinned {
+  color: #f59e0b;
+}
+.zm-acc-ava-wrap {
+  position: relative;
+  flex: 0 0 auto;
+}
+.zm-acc-sheet-ava {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  object-fit: cover;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 700;
+  background: var(--primary-soft, #dbeafe);
+  color: var(--primary-text, #1d4ed8);
+}
+.zm-acc-status-dot {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 2px solid var(--surface, #fff);
+  background: #94a3b8;
+}
+.zm-acc-status-dot.on { background: #16a34a; }
+.zm-acc-status-dot.err { background: #ef4444; }
+.zm-acc-row-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13.5px;
+}
+.zm-acc-all-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: var(--primary, #0056e0);
+  color: #fff;
+  flex: 0 0 auto;
+}
+.zm-acc-all-ico.lg {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+}
+.zm-unread-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #ef4444;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  flex: 0 0 auto;
+}
+.zm-sheet-foot {
+  padding: 10px 14px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--surface, #fff);
+  flex: 0 0 auto;
+}
+.zm-filter-body {
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  overflow-y: auto;
+}
+.zm-filter-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.zm-filter-group .zm-sheet-chips {
+  padding: 0;
+}
+
+@media (max-width: 900px) {
+  .zalo-rail,
+  .zalo-desktop-only,
+  .zalo-composer-toolbar {
+    display: none !important;
+  }
+  .zm-mobile-only {
+    display: inline-flex !important;
+  }
+  .zalo-pc,
+  .zalo-pc.panel-closed {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+  .zalo-pc:not(.mobile-chat-open) .zalo-ws-chat {
+    display: none !important;
+  }
+  .zalo-pc.mobile-chat-open .zalo-ws-list {
+    display: none !important;
+  }
+  .zalo-mobile-back {
+    display: inline-grid !important;
+  }
+
+  /* Mobile Account Switcher Top Bar */
+  .zm-account-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+  }
+  .zm-account-picker-btn {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 38px;
+    padding: 0 10px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface, #fff);
+    color: var(--ink);
+    font-size: 13.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .zm-acc-mini-ava {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    object-fit: cover;
+    flex: 0 0 24px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 10px;
+    font-weight: 700;
+    background: var(--primary-soft, #dbeafe);
+    color: var(--primary-text, #1d4ed8);
+  }
+  .zm-acc-picker-name {
+    flex: 1 1 auto;
+    text-align: left;
+  }
+  .zm-head-icon-btn {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 38px;
+    height: 38px;
+    flex: 0 0 38px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface, #fff);
+    color: var(--ink);
+    cursor: pointer;
+    text-decoration: none;
+  }
+  .zm-head-icon-btn.has-active {
+    border-color: var(--primary);
+    background: var(--primary-soft, #eff6ff);
+    color: var(--primary-text, var(--primary));
+  }
+  .zm-filter-dot {
+    position: absolute;
+    top: -4px;
+    right: -4px;
+    min-width: 17px;
+    height: 17px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: var(--primary, #0056e0);
+    color: #fff;
+    font-size: 10px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  /* 4 Conversation Type Tabs — even 1 row, zero horizontal scroll */
+  .zalo-list-tabs {
+    display: grid !important;
+    grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+    gap: 2px !important;
+    overflow: visible !important;
+  }
+  .zalo-list-tab {
+    justify-content: center;
+    padding: 7px 2px !important;
+    font-size: 12px !important;
+    gap: 3px !important;
+    min-width: 0;
+  }
+
+  /* 1-Row Zalo Mobile Chat Composer */
+  .zalo-ws-composer {
+    padding: 8px 10px calc(8px + env(safe-area-inset-bottom)) !important;
+  }
+  .zalo-composer-input-row {
+    display: flex;
+    align-items: flex-end;
+    gap: 6px;
+  }
+  .zm-composer-btn {
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    flex: 0 0 36px;
+    border-radius: 50%;
+    border: 1px solid var(--border);
+    background: var(--surface-subtle, #f8fafc);
+    color: var(--muted, #475569);
+    cursor: pointer;
+  }
+  .zm-composer-btn.active {
+    background: var(--primary-soft, #eff6ff);
+    border-color: var(--primary);
+    color: var(--primary-text, var(--primary));
+  }
+  .zm-composer-ai-btn {
+    border-color: color-mix(in srgb, var(--primary) 30%, var(--border));
+    background: var(--primary-soft, #eff6ff);
+    color: var(--primary-text, var(--primary));
+  }
+  .zalo-send-btn {
+    width: 38px !important;
+    height: 38px !important;
+    min-width: 38px !important;
+    min-height: 38px !important;
+    padding: 0 !important;
+    border-radius: 50% !important;
+    justify-content: center !important;
+    flex: 0 0 38px !important;
+  }
+  .zalo-send-label {
+    display: none;
+  }
+
+  /* Quick Attach Tray (+ button) */
+  .zm-attach-tray {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+    padding: 8px 4px 10px;
+    margin-bottom: 6px;
+    border-bottom: 1px solid var(--border);
+  }
+  .zm-attach-item {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 5px;
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    padding: 4px 2px;
+  }
+  .zm-attach-ico {
+    width: 42px;
+    height: 42px;
+    border-radius: 12px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .zm-attach-ico.blue { background: #eff6ff; color: #2563eb; }
+  .zm-attach-ico.slate { background: #f1f5f9; color: #475569; }
+  .zm-attach-ico.purple { background: #f5f3ff; color: #7c3aed; }
+  .zm-attach-ico.amber { background: #fffbeb; color: #d97706; }
+
+  /* Right Panel (AI CSKH | Thông tin) as Mobile Bottom Sheet */
+  .zm-right-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 115;
+    background: rgba(15, 23, 42, 0.45);
+    backdrop-filter: blur(2px);
+  }
+  .zalo-ws-right {
+    position: fixed !important;
+    left: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    top: auto !important;
+    width: 100% !important;
+    height: min(78dvh, 620px) !important;
+    border-radius: 18px 18px 0 0 !important;
+    border-left: 0 !important;
+    z-index: 120 !important;
+    box-shadow: 0 -10px 34px rgba(15, 23, 42, 0.24) !important;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+}

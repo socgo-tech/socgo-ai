@@ -5,7 +5,9 @@ import {
   AtSign,
   Bell,
   BellOff,
+  Check,
   CheckCheck,
+  ChevronDown,
   Download,
   ExternalLink,
   FileText,
@@ -22,7 +24,9 @@ import {
   Search,
   Send,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
+  Star,
   Users,
   X,
 } from 'lucide-react';
@@ -602,6 +606,48 @@ export function ZaloInboxPage() {
   const [leadFilter, setLeadFilter] = useState('');
   const [dateRange, setDateRange] = useState<DateRangeValue>(INITIAL_DATE_RANGE);
   const [mobileChatOpen, setMobileChatOpen] = useState(false);
+
+  // Mobile-first sheets for managing 10-50+ Zalo accounts & compact chat UX
+  const [mobileAccountSheetOpen, setMobileAccountSheetOpen] = useState(false);
+  const [accountSearch, setAccountSearch] = useState('');
+  const [accountFilterMode, setAccountFilterMode] = useState<'all' | 'unread' | 'issue'>('all');
+  const [pinnedAccountIds, setPinnedAccountIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('socgo_zalo_pinned_accounts');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
+  const [mobileFilterSheetOpen, setMobileFilterSheetOpen] = useState(false);
+  const [mobileAttachMenuOpen, setMobileAttachMenuOpen] = useState(false);
+
+  const togglePinAccount = useCallback((accId: string) => {
+    setPinnedAccountIds((prev) => {
+      const next = prev.includes(accId) ? prev.filter((id) => id !== accId) : [accId, ...prev];
+      try {
+        localStorage.setItem('socgo_zalo_pinned_accounts', JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  }, []);
+
+  const activeFilterCount =
+    (campaignFilter ? 1 : 0) + (leadFilter ? 1 : 0) + (isDateRangeActive(dateRange) ? 1 : 0);
+
+  const selectedAccountObj = useMemo(
+    () => accounts.find((a) => a.id === selectedAccountId) || null,
+    [accounts, selectedAccountId]
+  );
+
+  const closeRightOnMobile = useCallback(() => {
+    if (window.innerWidth <= 900) {
+      setRightOpen(false);
+    }
+  }, []);
 
   // Right Panel (Zone D): collapsible + 2 tabs (AI CSKH | Thông tin)
   const [rightOpen, setRightOpen] = useState<boolean>(() => window.innerWidth >= 1200);
@@ -1430,20 +1476,81 @@ export function ZaloInboxPage() {
         {/* ZONE B: Conversation List */}
         <section className="zalo-ws-list">
           <div className="zalo-ws-list-head">
+            {/* Mobile Account Switcher + Filter Bar (replaces 56px left rail on <=900px) */}
+            <div className="zm-account-bar">
+              <button
+                type="button"
+                className="zm-account-picker-btn"
+                onClick={() => setMobileAccountSheetOpen(true)}
+                aria-label="Chọn tài khoản Zalo"
+              >
+                {selectedAccountObj ? (
+                  <>
+                    <ZaloAvatar
+                      src={selectedAccountObj.avatar}
+                      name={selectedAccountObj.name}
+                      className="zm-acc-mini-ava"
+                    />
+                    <span className="zm-acc-picker-name truncate">{selectedAccountObj.name}</span>
+                    {(unreadByAccount.get(selectedAccountObj.id) || 0) > 0 && (
+                      <span className="zm-unread-pill">
+                        {(unreadByAccount.get(selectedAccountObj.id) || 0) > 99
+                          ? '99+'
+                          : unreadByAccount.get(selectedAccountObj.id)}
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <span className="zm-acc-all-ico">
+                      <MessageSquare style={{ width: 14, height: 14 }} />
+                    </span>
+                    <span className="zm-acc-picker-name truncate">
+                      Tất cả ({accounts.length} nick)
+                    </span>
+                    {unreadTotal > 0 && (
+                      <span className="zm-unread-pill">{unreadTotal > 99 ? '99+' : unreadTotal}</span>
+                    )}
+                  </>
+                )}
+                <ChevronDown style={{ width: 15, height: 15, flexShrink: 0, opacity: 0.7 }} />
+              </button>
+
+              <button
+                type="button"
+                className={`zm-head-icon-btn ${activeFilterCount > 0 ? 'has-active' : ''}`}
+                onClick={() => setMobileFilterSheetOpen(true)}
+                title="Bộ lọc nâng cao"
+                aria-label="Bộ lọc nâng cao"
+              >
+                <SlidersHorizontal style={{ width: 16, height: 16 }} />
+                {activeFilterCount > 0 && <span className="zm-filter-dot">{activeFilterCount}</span>}
+              </button>
+
+              <Link
+                to="/zalo/accounts"
+                className="zm-head-icon-btn"
+                title="Thêm tài khoản Zalo"
+                aria-label="Thêm tài khoản Zalo"
+              >
+                <Plus style={{ width: 17, height: 17 }} />
+              </Link>
+            </div>
+
             <div className="row" style={{ gap: 6 }}>
               <div className="zalo-search-wrap">
                 <Search className="zalo-search-icon" />
                 <input
                   type="search"
                   aria-label="Tìm kiếm hội thoại Zalo"
-                  placeholder="Tìm kiếm..."
+                  placeholder="Tìm tên khách, nhóm, SĐT..."
                   value={searchText}
                   onChange={(e) => setSearchText(e.target.value)}
                 />
               </div>
               {campaigns.length > 0 && (
                 <select
-                  className="field"
+                  className="field zalo-desktop-only"
                   style={{ width: 92, minHeight: 34, padding: '4px 6px', fontSize: 11.5 }}
                   aria-label="Lọc theo chiến dịch"
                   value={campaignFilter}
@@ -1459,7 +1566,7 @@ export function ZaloInboxPage() {
               )}
             </div>
 
-            <div className="row" style={{ gap: 6 }}>
+            <div className="row zalo-desktop-only" style={{ gap: 6 }}>
               <select
                 className="tasks-select"
                 style={{ flex: 1, minHeight: 28, padding: '2px 6px', fontSize: 11.5 }}
@@ -1878,7 +1985,82 @@ export function ZaloInboxPage() {
                   </div>
                 )}
 
+                {/* Mobile quick attach tray (+ button above 1-row composer) */}
+                {mobileAttachMenuOpen && (
+                  <div className="zm-attach-tray">
+                    <button
+                      type="button"
+                      className="zm-attach-item"
+                      disabled={uploadingFiles || sending}
+                      onClick={() => {
+                        setMobileAttachMenuOpen(false);
+                        imageInputRef.current?.click();
+                      }}
+                    >
+                      <span className="zm-attach-ico blue">
+                        <ImageIcon style={{ width: 17, height: 17 }} />
+                      </span>
+                      <span>Gửi ảnh</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="zm-attach-item"
+                      disabled={uploadingFiles || sending}
+                      onClick={() => {
+                        setMobileAttachMenuOpen(false);
+                        fileInputRef.current?.click();
+                      }}
+                    >
+                      <span className="zm-attach-ico slate">
+                        <Paperclip style={{ width: 17, height: 17 }} />
+                      </span>
+                      <span>Đính tệp</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="zm-attach-item"
+                      disabled={sending || !activeConv}
+                      onClick={() => {
+                        setMobileAttachMenuOpen(false);
+                        triggerAtButton();
+                      }}
+                    >
+                      <span className="zm-attach-ico purple">
+                        <AtSign style={{ width: 17, height: 17 }} />
+                      </span>
+                      <span>Tag @tên</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="zm-attach-item"
+                      disabled={(!chatInput.trim() && pendingFiles.length === 0) || sending}
+                      onClick={() => {
+                        setMobileAttachMenuOpen(false);
+                        void sendZaloMessage(chatInputRef.current?.value ?? chatInput, 'request_approval', true);
+                      }}
+                    >
+                      <span className="zm-attach-ico amber">
+                        <ShieldCheck style={{ width: 17, height: 17 }} />
+                      </span>
+                      <span>Trình duyệt</span>
+                    </button>
+                  </div>
+                )}
+
                 <div className="zalo-composer-input-row">
+                  <button
+                    type="button"
+                    className={`zm-composer-btn zm-mobile-only ${mobileAttachMenuOpen ? 'active' : ''}`}
+                    aria-label="Đính kèm ảnh, tệp hoặc tag tên"
+                    aria-expanded={mobileAttachMenuOpen}
+                    onClick={() => setMobileAttachMenuOpen((v) => !v)}
+                  >
+                    {mobileAttachMenuOpen ? (
+                      <X style={{ width: 18, height: 18 }} />
+                    ) : (
+                      <Plus style={{ width: 19, height: 19 }} />
+                    )}
+                  </button>
                   <textarea
                     ref={chatInputRef}
                     rows={1}
@@ -1932,13 +2114,25 @@ export function ZaloInboxPage() {
                     }}
                   />
                   <button
+                    type="button"
+                    className="zm-composer-btn zm-composer-ai-btn zm-mobile-only"
+                    title="Gợi ý AI CSKH"
+                    aria-label="Mở gợi ý AI CSKH"
+                    onClick={() => {
+                      setMobileAttachMenuOpen(false);
+                      openPanelOnTab('ai');
+                    }}
+                  >
+                    <Sparkles style={{ width: 17, height: 17 }} />
+                  </button>
+                  <button
                     type="submit"
-                    className="btn primary"
+                    className="btn primary zalo-send-btn"
                     style={{ minHeight: 38, padding: '6px 14px' }}
                     disabled={sending || uploadingFiles || (!chatInput.trim() && pendingFiles.length === 0)}
                   >
                     <Send className="icon" style={{ width: 15, height: 15 }} />
-                    {sending ? 'Đang gửi...' : 'Gửi'}
+                    <span className="zalo-send-label">{sending ? 'Đang gửi...' : 'Gửi'}</span>
                   </button>
                 </div>
               </form>
@@ -1948,8 +2142,15 @@ export function ZaloInboxPage() {
 
         {/* ZONE D: Right Tabbed Contextual Panel (AI CSKH | Thông tin) */}
         {rightOpen && (
-          <aside className="zalo-ws-right">
-            <div className="zalo-right-tabs">
+          <>
+            <div
+              className="zm-sheet-backdrop zm-right-backdrop"
+              aria-hidden="true"
+              onClick={() => setRightOpen(false)}
+            />
+            <aside className="zalo-ws-right">
+              <div className="zm-sheet-handle zm-mobile-only" aria-hidden="true" />
+              <div className="zalo-right-tabs">
               <div className="row" style={{ gap: 4 }}>
                 <button
                   type="button"
@@ -2014,7 +2215,10 @@ export function ZaloInboxPage() {
                         type="button"
                         className="btn sm grow"
                         disabled={!activeConv || !aiDraft.trim()}
-                        onClick={() => insertIntoComposer(aiDraft)}
+                        onClick={() => {
+                          insertIntoComposer(aiDraft);
+                          closeRightOnMobile();
+                        }}
                       >
                         Đưa vào ô chat
                       </button>
@@ -2022,7 +2226,10 @@ export function ZaloInboxPage() {
                         type="button"
                         className="btn primary sm grow"
                         disabled={!activeConv || !aiDraft.trim() || sending}
-                        onClick={() => void sendZaloMessage(aiDraft, 'approve_and_send', false)}
+                        onClick={() => {
+                          void sendZaloMessage(aiDraft, 'approve_and_send', false);
+                          closeRightOnMobile();
+                        }}
                       >
                         <Send className="icon" style={{ width: 13, height: 13 }} />
                         Duyệt gửi
@@ -2043,7 +2250,10 @@ export function ZaloInboxPage() {
                           type="button"
                           className="zalo-quick-tpl"
                           disabled={!activeConv}
-                          onClick={() => insertIntoComposer(tpl)}
+                          onClick={() => {
+                            insertIntoComposer(tpl);
+                            closeRightOnMobile();
+                          }}
                         >
                           {tpl}
                         </button>
@@ -2289,8 +2499,312 @@ export function ZaloInboxPage() {
               )}
             </div>
           </aside>
+          </>
         )}
       </div>
+
+      {/* MOBILE BOTTOM SHEET A: Account Switcher (Optimized for 10-50+ Zalo accounts) */}
+      {mobileAccountSheetOpen && (
+        <div
+          className="zm-sheet-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Chọn tài khoản Zalo"
+          onClick={() => setMobileAccountSheetOpen(false)}
+        >
+          <div className="zm-sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="zm-sheet-handle" aria-hidden="true" />
+            <div className="zm-sheet-head">
+              <strong>Chọn tài khoản Zalo ({accounts.length})</strong>
+              <button
+                type="button"
+                className="v2-icon-btn"
+                style={{ width: 32, height: 32 }}
+                aria-label="Đóng"
+                onClick={() => setMobileAccountSheetOpen(false)}
+              >
+                <X style={{ width: 16, height: 16 }} />
+              </button>
+            </div>
+
+            <div className="zm-sheet-search-wrap">
+              <Search className="zalo-search-icon" />
+              <input
+                type="search"
+                placeholder="Tìm tên nick hoặc SĐT Zalo..."
+                value={accountSearch}
+                onChange={(e) => setAccountSearch(e.target.value)}
+              />
+            </div>
+
+            {(() => {
+              const unreadAccCount = accounts.filter((a) => (unreadByAccount.get(a.id) || 0) > 0).length;
+              const issueAccCount = accounts.filter((a) => !isZaloOnline(a.status)).length;
+              const q = normalizeVi(accountSearch.trim());
+              const filteredAccounts = accounts
+                .filter((a) => {
+                  if (accountFilterMode === 'unread' && (unreadByAccount.get(a.id) || 0) === 0) return false;
+                  if (accountFilterMode === 'issue' && isZaloOnline(a.status)) return false;
+                  if (!q) return true;
+                  return (
+                    normalizeVi(a.name || '').includes(q) ||
+                    normalizeVi(a.phone || '').includes(q)
+                  );
+                })
+                .sort((a, b) => {
+                  const aPin = pinnedAccountIds.includes(a.id) ? 1 : 0;
+                  const bPin = pinnedAccountIds.includes(b.id) ? 1 : 0;
+                  if (aPin !== bPin) return bPin - aPin;
+                  const aUn = unreadByAccount.get(a.id) || 0;
+                  const bUn = unreadByAccount.get(b.id) || 0;
+                  if (aUn !== bUn) return bUn - aUn;
+                  const aOn = isZaloOnline(a.status) ? 1 : 0;
+                  const bOn = isZaloOnline(b.status) ? 1 : 0;
+                  if (aOn !== bOn) return bOn - aOn;
+                  return (a.name || '').localeCompare(b.name || '', 'vi');
+                });
+
+              return (
+                <>
+                  <div className="zm-sheet-chips">
+                    <button
+                      type="button"
+                      className={`zm-chip ${accountFilterMode === 'all' ? 'active' : ''}`}
+                      onClick={() => setAccountFilterMode('all')}
+                    >
+                      Tất cả ({accounts.length})
+                    </button>
+                    <button
+                      type="button"
+                      className={`zm-chip ${accountFilterMode === 'unread' ? 'active' : ''}`}
+                      onClick={() => setAccountFilterMode('unread')}
+                    >
+                      Có tin mới ({unreadAccCount})
+                    </button>
+                    <button
+                      type="button"
+                      className={`zm-chip ${accountFilterMode === 'issue' ? 'active' : ''}`}
+                      onClick={() => setAccountFilterMode('issue')}
+                    >
+                      Ngoại tuyến ({issueAccCount})
+                    </button>
+                  </div>
+
+                  <div className="zm-sheet-list">
+                    <button
+                      type="button"
+                      className={`zm-acc-row ${selectedAccountId === '' ? 'selected' : ''}`}
+                      onClick={() => {
+                        setSelectedAccountId('');
+                        setMobileAccountSheetOpen(false);
+                      }}
+                    >
+                      <span className="zm-acc-all-ico lg">
+                        <MessageSquare style={{ width: 17, height: 17 }} />
+                      </span>
+                      <div className="zm-acc-row-meta">
+                        <strong>Tất cả tài khoản Zalo</strong>
+                        <span className="tiny muted">Xem gộp {accounts.length} nick</span>
+                      </div>
+                      {unreadTotal > 0 && (
+                        <span className="zm-unread-pill">{unreadTotal > 99 ? '99+' : unreadTotal}</span>
+                      )}
+                      {selectedAccountId === '' && <Check style={{ width: 16, height: 16, color: 'var(--primary)' }} />}
+                    </button>
+
+                    {filteredAccounts.length === 0 ? (
+                      <div className="empty" style={{ padding: 24 }}>
+                        <p className="small muted">Không tìm thấy tài khoản Zalo phù hợp.</p>
+                      </div>
+                    ) : (
+                      filteredAccounts.map((acc) => {
+                        const accUnread = unreadByAccount.get(acc.id) || 0;
+                        const online = isZaloOnline(acc.status);
+                        const isPinned = pinnedAccountIds.includes(acc.id);
+                        return (
+                          <div
+                            key={acc.id}
+                            className={`zm-acc-row ${selectedAccountId === acc.id ? 'selected' : ''}`}
+                          >
+                            <button
+                              type="button"
+                              className={`zm-pin-btn ${isPinned ? 'pinned' : ''}`}
+                              title={isPinned ? 'Bỏ ghim nick' : 'Ghim nick lên đầu'}
+                              aria-label={isPinned ? 'Bỏ ghim nick' : 'Ghim nick lên đầu'}
+                              onClick={() => togglePinAccount(acc.id)}
+                            >
+                              <Star style={{ width: 15, height: 15 }} fill={isPinned ? 'currentColor' : 'none'} />
+                            </button>
+                            <button
+                              type="button"
+                              className="zm-acc-row-main"
+                              onClick={() => {
+                                setSelectedAccountId(acc.id);
+                                setMobileAccountSheetOpen(false);
+                              }}
+                            >
+                              <span className="zm-acc-ava-wrap">
+                                <ZaloAvatar src={acc.avatar} name={acc.name} className="zm-acc-sheet-ava" />
+                                <span
+                                  className={`zm-acc-status-dot ${
+                                    online ? 'on' : acc.status === 'restricted' ? 'err' : 'off'
+                                  }`}
+                                />
+                              </span>
+                              <div className="zm-acc-row-meta">
+                                <strong className="truncate">{acc.name}</strong>
+                                <span className="tiny muted truncate">
+                                  {acc.phone || (online ? 'Đang hoạt động' : 'Ngoại tuyến')}
+                                </span>
+                              </div>
+                              {accUnread > 0 && (
+                                <span className="zm-unread-pill">{accUnread > 99 ? '99+' : accUnread}</span>
+                              )}
+                              {selectedAccountId === acc.id && (
+                                <Check style={{ width: 16, height: 16, color: 'var(--primary)', flexShrink: 0 }} />
+                              )}
+                            </button>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  <div className="zm-sheet-foot">
+                    <Link
+                      to="/zalo/accounts"
+                      className="btn primary"
+                      style={{ width: '100%', justifyContent: 'center' }}
+                      onClick={() => setMobileAccountSheetOpen(false)}
+                    >
+                      <Plus style={{ width: 15, height: 15 }} />
+                      Thêm tài khoản Zalo
+                    </Link>
+                  </div>
+                </>
+              );
+            })()}
+          </div>
+        </div>
+      )}
+
+      {/* MOBILE BOTTOM SHEET B: Advanced Conversation Filters */}
+      {mobileFilterSheetOpen && (
+        <div
+          className="zm-sheet-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Bộ lọc hội thoại Zalo"
+          onClick={() => setMobileFilterSheetOpen(false)}
+        >
+          <div className="zm-sheet zm-filter-sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="zm-sheet-handle" aria-hidden="true" />
+            <div className="zm-sheet-head">
+              <strong>Bộ lọc hội thoại</strong>
+              <button
+                type="button"
+                className="link-btn"
+                onClick={() => {
+                  setCampaignFilter('');
+                  setLeadFilter('');
+                  setDateRange(INITIAL_DATE_RANGE);
+                }}
+              >
+                Xóa lọc
+              </button>
+            </div>
+
+            <div className="zm-filter-body">
+              {campaigns.length > 0 && (
+                <div className="zm-filter-group">
+                  <label className="small strong" htmlFor="zm-camp-filter">
+                    Chiến dịch Zalo
+                  </label>
+                  <select
+                    id="zm-camp-filter"
+                    className="field"
+                    value={campaignFilter}
+                    onChange={(e) => setCampaignFilter(e.target.value)}
+                  >
+                    <option value="">Tất cả chiến dịch</option>
+                    {campaigns.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.code} · {c.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="zm-filter-group">
+                <div className="small strong">Nhãn khách hàng (Lead)</div>
+                <div className="zm-sheet-chips wrap">
+                  <button
+                    type="button"
+                    className={`zm-chip ${leadFilter === '' ? 'active' : ''}`}
+                    onClick={() => setLeadFilter('')}
+                  >
+                    Tất cả
+                  </button>
+                  {LEAD_OPTIONS.map((opt) => (
+                    <button
+                      key={opt}
+                      type="button"
+                      className={`zm-chip ${leadFilter === opt ? 'active' : ''}`}
+                      onClick={() => setLeadFilter(opt)}
+                    >
+                      {opt}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    className={`zm-chip ${leadFilter === '__none__' ? 'active' : ''}`}
+                    onClick={() => setLeadFilter('__none__')}
+                  >
+                    Chưa gắn nhãn
+                  </button>
+                </div>
+              </div>
+
+              <div className="zm-filter-group">
+                <div className="small strong">Thời gian</div>
+                <div className="zm-sheet-chips wrap">
+                  {(
+                    [
+                      ['all', 'Mọi lúc'],
+                      ['today', 'Hôm nay'],
+                      ['7d', '7 ngày qua'],
+                      ['30d', '30 ngày qua'],
+                      ['month', 'Tháng này'],
+                    ] as const
+                  ).map(([val, label]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      className={`zm-chip ${dateRange.preset === val ? 'active' : ''}`}
+                      onClick={() => setDateRange({ preset: val, from: '', to: '' })}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="zm-sheet-foot">
+              <button
+                type="button"
+                className="btn primary"
+                style={{ width: '100%', justifyContent: 'center' }}
+                onClick={() => setMobileFilterSheetOpen(false)}
+              >
+                Áp dụng ({filteredConversations.length} hội thoại)
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Full-screen Image Lightbox Preview */}
       {lightbox && (
         <div
