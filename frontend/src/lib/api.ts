@@ -931,7 +931,7 @@ export const api = {
     if (params?.province) qs.set('province', params.province);
     if (params?.region) qs.set('region', params.region);
     if (params?.search) qs.set('search', params.search);
-    if (params?.limit) qs.set('limit', String(params.limit));
+    if (params?.limit !== undefined) qs.set('limit', String(params.limit));
     if (params?.excludeFriends) qs.set('excludeFriends', '1');
     if (params?.excludeRecentDays) qs.set('excludeRecentDays', String(params.excludeRecentDays));
     const q = qs.toString() ? `?${qs.toString()}` : '';
@@ -1058,7 +1058,7 @@ export const api = {
     if (params?.province) qs.set('province', params.province);
     if (params?.region) qs.set('region', params.region);
     if (params?.search) qs.set('search', params.search);
-    if (params?.limit) qs.set('limit', String(params.limit));
+    if (params?.limit !== undefined) qs.set('limit', String(params.limit));
     if (params?.excludeRecentDays) qs.set('excludeRecentDays', String(params.excludeRecentDays));
     const q = qs.toString() ? `?${qs.toString()}` : '';
     const res = await request<{

@@ -127,7 +127,14 @@ export async function queryDirectoryPhoneTargets(
   const provFilter = normalizeViText(query.province || '').trim();
   const regFilter = normalizeViText(query.region || '').trim();
   const searchFilter = normalizeViText(query.search || '').trim();
-  const limit = query.limit && query.limit > 0 ? Math.min(200, Math.floor(query.limit)) : 30;
+  // limit === 0 nghĩa là "Lấy tất cả" (tối đa 10.000 SĐT/chiến dịch để chạy dần mỗi ngày cho tới khi xong)
+  const MAX_CAMPAIGN_TARGETS = 10_000;
+  const takeAll = query.limit === 0;
+  const limit = takeAll
+    ? MAX_CAMPAIGN_TARGETS
+    : query.limit && query.limit > 0
+    ? Math.min(MAX_CAMPAIGN_TARGETS, Math.floor(query.limit))
+    : 30;
 
   // Đẩy điều kiện tỉnh / từ khóa xuống SQL khi có để truy vấn nhanh ngay cả với kho >1 triệu đối tác
   const params: unknown[] = [config.defaultCompanyId, VN_MOBILE_SQL_RE];
@@ -147,8 +154,12 @@ export async function queryDirectoryPhoneTargets(
     );
   }
 
-  // Lấy dư một lô (tối đa 3000 dòng) để lọc chính xác ngành/miền/chống trùng rồi cắt đúng limit
-  const fetchLimit = indFilter || regFilter ? 3000 : Math.min(1500, Math.max(400, limit * 8));
+  // Lấy dư một lô để lọc chính xác ngành/miền/chống trùng rồi cắt đúng limit
+  const fetchLimit = takeAll
+    ? 15_000
+    : indFilter || regFilter
+    ? Math.min(15_000, Math.max(3000, limit * 4))
+    : Math.min(15_000, Math.max(500, limit * 3));
   params.push(fetchLimit);
 
   const sql = `

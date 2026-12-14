@@ -260,7 +260,8 @@ export function ZaloCreateCampaignPage() {
   } | null>(null);
   const [dirIndustry, setDirIndustry] = useState('');
   const [dirLocation, setDirLocation] = useState(''); // '' | 'region:Miền Bắc' | 'province:Hà Nội'
-  const [dirLimit, setDirLimit] = useState(initialTask === 'friend' ? 20 : 30);
+  const [dirLimit, setDirLimit] = useState(initialTask === 'friend' ? 50 : 100);
+  const [dirTakeAll, setDirTakeAll] = useState(false);
   const [dirExcludeFriends, setDirExcludeFriends] = useState(initialTask === 'friend');
   const [dirExcludeDays, setDirExcludeDays] = useState(14);
   const [dirLoading, setDirLoading] = useState(false);
@@ -286,7 +287,6 @@ export function ZaloCreateCampaignPage() {
   useEffect(() => {
     if (taskType === 'friend') {
       setDirExcludeFriends(true);
-      setDirLimit((prev) => (prev > 30 ? 20 : prev));
     }
   }, [taskType]);
 
@@ -301,7 +301,7 @@ export function ZaloCreateCampaignPage() {
         industry: dirIndustry || undefined,
         province,
         region,
-        limit: Math.max(1, Math.min(200, Number(dirLimit) || 20)),
+        limit: dirTakeAll ? 0 : Math.max(1, Math.min(10_000, Number(dirLimit) || 50)),
         excludeFriends: dirExcludeFriends,
         excludeRecentDays: dirExcludeDays,
       })
@@ -321,7 +321,7 @@ export function ZaloCreateCampaignPage() {
     return () => {
       cancelled = true;
     };
-  }, [targetSourceMode, dirIndustry, dirLocation, dirLimit, dirExcludeFriends, dirExcludeDays]);
+  }, [targetSourceMode, dirIndustry, dirLocation, dirLimit, dirTakeAll, dirExcludeFriends, dirExcludeDays]);
   // Kết bạn từ thành viên nhóm
   const [gmGroupKey, setGmGroupKey] = useState('');
   const [gmMembers, setGmMembers] = useState<ZaloGroupMember[]>([]);
@@ -1372,20 +1372,52 @@ export function ZaloCreateCampaignPage() {
                     </label>
                   </div>
 
-                  <div className="grid2" style={{ gap: 10, alignItems: 'end' }}>
-                    <label className="small strong">
-                      Số lượng SĐT lấy vào chiến dịch
-                      <input
-                        className="field"
-                        type="number"
-                        min={1}
-                        max={200}
-                        value={dirLimit}
-                        onChange={(e) => setDirLimit(Number(e.target.value))}
-                      />
-                    </label>
-
+                  <div className="grid2" style={{ gap: 10, alignItems: 'start' }}>
                     <div className="stack" style={{ gap: 6 }}>
+                      <label className="small strong">
+                        Số lượng SĐT lấy vào chiến dịch
+                        <input
+                          className="field"
+                          type="number"
+                          min={1}
+                          max={10000}
+                          disabled={dirTakeAll}
+                          placeholder={dirTakeAll ? 'Tất cả đối tác khớp bộ lọc' : 'VD: 100, 500, 1000...'}
+                          value={dirTakeAll ? dirTargets.length || '' : dirLimit}
+                          onChange={(e) => {
+                            setDirTakeAll(false);
+                            setDirLimit(Number(e.target.value));
+                          }}
+                        />
+                      </label>
+                      <div className="row wrap" style={{ gap: 5 }}>
+                        {[50, 200, 500, 1000].map((n) => (
+                          <button
+                            key={n}
+                            type="button"
+                            className={`btn sm ${!dirTakeAll && dirLimit === n ? 'primary' : 'ghost'}`}
+                            style={{ padding: '2px 9px', minHeight: 26, fontSize: 11.5 }}
+                            onClick={() => {
+                              setDirTakeAll(false);
+                              setDirLimit(n);
+                            }}
+                          >
+                            {n.toLocaleString('vi-VN')}
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          className={`btn sm ${dirTakeAll ? 'primary' : 'ghost'}`}
+                          style={{ padding: '2px 10px', minHeight: 26, fontSize: 11.5 }}
+                          onClick={() => setDirTakeAll((prev) => !prev)}
+                          title="Lấy toàn bộ SĐT khớp bộ lọc (tối đa 10.000/chiến dịch), hệ thống tự chạy dần theo hạn mức ngày cho tới khi xong"
+                        >
+                          Lấy tất cả
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="stack" style={{ gap: 7, paddingTop: 22 }}>
                       <label className="row tiny" style={{ gap: 7, cursor: 'pointer' }}>
                         <input
                           type="checkbox"
@@ -1402,6 +1434,9 @@ export function ZaloCreateCampaignPage() {
                         />
                         Bỏ qua SĐT đã nhắn/kết bạn trong 14 ngày qua
                       </label>
+                      <div className="tiny muted" style={{ lineHeight: 1.4 }}>
+                        Hệ thống tự động chia lịch chạy dần mỗi ngày theo trần an toàn ({taskType === 'friend' ? '20' : '30'}/ngày/nick) cho tới khi hoàn thành toàn bộ danh sách.
+                      </div>
                     </div>
                   </div>
 
