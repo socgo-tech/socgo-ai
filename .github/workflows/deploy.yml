@@ -1,8 +1,8 @@
 name: CI/CD Deploy SocGO AI (ceo.socgo.vn)
 
+# Đã chuyển sang tự động deploy trực tiếp trên VPS aaPanel (scripts/vps-deploy.sh).
+# Chỉ giữ workflow_dispatch để chạy tay khi cần, tránh báo lỗi đỏ do hết phút GitHub Actions.
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 concurrency:
