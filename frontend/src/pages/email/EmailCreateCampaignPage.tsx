@@ -491,45 +491,48 @@ export function EmailCreateCampaignPage() {
                         )}
                       </select>
                     </label>
+                  </div>
 
-                    <div className="st-field">
-                      <span>Số lượng gửi</span>
+                  <div className="emcreate-qty-bar">
+                    <div className="emcreate-qty-left">
+                      <label htmlFor="email-dir-qty">Số lượng gửi</label>
                       <input
-                        className="field"
+                        id="email-dir-qty"
+                        className="field emcreate-qty-input"
                         type="number"
                         min={1}
                         max={25000}
                         disabled={dirTakeAll}
-                        placeholder={dirTakeAll ? 'Gửi hết toàn bộ khớp bộ lọc' : 'VD: 200, 1000...'}
+                        placeholder={dirTakeAll ? 'Toàn bộ' : 'VD: 200'}
                         value={dirTakeAll ? dirTargets.length || '' : dirLimit}
                         onChange={(e) => {
                           setDirTakeAll(false);
                           setDirLimit(Number(e.target.value));
                         }}
                       />
-                      <div className="emcreate-quick-nums">
-                        {QUICK_LIMITS.map((n) => (
-                          <button
-                            key={n}
-                            type="button"
-                            className={`emcreate-quick-num ${!dirTakeAll && dirLimit === n ? 'active' : ''}`}
-                            onClick={() => {
-                              setDirTakeAll(false);
-                              setDirLimit(n);
-                            }}
-                          >
-                            {n.toLocaleString('vi-VN')}
-                          </button>
-                        ))}
+                    </div>
+                    <div className="emcreate-quick-nums">
+                      {QUICK_LIMITS.map((n) => (
                         <button
+                          key={n}
                           type="button"
-                          className={`emcreate-quick-num ${dirTakeAll ? 'active' : ''}`}
-                          onClick={() => setDirTakeAll((prev) => !prev)}
-                          title="Lấy toàn bộ email khớp bộ lọc, hệ thống tự động gửi dần mỗi ngày theo trần gửi cho tới khi hoàn thành"
+                          className={`emcreate-quick-num ${!dirTakeAll && dirLimit === n ? 'active' : ''}`}
+                          onClick={() => {
+                            setDirTakeAll(false);
+                            setDirLimit(n);
+                          }}
                         >
-                          Lấy tất cả
+                          {n.toLocaleString('vi-VN')}
                         </button>
-                      </div>
+                      ))}
+                      <button
+                        type="button"
+                        className={`emcreate-quick-num ${dirTakeAll ? 'active' : ''}`}
+                        onClick={() => setDirTakeAll((prev) => !prev)}
+                        title="Lấy toàn bộ email khớp bộ lọc, hệ thống tự động gửi dần mỗi ngày theo trần gửi cho tới khi hoàn thành"
+                      >
+                        Lấy tất cả
+                      </button>
                     </div>
                   </div>
 

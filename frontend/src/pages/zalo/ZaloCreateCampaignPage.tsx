@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
+  Building2,
   Download,
   FileSpreadsheet,
   Info,
@@ -30,6 +31,7 @@ import { getInitials, normalizeVi } from '@/lib/utils';
 import { ZaloMediaPicker } from '@/components/ZaloMediaPicker';
 import { ZaloJoinGroupStudio } from '@/components/ZaloJoinGroupStudio';
 import { ZaloRadarHunterStudio } from '@/components/ZaloRadarHunterStudio';
+import '../email/email-campaigns.css';
 import type {
   CrmCustomer,
   CrmCustomerType,
@@ -1129,34 +1131,68 @@ export function ZaloCreateCampaignPage() {
                 />
               </label>
 
-              <label className="small strong">
-                Nguồn đối tượng
-                <select
-                  className="field"
-                  value={targetSourceMode}
-                  onChange={(e) => setTargetSourceMode(e.target.value as typeof targetSourceMode)}
+              <div className="stack" style={{ gap: 6 }}>
+                <span className="small strong">Nguồn đối tượng</span>
+                <div
+                  className={`emcreate-src-tabs cols-${Math.min(4, Math.max(1, SOURCES_BY_TASK[taskType].length))}`}
+                  role="tablist"
+                  aria-label="Nguồn đối tượng Zalo"
                 >
-                  {SOURCES_BY_TASK[taskType].map((m) => (
-                    <option key={m} value={m}>
-                      {m === 'contacts'
-                        ? `Danh bạ Zalo (${contacts.length})`
+                  {SOURCES_BY_TASK[taskType].map((m) => {
+                    const active = targetSourceMode === m;
+                    const label =
+                      m === 'contacts'
+                        ? 'Danh bạ Zalo'
                         : m === 'directory'
-                          ? `Danh bạ Đối Tác – SĐT di động (${(dirFacets?.total_businesses_with_mobile ?? 0).toLocaleString('vi-VN')})`
+                          ? 'Danh bạ Đối Tác'
                           : m === 'crm'
-                          ? `Khách hàng CRM (${crmReachableCustomers.length})`
-                          : m === 'groups'
-                            ? `Nhóm Zalo đã đồng bộ (${groups.length})`
-                            : m === 'group_members'
-                              ? `Thành viên nhóm Zalo (${groups.length} nhóm)`
+                            ? 'Khách hàng CRM'
+                            : m === 'groups'
+                              ? 'Nhóm Zalo'
+                              : m === 'group_members'
+                                ? 'Thành viên nhóm'
+                                : m === 'group_links'
+                                  ? 'Link nhóm / tệp'
+                                  : m === 'from_account_groups'
+                                    ? 'Từ nhóm nick khác'
+                                    : 'Excel / Nhập tay';
+                    const countText =
+                      m === 'contacts'
+                        ? contacts.length.toLocaleString('vi-VN')
+                        : m === 'directory'
+                          ? (dirFacets?.total_businesses_with_mobile ?? 0).toLocaleString('vi-VN')
+                          : m === 'crm'
+                            ? crmReachableCustomers.length.toLocaleString('vi-VN')
+                            : m === 'groups' || m === 'group_members' || m === 'from_account_groups'
+                              ? groups.length.toLocaleString('vi-VN')
                               : m === 'group_links'
-                                ? `Link nhóm / tệp TXT, CSV (${extractZaloGroupLinks(joinLinksText).length})`
-                                : m === 'from_account_groups'
-                                  ? `Link mời từ nhóm của nick khác (${groups.length})`
-                                  : 'Tệp Excel / CSV hoặc nhập tay'}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                                ? extractZaloGroupLinks(joinLinksText).length.toLocaleString('vi-VN')
+                                : '';
+                    return (
+                      <button
+                        key={m}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        className={`emcreate-src-tab ${active ? 'active' : ''}`}
+                        onClick={() => setTargetSourceMode(m)}
+                      >
+                        <span className="row" style={{ gap: 6, minWidth: 0 }}>
+                          {m === 'directory' ? (
+                            <Building2 style={{ width: 14, height: 14, flexShrink: 0 }} />
+                          ) : m === 'manual' ? (
+                            <FileSpreadsheet style={{ width: 14, height: 14, flexShrink: 0 }} />
+                          ) : (
+                            <Users style={{ width: 14, height: 14, flexShrink: 0 }} />
+                          )}
+                          <span className="truncate">{label}</span>
+                        </span>
+                        {countText && <span className="emcreate-src-count">{countText}</span>}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
 
               {targetSourceMode === 'group_links' && (
                 <div className="stack" style={{ gap: 12 }}>
@@ -1323,9 +1359,9 @@ export function ZaloCreateCampaignPage() {
 
               {targetSourceMode === 'directory' && (
                 <div className="stack" style={{ gap: 12 }}>
-                  <div className="grid2" style={{ gap: 10 }}>
-                    <label className="small strong">
-                      Ngành nghề (tự động phân loại)
+                  <div className="emcreate-filter-grid">
+                    <label className="st-field">
+                      <span>Ngành nghề</span>
                       <select
                         className="field"
                         value={dirIndustry}
@@ -1342,8 +1378,8 @@ export function ZaloCreateCampaignPage() {
                       </select>
                     </label>
 
-                    <label className="small strong">
-                      Vị trí địa lý (Miền / Tỉnh thành)
+                    <label className="st-field">
+                      <span>Khu vực / Tỉnh thành</span>
                       <select
                         className="field"
                         value={dirLocation}
@@ -1372,120 +1408,112 @@ export function ZaloCreateCampaignPage() {
                     </label>
                   </div>
 
-                  <div className="grid2" style={{ gap: 10, alignItems: 'start' }}>
-                    <div className="stack" style={{ gap: 6 }}>
-                      <label className="small strong">
-                        Số lượng SĐT lấy vào chiến dịch
-                        <input
-                          className="field"
-                          type="number"
-                          min={1}
-                          max={10000}
-                          disabled={dirTakeAll}
-                          placeholder={dirTakeAll ? 'Tất cả đối tác khớp bộ lọc' : 'VD: 100, 500, 1000...'}
-                          value={dirTakeAll ? dirTargets.length || '' : dirLimit}
-                          onChange={(e) => {
-                            setDirTakeAll(false);
-                            setDirLimit(Number(e.target.value));
-                          }}
-                        />
-                      </label>
-                      <div className="row wrap" style={{ gap: 5 }}>
-                        {[50, 200, 500, 1000].map((n) => (
-                          <button
-                            key={n}
-                            type="button"
-                            className={`btn sm ${!dirTakeAll && dirLimit === n ? 'primary' : 'ghost'}`}
-                            style={{ padding: '2px 9px', minHeight: 26, fontSize: 11.5 }}
-                            onClick={() => {
-                              setDirTakeAll(false);
-                              setDirLimit(n);
-                            }}
-                          >
-                            {n.toLocaleString('vi-VN')}
-                          </button>
-                        ))}
-                        <button
-                          type="button"
-                          className={`btn sm ${dirTakeAll ? 'primary' : 'ghost'}`}
-                          style={{ padding: '2px 10px', minHeight: 26, fontSize: 11.5 }}
-                          onClick={() => setDirTakeAll((prev) => !prev)}
-                          title="Lấy toàn bộ SĐT khớp bộ lọc (tối đa 10.000/chiến dịch), hệ thống tự chạy dần theo hạn mức ngày cho tới khi xong"
-                        >
-                          Lấy tất cả
-                        </button>
-                      </div>
+                  <div className="emcreate-qty-bar">
+                    <div className="emcreate-qty-left">
+                      <label htmlFor="zalo-dir-qty">Số lượng SĐT</label>
+                      <input
+                        id="zalo-dir-qty"
+                        className="field emcreate-qty-input"
+                        type="number"
+                        min={1}
+                        max={10000}
+                        disabled={dirTakeAll}
+                        placeholder={dirTakeAll ? 'Toàn bộ' : 'VD: 200'}
+                        value={dirTakeAll ? dirTargets.length || '' : dirLimit}
+                        onChange={(e) => {
+                          setDirTakeAll(false);
+                          setDirLimit(Number(e.target.value));
+                        }}
+                      />
                     </div>
-
-                    <div className="stack" style={{ gap: 7, paddingTop: 22 }}>
-                      <label className="row tiny" style={{ gap: 7, cursor: 'pointer' }}>
-                        <input
-                          type="checkbox"
-                          checked={dirExcludeFriends}
-                          onChange={(e) => setDirExcludeFriends(e.target.checked)}
-                        />
-                        Chỉ lấy người lạ (loại số đã kết bạn Zalo)
-                      </label>
-                      <label className="row tiny" style={{ gap: 7, cursor: 'pointer' }}>
-                        <input
-                          type="checkbox"
-                          checked={dirExcludeDays > 0}
-                          onChange={(e) => setDirExcludeDays(e.target.checked ? 14 : 0)}
-                        />
-                        Bỏ qua SĐT đã nhắn/kết bạn trong 14 ngày qua
-                      </label>
-                      <div className="tiny muted" style={{ lineHeight: 1.4 }}>
-                        Hệ thống tự động chia lịch chạy dần mỗi ngày theo trần an toàn ({taskType === 'friend' ? '20' : '30'}/ngày/nick) cho tới khi hoàn thành toàn bộ danh sách.
-                      </div>
+                    <div className="emcreate-quick-nums">
+                      {[50, 200, 500, 1000].map((n) => (
+                        <button
+                          key={n}
+                          type="button"
+                          className={`emcreate-quick-num ${!dirTakeAll && dirLimit === n ? 'active' : ''}`}
+                          onClick={() => {
+                            setDirTakeAll(false);
+                            setDirLimit(n);
+                          }}
+                        >
+                          {n.toLocaleString('vi-VN')}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        className={`emcreate-quick-num ${dirTakeAll ? 'active' : ''}`}
+                        onClick={() => setDirTakeAll((prev) => !prev)}
+                        title="Lấy toàn bộ SĐT khớp bộ lọc (tối đa 10.000/chiến dịch), hệ thống tự chạy dần theo hạn mức ngày cho tới khi xong"
+                      >
+                        Lấy tất cả
+                      </button>
                     </div>
                   </div>
 
-                  <div
-                    style={{
-                      padding: '10px 12px',
-                      borderRadius: 10,
-                      border: '1px solid var(--border)',
-                      background: 'var(--bg-soft, #f8fafc)',
-                    }}
-                  >
-                    {dirLoading ? (
-                      <div className="tiny muted">Đang lọc SĐT di động sạch từ Danh bạ Đối Tác...</div>
-                    ) : dirTargets.length === 0 ? (
-                      <div className="tiny muted">
+                  <div className="emcreate-toggles">
+                    <label className={`emcreate-toggle-chip ${dirExcludeFriends ? 'is-on' : ''}`}>
+                      <input
+                        type="checkbox"
+                        checked={dirExcludeFriends}
+                        onChange={(e) => setDirExcludeFriends(e.target.checked)}
+                      />
+                      Chỉ lấy người lạ (loại số đã kết bạn Zalo)
+                    </label>
+                    <label className={`emcreate-toggle-chip ${dirExcludeDays > 0 ? 'is-on' : ''}`}>
+                      <input
+                        type="checkbox"
+                        checked={dirExcludeDays > 0}
+                        onChange={(e) => setDirExcludeDays(e.target.checked ? 14 : 0)}
+                      />
+                      Bỏ qua SĐT đã liên hệ trong 14 ngày qua
+                    </label>
+                  </div>
+
+                  <div className="emcreate-preview">
+                    <div className="emcreate-preview-head">
+                      <strong style={{ color: 'var(--ink)' }}>
+                        {dirLoading
+                          ? 'Đang lọc SĐT di động sạch từ Danh bạ Đối Tác...'
+                          : dirTakeAll
+                          ? `Đã chọn toàn bộ ${dirTargets.length.toLocaleString('vi-VN')} SĐT di động · Chạy dần ${taskType === 'friend' ? 20 : 30}/ngày/nick (≈ ${Math.max(1, Math.ceil(dirTargets.length / Math.max(1, (taskType === 'friend' ? 20 : 30) * Math.max(1, selectedAccountIds.length))))} ngày)`
+                          : `Tìm thấy ${dirTotalMatched.toLocaleString('vi-VN')} SĐT di động · Đang chọn ${dirTargets.length.toLocaleString('vi-VN')} đối tác đầu tiên`}
+                      </strong>
+                      <span className="muted">Đã lọc bỏ số máy bàn 02x &amp; tổng đài</span>
+                    </div>
+
+                    {!dirLoading && dirTargets.length === 0 ? (
+                      <div style={{ padding: 14 }} className="tiny muted">
                         Chưa tìm thấy SĐT di động phù hợp với bộ lọc này (đã tự động loại số máy bàn 02x và tổng đài).
                       </div>
                     ) : (
-                      <div className="stack" style={{ gap: 6 }}>
-                        <div className="tiny strong" style={{ color: 'var(--ink)' }}>
-                          {dirTakeAll
-                            ? `Đã chọn toàn bộ ${dirTargets.length.toLocaleString('vi-VN')} SĐT di động sạch · Chạy dần ${taskType === 'friend' ? 20 : 30}/ngày/nick (≈ ${Math.max(1, Math.ceil(dirTargets.length / Math.max(1, (taskType === 'friend' ? 20 : 30) * Math.max(1, selectedAccountIds.length))))} ngày tới khi xong)`
-                            : `Tìm thấy ${dirTotalMatched.toLocaleString('vi-VN')} SĐT di động sạch · Đang chọn ${dirTargets.length.toLocaleString('vi-VN')} đối tác đầu tiên`}
-                        </div>
-                        <div className="stack" style={{ gap: 4, maxHeight: 160, overflowY: 'auto' }}>
-                          {dirTargets.slice(0, 8).map((d) => (
-                            <div key={d.phone} className="between tiny" style={{ gap: 8 }}>
-                              <span className="truncate">
-                                <strong>{d.company || d.name}</strong> · <code>{d.phone}</code>
+                      <div className="emcreate-preview-list">
+                        {dirTargets.slice(0, 8).map((d) => (
+                          <div key={d.phone} className="emcreate-preview-row">
+                            <div className="emcreate-preview-info">
+                              <div className="emcreate-preview-name">
+                                {d.company || d.name}
                                 {d.has_zalo_url && (
                                   <span className="badge green" style={{ marginLeft: 6, fontSize: 10, padding: '1px 5px' }}>
                                     Có Zalo
                                   </span>
                                 )}
-                              </span>
-                              <span className="muted" style={{ whiteSpace: 'nowrap' }}>
-                                {d.industry_group} · {d.province}
-                              </span>
+                              </div>
+                              <div className="emcreate-preview-email">{d.phone}</div>
                             </div>
-                          ))}
-                          {dirTargets.length > 8 && (
-                            <div className="tiny muted">… và {dirTargets.length - 8} đối tác khác</div>
-                          )}
-                        </div>
+                            <div className="emcreate-preview-tags">
+                              <span className="emcreate-tag-pill">{d.industry_group}</span>
+                              <span className="emcreate-tag-pill">{d.province}</span>
+                            </div>
+                          </div>
+                        ))}
+                        {dirTargets.length > 8 && (
+                          <div style={{ padding: '8px 12px' }} className="tiny muted">
+                            … và {(dirTargets.length - 8).toLocaleString('vi-VN')} đối tác khác trong danh sách chạy dần
+                          </div>
+                        )}
                       </div>
                     )}
-                  </div>
-                  <div className="tiny muted">
-                    Hệ thống tự động loại số máy bàn (024/028…), tổng đài (1800/1900) và ưu tiên đối tác đã có Zalo lên đầu.
                   </div>
                 </div>
               )}
