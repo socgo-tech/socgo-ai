@@ -167,7 +167,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       const msg = fromProxy
         ? 'Máy chủ đang cập nhật, chưa trả lời kịp. Anh đợi 1 phút rồi thử lại nhé.'
         : payload?.error?.message || `Yêu cầu thất bại (HTTP ${res.status})`;
-      throw new Error(msg);
+      const err = new Error(msg) as Error & { status?: number };
+      err.status = res.status;
+      throw err;
     }
     return (payload ?? {}) as T;
   }
