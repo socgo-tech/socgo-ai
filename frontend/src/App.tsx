@@ -36,6 +36,9 @@ const EmailContactsPage = lazy(() => import('@/pages/email/EmailContactsPage').t
 const SocialOverviewPage = lazy(() => import('@/pages/social/SocialOverviewPage').then((m) => ({ default: m.SocialOverviewPage })));
 const SocialPlatformPage = lazy(() => import('@/pages/social/SocialPlatformPage').then((m) => ({ default: m.SocialPlatformPage })));
 const SocialPostsPage = lazy(() => import('@/pages/social/SocialPostsPage').then((m) => ({ default: m.SocialPostsPage })));
+const SocialSchedulePage = lazy(() =>
+  import('@/pages/social/SocialSchedulePage').then((m) => ({ default: m.SocialSchedulePage }))
+);
 const CrmPage = lazy(() => import('@/pages/crm/CrmPage').then((m) => ({ default: m.CrmPage })));
 const BusinessDirectoryPage = lazy(() => import('@/pages/business/BusinessDirectoryPage').then((m) => ({ default: m.BusinessDirectoryPage })));
 const RecurringTasksPage = lazy(() => import('@/pages/RecurringTasksPage').then((m) => ({ default: m.RecurringTasksPage })));
@@ -339,6 +342,14 @@ export function App() {
                 element={
                   <ProtectedShell>
                     <SocialPostsPage />
+                  </ProtectedShell>
+                }
+              />
+              <Route
+                path="/social/schedule"
+                element={
+                  <ProtectedShell>
+                    <SocialSchedulePage />
                   </ProtectedShell>
                 }
               />

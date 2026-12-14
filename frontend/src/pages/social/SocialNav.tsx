@@ -17,7 +17,10 @@ export function SocialNav() {
         YouTube
       </NavLink>
       <NavLink to="/social/posts" className={({ isActive }) => `tab ${isActive ? 'active' : ''}`}>
-        Kho bài & Lịch đăng
+        Kho nội dung
+      </NavLink>
+      <NavLink to="/social/schedule" className={({ isActive }) => `tab ${isActive ? 'active' : ''}`}>
+        Lịch đăng
       </NavLink>
     </div>
   );

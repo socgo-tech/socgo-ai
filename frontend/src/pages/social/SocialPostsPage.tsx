@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
+  CalendarClock,
   CheckCircle2,
   ExternalLink,
   ImagePlus,
@@ -265,16 +266,22 @@ export function SocialPostsPage() {
     <div className="zo-page m-bleed">
       <header className="zo-head">
         <div>
-          <h1>Kho bài đăng & Lịch xuất bản</h1>
+          <h1>Kho nội dung Mạng xã hội</h1>
           <p className="muted small" style={{ marginTop: 4 }}>
-            Soạn 1 lần, phân phối đa kênh Facebook · TikTok · YouTube · Lấy trực tiếp kết quả từ AI Content / Designer / Video.
+            Lưu trữ bài viết, caption, ảnh/video chuẩn bị sẵn cho Facebook · TikTok · YouTube — hoặc lấy trực tiếp từ AI Marketing.
           </p>
         </div>
 
-        <button type="button" className="btn primary" onClick={() => setCreateOpen(true)}>
-          <Plus className="icon" />
-          Tạo bài đăng mới
-        </button>
+        <div className="row wrap" style={{ gap: 8 }}>
+          <Link to="/social/schedule" className="btn">
+            <CalendarClock className="icon" />
+            Xem Lịch đăng
+          </Link>
+          <button type="button" className="btn primary" onClick={() => setCreateOpen(true)}>
+            <Plus className="icon" />
+            Thêm nội dung mới
+          </button>
+        </div>
       </header>
 
       <SocialNav />
