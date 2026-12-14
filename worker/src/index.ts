@@ -1297,6 +1297,14 @@ function looksLikeTaskInstruction(text: string): boolean {
   if (nonEmptyLines.length === 1 && /[:：]\s*$/.test(stripped) && stripped.length <= 60) {
     return true;
   }
+  // Chặn nội dung bị AI Content viết thành danh sách nhiều người kèm SĐT / UID nội bộ
+  if (/\bUID\s*:\s*\d{6,}/i.test(raw)) {
+    return true;
+  }
+  const phoneMatches = raw.match(/(?:\+84|84|0)(?:3|5|7|8|9)\d{8}\b/g) || [];
+  if (phoneMatches.length >= 2) {
+    return true;
+  }
   return false;
 }
 

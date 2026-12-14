@@ -94,6 +94,12 @@ describe('Zalo personalization & multi-message splitting', () => {
     expect(isInvalidZaloCampaignMessage('**Tin nhắn mẫu:**')).toBe(true);
     expect(isInvalidZaloCampaignMessage('Nội dung tin nhắn:')).toBe(true);
     expect(isInvalidZaloCampaignMessage('### Mẫu 1:')).toBe(true);
+    expect(
+      isInvalidZaloCampaignMessage(
+        '1. **Nguyễn Tú Anh (+84906211302)**\n- Tin 1: Chào bạn Tú Anh!\n\n2. **Nhật Socgo (+84902286024)**\n- Tin 1: Xin chào Nhật!'
+      )
+    ).toBe(true);
+    expect(isInvalidZaloCampaignMessage('4. **Mr Thắng (UID: 637373125542337203)**\nChào Mr Thắng!')).toBe(true);
     expect(isInvalidZaloCampaignMessage('Chào {ten}, tải app SocGO nhận quà liền tay nhé!')).toBe(false);
   });
 

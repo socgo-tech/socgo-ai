@@ -267,6 +267,17 @@ export function isInvalidZaloCampaignMessage(text?: string | null): boolean {
   if (lines.length === 1 && /[:：]\s*$/.test(stripped) && stripped.length <= 60) {
     return true;
   }
+
+  // Chặn nội dung bị AI Content viết thành danh sách nhiều người kèm SĐT / UID (VD: "1. **Nguyễn Tú Anh (+84...)**", "UID: 6373...")
+  if (/\bUID\s*:\s*\d{6,}/i.test(raw)) {
+    return true;
+  }
+  const phoneMatches = raw.match(/(?:\+84|84|0)(?:3|5|7|8|9)\d{8}\b/g) || [];
+  const hasNumberedPeople = /(?:^|\n)\s*1\.\s*\*{0,2}[^\n]+(?:\+84|84|0\d{9}|UID)/i.test(raw) &&
+    /(?:^|\n)\s*2\.\s*\*{0,2}[^\n]+/i.test(raw);
+  if (phoneMatches.length >= 2 || hasNumberedPeople) {
+    return true;
+  }
   return false;
 }
 

@@ -21,6 +21,7 @@ import { ZALO_CAMPAIGN_STATUS_META, ZALO_TASK_TYPE_LABELS } from '@/components/Z
 import { ZaloCampaignEditDialog } from '@/components/ZaloCampaignDialogs';
 import { ZaloMediaPicker } from '@/components/ZaloMediaPicker';
 import { splitZaloMessageParts } from '@/lib/zaloMessagePreview';
+import { buildUnifiedRecipients } from '@/lib/zaloCampaignRecipients';
 import type { ZaloCampaignDetail } from '@/types';
 
 function HighlightVars({ text }: { text: string }) {
@@ -64,7 +65,7 @@ export function ZaloCampaignProjectPanel({ campaignIds, onChanged }: Props) {
   const [camp, setCamp] = useState<ZaloCampaignDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [logFilter, setLogFilter] = useState<'all' | 'success' | 'error' | 'replied'>('all');
+  const [logFilter, setLogFilter] = useState<'all' | 'queued' | 'success' | 'error' | 'replied'>('all');
   const [editOpen, setEditOpen] = useState(false);
 
   const idsKey = campaignIds.join(',');
@@ -118,12 +119,18 @@ export function ZaloCampaignProjectPanel({ campaignIds, onChanged }: Props) {
   };
 
   const logs = camp?.logs || [];
-  const filteredLogs = useMemo(() => {
-    if (logFilter === 'success') return logs.filter((l) => l.status === 'success' || l.status === 'already_friends');
-    if (logFilter === 'error') return logs.filter((l) => l.status === 'error' || l.status === 'blocked');
-    if (logFilter === 'replied') return logs.filter((l) => l.has_replied);
-    return logs;
-  }, [logs, logFilter]);
+  const allRecipients = useMemo(() => buildUnifiedRecipients(camp), [camp]);
+  const queuedRecipients = useMemo(() => allRecipients.filter((r) => r.state === 'queued'), [allRecipients]);
+  const okRecipients = useMemo(() => allRecipients.filter((r) => r.state === 'success'), [allRecipients]);
+  const errRecipients = useMemo(() => allRecipients.filter((r) => r.state === 'error'), [allRecipients]);
+  const repliedRecipients = useMemo(() => allRecipients.filter((r) => r.hasReplied), [allRecipients]);
+  const filteredRecipients = useMemo(() => {
+    if (logFilter === 'queued') return queuedRecipients;
+    if (logFilter === 'success') return okRecipients;
+    if (logFilter === 'error') return errRecipients;
+    if (logFilter === 'replied') return repliedRecipients;
+    return allRecipients;
+  }, [allRecipients, queuedRecipients, okRecipients, errRecipients, repliedRecipients, logFilter]);
 
   if (campaignIds.length === 0) return null;
   if (loading && !camp) {
@@ -435,61 +442,105 @@ export function ZaloCampaignProjectPanel({ campaignIds, onChanged }: Props) {
               </div>
             )}
 
-            {/* Nhật ký gửi gần nhất */}
+            {/* Danh sách người nhận (Trước · Trong · Sau gửi) */}
             <div className="line" style={{ margin: '10px 0' }} />
-            <div className="between" style={{ marginBottom: 6 }}>
-              <span className="small strong">Nhật ký gửi gần nhất ({filteredLogs.length})</span>
+            <div className="between wrap" style={{ marginBottom: 6, gap: 6 }}>
+              <span className="small strong">
+                Danh sách gửi ({allRecipients.length} người · {queuedRecipients.length} chờ)
+              </span>
               <Link to={`/zalo/campaigns/${camp.id}`} className="tiny blue">
                 Xem đầy đủ →
               </Link>
             </div>
-            {filteredLogs.length === 0 ? (
-              <div className="tiny muted">Chưa có lượt gửi nào theo bộ lọc này.</div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 8 }}>
+              {(
+                [
+                  ['all', `Tất cả (${allRecipients.length})`],
+                  ['queued', `Chờ (${queuedRecipients.length})`],
+                  ['success', `OK (${okRecipients.length})`],
+                  ['error', `Lỗi (${errRecipients.length})`],
+                  ['replied', `Phản hồi (${repliedRecipients.length})`],
+                ] as const
+              ).map(([k, lbl]) => (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => setLogFilter(k)}
+                  style={{
+                    border: '1px solid #cbd5e1',
+                    background: logFilter === k ? '#2563eb' : '#fff',
+                    color: logFilter === k ? '#fff' : '#334155',
+                    borderRadius: 999,
+                    padding: '2px 8px',
+                    fontSize: 11,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+            {filteredRecipients.length === 0 ? (
+              <div className="tiny muted">Chưa có người nhận nào theo bộ lọc này.</div>
             ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 200, overflowY: 'auto' }}>
-                {filteredLogs.slice(0, 6).map((l) => (
-                  <div
-                    key={l.id}
-                    style={{
-                      border: '1px solid #f1f5f9',
-                      background: '#f8fafc',
-                      borderRadius: 8,
-                      padding: '6px 9px',
-                      fontSize: 12,
-                    }}
-                  >
-                    <div className="between" style={{ gap: 6 }}>
-                      <span className="strong">{l.recipient_name || l.recipient_phone || 'Đối tượng Zalo'}</span>
-                      <span
-                        className={`badge ${
-                          l.status === 'success' || l.status === 'already_friends'
-                            ? 'green'
-                            : l.status === 'pending'
-                              ? 'orange'
-                              : 'red'
-                        }`}
-                      >
-                        {l.status === 'success'
-                          ? 'Thành công'
-                          : l.status === 'already_friends'
-                            ? 'Đã là bạn'
-                            : l.status === 'pending'
-                              ? 'Chờ duyệt'
-                              : 'Lỗi'}
-                      </span>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 220, overflowY: 'auto' }}>
+                {filteredRecipients.slice(0, 10).map((item) => {
+                  const lg = item.log;
+                  return (
+                    <div
+                      key={item.key}
+                      style={{
+                        border: '1px solid #f1f5f9',
+                        background: '#f8fafc',
+                        borderRadius: 8,
+                        padding: '6px 9px',
+                        fontSize: 12,
+                      }}
+                    >
+                      <div className="between" style={{ gap: 6 }}>
+                        <span className="strong">
+                          <span className="tiny muted" style={{ marginRight: 5 }}>
+                            #{item.order}
+                          </span>
+                          {item.name}
+                        </span>
+                        <span
+                          className={`badge ${
+                            item.state === 'success'
+                              ? 'green'
+                              : item.state === 'queued'
+                                ? 'gray'
+                                : item.state === 'pending'
+                                  ? 'orange'
+                                  : 'red'
+                          }`}
+                        >
+                          {item.state === 'success'
+                            ? 'Thành công'
+                            : item.state === 'queued'
+                              ? 'Chờ gửi'
+                              : item.state === 'pending'
+                                ? 'Chờ duyệt'
+                                : 'Lỗi'}
+                        </span>
+                      </div>
+                      <div className="tiny muted" style={{ marginTop: 2 }}>
+                        {item.phone || item.uid || 'Zalo'}
+                        {item.basis ? ` · ${item.basis}` : ''}
+                      </div>
+                      {lg?.message_content && (
+                        <div className="tiny muted" style={{ marginTop: 2, whiteSpace: 'pre-wrap' }}>
+                          {lg.message_content.length > 120 ? `${lg.message_content.slice(0, 120)}…` : lg.message_content}
+                        </div>
+                      )}
+                      {lg?.error_msg && item.state === 'error' && (
+                        <div className="tiny" style={{ color: '#dc2626', marginTop: 2 }}>
+                          {lg.error_msg}
+                        </div>
+                      )}
                     </div>
-                    {l.message_content && (
-                      <div className="tiny muted" style={{ marginTop: 2, whiteSpace: 'pre-wrap' }}>
-                        {l.message_content.length > 140 ? `${l.message_content.slice(0, 140)}…` : l.message_content}
-                      </div>
-                    )}
-                    {l.error_msg && l.status !== 'success' && (
-                      <div className="tiny" style={{ color: '#dc2626', marginTop: 2 }}>
-                        {l.error_msg}
-                      </div>
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

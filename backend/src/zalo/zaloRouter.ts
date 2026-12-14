@@ -456,8 +456,9 @@ zaloRouter.get('/campaigns/:id', async (req, res, next) => {
     const camp = await zaloRepo.getCampaign(req.params.id);
     if (!camp) throw new AppError('Không tìm thấy chiến dịch Zalo.', 404, 'NOT_FOUND');
 
+    const logLimit = Math.max(500, Math.min(5000, (camp.target_count || 0) + 100));
     const [logs, accounts, approval] = await Promise.all([
-      zaloRepo.listCampaignLogs(camp.id, 300),
+      zaloRepo.listCampaignLogs(camp.id, logLimit),
       zaloRepo.listAccounts(),
       camp.approval_id ? repo.getApproval(camp.approval_id) : Promise.resolve(null),
     ]);

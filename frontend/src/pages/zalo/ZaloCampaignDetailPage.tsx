@@ -18,9 +18,11 @@ import {
   MessageCircle,
   Pause,
   Play,
+  Search,
   ShieldCheck,
   ShieldAlert,
   Users,
+  X,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useRealtime } from '@/context/RealtimeContext';
@@ -33,11 +35,13 @@ import {
 import { ZaloCampaignDeleteDialog, ZaloCampaignEditDialog } from '@/components/ZaloCampaignDialogs';
 import { ZaloMediaPicker } from '@/components/ZaloMediaPicker';
 import { splitZaloMessageParts } from '@/lib/zaloMessagePreview';
+import { buildUnifiedRecipients } from '@/lib/zaloCampaignRecipients';
+import { normalizeVi } from '@/lib/utils';
 import type { ZaloCampaignDetail, ZaloCampaignLog } from '@/types';
 
-const LOGS_PER_PAGE = 10;
+const LOGS_PER_PAGE = 20;
 
-type LogFilter = 'all' | 'success' | 'error' | 'replied';
+type LogFilter = 'all' | 'queued' | 'success' | 'error' | 'replied';
 
 const OK_STATUSES = new Set(['success']);
 
@@ -111,6 +115,7 @@ export function ZaloCampaignDetailPage() {
   const [busy, setBusy] = useState(false);
   const [logFilter, setLogFilter] = useState<LogFilter>('all');
   const [logPage, setLogPage] = useState(1);
+  const [recipientSearch, setRecipientSearch] = useState('');
   const [editOpen, setEditOpen] = useState<null | 'continue' | 'restart'>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const navigate = useNavigate();
@@ -153,22 +158,47 @@ export function ZaloCampaignDetailPage() {
   };
 
   const logs: ZaloCampaignLog[] = camp?.logs ?? [];
-  const okLogs = useMemo(() => logs.filter((l) => OK_STATUSES.has(l.status)), [logs]);
+  const allRecipients = useMemo(() => buildUnifiedRecipients(camp), [camp]);
+  const queuedRecipients = useMemo(() => allRecipients.filter((r) => r.state === 'queued'), [allRecipients]);
+  const okRecipients = useMemo(() => allRecipients.filter((r) => r.state === 'success'), [allRecipients]);
+  const errRecipients = useMemo(() => allRecipients.filter((r) => r.state === 'error'), [allRecipients]);
+  const repliedRecipients = useMemo(() => allRecipients.filter((r) => r.hasReplied), [allRecipients]);
   const errLogs = useMemo(() => logs.filter((l) => !OK_STATUSES.has(l.status) && l.status !== 'pending'), [logs]);
   const repliedLogs = useMemo(() => logs.filter((l) => l.has_replied), [logs]);
-  const filteredLogs =
-    logFilter === 'success' ? okLogs : logFilter === 'error' ? errLogs : logFilter === 'replied' ? repliedLogs : logs;
+
+  const filteredRecipients = useMemo(() => {
+    const base =
+      logFilter === 'queued'
+        ? queuedRecipients
+        : logFilter === 'success'
+          ? okRecipients
+          : logFilter === 'error'
+            ? errRecipients
+            : logFilter === 'replied'
+              ? repliedRecipients
+              : allRecipients;
+    const q = normalizeVi(recipientSearch).trim();
+    if (!q) return base;
+    return base.filter(
+      (r) =>
+        normalizeVi(r.name).includes(q) ||
+        normalizeVi(r.phone).includes(q) ||
+        normalizeVi(r.uid).includes(q) ||
+        normalizeVi(r.basis).includes(q)
+    );
+  }, [allRecipients, queuedRecipients, okRecipients, errRecipients, repliedRecipients, logFilter, recipientSearch]);
+
   const logsRef = useRef<HTMLElement>(null);
   const showLogs = (f: LogFilter) => {
     setLogFilter(f);
     window.setTimeout(() => logsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 30);
   };
-  const logPages = Math.max(1, Math.ceil(filteredLogs.length / LOGS_PER_PAGE));
+  const logPages = Math.max(1, Math.ceil(filteredRecipients.length / LOGS_PER_PAGE));
   const safeLogPage = Math.min(logPage, logPages);
-  const pagedLogs = filteredLogs.slice((safeLogPage - 1) * LOGS_PER_PAGE, safeLogPage * LOGS_PER_PAGE);
+  const pagedRecipients = filteredRecipients.slice((safeLogPage - 1) * LOGS_PER_PAGE, safeLogPage * LOGS_PER_PAGE);
   useEffect(() => {
     setLogPage(1);
-  }, [logFilter]);
+  }, [logFilter, recipientSearch]);
 
   // Lỗi phổ biến nhất để hiện cảnh báo + gợi ý
   const selectedGroups = useMemo(() => {
@@ -558,93 +588,184 @@ export function ZaloCampaignDetailPage() {
 
       {/* Nhật ký */}
       <section className="card zcd-card zcd-logs-card" ref={logsRef}>
-        <div className="zcd-card-head">
-          <h2>Nhật ký gửi</h2>
-          <div className="zcd-filter" role="tablist" aria-label="Lọc nhật ký">
-            {(
-              [
-                ['all', `Tất cả (${logs.length})`],
-                ['success', `Thành công (${okLogs.length})`],
-                ['error', `Lỗi (${errLogs.length})`],
-                ['replied', `Phản hồi (${repliedLogs.length})`],
-              ] as [LogFilter, string][]
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                role="tab"
-                aria-selected={logFilter === key}
-                className={logFilter === key ? 'active' : ''}
-                onClick={() => setLogFilter(key)}
-              >
-                {label}
-              </button>
-            ))}
+        <div className="zcd-card-head" style={{ flexWrap: 'wrap', gap: 10 }}>
+          <div>
+            <h2>Danh sách người nhận &amp; Nhật ký gửi</h2>
+            <span className="zcd-muted" style={{ fontSize: 12 }}>
+              Theo dõi đầy đủ trước, trong và sau khi gửi ({allRecipients.length} người: {queuedRecipients.length} chờ · {okRecipients.length} thành công · {errRecipients.length} lỗi)
+            </span>
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+            <div style={{ position: 'relative', minWidth: 200 }}>
+              <Search
+                style={{
+                  position: 'absolute',
+                  left: 9,
+                  top: '50%',
+                  transform: 'translateY(-50%)',
+                  width: 13.5,
+                  height: 13.5,
+                  color: '#64748b',
+                  pointerEvents: 'none',
+                }}
+              />
+              <input
+                type="search"
+                className="field"
+                style={{ height: 32, paddingLeft: 28, paddingRight: recipientSearch ? 26 : 10, fontSize: 12.5 }}
+                placeholder="Tìm tên, SĐT, ngành..."
+                value={recipientSearch}
+                onChange={(e) => setRecipientSearch(e.target.value)}
+              />
+              {recipientSearch && (
+                <button
+                  type="button"
+                  onClick={() => setRecipientSearch('')}
+                  aria-label="Xóa tìm kiếm"
+                  style={{
+                    position: 'absolute',
+                    right: 6,
+                    top: '50%',
+                    transform: 'translateY(-50%)',
+                    border: 0,
+                    background: 'transparent',
+                    cursor: 'pointer',
+                    color: '#64748b',
+                    padding: 2,
+                  }}
+                >
+                  <X style={{ width: 13, height: 13 }} />
+                </button>
+              )}
+            </div>
+            <div className="zcd-filter" role="tablist" aria-label="Lọc danh sách người nhận">
+              {(
+                [
+                  ['all', `Tất cả (${allRecipients.length})`],
+                  ['queued', `Chờ gửi (${queuedRecipients.length})`],
+                  ['success', `Thành công (${okRecipients.length})`],
+                  ['error', `Lỗi (${errRecipients.length})`],
+                  ['replied', `Phản hồi (${repliedRecipients.length})`],
+                ] as [LogFilter, string][]
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  role="tab"
+                  aria-selected={logFilter === key}
+                  className={logFilter === key ? 'active' : ''}
+                  onClick={() => setLogFilter(key)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
-        {filteredLogs.length === 0 ? (
+        {filteredRecipients.length === 0 ? (
           <div className="zcd-empty">
-            {logs.length === 0 ? 'Chưa có lượt gửi nào. Hệ thống sẽ gửi dần trong khung giờ chạy.' : 'Không có lượt nào ở mục này.'}
+            {allRecipients.length === 0
+              ? 'Chiến dịch chưa có danh sách người nhận nào.'
+              : 'Không có người nhận nào phù hợp bộ lọc này.'}
           </div>
         ) : (
           <ul className="zcd-logs">
-            {pagedLogs.map((lg) => {
-              const ok = OK_STATUSES.has(lg.status);
-              const who = lg.recipient_name || lg.recipient_phone || lg.recipient_zalo_id || 'Người nhận';
-              const err = ok
-                ? null
-                : lg.status === 'already_friends'
-                  ? { text: 'Đã là bạn nhưng lúc đó chưa gửi tin chat (lỗi cũ, đã sửa)', hint: '' }
-                  : explainError(lg.error_msg || '');
+            {pagedRecipients.map((item) => {
+              const lg = item.log;
+              const isQueued = item.state === 'queued' || !lg;
+              const ok = item.state === 'success';
+              const isPending = item.state === 'pending';
+              const who = item.name;
+              const err =
+                !isQueued && !ok && !isPending && lg
+                  ? lg.status === 'already_friends'
+                    ? { text: 'Đã là bạn nhưng lúc đó chưa gửi tin chat (lỗi cũ, đã sửa)', hint: '' }
+                    : explainError(lg.error_msg || '')
+                  : null;
+
               return (
-                <li key={lg.id} className={ok ? 'ok' : 'err'}>
-                  <PersonAvatar name={who} src={lg.recipient_avatar} small />
+                <li key={item.key} className={isQueued ? '' : ok ? 'ok' : isPending ? '' : 'err'}>
+                  <PersonAvatar name={who} src={lg?.recipient_avatar} small />
                   <div className="zcd-log-main">
                     <div className="zcd-log-top">
-                      <b className="truncate">{who}</b>
-                      <span className={`zcd-pill ${ok ? 'ok' : 'err'}`}>
-                        {lg.status === 'already_friends' ? 'Chưa gửi' : ok ? 'Thành công' : 'Lỗi'}
+                      <span className="zcd-muted" style={{ fontSize: 11.5, fontVariantNumeric: 'tabular-nums' }}>
+                        #{item.order}
                       </span>
-                      {lg.has_replied && <span className="zcd-pill reply">Đã phản hồi</span>}
+                      <b className="truncate">{who}</b>
+                      {isQueued ? (
+                        <span
+                          className="zcd-pill"
+                          style={{ background: '#f1f5f9', color: '#475569', border: '1px solid #cbd5e1' }}
+                        >
+                          Chờ gửi
+                        </span>
+                      ) : isPending ? (
+                        <span
+                          className="zcd-pill"
+                          style={{ background: '#fffbeb', color: '#b45309', border: '1px solid #fde68a' }}
+                        >
+                          Chờ duyệt
+                        </span>
+                      ) : (
+                        <span className={`zcd-pill ${ok ? 'ok' : 'err'}`}>
+                          {lg?.status === 'already_friends' ? 'Chưa gửi' : ok ? 'Thành công' : 'Lỗi'}
+                        </span>
+                      )}
+                      {item.hasReplied && <span className="zcd-pill reply">Đã phản hồi</span>}
                     </div>
                     <div className="zcd-log-sub">
-                      {formatStamp(lg.sent_at)} · từ {lg.sender_name || '—'}
-                      {lg.recipient_phone ? ` · ${lg.recipient_phone}` : ''}
-                      {(() => {
-                        const grp =
-                          (lg.recipient_zalo_id && targetGroupLookup.get(`u:${lg.recipient_zalo_id}`)) ||
-                          (lg.recipient_phone && targetGroupLookup.get(`p:${lg.recipient_phone.replace(/\D/g, '')}`)) ||
-                          (lg.recipient_name && targetGroupLookup.get(`n:${lg.recipient_name.trim().toLowerCase()}`)) ||
-                          '';
-                        return grp ? ` · Nhóm: ${grp}` : '';
-                      })()}
+                      {isQueued ? (
+                        <>
+                          Chưa tới lượt gửi
+                          {item.expectedAccountName ? ` · dự kiến từ ${item.expectedAccountName}` : ''}
+                          {item.phone ? ` · ${item.phone}` : item.uid ? ` · UID ${item.uid}` : ''}
+                          {item.basis ? ` · ${item.basis}` : ''}
+                        </>
+                      ) : (
+                        <>
+                          {formatStamp(lg?.sent_at)} · từ {lg?.sender_name || item.expectedAccountName || '—'}
+                          {item.phone ? ` · ${item.phone}` : ''}
+                          {(() => {
+                            const grp =
+                              (lg?.recipient_zalo_id && targetGroupLookup.get(`u:${lg.recipient_zalo_id}`)) ||
+                              (lg?.recipient_phone && targetGroupLookup.get(`p:${lg.recipient_phone.replace(/\D/g, '')}`)) ||
+                              (lg?.recipient_name && targetGroupLookup.get(`n:${lg.recipient_name.trim().toLowerCase()}`)) ||
+                              '';
+                            return grp ? ` · Nhóm: ${grp}` : item.basis ? ` · ${item.basis}` : '';
+                          })()}
+                        </>
+                      )}
                     </div>
-                    {err ? (
-                      <div className="zcd-log-err" title={lg.error_msg || ''}>
-                        {err.text}
-                        {lg.error_msg && err.text !== lg.error_msg ? ` (${lg.error_msg})` : ''}
-                      </div>
-                    ) : (
+                    {!isQueued && lg && (
                       <>
-                        <div className="zcd-log-msg">{lg.message_content}</div>
-                        {lg.error_msg && <div className="zcd-log-sub">{lg.error_msg}</div>}
-                      </>
-                    )}
-                    {lg.has_replied && (
-                      <div className="zcd-reply">
-                        <MessageCircle />
-                        <div style={{ minWidth: 0, flex: 1 }}>
-                          <div className="zcd-reply-head">
-                            Khách trả lời{lg.reply_at ? ` · ${formatStamp(lg.reply_at)}` : ''}
+                        {err ? (
+                          <div className="zcd-log-err" title={lg.error_msg || ''}>
+                            {err.text}
+                            {lg.error_msg && err.text !== lg.error_msg ? ` (${lg.error_msg})` : ''}
                           </div>
-                          <div className="zcd-reply-text">{lg.reply_text || 'Khách đã nhắn lại, bấm để xem hội thoại.'}</div>
-                        </div>
-                      </div>
-                    )}
-                    {lg.conversation_id && (
-                      <Link className="zcd-convlink" to={`/zalo/inbox?conv=${encodeURIComponent(lg.conversation_id)}`}>
-                        Xem hội thoại <ChevronRight />
-                      </Link>
+                        ) : (
+                          <>
+                            <div className="zcd-log-msg">{lg.message_content}</div>
+                            {lg.error_msg && <div className="zcd-log-sub">{lg.error_msg}</div>}
+                          </>
+                        )}
+                        {lg.has_replied && (
+                          <div className="zcd-reply">
+                            <MessageCircle />
+                            <div style={{ minWidth: 0, flex: 1 }}>
+                              <div className="zcd-reply-head">
+                                Khách trả lời{lg.reply_at ? ` · ${formatStamp(lg.reply_at)}` : ''}
+                              </div>
+                              <div className="zcd-reply-text">{lg.reply_text || 'Khách đã nhắn lại, bấm để xem hội thoại.'}</div>
+                            </div>
+                          </div>
+                        )}
+                        {lg.conversation_id && (
+                          <Link className="zcd-convlink" to={`/zalo/inbox?conv=${encodeURIComponent(lg.conversation_id)}`}>
+                            Xem hội thoại <ChevronRight />
+                          </Link>
+                        )}
+                      </>
                     )}
                   </div>
                 </li>
@@ -652,10 +773,10 @@ export function ZaloCampaignDetailPage() {
             })}
           </ul>
         )}
-        {filteredLogs.length > LOGS_PER_PAGE && (
+        {filteredRecipients.length > LOGS_PER_PAGE && (
           <div className="zcd-pager">
             <span className="zcd-muted">
-              {(safeLogPage - 1) * LOGS_PER_PAGE + 1}–{Math.min(safeLogPage * LOGS_PER_PAGE, filteredLogs.length)} / {filteredLogs.length} lượt
+              {(safeLogPage - 1) * LOGS_PER_PAGE + 1}–{Math.min(safeLogPage * LOGS_PER_PAGE, filteredRecipients.length)} / {filteredRecipients.length} người
             </span>
             <div className="zcd-pager-btns">
               <button
