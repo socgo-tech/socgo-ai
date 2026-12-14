@@ -766,7 +766,7 @@ export function CeoPage() {
       <section className="ceo-stage">
         {/* Clean Minimal Header */}
         <header className="ceo-stage-head">
-          <div className="row" style={{ gap: 10, minWidth: 0 }}>
+          <div className="row" style={{ gap: 10, minWidth: 0, flex: '1 1 auto' }}>
             <button
               type="button"
               className="v2-icon-btn ceo-mobile-toggle"
@@ -801,7 +801,7 @@ export function CeoPage() {
             </div>
           </div>
 
-          <div className="row" style={{ gap: 6 }}>
+          <div className="row ceo-stage-actions" style={{ gap: 4, flex: '0 0 auto' }}>
             <button
               type="button"
               className="btn ghost sm ceo-mon-btn"
@@ -823,7 +823,7 @@ export function CeoPage() {
               onClick={() => setMonitorOpen(true)}
             >
               <Activity style={{ width: 14, height: 14 }} />
-              <span className="ceo-mon-label">Nhật ký giám sát CEO</span>
+              <span className="ceo-mon-label">Giám sát CEO</span>
               {monitorLogs[0]?.incidents_count ? (
                 <span className="badge orange" style={{ marginLeft: 2 }}>
                   {monitorLogs[0].incidents_count}
@@ -839,10 +839,10 @@ export function CeoPage() {
 
         {/* Compact Filter & Search Bar */}
         <div
-          className="between wrap"
+          className="between wrap ceo-filter-bar"
           style={{
             gap: 8,
-            padding: '8px 20px',
+            padding: '8px 16px',
             borderBottom: '1px solid var(--border)',
             background: 'var(--surface-subtle, #f8fafc)',
           }}
@@ -876,7 +876,7 @@ export function CeoPage() {
               <input
                 type="search"
                 className="field"
-                style={{ padding: '4px 8px', fontSize: 12, width: 190 }}
+                style={{ padding: '4px 8px', fontSize: 12, width: 'clamp(130px, 15vw, 185px)' }}
                 placeholder="Tìm trong lịch sử chat..."
                 value={chatSearch}
                 onChange={(e) => setChatSearch(e.target.value)}
