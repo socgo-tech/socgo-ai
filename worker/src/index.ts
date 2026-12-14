@@ -80,6 +80,7 @@ function recordAiFailure(ai: string, rateLimited = false): void {
 }
 // Chống nhận trùng phiếu ngay sau khi vừa hoàn tất/nhả phiếu (cooldown 15 giây)
 const recentlyHandledTasks = new Map<string, number>();
+const consecutiveErrorsByTask = new Map<string, number>();
 let ceoBusy = false;
 /** Tin nhắn Giám đốc mà Auto-CEO đang xử lý (trả lại hàng chờ nếu Worker bị dừng giữa chừng, vd lúc deploy) */
 let currentCeoMessageId: string | null = null;
@@ -1397,21 +1398,35 @@ async function runZaloCampaignTask(claimedData: ClaimedTaskPayload, taskDir: str
     : explicitTargets.length > 0
     ? 'explicit'
     : 'friends';
-  const launchRes = await workerApi.launchZaloCampaign({
-    source_task_id: task.id,
-    content_task_id: contentDep ? contentDep.id : null,
-    title: task.title,
-    task_type: taskType,
-    account_query: matchedAcc?.name || '',
-    target_mode: targetMode,
-    targets: targetMode === 'explicit' ? explicitTargets : [],
-    message_content: messageContent,
-    min_delay_sec: delaySec,
-    max_delay_sec: delaySec,
-    daily_limit: 30,
-    start_time: '07:00',
-    end_time: '23:00',
-  });
+  let launchRes;
+  try {
+    launchRes = await workerApi.launchZaloCampaign({
+      source_task_id: task.id,
+      content_task_id: contentDep ? contentDep.id : null,
+      title: task.title,
+      task_type: taskType,
+      account_query: matchedAcc?.name || '',
+      target_mode: targetMode,
+      targets: targetMode === 'explicit' ? explicitTargets : [],
+      message_content: messageContent,
+      min_delay_sec: delaySec,
+      max_delay_sec: delaySec,
+      daily_limit: 30,
+      start_time: '07:00',
+      end_time: '23:00',
+    });
+  } catch (launchErr) {
+    const errMsg = launchErr instanceof Error ? launchErr.message : String(launchErr);
+    await workerApi.finishRun(run.id, { status: 'failed', output: errMsg, error: errMsg }).catch(() => {});
+    await workerApi.blockTask(task.id, {
+      reason: errMsg,
+      actor: workerConfig.workerName,
+      createApproval: false,
+      workerId,
+    }).catch(() => {});
+    log(`Phiếu Zalo ${task.code} -> BLOCKED (lỗi khởi tạo chiến dịch: ${errMsg})`);
+    return;
+  }
 
   const { campaign, selected_accounts, needs_approval, approval_id } = launchRes.data;
   const accSummary = selected_accounts.map((a) => `${a.name} (${a.status})`).join(', ');
@@ -2589,16 +2604,39 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
         });
       }
     }
+    consecutiveErrorsByTask.delete(task.id);
   } catch (err) {
-    log(`Lỗi không mong muốn khi xử lý phiếu ${task.code}`, {
-      error: err instanceof Error ? err.message : String(err),
+    const errMsg = err instanceof Error ? err.message : String(err);
+    const errCount = (consecutiveErrorsByTask.get(task.id) || 0) + 1;
+    consecutiveErrorsByTask.set(task.id, errCount);
+    const isClient4xx = /\bHTTP\s+4\d\d\b|\b400\b|\b404\b|\b422\b|Không tìm thấy nhóm Zalo|INVALID_ZALO_MESSAGE_CONTENT|NO_DIRECTORY_ZALO_TARGETS|NO_ZALO_GROUP_MEMBERS/i.test(
+      errMsg
+    );
+    log(`Lỗi không mong muốn khi xử lý phiếu ${task.code} (lần ${errCount})`, {
+      error: errMsg,
+      isClient4xx,
     });
-    await workerApi
-      .releaseTask(task.id, {
-        reason: `Lỗi Worker nội bộ: ${err instanceof Error ? err.message : String(err)}`,
-        workerId,
-      })
-      .catch(() => {});
+    if (isClient4xx || errCount >= 3) {
+      consecutiveErrorsByTask.delete(task.id);
+      await workerApi.finishRun(run.id, { status: 'failed', output: errMsg, error: errMsg }).catch(() => {});
+      await workerApi
+        .blockTask(task.id, {
+          reason: isClient4xx
+            ? errMsg
+            : `Phiếu gặp lỗi liên tiếp ${errCount} lần nên tạm dừng để tránh lặp vô hạn: ${errMsg}`,
+          actor: workerConfig.workerName,
+          createApproval: false,
+          workerId,
+        })
+        .catch(() => {});
+    } else {
+      await workerApi
+        .releaseTask(task.id, {
+          reason: `Lỗi tạm thời (lần ${errCount}/3): ${errMsg}`,
+          workerId,
+        })
+        .catch(() => {});
+    }
   } finally {
     activeTasks.delete(task.id);
     recentlyHandledTasks.set(task.id, Date.now());

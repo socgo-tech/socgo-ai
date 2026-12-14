@@ -2898,8 +2898,16 @@ workerRouter.post('/zalo/launch-campaign', async (req, res, next) => {
           : [];
 
       if (matchedGroups.length === 0) {
+        const sampleGroupNames = accGroups
+          .filter((g) => g.is_joined !== false && g.group_name)
+          .sort((a, b) => (b.total_members || 0) - (a.total_members || 0))
+          .slice(0, 5)
+          .map((g) => `"${g.group_name}" (${g.total_members || 0} TV)`)
+          .join(', ');
         throw new AppError(
-          `Không tìm thấy nhóm Zalo khớp "${taskGroupQuery || 'yêu cầu'}" trong tài khoản ${selectedAccounts[0]?.name || 'Zalo'} — hệ thống KHÔNG tự chuyển sang nhắn bạn bè. Anh kiểm tra lại đúng tên nhóm trong mục Kênh Zalo nhé.`,
+          `Không tìm thấy nhóm Zalo khớp "${taskGroupQuery || 'yêu cầu'}" trên tài khoản ${selectedAccounts[0]?.name || 'Zalo'}` +
+            (sampleGroupNames ? `. Các nhóm đang có: ${sampleGroupNames}` : '') +
+            ' — anh kiểm tra lại đúng tên nhóm trong Kênh Zalo hoặc chuyển sang chạy nguồn Danh bạ Đối Tác (theo ngành nghề) nhé.',
           400,
           'ZALO_GROUP_NOT_FOUND'
         );
