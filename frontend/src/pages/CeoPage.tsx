@@ -122,6 +122,7 @@ export function CeoPage() {
   const [templates, setTemplates] = useState<TaskTemplate[]>([]);
   const [tplPickerOpen, setTplPickerOpen] = useState(false);
   const [tplSearch, setTplSearch] = useState('');
+  const [tplCat, setTplCat] = useState<string>('all');
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectQuery, setProjectQuery] = useState('');
   const [filterProjectId, setFilterProjectId] = useState<string>(initialProjectId);
@@ -1264,76 +1265,16 @@ export function CeoPage() {
                   />
                 </label>
 
-                <div className="ceo-tpl-picker-wrap">
-                  <button
-                    type="button"
-                    className={`ceo-tool-btn ${tplPickerOpen ? 'is-active' : ''}`}
-                    title="Chèn nhanh Mẫu việc vào khung chat AI CEO"
-                    onClick={() => setTplPickerOpen((v) => !v)}
-                  >
-                    <Layers style={{ width: 14, height: 14, flex: 'none' }} />
-                    <span className="ceo-tool-label">Mẫu việc</span>
-                  </button>
-
-                  {tplPickerOpen && (
-                    <div className="ceo-tpl-popover" role="dialog" aria-label="Chọn nhanh Mẫu việc">
-                      <div className="ceo-tpl-pop-head">
-                        <strong className="small">Chọn Mẫu việc gọi AI CEO</strong>
-                        <button
-                          type="button"
-                          className="btn ghost sm"
-                          style={{ padding: '2px 6px' }}
-                          onClick={() => setTplPickerOpen(false)}
-                          aria-label="Đóng"
-                        >
-                          <X style={{ width: 13, height: 13 }} />
-                        </button>
-                      </div>
-                      <input
-                        type="text"
-                        className="field"
-                        style={{ padding: '5px 9px', fontSize: 12.5, marginBottom: 6 }}
-                        placeholder="Tìm mã hoặc tên mẫu (VD: EMAIL, ZALO, VIDEO)..."
-                        value={tplSearch}
-                        onChange={(e) => setTplSearch(e.target.value)}
-                      />
-                      <div className="ceo-tpl-pop-list">
-                        {templates
-                          .filter((t) => {
-                            const q = normalizeVi(tplSearch.trim());
-                            if (!q) return true;
-                            return normalizeVi(`${t.code} ${t.name} ${t.description}`).includes(q);
-                          })
-                          .map((tpl) => (
-                            <button
-                              key={tpl.id}
-                              type="button"
-                              className="ceo-tpl-pop-item"
-                              onClick={() => {
-                                setText(buildTemplateChatPrompt(tpl));
-                                setTplPickerOpen(false);
-                                setTplSearch('');
-                                window.requestAnimationFrame(() => textareaRef.current?.focus());
-                              }}
-                            >
-                              <div className="row" style={{ gap: 6, justifyContent: 'space-between', width: '100%' }}>
-                                <code className="tpl-code-chip" style={{ fontSize: 11 }}>{tpl.code}</code>
-                                <span className="tiny muted">~{tpl.estimated_minutes}p</span>
-                              </div>
-                              <div className="small strong" style={{ color: 'var(--ink)', marginTop: 2 }}>
-                                {tpl.name}
-                              </div>
-                            </button>
-                          ))}
-                        {templates.length === 0 && (
-                          <div className="tiny muted" style={{ padding: 12, textAlign: 'center' }}>
-                            Chưa có mẫu việc nào.
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                </div>
+                <button
+                  type="button"
+                  className={`ceo-tool-btn ceo-tpl-trigger-btn ${tplPickerOpen ? 'is-active' : ''}`}
+                  title="Chọn nhanh Mẫu việc để chèn lệnh vào khung chat AI CEO"
+                  onClick={() => setTplPickerOpen(true)}
+                >
+                  <Layers style={{ width: 14, height: 14, flex: 'none' }} />
+                  <span className="ceo-tpl-btn-text-pc">Mẫu việc</span>
+                  <span className="ceo-tpl-btn-text-mb">Mẫu</span>
+                </button>
 
                 <select
                   className="ceo-scope-select"
@@ -1538,6 +1479,101 @@ export function CeoPage() {
         onOpenChange={setMemoryOpen}
         onCountChange={setMemoryCount}
       />
+
+      {/* Modal Chọn nhanh Mẫu việc gọi AI CEO — Chuẩn PC & Mobile */}
+      <Dialog open={tplPickerOpen} onOpenChange={setTplPickerOpen}>
+        <DialogContent
+          title="Chọn Mẫu việc gọi AI CEO"
+          description="Bấm chọn 1 mẫu bên dưới để điền sẵn câu lệnh chuẩn vào khung chat — anh chỉ cần sửa nhanh vài thông tin rồi gửi."
+          className="modalbox v2-modal ceo-tpl-modal"
+        >
+          <div className="ceo-tpl-modal-shell">
+            <div className="cmem-search-box" style={{ flex: '0 0 auto' }}>
+              <Search className="cmem-search-ico" aria-hidden="true" />
+              <input
+                type="text"
+                className="field cmem-search-input"
+                placeholder="Tìm mã hoặc tên mẫu (VD: EMAIL, ZALO, VIDEO, KHO)..."
+                value={tplSearch}
+                onChange={(e) => setTplSearch(e.target.value)}
+              />
+              {tplSearch && (
+                <button
+                  type="button"
+                  className="cmem-search-clear"
+                  aria-label="Xóa từ khóa"
+                  onClick={() => setTplSearch('')}
+                >
+                  <X style={{ width: 13, height: 13 }} />
+                </button>
+              )}
+            </div>
+
+            <div className="cmem-tabs" role="tablist" aria-label="Nhóm mẫu việc">
+              {(
+                [
+                  { id: 'all', label: 'Tất cả' },
+                  { id: 'email', label: 'Email' },
+                  { id: 'zalo_campaign', label: 'Zalo' },
+                  { id: 'bai_fanpage', label: 'Mạng xã hội' },
+                  { id: 'video', label: 'Video' },
+                  { id: 'khac', label: 'Điều hành' },
+                ] as const
+              ).map((c) => {
+                const cnt =
+                  c.id === 'all'
+                    ? templates.length
+                    : templates.filter((t) => t.category === c.id).length;
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={tplCat === c.id}
+                    className={`cmem-tab ${tplCat === c.id ? 'active' : ''}`}
+                    onClick={() => setTplCat(c.id)}
+                  >
+                    <span>{c.label}</span>
+                    <span className="cmem-tab-cnt">{cnt}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="ceo-tpl-grid">
+              {templates
+                .filter((t) => {
+                  if (tplCat !== 'all' && t.category !== tplCat) return false;
+                  const q = normalizeVi(tplSearch.trim());
+                  if (!q) return true;
+                  return normalizeVi(`${t.code} ${t.name} ${t.description}`).includes(q);
+                })
+                .map((tpl) => (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    className="ceo-tpl-card"
+                    onClick={() => {
+                      setText(buildTemplateChatPrompt(tpl));
+                      setTplPickerOpen(false);
+                      setTplSearch('');
+                      window.requestAnimationFrame(() => textareaRef.current?.focus());
+                    }}
+                  >
+                    <div className="between" style={{ gap: 6, width: '100%' }}>
+                      <code className="tpl-code-chip" style={{ fontSize: 11 }}>{tpl.code}</code>
+                      <span className="tiny muted">~{tpl.estimated_minutes} phút</span>
+                    </div>
+                    <div className="ceo-tpl-card-name">{tpl.name}</div>
+                    {tpl.description && (
+                      <div className="ceo-tpl-card-desc">{tpl.description}</div>
+                    )}
+                  </button>
+                ))}
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
