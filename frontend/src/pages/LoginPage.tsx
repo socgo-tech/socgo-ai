@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
   Briefcase,
+  Calculator,
   Code2,
   Eye,
   EyeOff,
@@ -218,6 +219,13 @@ export function LoginPage() {
                 AI Sales
               </span>
               <small style={{ color: '#e6efff' }}>Phòng Kinh doanh</small>
+            </div>
+            <div>
+              <Calculator className="icon" style={{ margin: 'auto', color: '#DCEEFF' }} />
+              <span className="strong" style={{ color: '#fff' }}>
+                AI Finance
+              </span>
+              <small style={{ color: '#e6efff' }}>Phòng Tài chính – Kế toán</small>
             </div>
           </div>
 
