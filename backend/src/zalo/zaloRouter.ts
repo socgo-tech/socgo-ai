@@ -17,7 +17,7 @@ import type { ZaloCampaign, ZaloCampaignTarget } from './types.js';
 import { zaloPersonalService } from './zaloPersonalService.js';
 import { zaloRadarService } from './zaloRadarService.js';
 import { zaloRepo } from './zaloRepo.js';
-import { extractSentMsgId, triggerZaloSchedulerTick } from './zaloScheduler.js';
+import { extractSentMsgId, resetCampaignScheduleWait, triggerZaloSchedulerTick } from './zaloScheduler.js';
 import { describeMedia, mediaKindOf, writeMediaMeta } from './campaignMedia.js';
 import { getDirectoryPhoneFacets, queryDirectoryPhoneTargets } from '../business/directoryZaloTargets.js';
 
@@ -664,7 +664,10 @@ zaloRouter.patch('/campaigns/:id', async (req, res, next) => {
       }
     }
     broadcastRealtime('zalo_campaigns', 'UPDATE', updated.id);
-    if (updated.status === 'running') void triggerZaloSchedulerTick();
+    if (updated.status === 'running') {
+      resetCampaignScheduleWait(updated.id);
+      void triggerZaloSchedulerTick();
+    }
     res.json({ data: { ...updated, media: describeMedia(updated.attachments || []) }, needs_approval: finalNeedsApproval });
   } catch (err) {
     next(err);

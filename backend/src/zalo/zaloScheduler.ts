@@ -13,6 +13,10 @@ let ticking = false;
 const nextAllowedRunAt = new Map<string, number>(); // campaignId -> epoch ms
 const accountCooldownUntil = new Map<string, number>(); // accountId -> epoch ms
 
+export function resetCampaignScheduleWait(campaignId: string): void {
+  nextAllowedRunAt.delete(campaignId);
+}
+
 function isWithinVnSchedule(startTime: string, endTime: string): boolean {
   const vnNow = new Date(Date.now() + 7 * 3600 * 1000);
   const hh = vnNow.getUTCHours();
@@ -22,12 +26,19 @@ function isWithinVnSchedule(startTime: string, endTime: string): boolean {
   const parseHM = (s: string, fallbackMin: number) => {
     const m = /^(\d{1,2}):(\d{2})$/.exec((s || '').trim());
     if (!m) return fallbackMin;
-    return Number(m[1]) * 60 + Number(m[2]);
+    const h = Math.max(0, Math.min(23, Number(m[1])));
+    const min = Math.max(0, Math.min(59, Number(m[2])));
+    return h * 60 + min;
   };
-  // Safety guardrail: never run outside 07:00 - 21:00 UTC+7
-  const minBound = Math.max(7 * 60, parseHM(startTime, 7 * 60));
-  const maxBound = Math.min(21 * 60, parseHM(endTime, 21 * 60));
-  return curMin >= minBound && curMin <= maxBound;
+  // Tôn trọng đúng khung giờ chiến dịch đã cấu hình (mặc định 07:00 - 21:00 UTC+7;
+  // nếu Giám đốc chủ động mở rộng sang 23:00 hoặc sớm hơn thì chạy đúng theo giờ đã chỉnh).
+  const minBound = parseHM(startTime, 7 * 60);
+  const maxBound = parseHM(endTime, 21 * 60);
+  if (maxBound >= minBound) {
+    return curMin >= minBound && curMin <= maxBound;
+  }
+  // Hỗ trợ khung giờ qua nửa đêm (VD: 22:00 - 02:00)
+  return curMin >= minBound || curMin <= maxBound;
 }
 
 function accountHasQuota(acc: ZaloAccount, taskType: ZaloCampaign['task_type'], campDailyLimit: number): boolean {
