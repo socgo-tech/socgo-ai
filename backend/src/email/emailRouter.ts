@@ -382,7 +382,7 @@ emailRouter.get('/directory-targets', async (req, res, next) => {
       province: typeof req.query.province === 'string' ? req.query.province : undefined,
       region: typeof req.query.region === 'string' ? req.query.region : undefined,
       search: typeof req.query.search === 'string' ? req.query.search : undefined,
-      limit: req.query.limit ? Number(req.query.limit) : undefined,
+      limit: req.query.limit !== undefined && req.query.limit !== '' ? Number(req.query.limit) : undefined,
       excludeRecentDays: req.query.excludeRecentDays ? Number(req.query.excludeRecentDays) : undefined,
     });
     res.json({ data });

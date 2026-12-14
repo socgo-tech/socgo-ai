@@ -284,11 +284,17 @@ class EmailRepository {
 
     if (clean.length === 0) return [];
     const dedup = Array.from(new Map(clean.map((c) => [c.email, c])).values());
-    const res = await this.db()
-      .from('email_contacts')
-      .upsert(dedup, { onConflict: 'company_id,email' })
-      .select('*');
-    return this.assertOk<EmailContact[]>(res);
+    const out: EmailContact[] = [];
+    const chunkSize = 400;
+    for (let i = 0; i < dedup.length; i += chunkSize) {
+      const chunk = dedup.slice(i, i + chunkSize);
+      const res = await this.db()
+        .from('email_contacts')
+        .upsert(chunk, { onConflict: 'company_id,email' })
+        .select('*');
+      out.push(...this.assertOk<EmailContact[]>(res));
+    }
+    return out;
   }
 
   async updateContact(id: string, patch: Partial<EmailContact>): Promise<EmailContact> {

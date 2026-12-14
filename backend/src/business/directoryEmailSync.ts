@@ -433,7 +433,14 @@ export async function queryDirectoryEmailTargets(
   }
 
   const totalMatched = targets.length;
-  const limit = query.limit && query.limit > 0 ? Math.min(500, Math.floor(query.limit)) : totalMatched;
+  // limit === 0 nghĩa là "Lấy tất cả" (tối đa 25.000 email/chiến dịch để chạy dần mỗi ngày cho tới khi xong)
+  const MAX_EMAIL_TARGETS = 25_000;
+  const limit =
+    query.limit === 0
+      ? Math.min(MAX_EMAIL_TARGETS, totalMatched)
+      : query.limit && query.limit > 0
+      ? Math.min(MAX_EMAIL_TARGETS, Math.floor(query.limit))
+      : Math.min(MAX_EMAIL_TARGETS, totalMatched);
   return {
     total_matched: totalMatched,
     targets: targets.slice(0, limit),

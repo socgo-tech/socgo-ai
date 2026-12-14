@@ -25,7 +25,7 @@ interface DraftStep {
   body_html: string;
 }
 
-const QUICK_LIMITS = [20, 50, 100, 200];
+const QUICK_LIMITS = [50, 200, 500, 1000];
 const TEMPLATE_VARS = [
   { token: '{{ten}}', label: 'Tên' },
   { token: '{{cong_ty}}', label: 'Công ty' },
@@ -54,7 +54,8 @@ export function EmailCreateCampaignPage() {
   } | null>(null);
   const [dirIndustry, setDirIndustry] = useState('');
   const [dirLocation, setDirLocation] = useState(''); // '' | 'region:Miền Bắc' | 'province:Hà Nội'
-  const [dirLimit, setDirLimit] = useState(50);
+  const [dirLimit, setDirLimit] = useState(200);
+  const [dirTakeAll, setDirTakeAll] = useState(false);
   const [dirExcludeDays, setDirExcludeDays] = useState(7);
   const [dirLoading, setDirLoading] = useState(false);
   const [dirTotalMatched, setDirTotalMatched] = useState(0);
@@ -128,7 +129,7 @@ export function EmailCreateCampaignPage() {
         industry: dirIndustry || undefined,
         province,
         region,
-        limit: Math.max(1, Math.min(500, Number(dirLimit) || 50)),
+        limit: dirTakeAll ? 0 : Math.max(1, Math.min(25_000, Number(dirLimit) || 200)),
         excludeRecentDays: dirExcludeDays,
       })
       .then((res) => {
@@ -147,7 +148,7 @@ export function EmailCreateCampaignPage() {
     return () => {
       cancelled = true;
     };
-  }, [recipientSource, dirIndustry, dirLocation, dirLimit, dirExcludeDays]);
+  }, [recipientSource, dirIndustry, dirLocation, dirLimit, dirTakeAll, dirExcludeDays]);
 
   const addStep = () => {
     setSteps((prev) => [
@@ -497,21 +498,37 @@ export function EmailCreateCampaignPage() {
                         className="field"
                         type="number"
                         min={1}
-                        max={500}
-                        value={dirLimit}
-                        onChange={(e) => setDirLimit(Number(e.target.value))}
+                        max={25000}
+                        disabled={dirTakeAll}
+                        placeholder={dirTakeAll ? 'Gửi hết toàn bộ khớp bộ lọc' : 'VD: 200, 1000...'}
+                        value={dirTakeAll ? dirTargets.length || '' : dirLimit}
+                        onChange={(e) => {
+                          setDirTakeAll(false);
+                          setDirLimit(Number(e.target.value));
+                        }}
                       />
                       <div className="emcreate-quick-nums">
                         {QUICK_LIMITS.map((n) => (
                           <button
                             key={n}
                             type="button"
-                            className={`emcreate-quick-num ${dirLimit === n ? 'active' : ''}`}
-                            onClick={() => setDirLimit(n)}
+                            className={`emcreate-quick-num ${!dirTakeAll && dirLimit === n ? 'active' : ''}`}
+                            onClick={() => {
+                              setDirTakeAll(false);
+                              setDirLimit(n);
+                            }}
                           >
-                            {n}
+                            {n.toLocaleString('vi-VN')}
                           </button>
                         ))}
+                        <button
+                          type="button"
+                          className={`emcreate-quick-num ${dirTakeAll ? 'active' : ''}`}
+                          onClick={() => setDirTakeAll((prev) => !prev)}
+                          title="Lấy toàn bộ email khớp bộ lọc, hệ thống tự động gửi dần mỗi ngày theo trần gửi cho tới khi hoàn thành"
+                        >
+                          Lấy tất cả
+                        </button>
                       </div>
                     </div>
                   </div>
@@ -525,6 +542,9 @@ export function EmailCreateCampaignPage() {
                       />
                       Bỏ qua email đã gửi trong 7 ngày gần nhất (chống spam trùng)
                     </label>
+                    <span className="tiny muted" style={{ alignSelf: 'center' }}>
+                      Tự chia lịch gửi dần <b>{dailyLimit} email/ngày</b> cho tới khi gửi hết 100% danh sách.
+                    </span>
                   </div>
 
                   <div className="emcreate-preview">
