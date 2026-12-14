@@ -3,13 +3,17 @@ import { Link, useNavigate } from 'react-router-dom';
 import {
   CheckCircle2,
   Eye,
+  LogIn,
+  Megaphone,
   Pause,
   Pencil,
   Play,
   Plus,
-  RotateCcw,
+  Radar,
   Search,
   Trash2,
+  UserPlus,
+  Users,
   X,
   XCircle,
   MessageCircle,
@@ -41,6 +45,18 @@ const STATUS_ORDER: { key: string; label: string }[] = [
   { key: 'draft', label: 'Bản nháp' },
   { key: 'rejected', label: 'Từ chối' },
 ];
+
+const TYPE_META: Record<
+  string,
+  { label: string; cls: string; Icon: React.ComponentType<{ className?: string }> }
+> = {
+  friend: { label: 'Kết bạn', cls: 'ztype-friend', Icon: UserPlus },
+  message: { label: 'Nhắn tin', cls: 'ztype-message', Icon: MessageCircle },
+  group: { label: 'Tương tác nhóm', cls: 'ztype-group', Icon: Users },
+  post: { label: 'Đăng nhóm', cls: 'ztype-post', Icon: Megaphone },
+  join_group: { label: 'Tham gia nhóm', cls: 'ztype-join', Icon: LogIn },
+  radar: { label: 'Rada đi săn', cls: 'ztype-radar', Icon: Radar },
+};
 
 function formatUpdated(iso?: string | null): string {
   if (!iso) return '—';
@@ -206,6 +222,8 @@ export function ZaloCampaignsPage() {
             <option value="message">Nhắn tin</option>
             <option value="group">Tương tác nhóm</option>
             <option value="post">Đăng nhóm</option>
+            <option value="join_group">Tham gia nhóm</option>
+            <option value="radar">Rada đi săn</option>
           </select>
 
           {accounts.length > 0 && (
@@ -270,6 +288,7 @@ export function ZaloCampaignsPage() {
               <thead>
                 <tr>
                   <th>Chiến dịch</th>
+                  <th>Loại chiến dịch</th>
                   <th>Trạng thái</th>
                   <th>Tiến độ</th>
                   <th>Kết quả</th>
@@ -281,6 +300,12 @@ export function ZaloCampaignsPage() {
               <tbody>
                 {filtered.map((c) => {
                   const st = ZALO_CAMPAIGN_STATUS_META[c.status] || { label: c.status, badge: '' };
+                  const tm = TYPE_META[c.task_type] || {
+                    label: ZALO_TASK_TYPE_LABELS[c.task_type] || c.task_type,
+                    cls: 'ztype-message',
+                    Icon: MessageCircle,
+                  };
+                  const TypeIcon = tm.Icon;
                   const total = c.target_count || 0;
                   const pct = total > 0 ? Math.min(100, Math.round((c.sent_count / total) * 100)) : 0;
                   const okW = total > 0 ? (c.success_count / total) * 100 : 0;
@@ -301,14 +326,18 @@ export function ZaloCampaignsPage() {
                         </div>
                         <div className="zcl-meta">
                           <span className="zcd-code">{c.code}</span>
-                          <span>{ZALO_TASK_TYPE_LABELS[c.task_type] || c.task_type}</span>
-                          <span>·</span>
                           <span>{accLabel}</span>
                           <span>·</span>
                           <span>
                             {c.start_time}–{c.end_time}
                           </span>
                         </div>
+                      </td>
+                      <td className="zcl-type-cell">
+                        <span className={`zcl-type-badge ${tm.cls}`} title={tm.label}>
+                          <TypeIcon className="zcl-type-ico" />
+                          <span>{tm.label}</span>
+                        </span>
                       </td>
                       <td>
                         <span className={`badge ${st.badge}`}>{st.label}</span>
