@@ -1,10 +1,20 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { ArrowLeft, Plus, Send, Sparkles, Trash2 } from 'lucide-react';
+import {
+  ArrowLeft,
+  Building2,
+  ClipboardList,
+  Plus,
+  Send,
+  Sparkles,
+  Trash2,
+  Users,
+} from 'lucide-react';
 import { api } from '@/lib/api';
 import { useToast } from '@/context/ToastContext';
 import type { EmailAccount, EmailContact, EmailStepCondition } from '@/types';
 import { EmailNav } from './EmailNav';
+import './email-campaigns.css';
 
 interface DraftStep {
   delay_days: number;
@@ -14,6 +24,13 @@ interface DraftStep {
   variant_subject: string;
   body_html: string;
 }
+
+const QUICK_LIMITS = [20, 50, 100, 200];
+const TEMPLATE_VARS = [
+  { token: '{{ten}}', label: 'Tên' },
+  { token: '{{cong_ty}}', label: 'Công ty' },
+  { token: '{{email}}', label: 'Email' },
+];
 
 export function EmailCreateCampaignPage() {
   const navigate = useNavigate();
@@ -45,7 +62,7 @@ export function EmailCreateCampaignPage() {
     { email: string; name: string; company: string; phone: string; industry_group: string; province: string }[]
   >([]);
 
-  // Tracking & Automation flags (default 100% automation after CEO approval)
+  // Tracking & Automation flags
   const [stopOnReply, setStopOnReply] = useState(true);
   const [trackOpens, setTrackOpens] = useState(true);
   const [trackClicks, setTrackClicks] = useState(true);
@@ -155,6 +172,12 @@ export function EmailCreateCampaignPage() {
     setSteps((prev) => prev.map((s, i) => (i === idx ? { ...s, ...patch } : s)));
   };
 
+  const appendVarToStep = (idx: number, token: string) => {
+    setSteps((prev) =>
+      prev.map((s, i) => (i === idx ? { ...s, body_html: `${s.body_html}${s.body_html.endsWith(' ') ? '' : ' '}${token}` } : s))
+    );
+  };
+
   const parsePastedTargets = () => {
     const lines = rawEmails
       .split(/\r?\n/)
@@ -177,7 +200,10 @@ export function EmailCreateCampaignPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim()) return;
+    if (!title.trim()) {
+      showToast('Vui lòng nhập tên chiến dịch Email.');
+      return;
+    }
 
     const targets =
       recipientSource === 'paste'
@@ -246,6 +272,12 @@ export function EmailCreateCampaignPage() {
       ? dirTargets.length
       : selectedContactIds.length;
 
+  const locationDisplay = dirLocation.startsWith('province:')
+    ? dirLocation.slice('province:'.length)
+    : dirLocation.startsWith('region:')
+    ? dirLocation.slice('region:'.length)
+    : 'Toàn quốc';
+
   return (
     <div className="zo-page m-bleed">
       <div className="agp-crumb">
@@ -259,44 +291,60 @@ export function EmailCreateCampaignPage() {
 
       <EmailNav />
 
-      <form onSubmit={handleSubmit} className="stack" style={{ gap: 18 }}>
-        {/* 1. General & Recipients */}
-        <div className="zo-main-split">
-          <section className="zo-panel">
-            <header className="zo-panel-head">
-              <h2>1. Cấu hình chiến dịch & Tài khoản gửi</h2>
+      <form onSubmit={handleSubmit} className="emcreate-layout">
+        {/* Cột chính: 4 bước tuần tự rõ ràng, không bị chèn ép */}
+        <div className="emcreate-main">
+          {/* Bước 1: Thông tin & Tài khoản gửi */}
+          <section className="emcreate-card">
+            <header className="emcreate-card-head">
+              <div className="emcreate-card-title">
+                <span className="emcreate-step-num">1</span>
+                <h2>Cấu hình chiến dịch &amp; Tài khoản gửi</h2>
+              </div>
+              <span className="tiny muted">{selectedAccIds.length} tài khoản Gmail đã chọn</span>
             </header>
-            <div style={{ padding: '18px 20px' }} className="stack">
-              <label className="st-field">
-                <span>Tên chiến dịch Email *</span>
-                <input
-                  className="field"
-                  required
-                  placeholder="VD: Tuyển tài xế SocGO miền Bắc qua Email – Đợt 1"
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                />
-              </label>
+
+            <div className="emcreate-card-body">
+              <div className="st-form-grid2">
+                <label className="st-field">
+                  <span>Tên chiến dịch Email *</span>
+                  <input
+                    className="field"
+                    required
+                    placeholder="VD: Giới thiệu SocGO tới đối tác Du lịch Hà Nội – Đợt 1"
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                  />
+                </label>
+
+                <label className="st-field">
+                  <span>Trần gửi tối đa / ngày</span>
+                  <input
+                    className="field"
+                    type="number"
+                    min={1}
+                    max={500}
+                    value={dailyLimit}
+                    onChange={(e) => setDailyLimit(Number(e.target.value))}
+                  />
+                </label>
+              </div>
 
               <div className="st-field">
-                <span>Chọn tài khoản Gmail gửi (xoay vòng nếu chọn nhiều)</span>
+                <span>Tài khoản Gmail gửi (chọn nhiều để xoay vòng tự động)</span>
                 {accounts.length === 0 ? (
-                  <p className="tiny" style={{ color: 'var(--warning)' }}>
-                    Chưa có Gmail nào được kết nối.{' '}
+                  <div className="agp-empty">
+                    Chưa có tài khoản Gmail nào.{' '}
                     <Link to="/email/accounts" className="agp-inline-link">
-                      Kết nối ngay →
+                      Kết nối Gmail ngay
                     </Link>
-                  </p>
+                  </div>
                 ) : (
-                  <div className="row wrap" style={{ gap: 8 }}>
+                  <div className="emcreate-toggles">
                     {accounts.map((a) => {
                       const checked = selectedAccIds.includes(a.id);
                       return (
-                        <label
-                          key={a.id}
-                          className={`pp-color-pill ${checked ? 'active' : ''}`}
-                          style={{ width: 'auto' }}
-                        >
+                        <label key={a.id} className={`emcreate-toggle-chip ${checked ? 'is-on' : ''}`}>
                           <input
                             type="checkbox"
                             checked={checked}
@@ -316,104 +364,106 @@ export function EmailCreateCampaignPage() {
                 )}
               </div>
 
-              <div className="st-form-grid2">
-                <label className="st-field">
-                  <span>Trần gửi / ngày</span>
-                  <input
-                    className="field"
-                    type="number"
-                    min={1}
-                    max={500}
-                    value={dailyLimit}
-                    onChange={(e) => setDailyLimit(Number(e.target.value))}
-                  />
-                </label>
-
-                <div className="st-field">
-                  <span>Tùy chọn Tracking & Tự động</span>
-                  <div className="stack" style={{ gap: 6, paddingTop: 4 }}>
-                    <label className="row tiny" style={{ gap: 7, cursor: 'pointer' }}>
-                      <input
-                        type="checkbox"
-                        checked={trackOpens}
-                        onChange={(e) => setTrackOpens(e.target.checked)}
-                      />
-                      Tracking người nhận Mở đọc Email
-                    </label>
-                    <label className="row tiny" style={{ gap: 7, cursor: 'pointer' }}>
-                      <input
-                        type="checkbox"
-                        checked={trackClicks}
-                        onChange={(e) => setTrackClicks(e.target.checked)}
-                      />
-                      Tracking bấm vào link trong Email
-                    </label>
-                    <label className="row tiny" style={{ gap: 7, cursor: 'pointer' }}>
-                      <input
-                        type="checkbox"
-                        checked={stopOnReply}
-                        onChange={(e) => setStopOnReply(e.target.checked)}
-                      />
-                      Tự dừng chuỗi khi khách đã trả lời
-                    </label>
-                  </div>
+              <div className="st-field">
+                <span>Theo dõi &amp; An toàn gửi</span>
+                <div className="emcreate-toggles">
+                  <label className={`emcreate-toggle-chip ${trackOpens ? 'is-on' : ''}`}>
+                    <input type="checkbox" checked={trackOpens} onChange={(e) => setTrackOpens(e.target.checked)} />
+                    Theo dõi mở đọc Email
+                  </label>
+                  <label className={`emcreate-toggle-chip ${trackClicks ? 'is-on' : ''}`}>
+                    <input type="checkbox" checked={trackClicks} onChange={(e) => setTrackClicks(e.target.checked)} />
+                    Theo dõi bấm link
+                  </label>
+                  <label className={`emcreate-toggle-chip ${stopOnReply ? 'is-on' : ''}`}>
+                    <input type="checkbox" checked={stopOnReply} onChange={(e) => setStopOnReply(e.target.checked)} />
+                    Tự dừng chuỗi khi khách trả lời
+                  </label>
                 </div>
               </div>
             </div>
           </section>
 
-          <section className="zo-panel">
-            <header className="zo-panel-head">
-              <h2>2. Người nhận Email ({parsedCount})</h2>
-              <div className="pp-seg-tabs">
-                <button
-                  type="button"
-                  className={`zg-tab ${recipientSource === 'directory' ? 'active' : ''}`}
-                  onClick={() => setRecipientSource('directory')}
-                >
-                  Danh bạ Đối Tác ({dirFacets?.total_unique_emails ?? 0})
-                </button>
-                <button
-                  type="button"
-                  className={`zg-tab ${recipientSource === 'contacts' ? 'active' : ''}`}
-                  onClick={() => setRecipientSource('contacts')}
-                >
-                  Danh bạ Email ({contacts.length})
-                </button>
-                <button
-                  type="button"
-                  className={`zg-tab ${recipientSource === 'paste' ? 'active' : ''}`}
-                  onClick={() => setRecipientSource('paste')}
-                >
-                  Dán danh sách
-                </button>
+          {/* Bước 2: Người nhận Email */}
+          <section className="emcreate-card">
+            <header className="emcreate-card-head">
+              <div className="emcreate-card-title">
+                <span className="emcreate-step-num">2</span>
+                <h2>Chọn người nhận Email</h2>
               </div>
+              <span className={`badge ${parsedCount > 0 ? 'blue' : 'neutral'}`}>
+                {parsedCount.toLocaleString('vi-VN')} người nhận
+              </span>
             </header>
 
-            <div style={{ padding: '16px 20px' }} className="stack">
+            <div className="emcreate-card-body">
+              {/* Thanh chuyển nguồn tách riêng, rộng rãi cho cả PC & Mobile */}
+              <div className="emcreate-src-tabs" role="tablist" aria-label="Nguồn danh sách Email">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={recipientSource === 'directory'}
+                  className={`emcreate-src-tab ${recipientSource === 'directory' ? 'active' : ''}`}
+                  onClick={() => setRecipientSource('directory')}
+                >
+                  <span className="row" style={{ gap: 6 }}>
+                    <Building2 style={{ width: 14, height: 14 }} />
+                    Danh bạ Đối Tác
+                  </span>
+                  <span className="emcreate-src-count">
+                    {(dirFacets?.total_unique_emails ?? 0).toLocaleString('vi-VN')}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={recipientSource === 'contacts'}
+                  className={`emcreate-src-tab ${recipientSource === 'contacts' ? 'active' : ''}`}
+                  onClick={() => setRecipientSource('contacts')}
+                >
+                  <span className="row" style={{ gap: 6 }}>
+                    <Users style={{ width: 14, height: 14 }} />
+                    Danh bạ Email
+                  </span>
+                  <span className="emcreate-src-count">{contacts.length.toLocaleString('vi-VN')}</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={recipientSource === 'paste'}
+                  className={`emcreate-src-tab ${recipientSource === 'paste' ? 'active' : ''}`}
+                  onClick={() => setRecipientSource('paste')}
+                >
+                  <span className="row" style={{ gap: 6 }}>
+                    <ClipboardList style={{ width: 14, height: 14 }} />
+                    Dán danh sách
+                  </span>
+                </button>
+              </div>
+
               {recipientSource === 'directory' ? (
                 <div className="stack" style={{ gap: 12 }}>
-                  <div className="st-form-grid2">
+                  <div className="emcreate-filter-grid">
                     <label className="st-field">
-                      <span>Ngành nghề (tự động phân loại)</span>
+                      <span>Ngành nghề</span>
                       <select
                         className="field"
                         value={dirIndustry}
                         onChange={(e) => setDirIndustry(e.target.value)}
                       >
                         <option value="">
-                          Tất cả ngành ({dirFacets?.total_unique_emails ?? 0} email)
+                          Tất cả ngành ({(dirFacets?.total_unique_emails ?? 0).toLocaleString('vi-VN')})
                         </option>
                         {(dirFacets?.by_industry || []).map((ind) => (
                           <option key={ind.name} value={ind.name}>
-                            {ind.name} ({ind.count})
+                            {ind.name} ({ind.count.toLocaleString('vi-VN')})
                           </option>
                         ))}
                       </select>
                     </label>
 
                     <label className="st-field">
-                      <span>Vị trí địa lý (Miền / Tỉnh thành)</span>
+                      <span>Khu vực / Tỉnh thành</span>
                       <select
                         className="field"
                         value={dirLocation}
@@ -424,7 +474,7 @@ export function EmailCreateCampaignPage() {
                           <optgroup label="Theo Miền">
                             {(dirFacets?.by_region || []).map((r) => (
                               <option key={r.name} value={`region:${r.name}`}>
-                                {r.name} ({r.count})
+                                {r.name} ({r.count.toLocaleString('vi-VN')})
                               </option>
                             ))}
                           </optgroup>
@@ -433,18 +483,16 @@ export function EmailCreateCampaignPage() {
                           <optgroup label="Theo Tỉnh / Thành phố">
                             {(dirFacets?.by_province || []).map((p) => (
                               <option key={p.name} value={`province:${p.name}`}>
-                                {p.name} ({p.count})
+                                {p.name} ({p.count.toLocaleString('vi-VN')})
                               </option>
                             ))}
                           </optgroup>
                         )}
                       </select>
                     </label>
-                  </div>
 
-                  <div className="st-form-grid2">
-                    <label className="st-field">
-                      <span>Số lượng email lấy vào chiến dịch</span>
+                    <div className="st-field">
+                      <span>Số lượng gửi</span>
                       <input
                         className="field"
                         type="number"
@@ -453,291 +501,377 @@ export function EmailCreateCampaignPage() {
                         value={dirLimit}
                         onChange={(e) => setDirLimit(Number(e.target.value))}
                       />
-                    </label>
-
-                    <div className="st-field">
-                      <span>Chống gửi trùng lặp</span>
-                      <label className="row tiny" style={{ gap: 7, paddingTop: 10, cursor: 'pointer' }}>
-                        <input
-                          type="checkbox"
-                          checked={dirExcludeDays > 0}
-                          onChange={(e) => setDirExcludeDays(e.target.checked ? 7 : 0)}
-                        />
-                        Bỏ qua email đã gửi trong 7 ngày gần nhất
-                      </label>
+                      <div className="emcreate-quick-nums">
+                        {QUICK_LIMITS.map((n) => (
+                          <button
+                            key={n}
+                            type="button"
+                            className={`emcreate-quick-num ${dirLimit === n ? 'active' : ''}`}
+                            onClick={() => setDirLimit(n)}
+                          >
+                            {n}
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   </div>
 
-                  <div
-                    style={{
-                      padding: '10px 12px',
-                      borderRadius: 10,
-                      border: '1px solid var(--border)',
-                      background: 'var(--bg-soft, #f8fafc)',
-                    }}
-                  >
-                    {dirLoading ? (
-                      <div className="tiny muted">Đang lọc email từ Danh bạ Đối Tác...</div>
-                    ) : dirTargets.length === 0 ? (
-                      <div className="tiny muted">
+                  <div className="emcreate-toggles">
+                    <label className={`emcreate-toggle-chip ${dirExcludeDays > 0 ? 'is-on' : ''}`}>
+                      <input
+                        type="checkbox"
+                        checked={dirExcludeDays > 0}
+                        onChange={(e) => setDirExcludeDays(e.target.checked ? 7 : 0)}
+                      />
+                      Bỏ qua email đã gửi trong 7 ngày gần nhất (chống spam trùng)
+                    </label>
+                  </div>
+
+                  <div className="emcreate-preview">
+                    <div className="emcreate-preview-head">
+                      <strong style={{ color: 'var(--ink)' }}>
+                        {dirLoading
+                          ? 'Đang lọc danh sách đối tác...'
+                          : `Tìm thấy ${dirTotalMatched.toLocaleString('vi-VN')} email khớp · Lấy ${dirTargets.length} đối tác đầu tiên`}
+                      </strong>
+                      <span className="muted">
+                        {dirIndustry || 'Tất cả ngành'} · {locationDisplay}
+                      </span>
+                    </div>
+
+                    {!dirLoading && dirTargets.length === 0 ? (
+                      <div style={{ padding: 14 }} className="tiny muted">
                         Chưa tìm thấy email đối tác khớp bộ lọc này. Anh thử mở rộng ngành/tỉnh hoặc bấm quét Website ở mục Danh bạ Đối Tác.
                       </div>
                     ) : (
-                      <div className="stack" style={{ gap: 6 }}>
-                        <div className="tiny strong" style={{ color: 'var(--ink)' }}>
-                          Tìm thấy {dirTotalMatched} email khớp · Sẽ gửi cho {dirTargets.length} đối tác đầu tiên
-                        </div>
-                        <div className="stack" style={{ gap: 4, maxHeight: 130, overflowY: 'auto' }}>
-                          {dirTargets.slice(0, 6).map((t) => (
-                            <div key={t.email} className="between tiny" style={{ gap: 8 }}>
-                              <span className="truncate">
-                                <strong>{t.company || t.name}</strong> · {t.email}
-                              </span>
-                              <span className="muted" style={{ whiteSpace: 'nowrap' }}>
-                                {t.industry_group} · {t.province}
-                              </span>
+                      <div className="emcreate-preview-list">
+                        {dirTargets.slice(0, 8).map((t) => (
+                          <div key={t.email} className="emcreate-preview-row">
+                            <div className="emcreate-preview-info">
+                              <div className="emcreate-preview-name">{t.company || t.name}</div>
+                              <div className="emcreate-preview-email">{t.email}</div>
                             </div>
-                          ))}
-                          {dirTargets.length > 6 && (
-                            <div className="tiny muted">… và {dirTargets.length - 6} đối tác khác</div>
-                          )}
-                        </div>
+                            <div className="emcreate-preview-tags">
+                              <span className="emcreate-tag-pill">{t.industry_group}</span>
+                              <span className="emcreate-tag-pill">{t.province}</span>
+                            </div>
+                          </div>
+                        ))}
+                        {dirTargets.length > 8 && (
+                          <div style={{ padding: '8px 12px' }} className="tiny muted">
+                            … và {(dirTargets.length - 8).toLocaleString('vi-VN')} đối tác khác trong danh sách gửi
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
                 </div>
               ) : recipientSource === 'paste' ? (
-                <>
+                <div className="stack" style={{ gap: 8 }}>
                   <textarea
                     className="field"
-                    rows={7}
+                    rows={6}
                     placeholder={
-                      'Mỗi dòng 1 người nhận (Email hoặc Email, Họ tên):\nnguyenvana@gmail.com, Nguyễn Văn A\ntranthib@gmail.com, Trần Thị B'
+                      'Mỗi dòng 1 người nhận (Email hoặc Email, Họ tên, Công ty):\nnguyenvana@gmail.com, Nguyễn Văn A, Công ty ABC\ntranthib@gmail.com, Trần Thị B'
                     }
                     value={rawEmails}
                     onChange={(e) => setRawEmails(e.target.value)}
                   />
                   <span className="tiny muted">
-                    Hỗ trợ biến cá nhân hóa trong nội dung: <code>{'{{ten}}'}</code>,{' '}
-                    <code>{'{{ho_ten}}'}</code>, <code>{'{{email}}'}</code>, <code>{'{{cong_ty}}'}</code>
+                    Hỗ trợ tách tự động bằng dấu phẩy (<code>,</code>), chấm phẩy (<code>;</code>) hoặc Tab.
                   </span>
-                </>
+                </div>
               ) : contacts.length === 0 ? (
                 <div className="agp-empty">
-                  Danh bạ trống. Chuyển sang tab "Dán danh sách" hoặc thêm tại{' '}
+                  Danh bạ Email đang trống. Anh có thể chọn tab <b>Danh bạ Đối Tác</b> ở trên hoặc thêm tại{' '}
                   <Link to="/email/contacts" className="agp-inline-link">
                     Danh bạ Email
                   </Link>
                   .
                 </div>
               ) : (
-                <div className="stack" style={{ maxHeight: 240, overflowY: 'auto', gap: 6 }}>
-                  <button
-                    type="button"
-                    className="btn ghost sm"
-                    style={{ alignSelf: 'flex-start' }}
-                    onClick={() =>
-                      setSelectedContactIds((prev) =>
-                        prev.length === contacts.length ? [] : contacts.map((c) => c.id)
-                      )
-                    }
-                  >
-                    {selectedContactIds.length === contacts.length ? 'Bỏ chọn tất cả' : 'Chọn tất cả'}
-                  </button>
-                  {contacts.map((c) => {
-                    const checked = selectedContactIds.includes(c.id);
-                    return (
-                      <label
-                        key={c.id}
-                        className="row between"
-                        style={{
-                          padding: '6px 10px',
-                          borderRadius: 8,
-                          border: '1px solid var(--border)',
-                          cursor: 'pointer',
-                        }}
-                      >
-                        <span className="row" style={{ gap: 8 }}>
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() =>
-                              setSelectedContactIds((prev) =>
-                                checked ? prev.filter((x) => x !== c.id) : [...prev, c.id]
-                              )
-                            }
-                          />
-                          <span className="small strong">{c.full_name || c.email}</span>
-                        </span>
-                        <span className="tiny muted">{c.email}</span>
-                      </label>
-                    );
-                  })}
+                <div className="stack" style={{ gap: 8 }}>
+                  <div className="between wrap" style={{ gap: 8 }}>
+                    <span className="tiny muted">
+                      Đã chọn {selectedContactIds.length}/{contacts.length} liên hệ
+                    </span>
+                    <button
+                      type="button"
+                      className="btn ghost sm"
+                      onClick={() =>
+                        setSelectedContactIds((prev) =>
+                          prev.length === contacts.length ? [] : contacts.map((c) => c.id)
+                        )
+                      }
+                    >
+                      {selectedContactIds.length === contacts.length ? 'Bỏ chọn tất cả' : 'Chọn tất cả'}
+                    </button>
+                  </div>
+                  <div className="emcreate-preview">
+                    <div className="emcreate-preview-list" style={{ maxHeight: 240 }}>
+                      {contacts.map((c) => {
+                        const checked = selectedContactIds.includes(c.id);
+                        return (
+                          <label
+                            key={c.id}
+                            className="emcreate-preview-row"
+                            style={{ cursor: 'pointer', background: checked ? 'rgba(0, 86, 224, 0.04)' : undefined }}
+                          >
+                            <span className="row" style={{ gap: 10, minWidth: 0, flex: 1 }}>
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() =>
+                                  setSelectedContactIds((prev) =>
+                                    checked ? prev.filter((x) => x !== c.id) : [...prev, c.id]
+                                  )
+                                }
+                              />
+                              <span className="emcreate-preview-info">
+                                <div className="emcreate-preview-name">{c.full_name || c.company_name || c.email}</div>
+                                <div className="emcreate-preview-email">{c.email}</div>
+                              </span>
+                            </span>
+                            {(c.tags || []).length > 0 && (
+                              <span className="emcreate-preview-tags">
+                                {(c.tags || []).slice(0, 2).map((tg) => (
+                                  <span key={tg} className="emcreate-tag-pill">
+                                    {tg}
+                                  </span>
+                                ))}
+                              </span>
+                            )}
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
                 </div>
               )}
             </div>
           </section>
-        </div>
 
-        {/* 2. Multi-step Sequence */}
-        <section className="zo-panel">
-          <header className="zo-panel-head">
-            <div>
-              <h2>3. Chuỗi kịch bản nhiều Email ({steps.length} bước)</h2>
-              <p className="tiny muted">
-                Hệ thống tự động gửi các bước nối tiếp theo số ngày chờ và điều kiện Mở / Trả lời.
-              </p>
-            </div>
-            <button type="button" className="btn sm" onClick={addStep}>
-              <Plus style={{ width: 14, height: 14 }} />
-              Thêm bước tiếp theo
-            </button>
-          </header>
+          {/* Bước 3: Chuỗi kịch bản Email */}
+          <section className="emcreate-card">
+            <header className="emcreate-card-head">
+              <div className="emcreate-card-title">
+                <span className="emcreate-step-num">3</span>
+                <div>
+                  <h2>Chuỗi kịch bản Email ({steps.length} bước)</h2>
+                </div>
+              </div>
+              <button type="button" className="btn sm" onClick={addStep}>
+                <Plus style={{ width: 14, height: 14 }} />
+                Thêm bước tiếp theo
+              </button>
+            </header>
 
-          <div style={{ padding: '18px 20px' }} className="stack">
-            {steps.map((s, idx) => (
-              <div
-                key={idx}
-                style={{
-                  border: '1px solid var(--border)',
-                  borderRadius: 12,
-                  padding: '16px 18px',
-                  background: 'var(--surface-subtle)',
-                }}
-                className="stack"
-              >
-                <div className="between wrap">
-                  <div className="row wrap" style={{ gap: 8 }}>
-                    <span className="badge blue">Bước {idx + 1}</span>
-                    {idx === 0 ? (
-                      <span className="tiny muted">Gửi ngay sau khi Giám đốc duyệt chiến dịch</span>
-                    ) : (
-                      <div className="row wrap" style={{ gap: 6 }}>
-                        <span className="tiny muted">Chờ</span>
-                        <input
-                          type="number"
-                          min={0}
-                          max={60}
-                          className="field"
-                          style={{ width: 64, height: 30, minHeight: 30 }}
-                          value={s.delay_days}
-                          onChange={(e) => updateStep(idx, { delay_days: Number(e.target.value) })}
-                        />
-                        <span className="tiny muted">ngày · Điều kiện:</span>
-                        <select
-                          className="tasks-select"
-                          style={{ height: 30, minHeight: 30 }}
-                          value={s.condition}
-                          onChange={(e) =>
-                            updateStep(idx, { condition: e.target.value as EmailStepCondition })
-                          }
-                        >
-                          <option value="if_not_replied">Nếu chưa trả lời</option>
-                          <option value="if_not_opened">Nếu chưa mở đọc</option>
-                          <option value="if_opened_not_replied">Nếu đã mở nhưng chưa trả lời</option>
-                          <option value="all">Gửi tất cả</option>
-                        </select>
-                      </div>
+            <div className="emcreate-card-body">
+              {steps.map((s, idx) => (
+                <div
+                  key={idx}
+                  style={{
+                    border: '1px solid var(--border)',
+                    borderRadius: 12,
+                    padding: '14px 16px',
+                    background: 'var(--surface-subtle, #f8fafc)',
+                  }}
+                  className="stack"
+                >
+                  <div className="between wrap" style={{ gap: 8 }}>
+                    <div className="row wrap" style={{ gap: 8 }}>
+                      <span className="badge blue">Bước {idx + 1}</span>
+                      {idx === 0 ? (
+                        <span className="tiny muted">Gửi ngay sau khi chiến dịch được kích hoạt</span>
+                      ) : (
+                        <div className="row wrap" style={{ gap: 6 }}>
+                          <span className="tiny muted">Chờ</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={60}
+                            className="field"
+                            style={{ width: 64, height: 30, minHeight: 30 }}
+                            value={s.delay_days}
+                            onChange={(e) => updateStep(idx, { delay_days: Number(e.target.value) })}
+                          />
+                          <span className="tiny muted">ngày · Điều kiện:</span>
+                          <select
+                            className="tasks-select"
+                            style={{ height: 30, minHeight: 30 }}
+                            value={s.condition}
+                            onChange={(e) =>
+                              updateStep(idx, { condition: e.target.value as EmailStepCondition })
+                            }
+                          >
+                            <option value="if_not_replied">Nếu chưa trả lời</option>
+                            <option value="if_not_opened">Nếu chưa mở đọc</option>
+                            <option value="if_opened_not_replied">Nếu đã mở nhưng chưa trả lời</option>
+                            <option value="all">Gửi tất cả</option>
+                          </select>
+                        </div>
+                      )}
+                    </div>
+
+                    {steps.length > 1 && (
+                      <button
+                        type="button"
+                        className="org3d-room-act"
+                        title="Xóa bước này"
+                        onClick={() => removeStep(idx)}
+                      >
+                        <Trash2 style={{ width: 14, height: 14 }} />
+                      </button>
                     )}
                   </div>
 
-                  {steps.length > 1 && (
-                    <button
-                      type="button"
-                      className="org3d-room-act"
-                      title="Xóa bước này"
-                      onClick={() => removeStep(idx)}
-                    >
-                      <Trash2 style={{ width: 14, height: 14 }} />
-                    </button>
-                  )}
-                </div>
+                  <div className="st-form-grid2">
+                    <label className="st-field">
+                      <span>Tiêu đề Email (Subject) *</span>
+                      <input
+                        className="field"
+                        required
+                        value={s.subject}
+                        onChange={(e) => updateStep(idx, { subject: e.target.value })}
+                      />
+                    </label>
+                    <label className="st-field">
+                      <span>Tiêu đề luân phiên B (tùy chọn chống spam)</span>
+                      <input
+                        className="field"
+                        placeholder="Bỏ trống nếu dùng 1 tiêu đề"
+                        value={s.variant_subject}
+                        onChange={(e) => updateStep(idx, { variant_subject: e.target.value })}
+                      />
+                    </label>
+                  </div>
 
-                <div className="st-form-grid2">
-                  <label className="st-field">
-                    <span>Tiêu đề Email (Subject) *</span>
-                    <input
+                  <div className="st-field">
+                    <div className="between wrap" style={{ gap: 6, marginBottom: 4 }}>
+                      <span>Nội dung Email *</span>
+                      <div className="emcreate-var-bar">
+                        <span className="tiny muted">Chèn nhanh:</span>
+                        {TEMPLATE_VARS.map((v) => (
+                          <button
+                            key={v.token}
+                            type="button"
+                            className="emcreate-var-chip"
+                            onClick={() => appendVarToStep(idx, v.token)}
+                            title={`Chèn ${v.label}`}
+                          >
+                            + {v.token}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <textarea
                       className="field"
                       required
-                      value={s.subject}
-                      onChange={(e) => updateStep(idx, { subject: e.target.value })}
+                      rows={4}
+                      value={s.body_html}
+                      onChange={(e) => updateStep(idx, { body_html: e.target.value })}
                     />
-                  </label>
-                  <label className="st-field">
-                    <span>Tiêu đề luân phiên B (tùy chọn chống spam)</span>
-                    <input
-                      className="field"
-                      placeholder="Bỏ trống nếu dùng 1 tiêu đề"
-                      value={s.variant_subject}
-                      onChange={(e) => updateStep(idx, { variant_subject: e.target.value })}
-                    />
-                  </label>
+                  </div>
                 </div>
+              ))}
+            </div>
+          </section>
 
+          {/* Bước 4: AI tự động trả lời */}
+          <section className="emcreate-card">
+            <header className="emcreate-card-head">
+              <div className="emcreate-card-title">
+                <span className="emcreate-step-num">4</span>
+                <Sparkles style={{ width: 15, height: 15, color: 'var(--primary-text)' }} />
+                <h2>AI tự động trả lời khi khách phản hồi</h2>
+              </div>
+              <label className="row small" style={{ gap: 8, cursor: 'pointer' }}>
+                <span className="tiny muted">{autoReplyEnabled ? 'Đang bật' : 'Đang tắt'}</span>
+                <input
+                  type="checkbox"
+                  className="switch"
+                  checked={autoReplyEnabled}
+                  onChange={(e) => setAutoReplyEnabled(e.target.checked)}
+                />
+              </label>
+            </header>
+
+            {autoReplyEnabled && (
+              <div className="emcreate-card-body">
                 <label className="st-field">
-                  <span>Nội dung Email *</span>
+                  <span>Hướng dẫn cho AI khi trả lời phản hồi khách hàng</span>
                   <textarea
                     className="field"
-                    required
-                    rows={4}
-                    value={s.body_html}
-                    onChange={(e) => updateStep(idx, { body_html: e.target.value })}
+                    rows={3}
+                    value={autoReplyInstructions}
+                    onChange={(e) => setAutoReplyInstructions(e.target.value)}
                   />
                 </label>
               </div>
-            ))}
-          </div>
-        </section>
+            )}
+          </section>
+        </div>
 
-        {/* 3. AI 100% Auto-Reply Config */}
-        <section className="zo-panel">
-          <header className="zo-panel-head">
-            <div className="row" style={{ gap: 8 }}>
-              <Sparkles style={{ width: 16, height: 16, color: 'var(--primary-text)' }} />
-              <h2>4. AI tự động trả lời 100% khi khách phản hồi</h2>
+        {/* Cột phải (Sticky trên PC, gọn dưới cùng trên Mobile): Tóm tắt & Kích hoạt */}
+        <aside className="emcreate-side">
+          <div className="emcreate-summary">
+            <h3>Tóm tắt chiến dịch</h3>
+            <div className="emcreate-sum-rows">
+              <div className="emcreate-sum-row">
+                <span>Tài khoản gửi</span>
+                <strong>{selectedAccIds.length} Gmail</strong>
+              </div>
+              <div className="emcreate-sum-row">
+                <span>Nguồn nhận</span>
+                <strong>
+                  {recipientSource === 'directory'
+                    ? 'Danh bạ Đối Tác'
+                    : recipientSource === 'contacts'
+                    ? 'Danh bạ Email'
+                    : 'Dán danh sách'}
+                </strong>
+              </div>
+              {recipientSource === 'directory' && (
+                <div className="emcreate-sum-row">
+                  <span>Bộ lọc</span>
+                  <strong>
+                    {dirIndustry || 'Tất cả ngành'} · {locationDisplay}
+                  </strong>
+                </div>
+              )}
+              <div className="emcreate-sum-row">
+                <span>Số người nhận</span>
+                <strong style={{ color: parsedCount > 0 ? 'var(--primary-text)' : 'var(--danger)' }}>
+                  {parsedCount.toLocaleString('vi-VN')} email
+                </strong>
+              </div>
+              <div className="emcreate-sum-row">
+                <span>Kịch bản</span>
+                <strong>
+                  {steps.length} bước · {dailyLimit}/ngày
+                </strong>
+              </div>
+              <div className="emcreate-sum-row">
+                <span>AI tự trả lời</span>
+                <strong>{autoReplyEnabled ? 'Bật 100%' : 'Tắt'}</strong>
+              </div>
             </div>
-            <label className="row small" style={{ gap: 8, cursor: 'pointer' }}>
-              <span>Bật tự động trả lời 100%</span>
-              <input
-                type="checkbox"
-                className="switch"
-                checked={autoReplyEnabled}
-                onChange={(e) => setAutoReplyEnabled(e.target.checked)}
-              />
-            </label>
-          </header>
 
-          {autoReplyEnabled && (
-            <div style={{ padding: '16px 20px' }} className="stack">
-              <label className="st-field">
-                <span>Kịch bản / Hướng dẫn cho AI khi trả lời phản hồi khách hàng</span>
-                <textarea
-                  className="field"
-                  rows={2}
-                  value={autoReplyInstructions}
-                  onChange={(e) => setAutoReplyInstructions(e.target.value)}
-                />
-              </label>
-            </div>
-          )}
-
-          <div
-            style={{
-              padding: '14px 20px',
-              borderTop: '1px solid var(--border)',
-              background: 'var(--surface-subtle)',
-            }}
-            className="between wrap"
-          >
-            <span className="small muted">
-              Tạo xong chiến dịch sẽ chuyển vào <b>Phê duyệt (Mức đỏ)</b>. CEO duyệt là tự chạy & trả lời 100%.
-            </span>
-            <button type="submit" className="btn primary" disabled={saving}>
+            <button
+              type="submit"
+              className="btn primary"
+              style={{ width: '100%', justifyContent: 'center', minHeight: 42 }}
+              disabled={saving || parsedCount === 0}
+            >
               <Send className="icon" />
-              {saving ? 'Đang tạo chiến dịch...' : 'Trình Giám đốc duyệt & Kích hoạt'}
+              {saving ? 'Đang tạo chiến dịch...' : 'Trình duyệt & Kích hoạt'}
             </button>
+
+            <p className="tiny muted" style={{ margin: 0, lineHeight: 1.45 }}>
+              Chiến dịch sẽ gửi vào mục <b>Phê duyệt (Mức đỏ)</b> hoặc tự động chạy ngay nếu đang bật Tự duyệt toàn bộ.
+            </p>
           </div>
-        </section>
+        </aside>
       </form>
     </div>
   );
