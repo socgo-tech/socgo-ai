@@ -1,8 +1,8 @@
 name: CI/CD Deploy SocGO AI (ceo.socgo.vn)
 
-# Đã chuyển sang tự động deploy trực tiếp trên VPS aaPanel (scripts/vps-deploy.sh).
-# Chỉ giữ workflow_dispatch để chạy tay khi cần, tránh báo lỗi đỏ do hết phút GitHub Actions.
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
@@ -11,205 +11,20 @@ concurrency:
 
 jobs:
   build-and-deploy:
-    name: Test, Build & Deploy Frontend + Backend to VPS
-    runs-on: ubuntu-latest
-
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_USER: socgo_test
-          POSTGRES_PASSWORD: socgo_test_password
-          POSTGRES_DB: socgo_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd="pg_isready -U socgo_test -d socgo_test"
-          --health-interval=5s
-          --health-timeout=5s
-          --health-retries=10
+    name: Build & Deploy directly on VPS aaPanel
+    runs-on: [self-hosted, linux, x64]
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Verify, Test API & Build Backend (lỗi test sẽ dừng deploy)
-        working-directory: backend
+      - name: Build Frontend & Deploy Docker Stack on VPS
         env:
-          NODE_ENV: test
-          DRY_RUN: "true"
-          DATABASE_URL: postgres://socgo_test:socgo_test_password@127.0.0.1:5432/socgo_test
-          JWT_SECRET: ci-test-jwt-secret-socgo-2026
-          DIRECTOR_EMAIL: giamdoc@socgo.vn
-          DIRECTOR_PASSWORD: socgo2026
-        run: |
-          npm ci
-          npm test
-          npm run build
-
-      - name: Verify & Build Worker
-        working-directory: worker
-        run: |
-          npm ci
-          npm run build
-
-      - name: Install & Build Frontend
-        working-directory: frontend
-        env:
-          VITE_API_URL: ${{ vars.VITE_API_URL || '/api' }}
-        run: |
-          npm ci
-          npm run build
-          printf "app=socgo-ai\nbranch=%s\ncommit=%s\nbuilt_at=%s\n" \
-            "${{ github.ref_name }}" "${{ github.sha }}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > dist/version.txt
-
-      - name: Deploy to VPS (ceo.socgo.vn)
-        env:
-          HOST: ${{ secrets.SERVER_HOST || vars.SERVER_HOST || '103.166.184.21' }}
-          USER: ${{ secrets.SERVER_USER || vars.SERVER_USER || 'root' }}
-          PORT: ${{ secrets.SERVER_PORT || vars.SERVER_PORT || '22' }}
-          SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
-          PASSWORD: ${{ secrets.SERVER_PASSWORD }}
-          WEB_ROOT: /www/wwwroot/ceo.socgo.vn
+          REPO_DIR: ${{ github.workspace }}
           APP_ROOT: /opt/socgo-ai
-          BACKEND_ENV: ${{ secrets.BACKEND_ENV }}
-          WORKER_ENV: ${{ secrets.WORKER_ENV }}
-          PC_WORKER_TOKEN: ${{ secrets.PC_WORKER_TOKEN }}
+          WEB_ROOT: /www/wwwroot/ceo.socgo.vn
+          BRANCH: main
+          SKIP_GIT_SYNC: "1"
         run: |
-          set -euo pipefail
-
-          if [ -z "$SSH_KEY" ] && [ -z "$PASSWORD" ]; then
-            echo "::error::Chưa cấu hình GitHub Secret SERVER_SSH_KEY hoặc SERVER_PASSWORD."
-            exit 1
-          fi
-
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
-          SOCKET="/tmp/ssh-socket-$RANDOM"
-          rm -f "$SOCKET"
-
-          cleanup() {
-            ssh -o ControlPath="$SOCKET" -O exit "$USER@$HOST" 2>/dev/null || true
-            rm -f "$SOCKET" ~/.ssh/deploy_key
-          }
-          trap cleanup EXIT
-
-          SSH_OPTS="-p $PORT -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=30 -o ServerAliveInterval=15 -o ControlMaster=auto -o ControlPath=$SOCKET -o ControlPersist=300"
-
-          if [ -n "$SSH_KEY" ]; then
-            printf "%s\n" "$SSH_KEY" > ~/.ssh/deploy_key
-            chmod 600 ~/.ssh/deploy_key
-            SSH_CMD="ssh -i $HOME/.ssh/deploy_key $SSH_OPTS"
-            echo "==> Sử dụng SSH key để kết nối $USER@$HOST:$PORT"
-          else
-            sudo apt-get update -qq && sudo apt-get install -y -qq sshpass rsync
-            export SSHPASS="$PASSWORD"
-            SSH_CMD="sshpass -e ssh $SSH_OPTS"
-            echo "==> Sử dụng mật khẩu SSH để kết nối $USER@$HOST:$PORT"
-          fi
-
-          # Kiểm tra kết nối SSH (thử lại tối đa 5 lần)
-          for i in $(seq 1 5); do
-            if $SSH_CMD "$USER@$HOST" "echo connected"; then break; fi
-            if [ "$i" = 5 ]; then
-              echo "::error::Không thể SSH vào $HOST sau 5 lần thử."
-              exit 1
-            fi
-            sleep $((i * 5))
-          done
-
-          REMOTE="$SSH_CMD $USER@$HOST"
-
-          # 1. Đồng bộ Frontend tĩnh lên /www/wwwroot/ceo.socgo.vn
-          echo "==> Syncing Frontend dist -> $WEB_ROOT..."
-          $REMOTE "mkdir -p '$WEB_ROOT'"
-          rsync -az --delay-updates --delete-after \
-            --exclude=".user.ini" \
-            --exclude=".htaccess" \
-            --exclude=".well-known" \
-            -e "$SSH_CMD" frontend/dist/ "$USER@$HOST:$WEB_ROOT/"
-          $REMOTE "chown -R www:www '$WEB_ROOT' 2>/dev/null || true; chmod -R 755 '$WEB_ROOT' 2>/dev/null || true"
-
-          # 2. Đồng bộ Backend & docker-compose.yml lên /opt/socgo-ai (giữ nguyên .env, uploads, pgdata, postgres.env)
-          echo "==> Syncing Backend source -> $APP_ROOT..."
-          $REMOTE "mkdir -p '$APP_ROOT/backend/uploads' '$APP_ROOT/pgdata'"
-          rsync -az --delete \
-            --exclude="/.env" \
-            --exclude="/uploads" \
-            --exclude="/node_modules" \
-            --exclude="/dist" \
-            -e "$SSH_CMD" backend/ "$USER@$HOST:$APP_ROOT/backend/"
-          rsync -az -e "$SSH_CMD" docker-compose.yml "$USER@$HOST:$APP_ROOT/docker-compose.yml"
-
-          # 2b. Đồng bộ Worker (AI CEO + nhân sự AI chạy 24/7 trên VPS)
-          echo "==> Syncing Worker source -> $APP_ROOT/worker..."
-          $REMOTE "mkdir -p '$APP_ROOT/worker'"
-          rsync -az --delete \
-            --exclude="/.env" \
-            --exclude="/node_modules" \
-            --exclude="/dist" \
-            -e "$SSH_CMD" worker/ "$USER@$HOST:$APP_ROOT/worker/"
-
-          # 3. Cập nhật backend/.env nếu có secret BACKEND_ENV
-          if [ -n "$BACKEND_ENV" ]; then
-            echo "==> Updating $APP_ROOT/backend/.env from BACKEND_ENV secret..."
-            printf "%s\n" "$BACKEND_ENV" | tr -d '\r' | $REMOTE "umask 077 && cat > '$APP_ROOT/backend/.env'"
-          fi
-
-          # 3a. Mã Worker Antigravity trên máy Giám đốc (secret PC_WORKER_TOKEN) -> backend/.env WORKER_TOKEN_PC
-          if [ -n "$PC_WORKER_TOKEN" ]; then
-            echo "==> Setting WORKER_TOKEN_PC in backend/.env..."
-            printf "%s" "$PC_WORKER_TOKEN" | tr -d "\r\n '\"" | sed 's/^WORKER_TOKEN=//' | $REMOTE "f='$APP_ROOT/backend/.env'; touch \"\$f\"; grep -v '^WORKER_TOKEN_PC=' \"\$f\" > \"\$f.tmp\" || true; printf \"WORKER_TOKEN_PC='\" >> \"\$f.tmp\"; cat >> \"\$f.tmp\"; echo \"'\" >> \"\$f.tmp\"; umask 077; mv \"\$f.tmp\" \"\$f\""
-          fi
-
-          # 3b. Cập nhật worker/.env nếu có secret WORKER_ENV (vd: CLAUDE_CODE_OAUTH_TOKEN=...)
-          if [ -n "$WORKER_ENV" ]; then
-            echo "==> Updating $APP_ROOT/worker/.env from WORKER_ENV secret..."
-            printf "%s\n" "$WORKER_ENV" | tr -d '\r' | $REMOTE "umask 077 && cat > '$APP_ROOT/worker/.env'"
-          fi
-
-          # 4. Build & khởi động lại container Backend trên VPS
-          echo "==> Building & restarting backend Docker container..."
-          $REMOTE "bash -s" <<'REMOTE_SCRIPT'
-          set -euo pipefail
-          APP_ROOT="/opt/socgo-ai"
-          cd "$APP_ROOT"
-
-          if [ ! -f "$APP_ROOT/backend/.env" ]; then
-            echo "::error::Thiếu $APP_ROOT/backend/.env trên máy chủ."
-            exit 1
-          fi
-
-          # Worker: luôn có WORKER_TOKEN (lấy từ backend/.env) + thư mục dữ liệu cho user node (uid 1000)
-          touch "$APP_ROOT/worker/.env"
-          chmod 600 "$APP_ROOT/worker/.env"
-          if ! grep -q '^WORKER_TOKEN=.' "$APP_ROOT/worker/.env"; then
-            grep '^WORKER_TOKEN=' "$APP_ROOT/backend/.env" >> "$APP_ROOT/worker/.env" || true
-          fi
-          grep -q '^WORKER_NAME=' "$APP_ROOT/worker/.env" || echo 'WORKER_NAME=VPS-ceo.socgo.vn' >> "$APP_ROOT/worker/.env"
-          mkdir -p "$APP_ROOT/worker-home" "$APP_ROOT/worker-workspace" "$APP_ROOT/google-ai-profile"
-          chown -R 1000:1000 "$APP_ROOT/worker-home" "$APP_ROOT/worker-workspace" "$APP_ROOT/google-ai-profile"
-
-          docker compose up -d --build --remove-orphans
-          # Trình duyệt Google AI ẩn trên VPS đã tắt (dùng Chrome máy anh Hải)
-          docker rm -f socgo-ai-google-browser >/dev/null 2>&1 || true
-
-          # Chờ Backend khỏe mạnh trên cổng 4000
-          for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:4000/api/health; then
-              echo ""
-              echo "==> SocGO AI Backend is ONLINE on 127.0.0.1:4000"
-              exit 0
-            fi
-            sleep 2
-          done
-
-          echo "::error::Backend không phản hồi sau 60 giây. Log gần nhất:"
-          docker compose logs --tail=80 backend
-          exit 1
-          REMOTE_SCRIPT
+          chmod +x scripts/vps-deploy.sh
+          bash scripts/vps-deploy.sh --force

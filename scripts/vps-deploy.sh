@@ -37,33 +37,41 @@ if ! flock -n 9; then
   exit 0
 fi
 
-if [ ! -d "$REPO_DIR/.git" ]; then
-  log "LỖI: Chưa tìm thấy git repo tại $REPO_DIR. Hãy chạy scripts/vps-setup-cicd.sh trước."
-  exit 1
+if [ "${SKIP_GIT_SYNC:-0}" = "1" ]; then
+  cd "$REPO_DIR"
+  REMOTE_SHA="${GITHUB_SHA:-$(git rev-parse HEAD)}"
+  LAST_SHA="$(cat "$STATE_FILE" 2>/dev/null || true)"
+else
+  if [ ! -d "$REPO_DIR/.git" ]; then
+    log "LỖI: Chưa tìm thấy git repo tại $REPO_DIR. Hãy chạy scripts/vps-setup-cicd.sh trước."
+    exit 1
+  fi
+
+  cd "$REPO_DIR"
+  git fetch -q origin "$BRANCH"
+
+  REMOTE_SHA="$(git rev-parse "origin/$BRANCH")"
+  LAST_SHA="$(cat "$STATE_FILE" 2>/dev/null || true)"
+
+  if [ "$FORCE" -ne 1 ] && [ "$REMOTE_SHA" = "$LAST_SHA" ]; then
+    exit 0
+  fi
 fi
 
-cd "$REPO_DIR"
-git fetch -q origin "$BRANCH"
-
-REMOTE_SHA="$(git rev-parse "origin/$BRANCH")"
-LAST_SHA="$(cat "$STATE_FILE" 2>/dev/null || true)"
-
-if [ "$FORCE" -ne 1 ] && [ "$REMOTE_SHA" = "$LAST_SHA" ]; then
-  exit 0
-fi
-
-# Ghi toàn bộ output vào log (và ra màn hình nếu chạy tay trên terminal)
-if [ -t 1 ]; then
+# Ghi toàn bộ output vào log (và ra màn hình nếu chạy tay trên terminal / GitHub Actions)
+if [ -t 1 ] || [ -n "${GITHUB_ACTIONS:-}" ]; then
   exec > >(tee -a "$LOG_FILE") 2>&1
 else
   exec >>"$LOG_FILE" 2>&1
 fi
 
 log "============================================================"
-log "Phát hiện bản cập nhật mới ($BRANCH): ${LAST_SHA:-none} -> ${REMOTE_SHA:0:7} (force=$FORCE)"
+log "Phát hiện bản cập nhật mới ($BRANCH): ${LAST_SHA:-none} -> ${REMOTE_SHA:0:7} (force=$FORCE, skip_git_sync=${SKIP_GIT_SYNC:-0})"
 
-git checkout -q "$BRANCH"
-git reset --hard -q "origin/$BRANCH"
+if [ "${SKIP_GIT_SYNC:-0}" != "1" ]; then
+  git checkout -q "$BRANCH"
+  git reset --hard -q "origin/$BRANCH"
+fi
 
 # 1. Build Frontend (dùng Node >= 20 nếu có sẵn trên VPS, không thì dùng Docker node:22-alpine)
 log "==> [1/4] Build Frontend (VITE_API_URL=/api)..."
