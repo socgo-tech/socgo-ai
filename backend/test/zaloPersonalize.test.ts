@@ -205,4 +205,28 @@ describe('Zalo personalization & multi-message splitting', () => {
       endTime: '21:00',
     });
   });
+
+  it('handles reversed Western-order Vietnamese names (Tuyết Vũ -> chị Tuyết), harmonizes bạn -> chị, and strips quotes/labels', () => {
+    const rawFromAi = [
+      '"Xin chào {ten}! 🌟 Chúc bạn một ngày làm việc hiệu quả và tràn đầy năng lượng. Rất mong được kết nối và hợp tác cùng bạn trong thời gian tới! 😊 "',
+      '---',
+      'Chúc ngủ ngon',
+      '"Chúc bạn ngủ ngon, {ten}! 🌙 Hy vọng bạn có những giấc mơ đẹp và mời bạn bè cùng trải nghiệm nhé! 🌼 "',
+    ].join('\n');
+
+    const rendered = personalizeZaloMessage(rawFromAi, 'Tuyết Vũ', { gender: 1 });
+    const parts = splitZaloMessageParts(rendered);
+
+    expect(parts).toEqual([
+      'Xin chào chị Tuyết! 🌟 Chúc chị một ngày làm việc hiệu quả và tràn đầy năng lượng. Rất mong được kết nối và hợp tác cùng chị trong thời gian tới! 😊',
+      'Chúc chị ngủ ngon, chị Tuyết! 🌙 Hy vọng chị có những giấc mơ đẹp và mời bạn bè cùng trải nghiệm nhé! 🌼',
+    ]);
+
+    expect(personalizeZaloMessage('Chào {ten}, rất vui được kết bạn với bạn!', 'Hùng Nguyễn')).toBe(
+      'Chào anh Hùng, rất vui được kết bạn với anh!'
+    );
+    expect(personalizeZaloMessage('Chào {ten}, chúc bạn vui vẻ!', 'Lan Trần')).toBe(
+      'Chào chị Lan, chúc chị vui vẻ!'
+    );
+  });
 });

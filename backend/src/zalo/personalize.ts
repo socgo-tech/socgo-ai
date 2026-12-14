@@ -134,8 +134,10 @@ export interface PersonalizeOptions {
 }
 
 const STRICT_SURNAMES = new Set([
-  'nguyen', 'tran', 'pham', 'huynh', 'phan', 'bui', 'dang', 'duong',
-  'truong', 'doan', 'trinh', 'luong', 'vo', 'vu', 'dinh', 'phung', 'quach',
+  'nguyen', 'tran', 'le', 'pham', 'hoang', 'huynh', 'phan', 'vu', 'vo',
+  'dang', 'bui', 'do', 'ho', 'duong', 'ly', 'truong', 'dinh', 'doan',
+  'lam', 'trinh', 'dao', 'luong', 'ta', 'cao', 'chu', 'thai', 'to',
+  'vuong', 'kieu', 'phung', 'quach', 'trieu', 'ton', 'tang', 'mac', 'nghiem',
 ]);
 
 const FEMALE_ANH_MIDDLE = new Set([
@@ -151,15 +153,24 @@ const MALE_ANH_MIDDLE = new Set([
 
 function extractPreferredGivenName(parts: string[], normParts: string[]): string {
   if (parts.length <= 1) return parts[0] || '';
+  const firstNorm = normParts[0] || '';
   const lastNorm = normParts[normParts.length - 1] || '';
   const prevNorm = normParts[normParts.length - 2] || '';
 
   if (parts.length === 2) {
-    // Tên Zalo 2 từ kiểu tên kép ("Ngọc Anh", "Ngo Anh", "Tuấn Anh", "Hồng Nhung", "Thu Trang"...)
-    if (lastNorm === 'anh' && !STRICT_SURNAMES.has(prevNorm)) {
+    // 1. Tên đảo kiểu Tây (Tên + Họ): VD "Tuyết Vũ" -> "Tuyết", "Hùng Nguyễn" -> "Hùng", "Lan Trần" -> "Lan"
+    if (STRICT_SURNAMES.has(lastNorm) && !STRICT_SURNAMES.has(firstNorm)) {
+      return parts[0];
+    }
+    // 2. Tên thuận (Họ + Tên): VD "Vũ Tuyết" -> "Tuyết", "Nguyễn Hùng" -> "Hùng"
+    if (STRICT_SURNAMES.has(firstNorm) && lastNorm !== 'anh') {
+      return parts[1];
+    }
+    // 3. Tên kép thật (VD: "Ngọc Anh", "Ngo Anh", "Tuấn Anh", "Hồng Nhung", "Thu Trang")
+    if (lastNorm === 'anh' && !STRICT_SURNAMES.has(firstNorm)) {
       return `${parts[0]} ${parts[1]}`;
     }
-    if (!STRICT_SURNAMES.has(normParts[0])) {
+    if (!STRICT_SURNAMES.has(firstNorm) && !STRICT_SURNAMES.has(lastNorm)) {
       return `${parts[0]} ${parts[1]}`;
     }
     return parts[1];
@@ -251,6 +262,16 @@ export function inferVietnameseSalutation(
   if (MALE_TOKENS.has(lastToken)) {
     return { pronoun: 'anh', shortName, isOrganization: false };
   }
+  // Hỗ trợ tên đảo kiểu Tây (VD: "Tuyết Vũ" -> kiểm tra giới tính theo từ đầu "Tuyết")
+  if (parts.length === 2 && STRICT_SURNAMES.has(lastToken)) {
+    const firstToken = normParts[0] || '';
+    if (FEMALE_TOKENS.has(firstToken)) {
+      return { pronoun: 'chị', shortName, isOrganization: false };
+    }
+    if (MALE_TOKENS.has(firstToken)) {
+      return { pronoun: 'anh', shortName, isOrganization: false };
+    }
+  }
 
   return { pronoun: 'anh/chị', shortName, isOrganization: false };
 }
@@ -259,6 +280,67 @@ const NAME_PLACEHOLDER_RE =
   /\{ten\}|\[customer_name\]|\[(?:tên|ten)(?:\s+(?:doanh\s+nghiệp|doanh\s+nghiep|công\s+ty|cong\s+ty|khách\s+hàng|khach\s+hang|khách|khach|đối\s+tác|doi\s+tac|người\s+nhận|nguoi\s+nhan|riêng|rieng))?(?:\s+[A-Z0-9]{1,3})?\]|\[name\]/gi;
 
 const PRONOUN_PLACEHOLDER_RE = /\{xung_ho\}|\[anh\/ch[ịi]\]|\[xưng\s*hô\]|\[xung\s*ho\]/gi;
+
+/**
+ * Đồng nhất đại từ "bạn" thành đúng xưng hô (`anh` / `chị` / `anh/chị`),
+ * bảo vệ tuyệt đối các cụm ghép cố định như "bạn bè", "kết bạn", "tình bạn", "người bạn".
+ */
+function harmonizeVietnamesePronoun(text: string, pronoun: string): string {
+  if (!text || !pronoun || pronoun === 'bạn') return text;
+  const capPronoun = pronoun === 'anh/chị' ? 'Anh/chị' : pronoun.charAt(0).toUpperCase() + pronoun.slice(1);
+  // Đánh dấu tạm các cụm ghép cố định không phải đại từ gọi người nhận (dùng boundary hỗ trợ tiếng Việt có dấu)
+  const protectedPhrases: string[] = [];
+  let safe = text.replace(
+    /(^|[\s,(«“"])(bạn\s+bè|kết\s+bạn|tình\s+bạn|người\s+bạn|làm\s+bạn|đôi\s+bạn)(?=$|[\s,.!?…:;)"”»])/gi,
+    (_m, pre: string, phrase: string) => {
+      const idx = protectedPhrases.push(phrase) - 1;
+      return `${pre}__ZALO_KEEP_${idx}__`;
+    }
+  );
+
+  // Thay chữ "Bạn" viết hoa đầu câu / sau dấu chấm
+  safe = safe.replace(/(^|[.!?…\n]\s*)Bạn(?=\s|[,.!?…:;]|$)/g, `$1${capPronoun}`);
+  // Thay chữ "bạn" viết thường làm đại từ xưng hô
+  safe = safe.replace(/(^|[\s,(«“"])bạn(?=\s|[,.!?…:;)"”»]|$)/g, `$1${pronoun}`);
+
+  // Khôi phục cụm ghép cố định
+  safe = safe.replace(/__ZALO_KEEP_(\d+)__/g, (_m, i) => protectedPhrases[Number(i)] || '');
+  return safe;
+}
+
+/** Bóc dấu ngoặc kép thừa bọc quanh từng tin nhắn và bỏ dòng nhãn ngắn thừa đứng ngay trên tin bọc ngoặc kép. */
+function cleanQuoteAndLabelNoise(text: string): string {
+  const blocks = text.split(/\n[ \t]*-{3,}[ \t]*\n/);
+  const cleanedBlocks = blocks.map((block) => {
+    const lines = block
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l, i, arr) => {
+        if (!l) return true;
+        // Bỏ dòng nhãn ngắn kiểu "Chúc ngủ ngon", "Lời chào" đứng ngay trước dòng bọc dấu ngoặc kép
+        if (
+          i === 0 &&
+          arr.length >= 2 &&
+          l.length <= 35 &&
+          !/[.!?…]$/.test(l) &&
+          /^["“«]/.test(arr[1] || '')
+        ) {
+          return false;
+        }
+        return true;
+      });
+    const joined = lines.join('\n').trim();
+    // Bỏ dấu ngoặc kép bọc ngoài toàn bộ tin nhắn
+    if (
+      (joined.startsWith('"') && joined.endsWith('"')) ||
+      (joined.startsWith('“') && joined.endsWith('”'))
+    ) {
+      return joined.slice(1, -1).trim();
+    }
+    return joined;
+  });
+  return cleanedBlocks.join('\n---\n');
+}
 
 export function personalizeZaloMessage(
   template: string,
@@ -278,12 +360,15 @@ export function personalizeZaloMessage(
   const orgDisplay =
     (options?.organizationName || '').trim() || organizationName || (recipientName || '').trim() || 'đơn vị';
 
-  return template
-    .replace(/\r\n/g, '\n')
+  const replaced = cleanQuoteAndLabelNoise(template.replace(/\r\n/g, '\n'))
     .replace(/\{ten_don_vi\}/gi, orgDisplay)
     .replace(NAME_PLACEHOLDER_RE, fullDisplay)
     .replace(PRONOUN_PLACEHOLDER_RE, pronoun)
-    .replace(/\[icon\]/gi, () => RANDOM_ICONS[Math.floor(Math.random() * RANDOM_ICONS.length)])
+    .replace(/\[icon\]/gi, () => RANDOM_ICONS[Math.floor(Math.random() * RANDOM_ICONS.length)]);
+
+  const harmonized = harmonizeVietnamesePronoun(replaced, pronoun);
+
+  return harmonized
     .split('\n')
     .map((line) => line.replace(/[ \t]{2,}/g, ' ').trimEnd())
     .join('\n')

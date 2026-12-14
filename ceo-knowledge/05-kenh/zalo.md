@@ -28,7 +28,7 @@ Zalo dùng **tài khoản Zalo cá nhân** (đăng nhập bằng quét QR), ch�
 | **Kết bạn** | Gửi lời mời kết bạn kèm lời chào | CRM, tệp Excel/nhập tay, thành viên nhóm (người **chưa** là bạn) |
 | **Nhắn tin** | Gửi tin nhắn riêng (chữ + ảnh/video/tệp), hỗ trợ **tách 2–3 tin ngắn** nối tiếp như bạn bè | **Danh bạ Đối Tác** (lọc Ngành nghề + Khu vực/Tỉnh thành, tự lọc SĐT di động, bỏ máy bàn `02x`/tổng đài, bỏ số đã liên hệ 14 ngày), Danh bạ bạn bè Zalo, CRM, Excel/nhập tay |
 | **Tương tác nhóm** | Chọn nhóm → tích thành viên → **nhắn riêng** hoặc **kết bạn** từng người | Thành viên nhóm |
-| **Đăng nhóm** | Đăng bài vào nhóm | Chỉ nhóm **cho phép đăng** |
+| **Đăng nhóm** | Đăng bài vào nhóm (**chỉ đích danh nick Zalo là thành viên của nhóm đó**) | Chọn đích danh 1 tài khoản Zalo → chỉ hiện & chọn nhóm **cho phép đăng** thuộc tài khoản đó |
 | **Tham gia nhóm** | Cho nick vào nhóm bằng link `https://zalo.me/g/...` | Dán link, tải tệp, hoặc lấy link mời từ nick khác đang ở trong nhóm |
 | **Rada đi săn** | Theo dõi nhóm theo **từ khoá** (vd "cần xe", "đi Nội Bài"), ai nhắn trúng → thành mục tiêu | Nhóm nick đang tham gia |
 
@@ -45,7 +45,10 @@ Zalo dùng **tài khoản Zalo cá nhân** (đăng nhập bằng quét QR), ch�
 4. **Xem lại & gửi duyệt** → duyệt (khi bật Tự duyệt toàn bộ, hệ thống tự chạy và chuyển thẳng sang trang Chi tiết chiến dịch).
 
 ## 4. Luật chạy an toàn (code cứng, không vượt được)
-- Chỉ chạy **07:00–21:00 giờ VN**; giờ chiến dịch đặt rộng hơn cũng bị cắt về khung này.
+- Khung giờ mặc định **07:00–21:00 giờ VN**; khi Giám đốc chủ động giao giờ ngoài khung (VD `hạn 23h hôm nay`, `đến 22h30`, `11h tối`) hoặc sửa **Giờ kết thúc** trên giao diện, hệ thống tự cập nhật và chạy đúng theo khung giờ đã giao.
+- Cá nhân hóa thông minh theo **hồ sơ Zalo thật (`displayName` + `gender`)**: tra cứu hồ sơ Zalo TRƯỚC khi ghép tin, nhận diện chuẩn tên đảo kiểu Tây (`Tuyết Vũ` → `chị Tuyết`), tên kép (`Ngọc Anh` → `chị Ngọc Anh`), tên công ty (`anh/chị`), tự đồng nhất xưng hô (không lẫn `bạn` với `anh`/`chị`), và bóc sạch dấu ngoặc kép `"..."` / nhãn thừa.
+- Trình soạn tách tin nhắn ngắn dùng từng ô tường minh (`Tin 1`, `Tin 2`, `Tin 3`, phân cách bằng `---`, tối đa 4 tin, cách nhau 2–5s), chặn cứng lỗi gộp nhiều mẫu đánh số hay danh sách SĐT/UID.
+- Theo dõi đầy đủ **Danh sách người nhận Trước · Trong · Sau gửi** (`Tất cả / Chờ gửi / Thành công / Lỗi / Phản hồi`) đồng bộ trên cả trang Chi tiết chiến dịch Zalo và trang Quản lý Dự án.
 - Hạn mức mặc định mỗi nick/ngày: **kết bạn 20**, **nhắn người lạ/tin riêng 30**, **đăng nhóm 10** (anh chỉnh được ở trang Tài khoản). Hạn mức chiến dịch mặc định 30/ngày; lấy **số nhỏ hơn** giữa nick và chiến dịch. Tương tác nhóm tính vào hạn mức kết bạn hoặc tin riêng tuỳ hành động; đăng nhóm tính vào hạn mức đăng nhóm.
 - Giãn cách ngẫu nhiên giữa 2 lượt (mặc định 25–60 giây; CEO tự tạo thì 120 giây), mỗi nick nghỉ thêm 15 giây sau mỗi lượt.
 - Không bao giờ gửi trùng 1 người 2 lần trong 1 chiến dịch (kể cả khi khởi động lại).

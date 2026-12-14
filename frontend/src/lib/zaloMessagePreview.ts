@@ -205,15 +205,39 @@ export function previewPersonalizedMessage(template: string, sampleName?: string
     } else if (isOrganizationNamePreview(raw)) {
       isOrg = true;
     } else {
+      const strictSurnames = new Set([
+        'nguyen', 'tran', 'le', 'pham', 'hoang', 'huynh', 'phan', 'vu', 'vo',
+        'dang', 'bui', 'do', 'ho', 'duong', 'ly', 'truong', 'dinh', 'doan',
+        'lam', 'trinh', 'dao', 'luong', 'ta', 'cao', 'chu', 'thai', 'to',
+        'vuong', 'kieu', 'phung', 'quach', 'trieu', 'ton', 'tang',
+      ]);
       const parts = raw.split(/\s+/).filter(Boolean);
-      shortName = parts[parts.length - 1] || raw;
       const normParts = parts.map(normalizeToken);
       const viLowerParts = parts.map((p) => p.toLocaleLowerCase('vi'));
-      const lastVi = viLowerParts[viLowerParts.length - 1] || '';
+      const firstNorm = normParts[0] || '';
       const lastNorm = normParts[normParts.length - 1] || '';
-      if (normParts.includes('thi') || lastVi === 'vân' || FEMALE_TOKENS.has(lastNorm)) {
+      const prevNorm = normParts.length >= 2 ? normParts[normParts.length - 2] : '';
+
+      if (parts.length === 2 && strictSurnames.has(lastNorm) && !strictSurnames.has(firstNorm)) {
+        shortName = parts[0];
+      } else if (parts.length === 2 && lastNorm === 'anh' && !strictSurnames.has(firstNorm)) {
+        shortName = `${parts[0]} ${parts[1]}`;
+      } else if (parts.length >= 3 && lastNorm === 'anh' && prevNorm !== 'thi' && prevNorm !== 'van' && !strictSurnames.has(prevNorm)) {
+        shortName = `${parts[parts.length - 2]} ${parts[parts.length - 1]}`;
+      } else {
+        shortName = parts[parts.length - 1] || raw;
+      }
+
+      const lastVi = viLowerParts[viLowerParts.length - 1] || '';
+      const checkToken = parts.length === 2 && strictSurnames.has(lastNorm) ? firstNorm : lastNorm;
+      if (
+        normParts.includes('thi') ||
+        lastVi === 'vân' ||
+        FEMALE_TOKENS.has(checkToken) ||
+        (lastNorm === 'anh' && ['ngoc', 'ngo', 'phuong', 'lan', 'thu', 'thao', 'quynh', 'mai', 'hong'].includes(prevNorm))
+      ) {
         pronoun = 'chị';
-      } else if (viLowerParts.slice(0, -1).includes('văn') || MALE_TOKENS.has(lastNorm)) {
+      } else if (viLowerParts.slice(0, -1).includes('văn') || MALE_TOKENS.has(checkToken)) {
         pronoun = 'anh';
       }
     }
