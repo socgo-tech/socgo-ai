@@ -2746,15 +2746,25 @@ workerRouter.post('/zalo/launch-campaign', async (req, res, next) => {
         normalizeViText(s || '')
       );
 
+    const accountNameNormSet = new Set(
+      accounts.map((a) => normalizeViText(a.name || '').trim()).filter((n) => n.length >= 2)
+    );
+    const isInvalidOrAccountNameMsg = (s: string) => {
+      const n = normalizeViText(s || '').trim();
+      if (!n || n.length < 3) return true;
+      if (accountNameNormSet.has(n)) return true;
+      return isTaskInstructionLike(s);
+    };
+
     const directorExplicitMessage = extractDirectorExplicitMessage(directorProjectText);
     const effectiveMessageContent =
-      directorExplicitMessage && !isTaskInstructionLike(directorExplicitMessage)
+      directorExplicitMessage && !isInvalidOrAccountNameMsg(directorExplicitMessage)
         ? directorExplicitMessage
         : (body.message_content || '').trim();
 
-    if (!effectiveMessageContent || isTaskInstructionLike(effectiveMessageContent)) {
+    if (!effectiveMessageContent || isInvalidOrAccountNameMsg(effectiveMessageContent)) {
       throw new AppError(
-        `Nội dung tin nhắn Zalo bị chặn vì có dạng mô tả công việc ("${(effectiveMessageContent || body.message_content || '').slice(0, 100)}"), không phải lời nhắn gửi khách. Vui lòng kiểm tra lại nội dung tin nhắn gốc của Giám đốc.`,
+        `Nội dung tin nhắn Zalo bị chặn vì không hợp lệ hoặc trùng tên tài khoản/mô tả việc ("${(effectiveMessageContent || body.message_content || '').slice(0, 100)}"). Vui lòng kiểm tra lại nội dung tin nhắn gốc của Giám đốc.`,
         400,
         'INVALID_ZALO_MESSAGE_CONTENT'
       );
@@ -2816,7 +2826,7 @@ workerRouter.post('/zalo/launch-campaign', async (req, res, next) => {
             groupMentionHaystack
           )
         : null;
-      const dirCap = capMatchDir ? Math.max(1, Math.min(10000, Number(capMatchDir[1]))) : 10000;
+      const dirCap = capMatchDir ? Math.max(1, Math.min(10000, Number(capMatchDir[1]))) : 0;
       const dirRes = await queryDirectoryPhoneTargets({
         industry: hasDirIndustry ? dirIndustry : undefined,
         province: hasDirProvince ? dirProvince : undefined,
@@ -2977,10 +2987,10 @@ workerRouter.post('/zalo/launch-campaign', async (req, res, next) => {
     }
 
     // Tôn trọng giới hạn số lượng người nhận nếu phiếu ghi rõ (vd "nhắn cho 10 người", "gửi 5 thành viên")
-    // Với chiến dịch thành viên nhóm không ghi số lượng: giới hạn an toàn theo hạn mức ngày (tối đa 30 nhắn tin / 20 kết bạn)
-    const countLimitMatch = /(?:cho|toi|gui|nhan)\s+(\d{1,3})\s+(?:nguoi|thanh vien|ban|khach)/i.exec(
-      groupMentionHaystack
-    );
+    // Lưu ý: chiến dịch Danh bạ Đối Tác đã tự xử lý "Lấy tất cả" (dirCap=0) hoặc số lượng ở bước trên → không cắt lại ở đây!
+    const countLimitMatch = !isDirectoryPhoneCampaign
+      ? /(?:cho|toi|gui|nhan)\s+(\d{1,3})\s+(?:nguoi|thanh vien|ban|khach)/i.exec(groupMentionHaystack)
+      : null;
     if (countLimitMatch) {
       const cap = Math.max(1, Math.min(200, Number(countLimitMatch[1])));
       if (dedupTargets.length > cap) {

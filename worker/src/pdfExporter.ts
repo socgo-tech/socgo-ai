@@ -111,27 +111,67 @@ export async function exportMarkdownToPdf(params: {
 
     const contentWidth = doc.page.width - doc.page.margins.left - doc.page.margins.right;
 
-    // Header banner
-    doc.rect(0, 0, doc.page.width, 82).fill('#0f172a');
+    // Header banner tự co giãn chiều cao theo tiêu đề & phụ đề (tuyệt đối không đè chữ)
+    const titleFontSize = params.landscape16x9 ? 17 : 14;
+    const subFontSize = 9;
+    const cleanTitle = (params.title || 'Tài liệu SocGO AI').replace(/\s+/g, ' ').trim();
+    const cleanSubtitle = (params.subtitle || '').replace(/\s+/g, ' ').trim();
+
+    doc.font(boldFont).fontSize(titleFontSize);
+    const titleHeight = Math.min(
+      doc.heightOfString(cleanTitle, { width: contentWidth, lineGap: 2 }),
+      titleFontSize * 2.8
+    );
+
+    let subtitleHeight = 0;
+    if (cleanSubtitle) {
+      doc.font(regularFont).fontSize(subFontSize);
+      subtitleHeight = Math.min(
+        doc.heightOfString(cleanSubtitle, { width: contentWidth, lineGap: 1.5 }),
+        subFontSize * 2.6
+      );
+    }
+
+    const titleY = 33;
+    const subtitleY = titleY + titleHeight + 6;
+    const headerHeight = Math.max(
+      78,
+      Math.ceil((cleanSubtitle ? subtitleY + subtitleHeight : titleY + titleHeight) + 14)
+    );
+
+    doc.rect(0, 0, doc.page.width, headerHeight).fill('#0f172a');
     doc
       .fillColor('#38bdf8')
       .font(boldFont)
-      .fontSize(10)
-      .text('SOCGO AI · TÀI LIỆU XUẤT BẢN', doc.page.margins.left, 18, { width: contentWidth });
+      .fontSize(9.5)
+      .text('SOCGO AI · TÀI LIỆU XUẤT BẢN', doc.page.margins.left, 16, {
+        width: contentWidth,
+        lineBreak: false,
+      });
     doc
       .fillColor('#ffffff')
       .font(boldFont)
-      .fontSize(params.landscape16x9 ? 18 : 15)
-      .text(params.title, doc.page.margins.left, 34, { width: contentWidth, ellipsis: true, lineBreak: false });
-    if (params.subtitle) {
+      .fontSize(titleFontSize)
+      .text(cleanTitle, doc.page.margins.left, titleY, {
+        width: contentWidth,
+        height: titleHeight + 4,
+        ellipsis: true,
+        lineGap: 2,
+      });
+    if (cleanSubtitle) {
       doc
         .fillColor('#cbd5e1')
         .font(regularFont)
-        .fontSize(9.5)
-        .text(params.subtitle, doc.page.margins.left, 58, { width: contentWidth, ellipsis: true, lineBreak: false });
+        .fontSize(subFontSize)
+        .text(cleanSubtitle, doc.page.margins.left, subtitleY, {
+          width: contentWidth,
+          height: subtitleHeight + 4,
+          ellipsis: true,
+          lineGap: 1.5,
+        });
     }
 
-    doc.y = 100;
+    doc.y = headerHeight + 18;
     doc.fillColor('#0f172a');
 
     const lines = String(params.markdown || '').replace(/\r\n/g, '\n').split('\n');
@@ -257,10 +297,12 @@ export async function exportMarkdownToPdf(params: {
       doc.moveDown(0.25);
     }
 
-    // Footer đánh số trang
+    // Footer đánh số trang — tạm hạ bottom margin về 0 để PDFKit KHÔNG tự sinh thêm trang trắng thừa!
     const range = doc.bufferedPageRange();
     for (let i = 0; i < range.count; i++) {
       doc.switchToPage(range.start + i);
+      const prevBottom = doc.page.margins.bottom;
+      doc.page.margins.bottom = 0;
       doc
         .fillColor('#94a3b8')
         .font(regularFont)
@@ -268,9 +310,10 @@ export async function exportMarkdownToPdf(params: {
         .text(
           `SocGO AI · Trang ${i + 1} / ${range.count}`,
           doc.page.margins.left,
-          doc.page.height - 30,
+          doc.page.height - 28,
           { width: contentWidth, align: 'right', lineBreak: false }
         );
+      doc.page.margins.bottom = prevBottom;
     }
 
     doc.end();

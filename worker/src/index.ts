@@ -1249,8 +1249,13 @@ function extractDelaySeconds(text: string): number {
   return m[2].startsWith('p') || m[2] === 'm' ? val * 60 : val;
 }
 
-function extractExplicitMessageContent(text: string): string {
+function extractExplicitMessageContent(text: string, blockedLabels: string[] = []): string {
   const raw = text || '';
+  const blockedSet = new Set(blockedLabels.map((b) => normalizeVi(b || '').trim()).filter((b) => b.length >= 2));
+  const isBlocked = (s: string) => {
+    const n = normalizeVi(s || '').trim();
+    return !n || n.length < 3 || blockedSet.has(n);
+  };
   // Ưu tiên 1: "Nội dung tin nhắn zalo : ..." hoặc "với nội dung, ..." hoặc "Nội dung gửi: ..."
   const labelMatch = /(?:nội dung tin nhắn(?:\s*zalo)?|với\s+nội dung|nội dung gửi|lời nhắn)\s*[:,\-–]\s*["“«]?([^"\n”»]{3,500})["”»]?/i.exec(raw);
   if (labelMatch && labelMatch[1]?.trim()) {
@@ -1259,13 +1264,20 @@ function extractExplicitMessageContent(text: string): string {
       .replace(/(?:[.,;!\s]+)?\b(triển\s*khai\s*ngay|làm\s*ngay|chạy\s*ngay|gửi\s*ngay|làm\s*luôn|chạy\s*luôn|gấp)\b[.!\s]*$/i, '')
       .replace(/["”»]+$/, '')
       .trim();
-    if (cleaned.length >= 3) return cleaned;
+    if (!isBlocked(cleaned)) return cleaned;
   }
-  // Ưu tiên 2: chuỗi trong dấu ngoặc kép
-  const matches = Array.from(raw.matchAll(/["“«]([^"\n”»]{2,500})["”»]/g))
-    .map((m) => m[1].trim())
-    .filter((s) => s.length >= 2 && !s.toLowerCase().includes('zalo'));
-  return matches[0] || '';
+  // Ưu tiên 2: chuỗi trong dấu ngoặc kép — LOẠI TRỪ chuỗi đứng ngay sau nhãn metadata (tài khoản/ngành/khu vực/nhóm) hoặc trùng tên tài khoản Zalo
+  const metaPrefixRe = /(?:tài\s*khoản|nick|ngành(?:\s*nghề)?|khu\s*vực|tỉnh(?:\s*thành)?|nhóm(?:\s*zalo)?|mẫu(?:\s*việc)?|phiếu|dự\s*án)\s*[:\-–]?\s*$/i;
+  for (const m of raw.matchAll(/["“«]([^"\n”»]{3,500})["”»]/g)) {
+    const candidate = m[1].trim();
+    const startIdx = m.index ?? 0;
+    const prefix = raw.slice(Math.max(0, startIdx - 32), startIdx);
+    if (metaPrefixRe.test(prefix)) continue;
+    if (candidate.toLowerCase().includes('zalo')) continue;
+    if (isBlocked(candidate)) continue;
+    return candidate;
+  }
+  return '';
 }
 
 function looksLikeTaskInstruction(text: string): boolean {
@@ -1309,8 +1321,10 @@ async function runZaloCampaignTask(claimedData: ClaimedTaskPayload, taskDir: str
     : 'message';
   const delaySec = Math.max(10, Math.min(3600, extractDelaySeconds(`${task.title} ${task.goal} ${task.inputs}`)));
 
+  const accountNamesBlocked = zaloCtx.accounts.map((a) => a.name || '').filter(Boolean);
   const explicitVerbatimMsg = extractExplicitMessageContent(
-    `${task.inputs}\n${task.goal}\n${task.title}\n${task.project?.goal || ''}`
+    `${task.inputs}\n${task.goal}\n${task.title}\n${task.project?.goal || ''}`,
+    accountNamesBlocked
   );
   let messageContent = looksLikeTaskInstruction(explicitVerbatimMsg) ? '' : explicitVerbatimMsg;
   const hasLockedVerbatimMsg = Boolean(messageContent);

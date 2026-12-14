@@ -156,10 +156,10 @@ export async function queryDirectoryPhoneTargets(
 
   // Lấy dư một lô để lọc chính xác ngành/miền/chống trùng rồi cắt đúng limit
   const fetchLimit = takeAll
-    ? 15_000
+    ? 50_000
     : indFilter || regFilter
-    ? Math.min(15_000, Math.max(3000, limit * 4))
-    : Math.min(15_000, Math.max(500, limit * 3));
+    ? Math.min(30_000, Math.max(5000, limit * 5))
+    : Math.min(20_000, Math.max(500, limit * 3));
   params.push(fetchLimit);
 
   const sql = `
