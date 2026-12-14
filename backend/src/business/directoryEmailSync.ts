@@ -231,6 +231,40 @@ export function normalizeProvinceAndRegion(
   return { province: cleanRaw || 'Chưa xác định', region: 'Khác' };
 }
 
+/**
+ * Nhận diện tên Tỉnh/Thành phố từ câu lệnh tự do (VD: "tại Hà Nội", "TP.HCM", "Đà Nẵng").
+ * Khác với normalizeProvinceAndRegion:
+ * - Chỉ trả về tỉnh khi THẬT SỰ khớp danh mục 63 tỉnh thành Việt Nam.
+ * - KHÔNG BAO GIỜ trả ngược lại nguyên đoạn mô tả công việc làm tên tỉnh (tránh lỗi lọc 0 kết quả khi chạy Toàn quốc).
+ */
+export function detectProvinceFromText(
+  text?: string | null
+): { province: string; region: VietnamRegion } | null {
+  const norm = normalizeViText(text || '').replace(/\s+/g, ' ').trim();
+  if (!norm) return null;
+  if (/\b(toan quoc|ca nuoc|tat ca tinh|moi tinh)\b/.test(norm)) {
+    return null;
+  }
+
+  for (const item of PROVINCE_CATALOG) {
+    for (const alias of item.aliases) {
+      if (alias.length <= 2) {
+        // Chỉ nhận mã viết tắt 2 ký tự (hn, hp, sg, dn...) khi đi kèm giới từ địa danh rõ ràng
+        if (new RegExp(`\\b(?:o|tai|khu vuc|tinh|tp)\\s+${alias}\\b`, 'i').test(norm)) {
+          return { province: item.canonical, region: item.region };
+        }
+      } else if (alias.length <= 4) {
+        if (new RegExp(`\\b${alias}\\b`, 'i').test(norm)) {
+          return { province: item.canonical, region: item.region };
+        }
+      } else if (norm.includes(alias)) {
+        return { province: item.canonical, region: item.region };
+      }
+    }
+  }
+  return null;
+}
+
 export function classifyIndustryGroup(
   industry?: string | null,
   category?: string | null,

@@ -44,6 +44,7 @@ import { triggerEmailSchedulerTick } from '../email/emailScheduler.js';
 import { socialRepo } from '../social/socialRepo.js';
 import {
   classifyIndustryGroup,
+  detectProvinceFromText,
   getDirectoryEmailFacets,
   normalizeProvinceAndRegion,
   queryDirectoryEmailTargets,
@@ -2785,8 +2786,9 @@ workerRouter.post('/zalo/launch-campaign', async (req, res, next) => {
     // Nhận diện yêu cầu lấy SĐT di động từ Danh bạ Đối Tác (người lạ / đối tác theo ngành nghề & tỉnh thành)
     const dirIndustry = classifyIndustryGroup(groupMentionHaystack, '', '');
     const hasDirIndustry = dirIndustry !== 'Dịch vụ & Khác';
-    const { province: dirProvince } = normalizeProvinceAndRegion(groupMentionHaystack, '');
-    const hasDirProvince = dirProvince !== 'Chưa xác định';
+    const detectedDirProv = detectProvinceFromText(groupMentionHaystack);
+    const dirProvince = detectedDirProv?.province || '';
+    const hasDirProvince = Boolean(dirProvince);
     const dirRegion = groupMentionHaystack.includes('mien bac')
       ? 'Miền Bắc'
       : groupMentionHaystack.includes('mien trung')
@@ -3227,8 +3229,9 @@ workerRouter.post('/email/launch-campaign', async (req, res, next) => {
       // Nhận diện Ngành nghề + Tỉnh/Thành + Miền chuẩn hóa để lọc Danh bạ Đối Tác & Danh bạ Email
       const detectedIndustry = classifyIndustryGroup(filterHaystack, '', '');
       const hasExplicitIndustry = detectedIndustry !== 'Dịch vụ & Khác';
-      const { province: detectedProvince } = normalizeProvinceAndRegion(filterHaystack, '');
-      const hasExplicitProvince = detectedProvince !== 'Chưa xác định';
+      const detectedEmailProv = detectProvinceFromText(filterHaystack);
+      const detectedProvince = detectedEmailProv?.province || '';
+      const hasExplicitProvince = Boolean(detectedProvince);
       const detectedRegion = filterHaystack.includes('mien bac')
         ? 'Miền Bắc'
         : filterHaystack.includes('mien trung')

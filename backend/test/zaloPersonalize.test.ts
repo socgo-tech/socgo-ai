@@ -8,6 +8,7 @@ import {
   personalizeZaloMessage,
   splitZaloMessageParts,
 } from '../src/zalo/personalize.js';
+import { classifyIndustryGroup, detectProvinceFromText } from '../src/business/directoryEmailSync.js';
 
 describe('Zalo personalization & multi-message splitting', () => {
   it('treats real-estate & business directory names as organizations instead of guessing personal gender', () => {
@@ -124,5 +125,17 @@ describe('Zalo personalization & multi-message splitting', () => {
     expect(parseDirectoryTargetCap('gui tin nhan den 250 danh ba bat dong san')).toBe(250);
     expect(parseDirectoryTargetCap('gui 120 cong ty van tai')).toBe(120);
     expect(parseDirectoryTargetCap('lay tat ca danh ba bat dong san')).toBe(0);
+  });
+
+  it('returns null province for nationwide prompts instead of echoing the prompt text as province', () => {
+    const promptWithoutProvince =
+      'chay chien dich nhan tin zalo gui tin nhan den 50 nguoi da soan. noi dung tin nhan da soan va danh sach 50 nguoi trong danh ba cong ty lu hanh, du lich de khach hang phan hoi ngay.';
+    expect(classifyIndustryGroup(promptWithoutProvince, '', '')).toBe('Du lịch & Khách sạn');
+    expect(detectProvinceFromText(promptWithoutProvince)).toBeNull();
+    expect(parseDirectoryTargetCap(promptWithoutProvince)).toBe(50);
+
+    expect(detectProvinceFromText('danh ba cac cty bat dong san tai ha noi')?.province).toBe('Hà Nội');
+    expect(detectProvinceFromText('gui tin cho doi tac du lich o TP.HCM')?.province).toBe('TP. Hồ Chí Minh');
+    expect(detectProvinceFromText('gui tin cho doi tac toan quoc tai ha noi')).toBeNull();
   });
 });

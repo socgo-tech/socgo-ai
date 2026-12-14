@@ -4,6 +4,7 @@ import { normalizeViText } from '../utils/orchestration.js';
 import { zaloRepo } from '../zalo/zaloRepo.js';
 import {
   classifyIndustryGroup,
+  detectProvinceFromText,
   normalizeProvinceAndRegion,
   type IndustryGroup,
   type VietnamRegion,
@@ -140,9 +141,14 @@ export async function queryDirectoryPhoneTargets(
   const params: unknown[] = [config.defaultCompanyId, VN_MOBILE_SQL_RE];
   const whereExtra: string[] = [];
 
-  if (query.province && query.province.trim()) {
-    const canonicalProv = normalizeProvinceAndRegion(query.province, null).province;
-    const shortProv = canonicalProv.replace(/^TP\.\s*/i, '').trim();
+  const rawProvInput = (query.province || '').trim();
+  const detectedProv = rawProvInput ? detectProvinceFromText(rawProvInput) : null;
+  const effectiveProvince =
+    detectedProv?.province ||
+    (rawProvInput && rawProvInput.length <= 40 && !/[.\n]/.test(rawProvInput) ? rawProvInput : '');
+
+  if (effectiveProvince) {
+    const shortProv = effectiveProvince.replace(/^TP\.\s*/i, '').trim();
     params.push(`%${shortProv}%`);
     whereExtra.push(`(province ILIKE $${params.length} OR address ILIKE $${params.length})`);
   }
@@ -218,7 +224,7 @@ export async function queryDirectoryPhoneTargets(
 
   const seen = new Set<string>();
   const matched: DirectoryZaloTarget[] = [];
-  const normProvTarget = provFilter ? normalizeViText(normalizeProvinceAndRegion(query.province, null).province) : '';
+  const normProvTarget = effectiveProvince ? normalizeViText(effectiveProvince) : '';
 
   for (const r of dirRes.rows) {
     const phones = extractCleanVnMobilePhones(r.phone);
