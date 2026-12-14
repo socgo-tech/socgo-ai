@@ -676,17 +676,31 @@ async function handleAutoCeo(): Promise<void> {
         ? context.recentMessages[context.recentMessages.length - 1]
         : null;
     const isConfirmationTurn =
-      /^(ok|oke|okay|uk|uh|dong y|duyet|chot|lam di|chay di|trien khai|gui di|giao di|trien khai di|chay luon|lam luon|yes|chuan|duoc)[!.\s]*$/i.test(
+      /^(ok|oke|okay|uk|uh|dong y|duyet|chot|lam di|chay di|trien khai|gui di|giao di|trien khai di|chay luon|lam luon|yes|chuan|duoc|lam ngay|chay ngay|trien khai ngay)[!.\s]*$/i.test(
         normDirectorMsg
       ) &&
       Boolean(lastPrevMsg && lastPrevMsg.sender === 'ceo');
+
+    // Phát hiện lệnh yêu cầu thực thi NGAY trong chính câu giao việc ("triển khai ngay", "làm ngay", "chạy ngay", "gấp", "làm luôn"...)
+    const isImmediateExecuteTurn =
+      !isConfirmationTurn &&
+      /\b(trien khai ngay|lam ngay|chay ngay|gui ngay|thuc hien ngay|bat dau ngay|trien khai luon|lam luon|chay luon|gui luon|ngay lap tuc|khan cap)\b/i.test(
+        normDirectorMsg
+      );
+
+    const vnTodayDate = new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
 
     if (isConfirmationTurn && lastPrevMsg) {
       prompt +=
         `\n\n## [LỆNH CHỐT BẮT BUỘC — GIÁM ĐỐC ĐÃ ĐỒNG Ý]\n` +
         `Giám đốc vừa trả lời "${message.content}" để CHỐT ĐỒNG Ý với đề xuất ngay trước đó của bạn:\n` +
         `"${lastPrevMsg.content.slice(0, 600)}"\n` +
-        `BẮT BUỘC: Trả về JSON có ĐẦY ĐỦ object "plan" (gồm title, goal, due_date, allocations, tasks cụ thể) HOẶC "template_action" / "recurring_action" để hệ thống TẠO DỰ ÁN & CHẠY NGAY. TUYỆT ĐỐI CẤM trả "plan": null và CẤM hỏi lại "Anh có đồng ý không?"!`;
+        `BẮT BUỘC: Trả về JSON có ĐẦY ĐỦ object "plan" (gồm title, goal, due_date="${vnTodayDate}", allocations, tasks cụ thể) HOẶC "template_action" / "recurring_action" để hệ thống TẠO DỰ ÁN & CHẠY NGAY. TUYỆT ĐỐI CẤM trả "plan": null và CẤM hỏi lại "Anh có đồng ý không?" hay hỏi lại deadline!`;
+    } else if (isImmediateExecuteTurn) {
+      prompt +=
+        `\n\n## [LỆNH TRIỂN KHAI NGAY — CẤM HỎI LẠI DEADLINE]\n` +
+        `Giám đốc đã ghi rõ lệnh TRIỂN KHAI NGAY ("${message.content.slice(0, 260)}").\n` +
+        `BẮT BUỘC: Tự động lấy due_date mặc định là "${vnTodayDate}" (hôm nay theo giờ VN) và trả về JSON có ĐẦY ĐỦ "plan" (với tasks cụ thể) HOẶC "template_action" để hệ thống tạo dự án & chạy NGAY LẬP TỨC. TUYỆT ĐỐI CẤM trả "plan": null, CẤM hỏi "Anh có thể cho em biết deadline cụ thể không?" hay hỏi xác nhận lại!`;
     }
 
     let usedCli: string = ceoCli || 'direct-api';
@@ -768,19 +782,23 @@ async function handleAutoCeo(): Promise<void> {
       improvement_lesson?: { agent_name: string; title: string; content: string } | null;
     }>(res.stdout);
 
-    // Lưới an toàn: nếu Giám đốc đã chốt ("oke"/"đồng ý") mà AI vẫn trả plan: null (lặp câu hỏi cũ) → ép tạo plan ngay 1 lần nữa
+    // Lưới an toàn: nếu Giám đốc đã chốt ("oke"/"đồng ý") HOẶC ra lệnh "triển khai ngay / làm ngay" mà AI vẫn trả plan: null → ép tạo plan ngay 1 lần nữa
     if (
-      isConfirmationTurn &&
+      (isConfirmationTurn || isImmediateExecuteTurn) &&
       !parsed?.plan &&
       !parsed?.template_action &&
       !parsed?.recurring_action &&
       !parsed?.emergency_action &&
       !shuttingDown
     ) {
-      log('Auto-CEO: phát hiện lặp câu hỏi khi Giám đốc đã chốt "oke" → tự động ép lập kế hoạch ngay');
+      log(
+        isImmediateExecuteTurn
+          ? 'Auto-CEO: phát hiện hỏi lại deadline dù Giám đốc đã ghi "triển khai ngay" → tự động ép lập kế hoạch ngay'
+          : 'Auto-CEO: phát hiện lặp câu hỏi khi Giám đốc đã chốt "oke" → tự động ép lập kế hoạch ngay'
+      );
       const retryPrompt =
         prompt +
-        '\n\n[CẢNH BÁO HỆ THỐNG]: Phản hồi trước của bạn bị TỪ CHỐI vì trả "plan": null dù Giám đốc đã chốt đồng ý! Hãy trả về JSON hợp lệ có đầy đủ object "plan" (hoặc "template_action") với danh sách tasks cụ thể để thực thi ngay. KHÔNG hỏi lại!';
+        `\n\n[CẢNH BÁO HỆ THỐNG]: Phản hồi trước của bạn bị TỪ CHỐI vì trả "plan": null dù Giám đốc đã ra lệnh thực thi ngay! Hãy dùng due_date="${vnTodayDate}" và trả về JSON hợp lệ có đầy đủ object "plan" (hoặc "template_action") với danh sách tasks cụ thể để thực thi ngay. TUYỆT ĐỐI KHÔNG hỏi lại deadline hay xác nhận!`;
       const retryDirect = hasAnyDirectApiReady() ? await tryRunDirectApi(retryPrompt, false) : null;
       if (retryDirect) {
         const retryParsed = extractJson<NonNullable<typeof parsed>>(retryDirect.stdout);
