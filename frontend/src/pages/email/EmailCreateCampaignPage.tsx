@@ -25,7 +25,25 @@ export function EmailCreateCampaignPage() {
   const [title, setTitle] = useState('');
   const [rawEmails, setRawEmails] = useState('');
   const [selectedContactIds, setSelectedContactIds] = useState<string[]>([]);
-  const [recipientSource, setRecipientSource] = useState<'paste' | 'contacts'>('paste');
+  const [recipientSource, setRecipientSource] = useState<'paste' | 'contacts' | 'directory'>('directory');
+
+  // Danh bạ Đối Tác filter (Ngành nghề × Tỉnh/Miền)
+  const [dirFacets, setDirFacets] = useState<{
+    total_businesses_with_email: number;
+    total_unique_emails: number;
+    by_industry: { name: string; count: number }[];
+    by_province: { name: string; region: string; count: number }[];
+    by_region: { name: string; count: number }[];
+  } | null>(null);
+  const [dirIndustry, setDirIndustry] = useState('');
+  const [dirLocation, setDirLocation] = useState(''); // '' | 'region:Miền Bắc' | 'province:Hà Nội'
+  const [dirLimit, setDirLimit] = useState(50);
+  const [dirExcludeDays, setDirExcludeDays] = useState(7);
+  const [dirLoading, setDirLoading] = useState(false);
+  const [dirTotalMatched, setDirTotalMatched] = useState(0);
+  const [dirTargets, setDirTargets] = useState<
+    { email: string; name: string; company: string; phone: string; industry_group: string; province: string }[]
+  >([]);
 
   // Tracking & Automation flags (default 100% automation after CEO approval)
   const [stopOnReply, setStopOnReply] = useState(true);
@@ -61,14 +79,58 @@ export function EmailCreateCampaignPage() {
   ]);
 
   useEffect(() => {
-    Promise.all([api.emailListAccounts(), api.emailListContacts()])
-      .then(([accs, conts]) => {
+    Promise.all([
+      api.emailListAccounts(),
+      api.emailListContacts(),
+      api.emailDirectoryFacets().catch(() => null),
+    ])
+      .then(([accs, conts, facets]) => {
         setAccounts(accs);
         setSelectedAccIds(accs.filter((a) => a.enabled).map((a) => a.id));
         setContacts(conts.filter((c) => !c.is_unsubscribed));
+        if (facets) {
+          setDirFacets(facets);
+          if (facets.total_unique_emails === 0) {
+            setRecipientSource('paste');
+          }
+        } else {
+          setRecipientSource('paste');
+        }
       })
       .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (recipientSource !== 'directory') return;
+    let cancelled = false;
+    setDirLoading(true);
+    const province = dirLocation.startsWith('province:') ? dirLocation.slice('province:'.length) : undefined;
+    const region = dirLocation.startsWith('region:') ? dirLocation.slice('region:'.length) : undefined;
+    api
+      .emailDirectoryTargets({
+        industry: dirIndustry || undefined,
+        province,
+        region,
+        limit: Math.max(1, Math.min(500, Number(dirLimit) || 50)),
+        excludeRecentDays: dirExcludeDays,
+      })
+      .then((res) => {
+        if (cancelled) return;
+        setDirTotalMatched(res.total_matched);
+        setDirTargets(res.targets);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setDirTotalMatched(0);
+        setDirTargets([]);
+      })
+      .finally(() => {
+        if (!cancelled) setDirLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [recipientSource, dirIndustry, dirLocation, dirLimit, dirExcludeDays]);
 
   const addStep = () => {
     setSteps((prev) => [
@@ -120,6 +182,13 @@ export function EmailCreateCampaignPage() {
     const targets =
       recipientSource === 'paste'
         ? parsePastedTargets()
+        : recipientSource === 'directory'
+        ? dirTargets.map((d) => ({
+            email: d.email,
+            name: d.name,
+            company: d.company,
+            phone: d.phone,
+          }))
         : contacts
             .filter((c) => selectedContactIds.includes(c.id))
             .map((c) => ({
@@ -171,7 +240,11 @@ export function EmailCreateCampaignPage() {
   };
 
   const parsedCount =
-    recipientSource === 'paste' ? parsePastedTargets().length : selectedContactIds.length;
+    recipientSource === 'paste'
+      ? parsePastedTargets().length
+      : recipientSource === 'directory'
+      ? dirTargets.length
+      : selectedContactIds.length;
 
   return (
     <div className="zo-page m-bleed">
@@ -295,23 +368,145 @@ export function EmailCreateCampaignPage() {
               <div className="pp-seg-tabs">
                 <button
                   type="button"
-                  className={`zg-tab ${recipientSource === 'paste' ? 'active' : ''}`}
-                  onClick={() => setRecipientSource('paste')}
+                  className={`zg-tab ${recipientSource === 'directory' ? 'active' : ''}`}
+                  onClick={() => setRecipientSource('directory')}
                 >
-                  Dán danh sách
+                  Danh bạ Đối Tác ({dirFacets?.total_unique_emails ?? 0})
                 </button>
                 <button
                   type="button"
                   className={`zg-tab ${recipientSource === 'contacts' ? 'active' : ''}`}
                   onClick={() => setRecipientSource('contacts')}
                 >
-                  Chọn từ Danh bạ ({contacts.length})
+                  Danh bạ Email ({contacts.length})
+                </button>
+                <button
+                  type="button"
+                  className={`zg-tab ${recipientSource === 'paste' ? 'active' : ''}`}
+                  onClick={() => setRecipientSource('paste')}
+                >
+                  Dán danh sách
                 </button>
               </div>
             </header>
 
             <div style={{ padding: '16px 20px' }} className="stack">
-              {recipientSource === 'paste' ? (
+              {recipientSource === 'directory' ? (
+                <div className="stack" style={{ gap: 12 }}>
+                  <div className="st-form-grid2">
+                    <label className="st-field">
+                      <span>Ngành nghề (tự động phân loại)</span>
+                      <select
+                        className="field"
+                        value={dirIndustry}
+                        onChange={(e) => setDirIndustry(e.target.value)}
+                      >
+                        <option value="">
+                          Tất cả ngành ({dirFacets?.total_unique_emails ?? 0} email)
+                        </option>
+                        {(dirFacets?.by_industry || []).map((ind) => (
+                          <option key={ind.name} value={ind.name}>
+                            {ind.name} ({ind.count})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="st-field">
+                      <span>Vị trí địa lý (Miền / Tỉnh thành)</span>
+                      <select
+                        className="field"
+                        value={dirLocation}
+                        onChange={(e) => setDirLocation(e.target.value)}
+                      >
+                        <option value="">Toàn quốc</option>
+                        {(dirFacets?.by_region || []).length > 0 && (
+                          <optgroup label="Theo Miền">
+                            {(dirFacets?.by_region || []).map((r) => (
+                              <option key={r.name} value={`region:${r.name}`}>
+                                {r.name} ({r.count})
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {(dirFacets?.by_province || []).length > 0 && (
+                          <optgroup label="Theo Tỉnh / Thành phố">
+                            {(dirFacets?.by_province || []).map((p) => (
+                              <option key={p.name} value={`province:${p.name}`}>
+                                {p.name} ({p.count})
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                      </select>
+                    </label>
+                  </div>
+
+                  <div className="st-form-grid2">
+                    <label className="st-field">
+                      <span>Số lượng email lấy vào chiến dịch</span>
+                      <input
+                        className="field"
+                        type="number"
+                        min={1}
+                        max={500}
+                        value={dirLimit}
+                        onChange={(e) => setDirLimit(Number(e.target.value))}
+                      />
+                    </label>
+
+                    <div className="st-field">
+                      <span>Chống gửi trùng lặp</span>
+                      <label className="row tiny" style={{ gap: 7, paddingTop: 10, cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={dirExcludeDays > 0}
+                          onChange={(e) => setDirExcludeDays(e.target.checked ? 7 : 0)}
+                        />
+                        Bỏ qua email đã gửi trong 7 ngày gần nhất
+                      </label>
+                    </div>
+                  </div>
+
+                  <div
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: 10,
+                      border: '1px solid var(--border)',
+                      background: 'var(--bg-soft, #f8fafc)',
+                    }}
+                  >
+                    {dirLoading ? (
+                      <div className="tiny muted">Đang lọc email từ Danh bạ Đối Tác...</div>
+                    ) : dirTargets.length === 0 ? (
+                      <div className="tiny muted">
+                        Chưa tìm thấy email đối tác khớp bộ lọc này. Anh thử mở rộng ngành/tỉnh hoặc bấm quét Website ở mục Danh bạ Đối Tác.
+                      </div>
+                    ) : (
+                      <div className="stack" style={{ gap: 6 }}>
+                        <div className="tiny strong" style={{ color: 'var(--ink)' }}>
+                          Tìm thấy {dirTotalMatched} email khớp · Sẽ gửi cho {dirTargets.length} đối tác đầu tiên
+                        </div>
+                        <div className="stack" style={{ gap: 4, maxHeight: 130, overflowY: 'auto' }}>
+                          {dirTargets.slice(0, 6).map((t) => (
+                            <div key={t.email} className="between tiny" style={{ gap: 8 }}>
+                              <span className="truncate">
+                                <strong>{t.company || t.name}</strong> · {t.email}
+                              </span>
+                              <span className="muted" style={{ whiteSpace: 'nowrap' }}>
+                                {t.industry_group} · {t.province}
+                              </span>
+                            </div>
+                          ))}
+                          {dirTargets.length > 6 && (
+                            <div className="tiny muted">… và {dirTargets.length - 6} đối tác khác</div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ) : recipientSource === 'paste' ? (
                 <>
                   <textarea
                     className="field"

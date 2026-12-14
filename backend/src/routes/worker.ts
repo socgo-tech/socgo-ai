@@ -40,6 +40,12 @@ import { triggerZaloSchedulerTick } from '../zalo/zaloScheduler.js';
 import type { ZaloCampaignTarget } from '../zalo/types.js';
 import { emailRepo } from '../email/emailRepo.js';
 import { triggerEmailSchedulerTick } from '../email/emailScheduler.js';
+import {
+  classifyIndustryGroup,
+  getDirectoryEmailFacets,
+  normalizeProvinceAndRegion,
+  queryDirectoryEmailTargets,
+} from '../business/directoryEmailSync.js';
 
 export const workerRouter = Router();
 
@@ -1239,7 +1245,7 @@ workerRouter.post('/ceo/claim', async (_req, res, next) => {
       return;
     }
 
-    const [company, departments, agents, projects, knowledge, upgrades, crmSummary, zaloAccountsRaw, zaloFriendsRaw, zaloGroupsRaw, settings] =
+    const [company, departments, agents, projects, knowledge, upgrades, crmSummary, zaloAccountsRaw, zaloFriendsRaw, zaloGroupsRaw, directoryEmailFacets, settings] =
       await Promise.all([
         repo.getCompany(),
         repo.listDepartments(),
@@ -1251,6 +1257,7 @@ workerRouter.post('/ceo/claim', async (_req, res, next) => {
         zaloRepo.listAccounts().catch(() => []),
         zaloRepo.listFriends().catch(() => []),
         zaloRepo.listGroups().catch(() => []),
+        getDirectoryEmailFacets().catch(() => null),
         repo.getSettings(),
       ]);
 
@@ -1458,6 +1465,7 @@ workerRouter.post('/ceo/claim', async (_req, res, next) => {
           crmCategories: crmSummary?.by_category || [],
           zaloAccounts,
           zaloGroups,
+          directoryEmailFacets,
           aiConnections,
           recentMessages: recentMessages.map((m) => ({ sender: m.sender, content: m.content, created_at: m.created_at })),
           today: new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10),
@@ -2962,75 +2970,123 @@ workerRouter.post('/email/launch-campaign', async (req, res, next) => {
       const filterHaystack = normalizeViText(
         `${sourceTask.title || ''} ${sourceTask.goal || ''} ${sourceTask.inputs || ''} ${projectRow?.name || ''} ${projectRow?.goal || ''} ${directorText}`
       );
-      const capMatch = /(?:toi|cho|gui|chon|danh sach)\s+(\d{1,3})\s+(?:khach hang|khach|dia chi|email|nguoi)/i.exec(
+      const capMatch = /(?:toi|cho|gui|chon|danh sach)\s+(\d{1,3})\s+(?:khach hang|khach|doi tac|doanh nghiep|dia chi|email|nguoi)/i.exec(
         filterHaystack
       );
       const cap = capMatch ? Math.max(1, Math.min(200, Number(capMatch[1]))) : 20;
 
-      // Trích từ khóa khu vực / nhóm đối tượng (vd "tại Hà Nội", "ở HCM", "tài xế", "doanh nghiệp"...)
-      const locationMatch = /(?:tai|o|khu vuc)\s+([a-z0-9\s]{2,35}?)(?:\s+(?:voi|noi dung|truoc|trong|cho|de|ve)|$|,|\.)/i.exec(
-        filterHaystack
-      );
-      const locationQuery = locationMatch ? locationMatch[1].trim() : '';
-      const filterKeywords = [
-        ...(locationQuery ? [locationQuery] : []),
-        ...['ha noi', 'ho chi minh', 'hcm', 'sai gon', 'da nang', 'hai phong', 'can tho', 'tai xe', 'doi tac', 'doanh nghiep', 'bds', 'bat dong san', 'vip', 'hot'].filter(
-          (kw) => filterHaystack.includes(kw) && kw !== locationQuery
-        ),
-      ];
+      // Nhận diện Ngành nghề + Tỉnh/Thành + Miền chuẩn hóa để lọc Danh bạ Đối Tác & Danh bạ Email
+      const detectedIndustry = classifyIndustryGroup(filterHaystack, '', '');
+      const hasExplicitIndustry = detectedIndustry !== 'Dịch vụ & Khác';
+      const { province: detectedProvince } = normalizeProvinceAndRegion(filterHaystack, '');
+      const hasExplicitProvince = detectedProvince !== 'Chưa xác định';
+      const detectedRegion = filterHaystack.includes('mien bac')
+        ? 'Miền Bắc'
+        : filterHaystack.includes('mien trung')
+        ? 'Miền Trung'
+        : filterHaystack.includes('mien nam')
+        ? 'Miền Nam'
+        : '';
 
-      const pool: { email: string; name: string; searchable: string; source: 'email' | 'crm' }[] = [];
-      const poolSeen = new Set<string>([account.email.toLowerCase()]);
-      for (const c of emailContacts) {
-        const em = (c.email || '').trim().toLowerCase();
-        if (!em || !em.includes('@') || c.is_unsubscribed || c.bounce_status !== 'valid' || poolSeen.has(em)) continue;
-        poolSeen.add(em);
-        pool.push({
-          email: em,
-          name: (c.full_name || c.company_name || '').trim(),
-          searchable: normalizeViText(
-            `${c.full_name || ''} ${c.company_name || ''} ${(c.tags || []).join(' ')} ${c.source || ''} ${Object.values(c.custom_vars || {}).join(' ')}`
-          ),
-          source: 'email',
-        });
-      }
-      for (const c of crmCustomers) {
-        const em = (c.email || '').trim().toLowerCase();
-        if (!em || !em.includes('@') || poolSeen.has(em)) continue;
-        poolSeen.add(em);
-        pool.push({
-          email: em,
-          name: (c.full_name || c.company_name || '').trim(),
-          searchable: normalizeViText(
-            `${c.full_name || ''} ${c.company_name || ''} ${c.address || ''} ${c.category || ''} ${c.industry || ''} ${(c.tags || []).join(' ')} ${c.notes || ''}`
-          ),
-          source: 'crm',
-        });
-      }
+      // Ưu tiên lấy từ Danh bạ Đối Tác (khi yêu cầu nhắc đối tác / doanh nghiệp / ngành nghề / tỉnh thành, hoặc làm nguồn chính)
+      const dirRes = await queryDirectoryEmailTargets({
+        industry: hasExplicitIndustry ? detectedIndustry : undefined,
+        province: hasExplicitProvince ? detectedProvince : undefined,
+        region: !hasExplicitProvince && detectedRegion ? detectedRegion : undefined,
+        limit: cap,
+        excludeRecentDays: 7,
+      }).catch(() => ({ total_matched: 0, targets: [] }));
 
-      const scored = pool
-        .map((p) => {
-          let score = 0;
-          for (const kw of filterKeywords) {
-            if (p.searchable.includes(kw)) score += 10;
-          }
-          return { ...p, score };
-        })
-        .sort((a, b) => b.score - a.score);
+      const preferDirectory =
+        /\b(doi tac|doanh nghiep|danh ba|cong ty)\b/.test(filterHaystack) ||
+        hasExplicitIndustry ||
+        hasExplicitProvince ||
+        Boolean(detectedRegion);
 
-      const picked = scored.slice(0, cap);
-      const matchedCount = picked.filter((p) => p.score > 0).length;
-      for (const p of picked) {
-        if (!seen.has(p.email)) {
-          seen.add(p.email);
-          targets.push({ email: p.email, name: p.name });
+      if (preferDirectory && dirRes.targets.length > 0) {
+        for (const d of dirRes.targets) {
+          if (d.email === account.email.toLowerCase() || seen.has(d.email)) continue;
+          seen.add(d.email);
+          targets.push({ email: d.email, name: d.name });
         }
+        const filterDesc = [
+          hasExplicitIndustry ? `Ngành: ${detectedIndustry}` : '',
+          hasExplicitProvince ? `Tỉnh: ${detectedProvince}` : detectedRegion || '',
+        ]
+          .filter(Boolean)
+          .join(' · ');
+        autoResolveNote = ` (tự lấy ${targets.length}/${dirRes.total_matched} email từ Danh bạ Đối Tác${filterDesc ? ` [${filterDesc}]` : ''})`;
       }
-      if (targets.length > 0) {
-        autoResolveNote =
-          filterKeywords.length > 0
-            ? ` (tự chọn ${targets.length} địa chỉ từ Danh bạ Email/CRM, khớp bộ lọc "${filterKeywords.join(', ')}": ${matchedCount})`
-            : ` (tự chọn ${targets.length} địa chỉ từ Danh bạ Email/CRM)`;
+
+      if (targets.length < cap) {
+        // Bổ sung thêm từ Danh bạ Email & Khách hàng CRM nếu chưa đủ số lượng
+        const locationMatch = /(?:tai|o|khu vuc)\s+([a-z0-9\s]{2,35}?)(?:\s+(?:voi|noi dung|truoc|trong|cho|de|ve)|$|,|\.)/i.exec(
+          filterHaystack
+        );
+        const locationQuery = locationMatch ? locationMatch[1].trim() : '';
+        const filterKeywords = [
+          ...(locationQuery ? [locationQuery] : []),
+          ...(hasExplicitProvince ? [normalizeViText(detectedProvince)] : []),
+          ...(hasExplicitIndustry ? [normalizeViText(detectedIndustry)] : []),
+          ...['ha noi', 'ho chi minh', 'hcm', 'sai gon', 'da nang', 'hai phong', 'can tho', 'tai xe', 'doi tac', 'doanh nghiep', 'bds', 'bat dong san', 'vip', 'hot'].filter(
+            (kw) => filterHaystack.includes(kw) && kw !== locationQuery
+          ),
+        ];
+
+        const pool: { email: string; name: string; searchable: string; source: 'email' | 'crm' }[] = [];
+        const poolSeen = new Set<string>([account.email.toLowerCase(), ...Array.from(seen)]);
+        for (const c of emailContacts) {
+          const em = (c.email || '').trim().toLowerCase();
+          if (!em || !em.includes('@') || c.is_unsubscribed || c.bounce_status !== 'valid' || poolSeen.has(em)) continue;
+          poolSeen.add(em);
+          pool.push({
+            email: em,
+            name: (c.full_name || c.company_name || '').trim(),
+            searchable: normalizeViText(
+              `${c.full_name || ''} ${c.company_name || ''} ${(c.tags || []).join(' ')} ${c.source || ''} ${Object.values(c.custom_vars || {}).join(' ')}`
+            ),
+            source: 'email',
+          });
+        }
+        for (const c of crmCustomers) {
+          const em = (c.email || '').trim().toLowerCase();
+          if (!em || !em.includes('@') || poolSeen.has(em)) continue;
+          poolSeen.add(em);
+          pool.push({
+            email: em,
+            name: (c.full_name || c.company_name || '').trim(),
+            searchable: normalizeViText(
+              `${c.full_name || ''} ${c.company_name || ''} ${c.address || ''} ${c.category || ''} ${c.industry || ''} ${(c.tags || []).join(' ')} ${c.notes || ''}`
+            ),
+            source: 'crm',
+          });
+        }
+
+        const scored = pool
+          .map((p) => {
+            let score = 0;
+            for (const kw of filterKeywords) {
+              if (kw && p.searchable.includes(kw)) score += 10;
+            }
+            return { ...p, score };
+          })
+          .sort((a, b) => b.score - a.score);
+
+        const need = cap - targets.length;
+        const picked = scored.slice(0, need);
+        const matchedCount = picked.filter((p) => p.score > 0).length;
+        for (const p of picked) {
+          if (!seen.has(p.email)) {
+            seen.add(p.email);
+            targets.push({ email: p.email, name: p.name });
+          }
+        }
+        if (!autoResolveNote && targets.length > 0) {
+          autoResolveNote =
+            filterKeywords.length > 0
+              ? ` (tự chọn ${targets.length} địa chỉ từ Danh bạ Email/CRM, khớp bộ lọc "${filterKeywords.slice(0, 3).join(', ')}": ${matchedCount})`
+              : ` (tự chọn ${targets.length} địa chỉ từ Danh bạ Email/CRM)`;
+        }
       }
     }
 

@@ -2,6 +2,7 @@ import { config } from '../config.js';
 import { getPool } from '../db/pgClient.js';
 import { logInfo, logWarn } from '../utils/logger.js';
 import { mergeCsvUnique, scrapeWebsiteContacts } from './websiteEnricher.js';
+import { autoSyncBusinessRowsToEmail } from './directoryEmailSync.js';
 
 export type BatchEnrichScope = 'all_pending' | 'newest_only';
 
@@ -169,7 +170,25 @@ async function processSingleRow(row: PendingRow, timeoutMs: number): Promise<voi
     );
 
     state.processed += 1;
-    if (gainedEmail) state.found_email += 1;
+    if (gainedEmail) {
+      state.found_email += 1;
+      void getPool()
+        .query<{
+          business_name: string;
+          industry: string | null;
+          category: string | null;
+          province: string | null;
+          address: string | null;
+          phone: string | null;
+          email: string | null;
+        }>(
+          `SELECT business_name, industry, category, province, address, phone, email
+             FROM public.business_directory WHERE id = $1`,
+          [row.id]
+        )
+        .then((r) => (r.rows[0] ? autoSyncBusinessRowsToEmail([r.rows[0]]) : 0))
+        .catch(() => {});
+    }
     if (gainedPhone) state.found_phone += 1;
     if (gainedSocial) state.found_social += 1;
     if (nextStatus === 'no_data') state.no_data += 1;

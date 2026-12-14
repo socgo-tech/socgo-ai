@@ -327,6 +327,12 @@ export const workerApi = {
             won_count?: number;
           }[];
           zaloAccounts?: ZaloAccountSummary[];
+          zaloGroups?: { group_id: string; group_name: string; total_members: number; account_name: string }[];
+          directoryEmailFacets?: {
+            total_unique_emails: number;
+            by_industry: { name: string; count: number }[];
+            by_province: { name: string; region: string; count: number }[];
+          } | null;
           aiConnections?: CeoAiConnectionsSummary;
           recentMessages?: { sender: string; content: string; created_at: string }[];
           today?: string;

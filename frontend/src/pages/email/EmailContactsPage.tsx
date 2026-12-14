@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Plus, Search, Trash2, Upload, X } from 'lucide-react';
+import { Mail, Plus, Search, Trash2, Upload, X } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useRealtime } from '@/context/RealtimeContext';
 import { useToast } from '@/context/ToastContext';
@@ -27,6 +27,22 @@ export function EmailContactsPage() {
   const [bulkText, setBulkText] = useState('');
   const [bulkTag, setBulkTag] = useState('Khách hàng');
   const [importing, setImporting] = useState(false);
+  const [syncingDir, setSyncingDir] = useState(false);
+
+  const handleSyncDirectory = async () => {
+    setSyncingDir(true);
+    try {
+      const res = await api.emailSyncDirectory();
+      await loadData();
+      showToast(
+        `Đã đồng bộ ${res.synced_emails} email từ Danh bạ Đối Tác (${res.by_industry.length} ngành · ${res.by_province.length} tỉnh/thành).`
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Đồng bộ từ Danh bạ Đối Tác thất bại.');
+    } finally {
+      setSyncingDir(false);
+    }
+  };
 
   const loadData = useCallback(async () => {
     try {
@@ -116,7 +132,8 @@ export function EmailContactsPage() {
         q &&
         !normalizeVi(c.email).includes(q) &&
         !normalizeVi(c.full_name).includes(q) &&
-        !normalizeVi(c.company_name).includes(q)
+        !normalizeVi(c.company_name).includes(q) &&
+        !(c.tags || []).some((t) => normalizeVi(t).includes(q))
       ) {
         return false;
       }
@@ -135,10 +152,22 @@ export function EmailContactsPage() {
           </p>
         </div>
 
-        <button type="button" className="btn primary" onClick={() => setImportOpen(true)}>
-          <Upload className="icon" />
-          Nhập danh sách Email
-        </button>
+        <div className="row wrap" style={{ gap: 8 }}>
+          <button
+            type="button"
+            className="btn"
+            disabled={syncingDir}
+            onClick={() => void handleSyncDirectory()}
+            title="Tự động lấy toàn bộ email sạch từ Danh bạ Đối Tác và phân loại theo Ngành nghề + Tỉnh/Miền"
+          >
+            <Mail className="icon" />
+            {syncingDir ? 'Đang đồng bộ...' : 'Đồng bộ từ Danh bạ Đối Tác'}
+          </button>
+          <button type="button" className="btn primary" onClick={() => setImportOpen(true)}>
+            <Upload className="icon" />
+            Nhập danh sách Email
+          </button>
+        </div>
       </header>
 
       <EmailNav />

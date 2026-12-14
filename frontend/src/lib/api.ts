@@ -987,6 +987,65 @@ export const api = {
     const res = await request<{ data: EmailContact[] }>('/email/contacts');
     return res.data;
   },
+  async emailDirectoryFacets() {
+    const res = await request<{
+      data: {
+        total_businesses_with_email: number;
+        total_unique_emails: number;
+        by_industry: { name: string; count: number }[];
+        by_province: { name: string; region: string; count: number }[];
+        by_region: { name: string; count: number }[];
+      };
+    }>('/email/directory-facets');
+    return res.data;
+  },
+  async emailDirectoryTargets(params?: {
+    industry?: string;
+    province?: string;
+    region?: string;
+    search?: string;
+    limit?: number;
+    excludeRecentDays?: number;
+  }) {
+    const qs = new URLSearchParams();
+    if (params?.industry) qs.set('industry', params.industry);
+    if (params?.province) qs.set('province', params.province);
+    if (params?.region) qs.set('region', params.region);
+    if (params?.search) qs.set('search', params.search);
+    if (params?.limit) qs.set('limit', String(params.limit));
+    if (params?.excludeRecentDays) qs.set('excludeRecentDays', String(params.excludeRecentDays));
+    const q = qs.toString() ? `?${qs.toString()}` : '';
+    const res = await request<{
+      data: {
+        total_matched: number;
+        targets: {
+          email: string;
+          name: string;
+          company: string;
+          phone: string;
+          industry_group: string;
+          raw_industry: string;
+          province: string;
+          region: string;
+        }[];
+      };
+    }>(`/email/directory-targets${q}`);
+    return res.data;
+  },
+  async emailSyncDirectory(body?: { industry?: string; province?: string; region?: string }) {
+    const res = await request<{
+      data: {
+        scanned_businesses: number;
+        synced_emails: number;
+        by_industry: { name: string; count: number }[];
+        by_province: { name: string; count: number }[];
+      };
+    }>('/email/contacts/sync-directory', {
+      method: 'POST',
+      body: JSON.stringify(body || {}),
+    });
+    return res.data;
+  },
   async emailCreateContact(data: Record<string, unknown>) {
     const res = await request<{ data: EmailContact }>('/email/contacts', {
       method: 'POST',

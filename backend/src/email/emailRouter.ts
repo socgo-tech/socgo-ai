@@ -6,6 +6,11 @@ import { AppError } from '../utils/errors.js';
 import { autoApproveIfFullMode } from '../utils/autoApprove.js';
 import { broadcastRealtime } from '../utils/realtime.js';
 import { zaloRepo } from '../zalo/zaloRepo.js';
+import {
+  getDirectoryEmailFacets,
+  queryDirectoryEmailTargets,
+  syncDirectoryEmailsToContacts,
+} from '../business/directoryEmailSync.js';
 import { generateEmailAutoReply } from './emailAiReply.js';
 import { emailRepo, sanitizeEmailAccount } from './emailRepo.js';
 import {
@@ -355,6 +360,47 @@ emailRouter.post('/contacts/sync-zalo', async (_req, res, next) => {
       .filter((x) => Boolean(x.email));
     const saved = await emailRepo.upsertContacts(items);
     res.json({ data: { imported: saved.length } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ---- Danh bạ Đối Tác → Kênh Email (phân loại tự động theo Ngành nghề + Tỉnh/Miền) ----
+emailRouter.get('/directory-facets', async (_req, res, next) => {
+  try {
+    const data = await getDirectoryEmailFacets();
+    res.json({ data });
+  } catch (err) {
+    next(err);
+  }
+});
+
+emailRouter.get('/directory-targets', async (req, res, next) => {
+  try {
+    const data = await queryDirectoryEmailTargets({
+      industry: typeof req.query.industry === 'string' ? req.query.industry : undefined,
+      province: typeof req.query.province === 'string' ? req.query.province : undefined,
+      region: typeof req.query.region === 'string' ? req.query.region : undefined,
+      search: typeof req.query.search === 'string' ? req.query.search : undefined,
+      limit: req.query.limit ? Number(req.query.limit) : undefined,
+      excludeRecentDays: req.query.excludeRecentDays ? Number(req.query.excludeRecentDays) : undefined,
+    });
+    res.json({ data });
+  } catch (err) {
+    next(err);
+  }
+});
+
+emailRouter.post('/contacts/sync-directory', async (req, res, next) => {
+  try {
+    const body = req.body || {};
+    const data = await syncDirectoryEmailsToContacts({
+      industry: typeof body.industry === 'string' ? body.industry : undefined,
+      province: typeof body.province === 'string' ? body.province : undefined,
+      region: typeof body.region === 'string' ? body.region : undefined,
+    });
+    broadcastRealtime('email_contacts', 'INSERT');
+    res.json({ data });
   } catch (err) {
     next(err);
   }

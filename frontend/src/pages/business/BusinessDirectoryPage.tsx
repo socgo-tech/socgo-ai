@@ -134,6 +134,21 @@ export function BusinessDirectoryPage() {
 
   // Deduplicate Modal (Giai đoạn 1)
   const [dedupOpen, setDedupOpen] = useState(false);
+  const [syncingEmail, setSyncingEmail] = useState(false);
+
+  const handleSyncToEmail = async () => {
+    setSyncingEmail(true);
+    try {
+      const res = await api.emailSyncDirectory(provinceFilter ? { province: provinceFilter } : undefined);
+      showToast(
+        `Đã đồng bộ ${res.synced_emails} email đối tác sang Kênh Email (${res.by_industry.length} nhóm ngành · ${res.by_province.length} tỉnh/thành).`
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Đồng bộ sang Kênh Email thất bại.');
+    } finally {
+      setSyncingEmail(false);
+    }
+  };
   const [dedupLoading, setDedupLoading] = useState(false);
   const [dedupRunning, setDedupRunning] = useState(false);
   const [dedupStage, setDedupStage] = useState('');
@@ -582,6 +597,16 @@ export function BusinessDirectoryPage() {
           <p>Quản lý danh bạ đối tác B2B, tự động cập nhật thông tin liên hệ công khai từ Website và đồng bộ sang CRM.</p>
         </div>
         <div className="bd-head-actions">
+          <button
+            type="button"
+            className="btn"
+            disabled={syncingEmail}
+            onClick={() => void handleSyncToEmail()}
+            title="Đồng bộ email đối tác sang Kênh Email kèm phân loại tự động theo Ngành nghề & Tỉnh/Miền"
+          >
+            <Mail className="icon" />
+            <span>{syncingEmail ? 'Đang đồng bộ...' : 'Đồng bộ sang Email'}</span>
+          </button>
           <button type="button" className="btn" onClick={() => void openDedupModal()}>
             <Layers className="icon" />
             <span>Gộp trùng</span>

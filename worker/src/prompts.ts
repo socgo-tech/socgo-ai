@@ -80,6 +80,11 @@ export function buildCeoPlanPrompt(
     }[];
     zaloAccounts?: ZaloAccountSummary[];
     zaloGroups?: { group_id: string; group_name: string; total_members: number; account_name: string }[];
+    directoryEmailFacets?: {
+      total_unique_emails: number;
+      by_industry: { name: string; count: number }[];
+      by_province: { name: string; region: string; count: number }[];
+    } | null;
     aiConnections?: CeoAiConnectionsSummary;
     recentMessages?: { sender: string; content: string; created_at: string }[];
     today?: string;
@@ -174,6 +179,22 @@ export function buildCeoPlanPrompt(
           .join('\n')
       : '';
 
+  const dirFacets = context.directoryEmailFacets;
+  const directoryEmailSummary =
+    dirFacets && dirFacets.total_unique_emails > 0
+      ? [
+          `Tổng cộng: ${dirFacets.total_unique_emails} email đối tác sạch đã phân loại tự động.`,
+          `- Theo ngành nghề: ${dirFacets.by_industry
+            .slice(0, 10)
+            .map((x) => `${x.name} (${x.count})`)
+            .join(', ')}`,
+          `- Theo tỉnh/thành: ${dirFacets.by_province
+            .slice(0, 10)
+            .map((x) => `${x.name} (${x.count})`)
+            .join(', ')}`,
+        ].join('\n')
+      : '';
+
   const currentProject = message.project_id
     ? context.projects.find((p) => p.id === message.project_id) || null
     : null;
@@ -204,6 +225,7 @@ export function buildCeoPlanPrompt(
     crmCategoriesList ? '\n## Danh mục dữ liệu khách hàng CRM hiện có:\n' + crmCategoriesList : '',
     zaloAccountsList ? '\n## Tài khoản Zalo cá nhân đã tích hợp sẵn trong hệ thống SocGO:\n' + zaloAccountsList : '',
     zaloGroupsList ? '\n## Danh sách Nhóm Zalo đã đồng bộ (dùng để chọn đúng tên nhóm khi chạy chiến dịch tương tác nhóm):\n' + zaloGroupsList : '',
+    directoryEmailSummary ? '\n## Kho Email Danh bạ Đối Tác (phân loại tự động theo Ngành nghề & Tỉnh/Thành — dùng trực tiếp cho chiến dịch Email):\n' + directoryEmailSummary : '',
     context.aiConnections
       ? [
           '',

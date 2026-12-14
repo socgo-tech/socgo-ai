@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { businessRepo, type BulkUpsertRow } from './businessRepo.js';
 import { batchEnricher } from './batchEnricher.js';
+import { autoSyncBusinessRowsToEmail } from './directoryEmailSync.js';
 import { AppError } from '../utils/errors.js';
 
 export const businessRouter = Router();
@@ -83,6 +84,7 @@ businessRouter.post('/bulk-upsert', async (req, res, next) => {
       throw new AppError('Tối đa 5.000 bản ghi mỗi lần đẩy.', 400, 'BAD_REQUEST');
     }
     const result = await businessRepo.bulkUpsert(rows);
+    void autoSyncBusinessRowsToEmail(rows).catch(() => {});
     res.json({ data: result });
   } catch (err) {
     next(err);
@@ -92,6 +94,7 @@ businessRouter.post('/bulk-upsert', async (req, res, next) => {
 businessRouter.post('/', async (req, res, next) => {
   try {
     const created = await businessRepo.create(req.body || {});
+    if (created.email) void autoSyncBusinessRowsToEmail([created]).catch(() => {});
     res.status(201).json({ data: created });
   } catch (err) {
     next(err);
@@ -117,6 +120,7 @@ businessRouter.patch('/:id', async (req, res, next) => {
       youtube_url: body.youtube_url,
       google_maps_url: body.google_maps_url,
     });
+    if (updated.email) void autoSyncBusinessRowsToEmail([updated]).catch(() => {});
     res.json({ data: updated });
   } catch (err) {
     next(err);
@@ -136,6 +140,7 @@ businessRouter.post('/bulk-delete', (_req, res) => {
 businessRouter.post('/:id/enrich', async (req, res, next) => {
   try {
     const result = await businessRepo.enrichOne(req.params.id);
+    if (result.record?.email) void autoSyncBusinessRowsToEmail([result.record]).catch(() => {});
     res.json({ data: result });
   } catch (err) {
     next(err);
