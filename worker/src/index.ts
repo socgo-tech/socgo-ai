@@ -1256,20 +1256,20 @@ function extractExplicitMessageContent(text: string, blockedLabels: string[] = [
     const n = normalizeVi(s || '').trim();
     return !n || n.length < 3 || blockedSet.has(n);
   };
-  // Ưu tiên 1: "Nội dung tin nhắn zalo : ..." hoặc "với nội dung, ..." hoặc "Nội dung gửi: ..."
-  const labelMatch = /(?:nội dung tin nhắn(?:\s*zalo)?|với\s+nội dung|nội dung gửi|lời nhắn)\s*[:,\-–]\s*["“«]?([^"\n”»]{3,500})["”»]?/i.exec(raw);
+  // Ưu tiên 1: "Nội dung tin nhắn zalo : ..." hoặc "với nội dung, ..." hoặc "nội dung : ..." hoặc "Nội dung gửi: ..."
+  const labelMatch = /(?:nội dung tin nhắn(?:\s*zalo)?|với\s+nội dung|nội dung gửi|nội dung|lời nhắn)\s*[:,\-–]\s*["'“‘«]?([^"'\n”’»]{3,500})["'”’»]?/i.exec(raw);
   if (labelMatch && labelMatch[1]?.trim()) {
     const cleaned = labelMatch[1]
       .trim()
       .replace(/(?:[.,;!\s]+)?\b(triển\s*khai\s*ngay|làm\s*ngay|chạy\s*ngay|gửi\s*ngay|làm\s*luôn|chạy\s*luôn|gấp)\b[.!\s]*$/i, '')
-      .replace(/["”»]+$/, '')
+      .replace(/["'”’»]+$/, '')
       .trim();
     if (!isBlocked(cleaned)) return cleaned;
   }
-  // Ưu tiên 2: chuỗi trong dấu ngoặc kép — LOẠI TRỪ chuỗi đứng ngay sau nhãn metadata (tài khoản/ngành/khu vực/nhóm) hoặc trùng tên tài khoản Zalo
+  // Ưu tiên 2: chuỗi trong dấu ngoặc kép "..." HOẶC ngoặc đơn '...' — LOẠI TRỪ chuỗi đứng ngay sau nhãn metadata hoặc trùng tên tài khoản Zalo
   const metaPrefixRe = /(?:tài\s*khoản|nick|ngành(?:\s*nghề)?|khu\s*vực|tỉnh(?:\s*thành)?|nhóm(?:\s*zalo)?|mẫu(?:\s*việc)?|phiếu|dự\s*án)\s*[:\-–]?\s*$/i;
-  for (const m of raw.matchAll(/["“«]([^"\n”»]{3,500})["”»]/g)) {
-    const candidate = m[1].trim();
+  for (const m of raw.matchAll(/(?:["“«]([^"\n”»]{3,500})["”»]|['‘]([^'\n’]{3,500})['’])/g)) {
+    const candidate = (m[1] || m[2] || '').trim();
     const startIdx = m.index ?? 0;
     const prefix = raw.slice(Math.max(0, startIdx - 32), startIdx);
     if (metaPrefixRe.test(prefix)) continue;
