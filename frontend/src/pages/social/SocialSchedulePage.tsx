@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   ArrowUpRight,
   CalendarClock,
@@ -32,6 +32,7 @@ import type {
   SocialPost,
 } from '@/types';
 import { SocialNav } from './SocialNav';
+import { CONTENT_TOPICS, extractTopicAndHashtags } from './socialTopics';
 
 const WEEKDAY_LABELS: Record<number, string> = {
   1: 'T2',
@@ -87,6 +88,7 @@ function formatDateTimeVn(iso: string | null | undefined): string {
 
 export function SocialSchedulePage() {
   const { showToast } = useToast();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const [subTab, setSubTab] = useState<'upcoming' | 'history'>('upcoming');
   const [platformFilter, setPlatformFilter] = useState<'' | SocialPlatform>('');
@@ -113,6 +115,15 @@ export function SocialSchedulePage() {
   const [formDayOfMonth, setFormDayOfMonth] = useState(1);
   const [formRunTime, setFormRunTime] = useState('09:00');
   const [formEnabled, setFormEnabled] = useState(true);
+  const [formContentMode, setFormContentMode] = useState<'topic' | 'post' | 'ai'>('topic');
+  const [formTopic, setFormTopic] = useState<string>('');
+  const [formPostId, setFormPostId] = useState<string>('');
+
+  // Modal hẹn giờ đăng 1 lần cho 1 bài từ Kho nội dung (?postId=...)
+  const [oneOffPost, setOneOffPost] = useState<SocialPost | null>(null);
+  const [oneOffAccountId, setOneOffAccountId] = useState('');
+  const [oneOffDateTime, setOneOffDateTime] = useState('');
+  const [savingOneOff, setSavingOneOff] = useState(false);
 
   // Modal xem lịch sử chạy của 1 lịch định kỳ
   const [runsOpen, setRunsOpen] = useState(false);
@@ -145,6 +156,45 @@ export function SocialSchedulePage() {
   }, [loadData]);
 
   useRealtime(['social_posts', 'social_accounts', 'tasks', 'projects'], loadData);
+
+  // Khi bấm "Đưa sang Lịch đăng" từ Kho nội dung (/social/schedule?postId=...) → mở ngay modal hẹn giờ cho bài đó
+  useEffect(() => {
+    const pid = searchParams.get('postId');
+    if (!pid || posts.length === 0) return;
+    const found = posts.find((p) => p.id === pid);
+    if (!found) return;
+    setOneOffPost(found);
+    setOneOffAccountId(found.account_id || accounts.find((a) => a.platform === found.platform)?.id || '');
+    const baseTime = found.scheduled_at
+      ? new Date(new Date(found.scheduled_at).getTime() + 7 * 3600_000)
+      : new Date(Date.now() + 8 * 3600_000); // mặc định +1 giờ (UTC+7)
+    setOneOffDateTime(baseTime.toISOString().slice(0, 16));
+    setSearchParams({}, { replace: true });
+  }, [searchParams, setSearchParams, posts, accounts]);
+
+  const handleSaveOneOff = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!oneOffPost || !oneOffDateTime) {
+      showToast('Vui lòng chọn ngày giờ đăng.');
+      return;
+    }
+    setSavingOneOff(true);
+    try {
+      const iso = new Date(`${oneOffDateTime}:00+07:00`).toISOString();
+      await api.socialUpdatePost(oneOffPost.id, {
+        account_id: oneOffAccountId || null,
+        scheduled_at: iso,
+        status: 'scheduled',
+      });
+      setOneOffPost(null);
+      await loadData();
+      showToast(`Đã lên lịch đăng bài "${oneOffPost.title}"!`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không thể hẹn giờ đăng.');
+    } finally {
+      setSavingOneOff(false);
+    }
+  };
 
   const socialRecurring = useMemo(() => {
     return recurringTasks.filter((rt) => {
@@ -197,6 +247,9 @@ export function SocialSchedulePage() {
     setFormDayOfMonth(1);
     setFormRunTime('09:00');
     setFormEnabled(true);
+    setFormContentMode('topic');
+    setFormTopic('');
+    setFormPostId('');
     setModalOpen(true);
   };
 
@@ -230,11 +283,16 @@ export function SocialSchedulePage() {
     const channelLine = acc
       ? `Kênh đăng: ${platformName} — ${acc.name}${acc.profile_url ? ` (${acc.profile_url})` : ''}`
       : `Nền tảng: ${platformName}`;
+    const pickedPost = formContentMode === 'post' ? posts.find((p) => p.id === formPostId) : null;
+    const sourceLine =
+      formContentMode === 'post' && pickedPost
+        ? `Nguồn nội dung: Lấy bài [${pickedPost.code}] "${pickedPost.title}" từ Kho nội dung.`
+        : formContentMode === 'topic'
+        ? `Nguồn nội dung: Lấy lần lượt bài Sẵn sàng trong Kho nội dung${formTopic ? ` (Chủ đề: ${formTopic})` : ' (mọi chủ đề)'}, không đăng trùng bài cũ.`
+        : 'Nguồn nội dung: AI Marketing tự soạn bài mới phù hợp.';
     const finalDesc = formDesc.trim()
-      ? formDesc.includes(channelLine)
-        ? formDesc.trim()
-        : `${channelLine}\n${formDesc.trim()}`
-      : `${channelLine}\nLấy bài sẵn sàng từ Kho nội dung Mạng xã hội (hoặc AI Marketing tự soạn bài mới phù hợp) và tiến hành đăng đúng lịch.`;
+      ? `${channelLine}\n${sourceLine}\n${formDesc.trim()}`
+      : `${channelLine}\n${sourceLine}`;
 
     const mktDept = departments.find((d) => normalizeVi(d.name).includes('marketing'));
     const mktAgent = agents.find(
@@ -929,12 +987,78 @@ export function SocialSchedulePage() {
                 </label>
               )}
 
+              <div className="tm-field">
+                <span className="tm-label">Nguồn nội dung đăng bài</span>
+                <div className="row wrap" style={{ gap: 8, marginBottom: 8 }}>
+                  {(
+                    [
+                      { k: 'topic', label: 'Lấy tự động từ Kho nội dung' },
+                      { k: 'post', label: 'Chọn 1 bài cụ thể trong Kho' },
+                      { k: 'ai', label: 'AI Marketing tự soạn mới' },
+                    ] as const
+                  ).map((opt) => {
+                    const active = formContentMode === opt.k;
+                    return (
+                      <button
+                        key={opt.k}
+                        type="button"
+                        onClick={() => setFormContentMode(opt.k)}
+                        style={{
+                          padding: '6px 11px',
+                          borderRadius: 9,
+                          border: active ? '1.5px solid var(--primary, #0056e0)' : '1px solid var(--border)',
+                          background: active ? 'rgba(0, 86, 224, 0.08)' : 'var(--surface, #fff)',
+                          color: active ? 'var(--primary-text, #003cb3)' : 'var(--ink)',
+                          fontSize: 12.5,
+                          fontWeight: active ? 600 : 500,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {formContentMode === 'topic' && (
+                  <select className="field" value={formTopic} onChange={(e) => setFormTopic(e.target.value)}>
+                    <option value="">Tất cả chủ đề trong Kho nội dung</option>
+                    {CONTENT_TOPICS.map((tp) => {
+                      const cnt = posts.filter(
+                        (p) =>
+                          p.status === 'draft' &&
+                          p.platform === formPlatform &&
+                          extractTopicAndHashtags(p.hashtags).topic === tp
+                      ).length;
+                      return (
+                        <option key={tp} value={tp}>
+                          {tp} ({cnt} bài sẵn sàng)
+                        </option>
+                      );
+                    })}
+                  </select>
+                )}
+
+                {formContentMode === 'post' && (
+                  <select className="field" value={formPostId} onChange={(e) => setFormPostId(e.target.value)}>
+                    <option value="">— Chọn bài trong Kho nội dung ({PLATFORM_META[formPlatform].label}) —</option>
+                    {posts
+                      .filter((p) => p.platform === formPlatform)
+                      .map((p) => (
+                        <option key={p.id} value={p.id}>
+                          [{p.code}] {p.title}
+                        </option>
+                      ))}
+                  </select>
+                )}
+              </div>
+
               <label className="tm-field">
-                <span className="tm-label">Hướng dẫn nguồn nội dung cho AI CEO / Marketing</span>
+                <span className="tm-label">Ghi chú thêm cho AI CEO / Marketing (tùy chọn)</span>
                 <textarea
                   className="field"
-                  rows={3}
-                  placeholder="VD: Lấy bài mới nhất trong Kho nội dung hoặc tự soạn bài chia sẻ mẹo đặt xe SocGO, kèm ảnh/video rồi đăng lên kênh."
+                  rows={2}
+                  placeholder="VD: Ưu tiên bài kèm video ngắn, giữ giọng văn thân thiện, chèn hotline 0898.998.138."
                   value={formDesc}
                   onChange={(e) => setFormDesc(e.target.value)}
                 />
@@ -1024,6 +1148,78 @@ export function SocialSchedulePage() {
               </div>
             )}
           </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal hẹn giờ đăng 1 lần cho bài được chọn từ Kho nội dung */}
+      <Dialog open={Boolean(oneOffPost)} onOpenChange={(open) => !open && setOneOffPost(null)}>
+        <DialogContent
+          className="v2-modal-md"
+          title={oneOffPost ? `Hẹn lịch đăng · ${oneOffPost.code}` : 'Hẹn lịch đăng bài'}
+          description="Chọn kênh đích và ngày giờ đăng cho bài từ Kho nội dung."
+        >
+          {oneOffPost && (
+            <form className="task-modal-form" onSubmit={handleSaveOneOff}>
+              <div className="task-modal-fields">
+                <div
+                  style={{
+                    padding: '10px 14px',
+                    borderRadius: 10,
+                    background: 'var(--surface-subtle, #f8fafc)',
+                    border: '1px solid var(--border)',
+                  }}
+                >
+                  <div className="strong small" style={{ color: 'var(--ink)' }}>
+                    {oneOffPost.title}
+                  </div>
+                  <div className="tiny muted" style={{ marginTop: 3 }}>
+                    {PLATFORM_META[oneOffPost.platform].label} · {(oneOffPost.caption || '').slice(0, 110)}
+                  </div>
+                </div>
+
+                <label className="tm-field">
+                  <span className="tm-label">Kênh đăng ({PLATFORM_META[oneOffPost.platform].label})</span>
+                  <select
+                    className="field"
+                    value={oneOffAccountId}
+                    onChange={(e) => setOneOffAccountId(e.target.value)}
+                  >
+                    <option value="">— Chọn kênh đã lưu —</option>
+                    {accounts
+                      .filter((a) => a.platform === oneOffPost.platform)
+                      .map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+
+                <label className="tm-field">
+                  <span className="tm-label">Ngày giờ đăng (giờ VN) *</span>
+                  <input
+                    className="field"
+                    type="datetime-local"
+                    required
+                    value={oneOffDateTime}
+                    onChange={(e) => setOneOffDateTime(e.target.value)}
+                  />
+                </label>
+              </div>
+
+              <div className="v2-modal-foot">
+                <span className="tiny muted">Bài sẽ hiện ngay ở mục Bài hẹn giờ cụ thể.</span>
+                <div className="row" style={{ gap: 8 }}>
+                  <button type="button" className="btn" onClick={() => setOneOffPost(null)}>
+                    Hủy
+                  </button>
+                  <button type="submit" className="btn primary" disabled={savingOneOff}>
+                    {savingOneOff ? 'Đang lưu...' : 'Xác nhận lên lịch'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          )}
         </DialogContent>
       </Dialog>
     </div>
