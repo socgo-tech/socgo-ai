@@ -1,25 +1,33 @@
 import React from 'react';
 import { NavLink } from 'react-router-dom';
+import { LayoutDashboard, MessageSquare, Send, Smartphone, Users } from 'lucide-react';
+
+const ZALO_NAV_ITEMS = [
+  { to: '/zalo', end: true, label: 'Tổng quan', short: 'Tổng quan', icon: LayoutDashboard },
+  { to: '/zalo/accounts', end: false, label: 'Tài khoản Zalo', short: 'Tài khoản', icon: Smartphone },
+  { to: '/zalo/campaigns', end: false, label: 'Chiến dịch', short: 'Chiến dịch', icon: Send },
+  { to: '/zalo/inbox', end: false, label: 'Hộp thư hợp nhất', short: 'Hộp thư', icon: MessageSquare },
+  { to: '/zalo/groups', end: false, label: 'Nhóm & Danh bạ', short: 'Nhóm', icon: Users },
+];
 
 export function ZaloNavTabs() {
   return (
-    <div className="tabs" role="tablist" aria-label="Điều hướng Kênh Zalo">
-      <NavLink to="/zalo" end className={({ isActive }) => `tab ${isActive ? 'active' : ''}`}>
-        Tổng quan
-      </NavLink>
-      <NavLink to="/zalo/accounts" className={({ isActive }) => `tab ${isActive ? 'active' : ''}`}>
-        Tài khoản Zalo
-      </NavLink>
-      <NavLink to="/zalo/campaigns" className={({ isActive }) => `tab ${isActive ? 'active' : ''}`}>
-        Chiến dịch
-      </NavLink>
-      <NavLink to="/zalo/inbox" className={({ isActive }) => `tab ${isActive ? 'active' : ''}`}>
-        Hộp thư hợp nhất
-      </NavLink>
-      <NavLink to="/zalo/groups" className={({ isActive }) => `tab ${isActive ? 'active' : ''}`}>
-        Nhóm & Danh bạ
-      </NavLink>
-    </div>
+    <nav className="zalo-nav-bar" role="tablist" aria-label="Điều hướng Kênh Zalo">
+      {ZALO_NAV_ITEMS.map(({ to, end, label, short, icon: Icon }) => (
+        <NavLink
+          key={to}
+          to={to}
+          end={end}
+          role="tab"
+          title={label}
+          className={({ isActive }) => `zalo-nav-item ${isActive ? 'active' : ''}`}
+        >
+          <Icon className="zalo-nav-ico" aria-hidden="true" />
+          <span className="zalo-nav-label-pc">{label}</span>
+          <span className="zalo-nav-label-mb">{short}</span>
+        </NavLink>
+      ))}
+    </nav>
   );
 }
 

@@ -17467,3 +17467,98 @@ button.zcd-kpi.clickable.is-error.active { border-color: #dc2626; box-shadow: 0 
     padding-bottom: env(safe-area-inset-bottom);
   }
 }
+
+/* ==========================================================================
+   Zalo Navigation Tabs — Executive Segmented Bar (PC) & 5-Col App Dock (Mobile)
+   ========================================================================== */
+.zalo-nav-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--surface-subtle, #f1f5f9);
+  border: 1px solid var(--border);
+  margin-bottom: 16px;
+  max-width: 100%;
+}
+.zalo-nav-item {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 7px 14px;
+  border-radius: 9px;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--muted, #475569);
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+.zalo-nav-item:hover {
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.65);
+}
+.zalo-nav-item.active {
+  background: var(--surface, #fff);
+  color: var(--primary-text, #0056e0);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08), 0 0 0 1px rgba(15, 23, 42, 0.04);
+}
+[data-theme='dark'] .zalo-nav-item:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+.zalo-nav-ico {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
+  opacity: 0.85;
+}
+.zalo-nav-item.active .zalo-nav-ico {
+  opacity: 1;
+}
+.zalo-nav-label-mb {
+  display: none;
+}
+
+@media (max-width: 768px) {
+  .zalo-nav-bar {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    width: 100%;
+    gap: 3px;
+    padding: 4px;
+    border-radius: 12px;
+    margin-bottom: 12px;
+  }
+  .zalo-nav-item {
+    flex-direction: column;
+    gap: 3px;
+    padding: 7px 2px;
+    border-radius: 9px;
+    font-size: 10.5px;
+    line-height: 1.2;
+    text-align: center;
+    min-width: 0;
+  }
+  .zalo-nav-item.active {
+    background: var(--primary, #0056e0);
+    color: #ffffff;
+    box-shadow: 0 2px 6px rgba(0, 86, 224, 0.25);
+  }
+  .zalo-nav-ico {
+    width: 16px;
+    height: 16px;
+  }
+  .zalo-nav-label-pc {
+    display: none;
+  }
+  .zalo-nav-label-mb {
+    display: block;
+    width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
