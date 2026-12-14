@@ -773,11 +773,11 @@ export function SocialPostsPage() {
               )}
             </div>
 
-            <div className="v2-modal-foot">
-              <span className="tiny muted">
+            <div className="v2-modal-foot" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+              <span className="tiny muted" style={{ flex: '1 1 240px' }}>
                 Nội dung lưu thẳng vào kho ở trạng thái <b>Sẵn sàng</b> — khi nào cần đăng thì chọn bên <b>Lịch đăng</b>.
               </span>
-              <div className="row" style={{ gap: 8 }}>
+              <div className="row" style={{ gap: 8, marginLeft: 'auto', flexShrink: 0, justifyContent: 'flex-end' }}>
                 <button type="button" className="btn" onClick={() => setCreateOpen(false)}>
                   Hủy
                 </button>
@@ -924,7 +924,7 @@ export function SocialPostsPage() {
                   </button>
                 </div>
 
-                <div className="row" style={{ gap: 8 }}>
+                <div className="row" style={{ gap: 8, marginLeft: 'auto', flexShrink: 0, justifyContent: 'flex-end' }}>
                   <button type="button" className="btn" onClick={() => setDetailPost(null)}>
                     Đóng
                   </button>
