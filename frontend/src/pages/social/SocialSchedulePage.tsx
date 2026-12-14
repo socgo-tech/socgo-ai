@@ -732,144 +732,258 @@ export function SocialSchedulePage() {
       <Dialog open={modalOpen} onOpenChange={setModalOpen}>
         <DialogContent
           className="v2-modal-lg"
-          title={editingId ? 'Sửa lịch đăng định kỳ' : 'Tạo lịch đăng bài định kỳ'}
-          description="Lịch này tự động đồng bộ sang mục Việc định kỳ để AI CEO & AI Marketing thực thi đúng giờ mỗi kỳ."
+          title={editingId ? 'Sửa lịch đăng bài định kỳ' : 'Tạo lịch đăng bài định kỳ'}
+          description="Tự động đồng bộ sang Việc định kỳ để AI CEO & AI Marketing thực thi đúng giờ mỗi kỳ."
         >
-          <form className="stack" style={{ gap: 12 }} onSubmit={handleSaveSchedule}>
-            <div className="st-form-grid2">
-              <label className="st-field">
-                <span>Nền tảng *</span>
-                <select
-                  className="field"
-                  value={formPlatform}
-                  onChange={(e) => {
-                    const nextPl = e.target.value as SocialPlatform;
-                    setFormPlatform(nextPl);
-                    const first = accounts.find((a) => a.platform === nextPl);
-                    setFormAccountId(first?.id || '');
-                  }}
-                >
-                  <option value="facebook">Facebook</option>
-                  <option value="tiktok">TikTok</option>
-                  <option value="youtube">YouTube</option>
-                </select>
-              </label>
+          <form className="task-modal-form" onSubmit={handleSaveSchedule}>
+            <div className="task-modal-fields">
+              {/* Chọn Nền tảng dạng nút trực quan + Kênh đăng */}
+              <div className="st-form-grid2">
+                <div className="tm-field">
+                  <span className="tm-label">Nền tảng *</span>
+                  <div className="row wrap" style={{ gap: 8 }}>
+                    {(['facebook', 'tiktok', 'youtube'] as SocialPlatform[]).map((pl) => {
+                      const active = formPlatform === pl;
+                      return (
+                        <button
+                          key={pl}
+                          type="button"
+                          onClick={() => {
+                            setFormPlatform(pl);
+                            const first = accounts.find((a) => a.platform === pl);
+                            setFormAccountId(first?.id || '');
+                          }}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 7,
+                            padding: '8px 13px',
+                            borderRadius: 10,
+                            border: active ? `1.5px solid ${PLATFORM_META[pl].color}` : '1px solid var(--border)',
+                            background: active ? `${PLATFORM_META[pl].color}12` : 'var(--surface, #fff)',
+                            color: active ? PLATFORM_META[pl].color : 'var(--ink)',
+                            fontSize: 13,
+                            fontWeight: active ? 700 : 500,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <span
+                            style={{
+                              width: 8,
+                              height: 8,
+                              borderRadius: '50%',
+                              background: PLATFORM_META[pl].color,
+                            }}
+                          />
+                          {PLATFORM_META[pl].label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
 
-              <label className="st-field">
-                <span>Kênh đăng (từ link đã lưu)</span>
-                <select
-                  className="field"
-                  value={formAccountId}
-                  onChange={(e) => setFormAccountId(e.target.value)}
-                >
-                  <option value="">— Chọn kênh {PLATFORM_META[formPlatform].label} —</option>
-                  {platformAccounts.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
+                <label className="tm-field">
+                  <span className="tm-label">Kênh đăng (từ link đã lưu)</span>
+                  <select
+                    className="field"
+                    value={formAccountId}
+                    onChange={(e) => setFormAccountId(e.target.value)}
+                  >
+                    <option value="">— Chọn kênh {PLATFORM_META[formPlatform].label} —</option>
+                    {platformAccounts.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
 
-            <label className="st-field">
-              <span>Tên lịch đăng *</span>
-              <input
-                className="field"
-                required
-                placeholder={`VD: Đăng bài ${PLATFORM_META[formPlatform].label} giới thiệu SocGO`}
-                value={formTitle}
-                onChange={(e) => setFormTitle(e.target.value)}
-              />
-            </label>
-
-            <div className="st-form-grid2">
-              <label className="st-field">
-                <span>Tần suất lặp</span>
-                <select
-                  className="field"
-                  value={formFreq}
-                  onChange={(e) => setFormFreq(e.target.value as RecurringFrequency)}
-                >
-                  <option value="daily">Hằng ngày</option>
-                  <option value="weekly">Hằng tuần (chọn thứ)</option>
-                  <option value="monthly">Hằng tháng (chọn ngày)</option>
-                </select>
-              </label>
-
-              <label className="st-field">
-                <span>Giờ đăng (giờ VN)</span>
+              <label className="tm-field">
+                <span className="tm-label">Tên lịch đăng *</span>
                 <input
                   className="field"
-                  type="time"
-                  value={formRunTime}
-                  onChange={(e) => setFormRunTime(e.target.value)}
+                  required
+                  placeholder={`VD: Đăng bài ${PLATFORM_META[formPlatform].label} giới thiệu SocGO`}
+                  value={formTitle}
+                  onChange={(e) => setFormTitle(e.target.value)}
                 />
               </label>
-            </div>
 
-            {formFreq === 'weekly' && (
-              <div className="st-field">
-                <span>Chọn các thứ trong tuần</span>
-                <div className="row wrap" style={{ gap: 6 }}>
-                  {[1, 2, 3, 4, 5, 6, 7].map((d) => {
-                    const active = formDays.includes(d);
-                    return (
+              {/* Tần suất & Giờ đăng */}
+              <div className="st-form-grid2">
+                <label className="tm-field">
+                  <span className="tm-label">Tần suất lặp</span>
+                  <select
+                    className="field"
+                    value={formFreq}
+                    onChange={(e) => setFormFreq(e.target.value as RecurringFrequency)}
+                  >
+                    <option value="daily">Hằng ngày</option>
+                    <option value="weekly">Hằng tuần (chọn thứ)</option>
+                    <option value="monthly">Hằng tháng (chọn ngày)</option>
+                  </select>
+                </label>
+
+                <div className="tm-field">
+                  <span className="tm-label">Giờ đăng (giờ VN)</span>
+                  <div className="row wrap" style={{ gap: 6 }}>
+                    <input
+                      className="field"
+                      type="time"
+                      style={{ width: 132, flexShrink: 0 }}
+                      value={formRunTime}
+                      onChange={(e) => setFormRunTime(e.target.value)}
+                    />
+                    {['08:00', '11:30', '17:30', '20:00'].map((t) => (
                       <button
-                        key={d}
+                        key={t}
                         type="button"
-                        className={`btn sm ${active ? 'primary' : 'ghost'}`}
-                        onClick={() => toggleWeekday(d)}
+                        onClick={() => setFormRunTime(t)}
+                        style={{
+                          padding: '6px 9px',
+                          borderRadius: 8,
+                          border:
+                            formRunTime === t ? '1px solid var(--primary, #0056e0)' : '1px solid var(--border)',
+                          background:
+                            formRunTime === t ? 'rgba(0, 86, 224, 0.08)' : 'var(--surface, #fff)',
+                          color: formRunTime === t ? 'var(--primary-text, #003cb3)' : 'var(--muted)',
+                          fontSize: 12,
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                        }}
                       >
-                        {WEEKDAY_LABELS[d]}
+                        {t}
                       </button>
-                    );
-                  })}
+                    ))}
+                  </div>
                 </div>
               </div>
-            )}
 
-            {formFreq === 'monthly' && (
-              <label className="st-field">
-                <span>Ngày trong tháng (1–28)</span>
-                <input
+              {formFreq === 'weekly' && (
+                <div className="tm-field">
+                  <div className="between wrap" style={{ gap: 8, marginBottom: 6 }}>
+                    <span className="tm-label" style={{ margin: 0 }}>
+                      Chọn các thứ trong tuần
+                    </span>
+                    <div className="row" style={{ gap: 6 }}>
+                      <button
+                        type="button"
+                        className="btn ghost sm"
+                        style={{ fontSize: 11.5, padding: '2px 8px', minHeight: 24 }}
+                        onClick={() => setFormDays([1, 2, 3, 4, 5])}
+                      >
+                        T2–T6
+                      </button>
+                      <button
+                        type="button"
+                        className="btn ghost sm"
+                        style={{ fontSize: 11.5, padding: '2px 8px', minHeight: 24 }}
+                        onClick={() => setFormDays([1, 2, 3, 4, 5, 6, 7])}
+                      >
+                        Cả tuần
+                      </button>
+                    </div>
+                  </div>
+                  <div className="row wrap" style={{ gap: 8 }}>
+                    {[1, 2, 3, 4, 5, 6, 7].map((d) => {
+                      const active = formDays.includes(d);
+                      return (
+                        <button
+                          key={d}
+                          type="button"
+                          onClick={() => toggleWeekday(d)}
+                          style={{
+                            minWidth: 44,
+                            height: 36,
+                            borderRadius: 10,
+                            border: active ? '1.5px solid var(--primary, #0056e0)' : '1px solid var(--border)',
+                            background: active ? 'var(--primary, #0056e0)' : 'var(--surface, #fff)',
+                            color: active ? '#fff' : 'var(--ink)',
+                            fontSize: 13,
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                            transition: 'all 0.15s',
+                          }}
+                        >
+                          {WEEKDAY_LABELS[d]}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {formFreq === 'monthly' && (
+                <label className="tm-field">
+                  <span className="tm-label">Ngày đăng trong tháng (1–28)</span>
+                  <input
+                    className="field"
+                    type="number"
+                    min={1}
+                    max={28}
+                    style={{ maxWidth: 160 }}
+                    value={formDayOfMonth}
+                    onChange={(e) => setFormDayOfMonth(Number(e.target.value))}
+                  />
+                </label>
+              )}
+
+              <label className="tm-field">
+                <span className="tm-label">Hướng dẫn nguồn nội dung cho AI CEO / Marketing</span>
+                <textarea
                   className="field"
-                  type="number"
-                  min={1}
-                  max={28}
-                  value={formDayOfMonth}
-                  onChange={(e) => setFormDayOfMonth(Number(e.target.value))}
+                  rows={3}
+                  placeholder="VD: Lấy bài mới nhất trong Kho nội dung hoặc tự soạn bài chia sẻ mẹo đặt xe SocGO, kèm ảnh/video rồi đăng lên kênh."
+                  value={formDesc}
+                  onChange={(e) => setFormDesc(e.target.value)}
                 />
               </label>
-            )}
 
-            <label className="st-field">
-              <span>Hướng dẫn nguồn nội dung cho AI CEO / Marketing</span>
-              <textarea
-                className="field"
-                rows={3}
-                placeholder="VD: Lấy bài mới nhất trong Kho nội dung hoặc tự soạn bài chia sẻ mẹo đặt xe SocGO, kèm ảnh/video rồi đăng lên kênh."
-                value={formDesc}
-                onChange={(e) => setFormDesc(e.target.value)}
-              />
-            </label>
+              {/* Tóm tắt lịch trực quan */}
+              <div
+                className="tiny"
+                style={{
+                  padding: '10px 14px',
+                  borderRadius: 10,
+                  background: 'rgba(0, 86, 224, 0.05)',
+                  border: '1px solid rgba(0, 86, 224, 0.18)',
+                  color: 'var(--primary-text, #003cb3)',
+                  lineHeight: 1.5,
+                }}
+              >
+                <b>Tóm tắt lịch:</b> Tự động đăng lên <b>{PLATFORM_META[formPlatform].label}</b>
+                {platformAccounts.find((a) => a.id === formAccountId)
+                  ? ` (${platformAccounts.find((a) => a.id === formAccountId)?.name})`
+                  : ''}{' '}
+                ·{' '}
+                <b>
+                  {formFreq === 'daily'
+                    ? `Hằng ngày lúc ${formRunTime}`
+                    : formFreq === 'weekly'
+                    ? `Hằng tuần (${formDays.map((d) => WEEKDAY_LABELS[d]).join(', ')}) lúc ${formRunTime}`
+                    : `Ngày ${formDayOfMonth} hằng tháng lúc ${formRunTime}`}
+                </b>
+              </div>
+            </div>
 
-            <label className="row small" style={{ gap: 8, cursor: 'pointer' }}>
-              <input
-                type="checkbox"
-                checked={formEnabled}
-                onChange={(e) => setFormEnabled(e.target.checked)}
-              />
-              Kích hoạt lịch ngay sau khi lưu
-            </label>
-
-            <div className="row" style={{ justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
-              <button type="button" className="btn ghost" onClick={() => setModalOpen(false)}>
-                Hủy
-              </button>
-              <button type="submit" className="btn primary" disabled={saving}>
-                {saving ? 'Đang lưu...' : editingId ? 'Lưu thay đổi' : 'Tạo lịch đăng'}
-              </button>
+            <div className="v2-modal-foot">
+              <label className="row small" style={{ gap: 8, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={formEnabled}
+                  onChange={(e) => setFormEnabled(e.target.checked)}
+                />
+                <span>Kích hoạt lịch ngay sau khi lưu</span>
+              </label>
+              <div className="row" style={{ gap: 8 }}>
+                <button type="button" className="btn" onClick={() => setModalOpen(false)}>
+                  Hủy
+                </button>
+                <button type="submit" className="btn primary" disabled={saving}>
+                  {saving ? 'Đang lưu...' : editingId ? 'Lưu thay đổi' : 'Tạo lịch đăng'}
+                </button>
+              </div>
             </div>
           </form>
         </DialogContent>
@@ -878,36 +992,38 @@ export function SocialSchedulePage() {
       {/* Modal xem lịch sử các lượt chạy của 1 lịch định kỳ */}
       <Dialog open={runsOpen} onOpenChange={setRunsOpen}>
         <DialogContent className="v2-modal-md" title={`Lịch sử lượt chạy · ${runsTitle}`}>
-          {runsLoading ? (
-            <div className="empty">Đang tải lịch sử lượt chạy...</div>
-          ) : runsList.length === 0 ? (
-            <div className="empty">Lịch này chưa có lượt chạy nào.</div>
-          ) : (
-            <div className="stack" style={{ gap: 8, maxHeight: 360, overflowY: 'auto' }}>
-              {runsList.map((r) => (
-                <div
-                  key={r.id}
-                  style={{
-                    padding: '10px 12px',
-                    borderRadius: 10,
-                    border: '1px solid var(--border)',
-                  }}
-                >
-                  <div className="between" style={{ gap: 8 }}>
-                    <span className={`badge ${r.status === 'failed' ? 'red' : 'green'}`}>
-                      {r.status === 'failed' ? 'Lỗi' : 'Đã kích hoạt'}
-                    </span>
-                    <span className="tiny muted">{formatDateTimeVn(r.ran_at)}</span>
-                  </div>
-                  {r.note && (
-                    <div className="tiny muted" style={{ marginTop: 6 }}>
-                      {r.note}
+          <div style={{ padding: '16px 22px' }}>
+            {runsLoading ? (
+              <div className="empty">Đang tải lịch sử lượt chạy...</div>
+            ) : runsList.length === 0 ? (
+              <div className="empty">Lịch này chưa có lượt chạy nào.</div>
+            ) : (
+              <div className="stack" style={{ gap: 8, maxHeight: 360, overflowY: 'auto' }}>
+                {runsList.map((r) => (
+                  <div
+                    key={r.id}
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: 10,
+                      border: '1px solid var(--border)',
+                    }}
+                  >
+                    <div className="between" style={{ gap: 8 }}>
+                      <span className={`badge ${r.status === 'failed' ? 'red' : 'green'}`}>
+                        {r.status === 'failed' ? 'Lỗi' : 'Đã kích hoạt'}
+                      </span>
+                      <span className="tiny muted">{formatDateTimeVn(r.ran_at)}</span>
                     </div>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
+                    {r.note && (
+                      <div className="tiny muted" style={{ marginTop: 6 }}>
+                        {r.note}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </DialogContent>
       </Dialog>
     </div>
