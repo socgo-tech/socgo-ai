@@ -32,6 +32,7 @@ import {
 } from '@/components/ZaloNavTabs';
 import { ZaloCampaignDeleteDialog, ZaloCampaignEditDialog } from '@/components/ZaloCampaignDialogs';
 import { ZaloMediaPicker } from '@/components/ZaloMediaPicker';
+import { splitZaloMessageParts } from '@/lib/zaloMessagePreview';
 import type { ZaloCampaignDetail, ZaloCampaignLog } from '@/types';
 
 const LOGS_PER_PAGE = 10;
@@ -443,11 +444,39 @@ export function ZaloCampaignDetailPage() {
         <section className="card zcd-card">
           <div className="zcd-card-head">
             <h2>Nội dung gửi</h2>
-            <span className="zcd-muted">Chữ màu xanh sẽ tự thay theo từng người</span>
+            <span className="zcd-muted">
+              {splitZaloMessageParts(camp.message_content).length > 1
+                ? `Tách ${splitZaloMessageParts(camp.message_content).length} tin ngắn nối tiếp (2–5s) · Chữ xanh tự thay`
+                : 'Chữ màu xanh sẽ tự thay theo từng người'}
+            </span>
           </div>
-          <div className="zcd-bubble">
-            <HighlightVars text={camp.message_content} />
-          </div>
+          {splitZaloMessageParts(camp.message_content).length > 1 ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {splitZaloMessageParts(camp.message_content).map((part, idx) => (
+                <div key={idx} className="zcd-bubble">
+                  <span
+                    style={{
+                      display: 'inline-block',
+                      fontSize: 10.5,
+                      fontWeight: 600,
+                      color: '#2563eb',
+                      background: '#fff',
+                      padding: '1px 6px',
+                      borderRadius: 999,
+                      marginRight: 6,
+                    }}
+                  >
+                    Tin {idx + 1}
+                  </span>
+                  <HighlightVars text={part} />
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="zcd-bubble">
+              <HighlightVars text={camp.message_content} />
+            </div>
+          )}
           {camp.media && camp.media.length > 0 && (
             <>
               <div className="zcd-label" style={{ marginTop: 12 }}>

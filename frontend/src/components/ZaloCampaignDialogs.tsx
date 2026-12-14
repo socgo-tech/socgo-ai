@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Play, RotateCcw, Trash2 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useToast } from '@/context/ToastContext';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { ZaloMediaPicker } from '@/components/ZaloMediaPicker';
+import { ZaloMessageSplitTools } from '@/components/ZaloMessageSplitPreview';
 import type { ZaloCampaign, ZaloCampaignMedia } from '@/types';
 
 interface EditForm {
@@ -48,6 +49,7 @@ export function ZaloCampaignEditDialog({
   const [form, setForm] = useState<EditForm | null>(null);
   const [saving, setSaving] = useState<'' | 'continue' | 'restart'>('');
   const [media, setMedia] = useState<ZaloCampaignMedia[]>([]);
+  const editMsgRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     setForm(campaign ? toForm(campaign) : null);
@@ -127,16 +129,23 @@ export function ZaloCampaignEditDialog({
               <span>Tên chiến dịch</span>
               <input className="field" value={form.title} onChange={(e) => setField('title', e.target.value)} />
             </label>
-            <label className="zcl-field full">
+            <div className="zcl-field full">
               <span>Nội dung gửi</span>
               <textarea
+                ref={editMsgRef}
                 className="field"
-                rows={4}
+                rows={5}
                 value={form.message_content}
                 onChange={(e) => setField('message_content', e.target.value)}
               />
-              <small>Có thể dùng {'{ten}'} và {'{xung_ho}'} để tự thay theo từng người.</small>
-            </label>
+              <ZaloMessageSplitTools
+                value={form.message_content}
+                onChange={(v) => setField('message_content', v)}
+                textareaRef={editMsgRef}
+                sampleTargetName={editing.targets?.[0]?.name}
+                isFriendRequest={editing.task_type === 'friend'}
+              />
+            </div>
             <div className="zcl-field full">
               <span>Ảnh / video gửi kèm</span>
               <ZaloMediaPicker value={media} onChange={setMedia} disabled={Boolean(saving)} />

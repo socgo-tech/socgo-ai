@@ -1,21 +1,56 @@
 /**
- * Cá nhân hóa xưng hô tiếng Việt bằng quy tắc đơn giản theo tên (không dùng API trả phí).
+ * Cá nhân hóa xưng hô tiếng Việt & tách tin nhắn ngắn tự nhiên cho chiến dịch Zalo
+ * (chạy thuần quy tắc nội bộ, không dùng API trả phí).
  */
 
 const RANDOM_ICONS = ['😊', '✨', '👋', '🌟', '🤝', '🍀', '🎉', '👍', '☀️', '💪', '🚀'];
 
 const FEMALE_TOKENS = new Set([
   'thi', 'huong', 'linh', 'lan', 'mai', 'ha', 'ngoc', 'thao', 'trang', 'phuong',
-  'yen', 'hang', 'van', 'hoa', 'thu', 'nhung', 'nga', 'huyen', 'tram', 'vy',
+  'yen', 'hang', 'hoa', 'thu', 'nhung', 'nga', 'huyen', 'tram', 'vy',
   'quynh', 'ngan', 'duyen', 'nhi', 'han', 'chi', 'ly', 'my', 'thuy', 'trinh',
-  'loan', 'diem', 'thanh', 'tuyet', 'oanh', 'hong', 'dao', 'cam', 'nhu', 'chau',
+  'loan', 'diem', 'tuyet', 'oanh', 'hong', 'dao', 'cam', 'nhu', 'chau',
+  'hue', 'hanh', 'phung', 'nguyet', 'suong', 'truc', 'uyen', 'xuan', 'diep',
 ]);
 
 const MALE_TOKENS = new Set([
-  'van', 'minh', 'tuan', 'hung', 'dung', 'binh', 'nam', 'huy', 'hai', 'duc',
+  'minh', 'tuan', 'hung', 'dung', 'binh', 'nam', 'huy', 'hai', 'duc',
   'long', 'phong', 'quan', 'son', 'trung', 'hoang', 'cuong', 'dat', 'khang',
-  'khoa', 'kien', 'manh', 'nghia', 'phuc', 'quang', 'tai', 'thang', 'thanh',
-  'thinh', 'tien', 'toan', 'tri', 'tung', 'viet', 'vinh', 'vu', 'khanh', 'hieu',
+  'khoa', 'kien', 'manh', 'nghia', 'phuc', 'quang', 'tai', 'thang',
+  'thinh', 'tien', 'toan', 'tri', 'tung', 'viet', 'vinh', 'vu', 'hieu',
+  'duy', 'kiet', 'lam', 'loc', 'nhan', 'phat', 'quy', 'sang', 'tan', 'thai',
+  'thien', 'trong', 'truong', 'tu', 'tuyen', 'vuong', 'ba', 'bac', 'chung', 'cong',
+]);
+
+/**
+ * Các cụm từ / từ khóa đặc trưng của tên doanh nghiệp, dự án, khu công nghiệp, tổ chức.
+ * Dùng trên chuỗi đã bỏ dấu, viết thường.
+ */
+const ORG_PHRASES = [
+  'cong ty', 'cty', 'tnhh', 'co phan', 'tap doan', 'doanh nghiep', 'hop tac xa', 'htx',
+  'chi nhanh', 'van phong', 'trung tam', 'hoc vien', 'tong cong ty', 'lien hiep', 'hiep hoi',
+  'ban quan ly', 'bql', 'chu dau tu', 'cdt', 'ubnd',
+  'khu cong nghiep', 'kcn', 'cum cong nghiep', 'ccn', 'khu do thi', 'kdt',
+  'can ho', 'chung cu', 'toa nha', 'du an', 'bat dong san', 'bds', 'nha dat', 'dia oc',
+  'san giao dich', 'khu du lich', 'khu nghi duong', 'ben xe', 'san bay', 'nha may',
+  'nha sach', 'cua hang', 'sieu thi', 'nha hang', 'khach san', 'nha nghi', 'phong kham',
+  'benh vien', 'nha thuoc', 'tham my', 'dai ly', 'nha phan phoi', 'npp',
+  'mam non', 'tieu hoc', 'thcs', 'thpt', 'dai hoc', 'cao dang', 'trung cap',
+  'ngan hang', 'bao hiem', 'viet nam', 'vietnam',
+];
+
+const ORG_SINGLE_WORDS = new Set([
+  'cty', 'tnhh', 'jsc', 'ltd', 'llc', 'inc', 'corp', 'corporation', 'company',
+  'group', 'holdings', 'holding', 'homes', 'home', 'land', 'realty', 'property', 'properties',
+  'complex', 'tower', 'plaza', 'center', 'centre', 'online', 'shop', 'store', 'mart', 'mall',
+  'hotel', 'resort', 'villa', 'garden', 'park', 'city', 'house', 'studio', 'agency', 'media',
+  'tech', 'digital', 'solutions', 'solution', 'service', 'services', 'logistics', 'express',
+  'travel', 'tour', 'tours', 'academy', 'school', 'clinic', 'hospital', 'bank', 'capital',
+  'invest', 'investment', 'trading', 'import', 'export', 'auto', 'motor', 'car', 'cars',
+  'food', 'foods', 'coffee', 'cafe', 'restaurant', 'fashion', 'beauty', 'design', 'decor',
+  'interior', 'construction', 'engineering', 'industrial', 'independent', 'showroom',
+  'spa', 'salon', 'gara', 'garage', 'bds', 'kcn', 'ccn', 'kdt', 'bql', 'cdt', 'htx', 'npp',
+  'xuong', 'truong', 'bookland', 'global', 'international',
 ]);
 
 function normalizeToken(s: string): string {
@@ -27,56 +62,186 @@ function normalizeToken(s: string): string {
     .trim();
 }
 
-export function inferVietnameseSalutation(fullName?: string | null): { pronoun: string; shortName: string } {
+/**
+ * Kiểm tra xem chuỗi tên đối tượng có phải là tên doanh nghiệp / dự án / tổ chức thay vì tên cá nhân hay không.
+ */
+export function isOrganizationName(fullName?: string | null): boolean {
+  const raw = (fullName || '').trim();
+  if (!raw) return false;
+
+  // Bỏ qua tiền tố danh xưng cá nhân phổ biến trước khi xét ký tự dấu chấm
+  const strippedHonorific = raw.replace(/^(mr|ms|mrs|dr|ths|ts|ks)\.\s+/i, '').trim();
+
+  // Có ký tự đặc thù của tên doanh nghiệp / dự án / website
+  if (/[-–—|/()\[\]&+@]|\.(com|vn|net|org|io)\b/i.test(strippedHonorific)) {
+    return true;
+  }
+
+  // Chứa chữ số (VD: "BĐS 24h", "Gara 365", "Công ty 123")
+  if (/\d/.test(strippedHonorific)) {
+    return true;
+  }
+
+  const norm = normalizeToken(strippedHonorific).replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!norm) return false;
+
+  // Khớp cụm từ tổ chức / dự án
+  const padded = ` ${norm} `;
+  for (const phrase of ORG_PHRASES) {
+    if (padded.includes(` ${phrase} `)) return true;
+  }
+
+  const words = norm.split(' ').filter(Boolean);
+  // Tên người Việt thông thường 1–4 từ; từ 5 từ trở lên hầu hết là tên tổ chức/dự án
+  if (words.length >= 5) {
+    return true;
+  }
+
+  // Khớp từ đơn đặc trưng doanh nghiệp / thương hiệu tiếng Anh
+  for (const w of words) {
+    if (ORG_SINGLE_WORDS.has(w)) return true;
+    // Chứa chữ cái không có trong bảng chữ cái tiếng Việt chuẩn (f, j, w, z)
+    if (/[fjwz]/.test(w)) return true;
+  }
+
+  // Chứa từ viết tắt IN HOA >= 2 ký tự trong chuỗi nhiều từ (VD: "IPS", "CP", "VP", "CN")
+  const rawWords = strippedHonorific.split(/\s+/).filter(Boolean);
+  if (rawWords.length >= 2) {
+    const hasAcronym = rawWords.some((w) => {
+      const clean = w.replace(/[^A-Za-zÀ-ỹ]/g, '');
+      return clean.length >= 2 && clean === clean.toUpperCase() && clean !== clean.toLowerCase();
+    });
+    // Chỉ coi là tổ chức nếu không phải toàn bộ tên viết hoa (VD: "NGUYEN VAN AN" là tên người viết hoa hết)
+    const allUpper = rawWords.every((w) => w === w.toUpperCase());
+    if (hasAcronym && !allUpper) return true;
+  }
+
+  return false;
+}
+
+export interface VietnameseSalutation {
+  pronoun: string;
+  shortName: string;
+  isOrganization: boolean;
+  organizationName?: string;
+}
+
+export function inferVietnameseSalutation(fullName?: string | null): VietnameseSalutation {
   const raw = (fullName || '').trim();
   if (!raw || /^\d+$/.test(raw) || raw.toLowerCase().startsWith('zalo ')) {
-    return { pronoun: 'anh/chị', shortName: 'bạn' };
+    return { pronoun: 'anh/chị', shortName: 'anh/chị', isOrganization: false };
   }
 
   const lower = normalizeToken(raw);
-  if (lower.startsWith('anh ')) {
-    return { pronoun: 'anh', shortName: raw.slice(4).trim() || raw };
+  if (/^(anh|mr\.?)\s+/.test(lower)) {
+    const namePart = raw.replace(/^(anh|mr\.?)\s+/i, '').trim();
+    if (!isOrganizationName(namePart)) {
+      const shortName = namePart.split(/\s+/).filter(Boolean).pop() || namePart || raw;
+      return { pronoun: 'anh', shortName, isOrganization: false };
+    }
   }
-  if (lower.startsWith('chi ')) {
-    return { pronoun: 'chị', shortName: raw.slice(4).trim() || raw };
+  if (/^(chi|ms\.?|mrs\.?)\s+/.test(lower)) {
+    const namePart = raw.replace(/^(chị|chi|ms\.?|mrs\.?)\s+/i, '').trim();
+    if (!isOrganizationName(namePart)) {
+      const shortName = namePart.split(/\s+/).filter(Boolean).pop() || namePart || raw;
+      return { pronoun: 'chị', shortName, isOrganization: false };
+    }
+  }
+
+  // Nếu là tên doanh nghiệp / dự án / tổ chức -> KHÔNG cắt từ cuối đoán giới tính!
+  if (isOrganizationName(raw)) {
+    return {
+      pronoun: 'anh/chị',
+      shortName: 'anh/chị',
+      isOrganization: true,
+      organizationName: raw,
+    };
   }
 
   const parts = raw.split(/\s+/).filter(Boolean);
   const shortName = parts[parts.length - 1] || raw;
   const normParts = parts.map(normalizeToken);
+  const viLowerParts = parts.map((p) => p.toLocaleLowerCase('vi'));
 
   if (normParts.includes('thi')) {
-    return { pronoun: 'chị', shortName };
-  }
-  const lastToken = normParts[normParts.length - 1] || '';
-  if (FEMALE_TOKENS.has(lastToken)) {
-    return { pronoun: 'chị', shortName };
-  }
-  if (MALE_TOKENS.has(lastToken) || normParts.includes('van')) {
-    return { pronoun: 'anh', shortName };
+    return { pronoun: 'chị', shortName, isOrganization: false };
   }
 
-  return { pronoun: 'anh/chị', shortName };
+  // Phân biệt "Vân" (nữ) vs "Văn" (tên đệm nam)
+  const lastViLower = viLowerParts[viLowerParts.length - 1] || '';
+  if (lastViLower === 'vân') {
+    return { pronoun: 'chị', shortName, isOrganization: false };
+  }
+  if (viLowerParts.slice(0, -1).includes('văn')) {
+    return { pronoun: 'anh', shortName, isOrganization: false };
+  }
+
+  const lastToken = normParts[normParts.length - 1] || '';
+  if (FEMALE_TOKENS.has(lastToken)) {
+    return { pronoun: 'chị', shortName, isOrganization: false };
+  }
+  if (MALE_TOKENS.has(lastToken)) {
+    return { pronoun: 'anh', shortName, isOrganization: false };
+  }
+
+  return { pronoun: 'anh/chị', shortName, isOrganization: false };
 }
 
 export function personalizeZaloMessage(template: string, recipientName?: string | null): string {
-  const { pronoun, shortName } = inferVietnameseSalutation(recipientName);
+  const { pronoun, shortName, isOrganization, organizationName } = inferVietnameseSalutation(recipientName);
   const fullDisplay =
-    shortName === 'bạn' ? 'bạn' : pronoun === 'anh/chị' ? shortName : `${pronoun} ${shortName}`;
+    isOrganization || shortName === 'anh/chị' || shortName === 'bạn'
+      ? shortName
+      : pronoun === 'anh/chị'
+        ? `anh/chị ${shortName}`
+        : `${pronoun} ${shortName}`;
+  const orgDisplay = organizationName || (recipientName || '').trim() || 'đơn vị';
 
   return template
+    .replace(/\r\n/g, '\n')
+    .replace(/\{ten_don_vi\}/gi, orgDisplay)
     .replace(/\{ten\}/gi, fullDisplay)
     .replace(/\[customer_name\]/gi, fullDisplay)
     .replace(/\{xung_ho\}/gi, pronoun)
     .replace(/\[icon\]/gi, () => RANDOM_ICONS[Math.floor(Math.random() * RANDOM_ICONS.length)])
-    .replace(/\s{2,}/g, ' ')
+    .split('\n')
+    .map((line) => line.replace(/[ \t]{2,}/g, ' ').trimEnd())
+    .join('\n')
     .trim();
 }
 
+/**
+ * Tách 1 nội dung dài thành nhiều tin nhắn ngắn (mặc định tối đa 5 tin) để gửi lần lượt như người thật nhắn.
+ * Hỗ trợ 2 cách tách:
+ *  - Dòng chỉ chứa dấu gạch ngang phân cách (---)
+ *  - Dòng trống (nhấn Enter 2 lần tạo đoạn mới)
+ */
+export function splitZaloMessageParts(text: string, maxParts = 5): string[] {
+  const normalized = (text || '').replace(/\r\n/g, '\n').trim();
+  if (!normalized) return [];
+
+  const rawParts = normalized
+    .split(/\n[ \t]*-{3,}[ \t]*\n|\n[ \t]*\n+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  if (rawParts.length <= 1) {
+    return rawParts;
+  }
+  if (rawParts.length <= maxParts) {
+    return rawParts;
+  }
+  return [...rawParts.slice(0, maxParts - 1), rawParts.slice(maxParts - 1).join('\n')];
+}
+
 export function buildAiCskhDraftReply(peerName: string, lastIncomingMessage: string): string {
-  const { pronoun, shortName } = inferVietnameseSalutation(peerName);
+  const { pronoun, shortName, isOrganization } = inferVietnameseSalutation(peerName);
   const greeting =
-    shortName === 'bạn' ? 'Chào anh/chị' : pronoun === 'anh/chị' ? `Chào ${shortName}` : `Chào ${pronoun} ${shortName}`;
+    isOrganization || shortName === 'anh/chị' || shortName === 'bạn'
+      ? 'Chào anh/chị'
+      : pronoun === 'anh/chị'
+        ? `Chào anh/chị ${shortName}`
+        : `Chào ${pronoun} ${shortName}`;
   const lower = normalizeToken(lastIncomingMessage || '');
 
   if (lower.includes('7 cho') || lower.includes('4 cho') || lower.includes('xe')) {

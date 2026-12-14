@@ -1,7 +1,7 @@
 import { repo } from '../db/index.js';
 import { logInfo, logWarn } from '../utils/logger.js';
 import { broadcastRealtime } from '../utils/realtime.js';
-import { personalizeZaloMessage } from './personalize.js';
+import { personalizeZaloMessage, splitZaloMessageParts } from './personalize.js';
 import { readMediaMeta, resolveMediaRef } from './campaignMedia.js';
 import type { ZaloAccount, ZaloCampaign, ZaloCampaignTarget } from './types.js';
 import { zaloPersonalService } from './zaloPersonalService.js';
@@ -66,9 +66,18 @@ export function extractSentMsgId(res: unknown): string | null {
   return id !== undefined && id !== null && String(id) !== '' ? String(id) : null;
 }
 
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function shortMessageGapMs(): number {
+  return 2000 + Math.floor(Math.random() * 3001); // 2–5 giây tự nhiên giữa các tin ngắn
+}
+
 /**
- * Gửi nội dung chiến dịch: chữ + ảnh/tệp qua sendMessage; video gửi riêng dạng phát trực tiếp.
- * Chỉ có chữ + video -> gửi 1 tin video kèm chữ làm chú thích.
+ * Gửi nội dung chiến dịch:
+ * - Hỗ trợ tách 1 nội dung dài thành 2–5 tin nhắn ngắn liên tiếp (cách nhau 2–5s tự nhiên như bạn bè).
+ * - Chữ + ảnh/tệp gửi qua sendMessage (đính kèm đi cùng tin ngắn cuối); video gửi riêng dạng phát trực tiếp.
  */
 async function sendCampaignContent(
   accountId: string,
@@ -76,7 +85,7 @@ async function sendCampaignContent(
   isGroup: boolean,
   text: string,
   attachments: string[]
-): Promise<string | null> {
+): Promise<{ firstMsgId: string | null; sentParts: Array<{ text: string; msgId: string | null }> }> {
   if (await isEmergencyStopActive()) {
     throw new Error('Đang bật Chế độ dừng khẩn cấp — chặn gửi tin nhắn Zalo.');
   }
@@ -86,15 +95,40 @@ async function sendCampaignContent(
   const videos = resolved.filter((p) => readMediaMeta(p).kind === 'video');
   const others = resolved.filter((p) => !videos.includes(p));
 
+  const parts = splitZaloMessageParts(text, 5);
+  const messageParts = parts.length > 0 ? parts : [text];
+  const sentParts: Array<{ text: string; msgId: string | null }> = [];
   let firstMsgId: string | null = null;
+
+  // Gửi lần lượt các tin nhắn ngắn đầu tiên (chỉ chữ), cách nhau 2–5 giây
+  for (let i = 0; i < messageParts.length - 1; i++) {
+    if (await isEmergencyStopActive()) {
+      throw new Error('Đang bật Chế độ dừng khẩn cấp — dừng gửi các tin nhắn tiếp theo.');
+    }
+    const partText = messageParts[i];
+    const sent = await zaloPersonalService.sendMessage(accountId, threadId, {
+      content: partText,
+      isGroup,
+      filePaths: [],
+    });
+    const partMsgId = extractSentMsgId(sent?.res);
+    if (!firstMsgId) firstMsgId = partMsgId;
+    sentParts.push({ text: partText, msgId: partMsgId });
+    await sleepMs(shortMessageGapMs());
+  }
+
+  // Tin ngắn cuối cùng: gửi kèm ảnh/tệp (nếu có) và video (nếu có)
+  const lastText = messageParts[messageParts.length - 1] || '';
   let textSent = false;
+  let lastMsgId: string | null = null;
   if (others.length > 0 || videos.length === 0) {
     const sent = await zaloPersonalService.sendMessage(accountId, threadId, {
-      content: text,
+      content: lastText,
       isGroup,
       filePaths: others,
     });
-    firstMsgId = extractSentMsgId(sent?.res);
+    lastMsgId = extractSentMsgId(sent?.res);
+    if (!firstMsgId) firstMsgId = lastMsgId;
     textSent = true;
   }
   for (const v of videos) {
@@ -103,49 +137,56 @@ async function sendCampaignContent(
     const sent = await zaloPersonalService.sendVideoFile(accountId, threadId, {
       videoPath: v,
       thumbPath,
-      msg: textSent ? '' : text,
+      msg: textSent ? '' : lastText,
       isGroup,
       duration: meta.duration,
       width: meta.width,
       height: meta.height,
     });
+    const vMsgId = extractSentMsgId(sent?.res);
+    if (!lastMsgId) lastMsgId = vMsgId;
+    if (!firstMsgId) firstMsgId = vMsgId;
     textSent = true;
-    if (!firstMsgId) firstMsgId = extractSentMsgId(sent?.res);
   }
-  return firstMsgId;
+  sentParts.push({ text: lastText, msgId: lastMsgId });
+
+  return { firstMsgId, sentParts };
 }
 
-/** Ghi tin vừa gửi vào hộp thư chung để khách trả lời là nối đúng hội thoại. */
+/** Ghi các tin vừa gửi vào hộp thư chung để khách trả lời là nối đúng hội thoại. */
 async function recordOutgoingDirect(
   acc: ZaloAccount,
   threadId: string,
   peerName: string,
   target: ZaloCampaignTarget,
   camp: ZaloCampaign,
-  text: string,
-  sentMsgId: string | null
+  sentParts: Array<{ text: string; msgId: string | null }>
 ): Promise<void> {
+  const validParts = sentParts.filter((p) => p.text || p.msgId);
+  const lastText = validParts[validParts.length - 1]?.text || '';
   const conv = await zaloRepo.upsertConversation({
     account_id: acc.id,
     peer_id: threadId,
     peer_name: peerName,
     peer_phone: target.phone || null,
     conversation_type: threadId === acc.zalo_id ? 'SELF' : 'DIRECT',
-    last_message: text,
+    last_message: lastText,
     last_message_at: new Date().toISOString(),
     campaign_id: camp.id,
     contact_basis: target.basis || camp.target_source || 'Chiến dịch Zalo đã duyệt',
   });
   // Gắn msg_id của Zalo: khi Zalo báo lại tin vừa gửi (selfListen), bản ghi trùng sẽ bị bỏ qua
-  await zaloRepo.addChatMessage({
-    conversation_id: conv.id,
-    msg_id: sentMsgId,
-    sender_id: acc.zalo_id || null,
-    sender_type: 'user',
-    sender_name: acc.name,
-    is_self: true,
-    content: text,
-  });
+  for (const part of validParts) {
+    await zaloRepo.addChatMessage({
+      conversation_id: conv.id,
+      msg_id: part.msgId,
+      sender_id: acc.zalo_id || null,
+      sender_type: 'user',
+      sender_name: acc.name,
+      is_self: true,
+      content: part.text,
+    });
+  }
   broadcastRealtime('zalo_inbox', 'INSERT', conv.id);
 }
 
@@ -348,19 +389,20 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
         errorMsg = res.note;
       }
     } else if (taskType === 'friend') {
+      const friendGreeting = splitZaloMessageParts(finalMsg, 5).join(' ') || finalMsg;
       const res = await zaloPersonalService.sendFriendRequest(chosenAcc.id, {
         phone: target.phone,
         userId: target.uid,
-        message: finalMsg,
+        message: friendGreeting,
         displayName: target.name,
       });
       resolvedUid = res.uid || resolvedUid;
       resolvedName = res.displayName || resolvedName;
       if (res.alreadyFriends && resolvedUid) {
         // Đã là bạn (hoặc vừa thành bạn) -> lời mời không được gửi, nên phải nhắn lời chào
-        // thành tin nhắn chat thật. Chỉ ghi "thành công" khi Zalo xác nhận đã gửi tin.
-        const sentMsgId = await sendCampaignContent(chosenAcc.id, resolvedUid, false, finalMsg, camp.attachments);
-        await recordOutgoingDirect(chosenAcc, resolvedUid, resolvedName, target, camp, finalMsg, sentMsgId);
+        // thành tin nhắn chat thật (hỗ trợ tách 2-3 tin ngắn). Chỉ ghi "thành công" khi Zalo xác nhận đã gửi tin.
+        const { sentParts } = await sendCampaignContent(chosenAcc.id, resolvedUid, false, finalMsg, camp.attachments);
+        await recordOutgoingDirect(chosenAcc, resolvedUid, resolvedName, target, camp, sentParts);
         sendOk = true;
         logStatus = 'success';
         errorMsg =
@@ -391,12 +433,12 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
         resolvedName = target.name || found.displayName;
       }
       if (!threadId) throw new Error('Không tìm thấy UID người nhận Zalo.');
-      const sentMsgId = await sendCampaignContent(chosenAcc.id, threadId, false, finalMsg, camp.attachments);
+      const { sentParts } = await sendCampaignContent(chosenAcc.id, threadId, false, finalMsg, camp.attachments);
       sendOk = true;
       logStatus = 'success';
       resolvedUid = threadId;
 
-      await recordOutgoingDirect(chosenAcc, threadId, resolvedName, target, camp, finalMsg, sentMsgId);
+      await recordOutgoingDirect(chosenAcc, threadId, resolvedName, target, camp, sentParts);
     }
   } catch (err) {
     sendOk = false;

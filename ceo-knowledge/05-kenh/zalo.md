@@ -26,7 +26,7 @@ Zalo dùng **tài khoản Zalo cá nhân** (đăng nhập bằng quét QR), ch�
 | Loại | Làm gì | Đối tượng lấy từ |
 |---|---|---|
 | **Kết bạn** | Gửi lời mời kết bạn kèm lời chào | CRM, tệp Excel/nhập tay, thành viên nhóm (người **chưa** là bạn) |
-| **Nhắn tin** | Gửi tin nhắn riêng (chữ + ảnh/video/tệp) | Danh bạ bạn bè Zalo, CRM, Excel/nhập tay |
+| **Nhắn tin** | Gửi tin nhắn riêng (chữ + ảnh/video/tệp), hỗ trợ **tách 2–3 tin ngắn** nối tiếp như bạn bè | **Danh bạ Đối Tác** (lọc Ngành nghề + Khu vực/Tỉnh thành, tự lọc SĐT di động, bỏ máy bàn `02x`/tổng đài, bỏ số đã liên hệ 14 ngày), Danh bạ bạn bè Zalo, CRM, Excel/nhập tay |
 | **Tương tác nhóm** | Chọn nhóm → tích thành viên → **nhắn riêng** hoặc **kết bạn** từng người | Thành viên nhóm |
 | **Đăng nhóm** | Đăng bài vào nhóm | Chỉ nhóm **cho phép đăng** |
 | **Tham gia nhóm** | Cho nick vào nhóm bằng link `https://zalo.me/g/...` | Dán link, tải tệp, hoặc lấy link mời từ nick khác đang ở trong nhóm |
@@ -40,9 +40,9 @@ Zalo dùng **tài khoản Zalo cá nhân** (đăng nhập bằng quét QR), ch�
 
 ## 3. Studio tạo chiến dịch (chọn loại → 4 bước)
 1. **Đối tượng** – nguồn hợp lệ theo loại (bảng trên).
-2. **Nội dung** – lời nhắn chính + **bản biến thể** (gửi xen kẽ để chống trùng), cá nhân hoá theo tên, đính kèm ảnh/video/tệp. Tham gia nhóm không cần nội dung.
+2. **Nội dung** – lời nhắn chính + **bản biến thể** (gửi xen kẽ để chống trùng), cá nhân hoá tự động `{ten}`, `{xung_ho}`, `{ten_don_vi}` (tự nhận diện tên doanh nghiệp/dự án thành `anh/chị` thay vì cắt từ cuối đoán giới tính), hỗ trợ **tách 1 tin dài thành 2–3 tin nhắn ngắn** (nhấn Enter 2 lần / dòng trống hoặc dòng `---`; gửi lần lượt cách nhau 2–5 giây tự nhiên như bạn bè), đính kèm ảnh/video/tệp. Tham gia nhóm không cần nội dung.
 3. **Tài khoản & lịch** – chọn nick (chia vòng), giờ bắt đầu/kết thúc, hạn mức/ngày, giãn cách ngẫu nhiên min–max giây.
-4. **Xem lại & gửi duyệt** → duyệt (tự động) → chạy.
+4. **Xem lại & gửi duyệt** → duyệt (khi bật Tự duyệt toàn bộ, hệ thống tự chạy và chuyển thẳng sang trang Chi tiết chiến dịch).
 
 ## 4. Luật chạy an toàn (code cứng, không vượt được)
 - Chỉ chạy **07:00–21:00 giờ VN**; giờ chiến dịch đặt rộng hơn cũng bị cắt về khung này.
@@ -68,6 +68,10 @@ Zalo dùng **tài khoản Zalo cá nhân** (đăng nhập bằng quét QR), ch�
 ## 6. CEO giao việc Zalo thế nào
 - Việc **soạn/chốt nội dung, lập danh sách, phân tích** → phiếu thường (ChatGPT soạn nội dung; Claude phân tích CRM).
 - Việc **gửi tin / kết bạn / đăng nhóm hàng loạt** → phiếu executor **`zalo`**: Zalo Campaign Engine tự tạo chiến dịch trong /zalo (loại Nhắn tin, Kết bạn, Tương tác nhóm, Đăng nhóm), **không dùng trình duyệt**. Tham gia nhóm và Rada anh/CEO mở trong trang Zalo.
-- Nhắm người lạ → dùng **Kết bạn** (tin riêng cho người lạ dễ bị chặn). Nhắm bạn bè → **Nhắn tin**.
+- **Chiến dịch Nhắn tin chọn từ Danh bạ Đối Tác (rất quan trọng):**
+  - Khi Giám đốc yêu cầu *"chạy chiến dịch nhắn tin bạn bè chọn từ danh bạ [ngành nghề / tỉnh thành]"* (VD: *"danh bạ bất động sản"*, *"danh bạ du lịch Hà Nội"*): đây là loại chiến dịch **Nhắn tin** (`task_type = "message"`) dùng nguồn **`business_directory` (Danh bạ Đối Tác)** — hệ thống chạy bình thường trực tiếp bằng SĐT di động đã lọc sạch, **KHÔNG** nhầm sang Tương tác nhóm và **KHÔNG** từ chối hay tự đổi sang Kết bạn khi Giám đốc đã chỉ rõ Nhắn tin.
+  - Mặc định lấy **tất cả** SĐT di động phù hợp (bỏ máy bàn `02x`/tổng đài, bỏ số đã liên hệ 14 ngày) trừ khi Giám đốc nêu rõ số lượng (VD: `50 người`), tự chạy rải đều `30 tin/nick/ngày`, giãn cách an toàn `90–100s` (hoặc `60–120s`).
+  - Khi soạn nội dung cho chiến dịch Zalo, **ưu tiên tách thành 2–3 tin nhắn ngắn** (ngăn bằng 1 dòng trống `\n\n`) để người nhận đọc tự nhiên như tin nhắn bạn bè; dùng `{ten}` và `{xung_ho}` bình thường vì hệ thống đã tự nhận diện tên công ty/dự án thành `anh/chị`.
+- Nhắm người lạ cần kết bạn trước → dùng **Kết bạn** (`friend`). Nhắm bạn bè hoặc nhắn trực tiếp theo Danh bạ Đối Tác → **Nhắn tin** (`message`).
 - Báo anh: số đã gửi / thành công / lỗi chính + gợi ý (≤800 ký tự).
 - Không bao giờ đưa SĐT/tên khách vào kho kiến thức.

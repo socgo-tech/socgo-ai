@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Building2,
@@ -29,6 +29,7 @@ import {
 } from '@/components/DateRangeFilter';
 import { getInitials, normalizeVi } from '@/lib/utils';
 import { ZaloMediaPicker } from '@/components/ZaloMediaPicker';
+import { ZaloMessageSplitTools } from '@/components/ZaloMessageSplitPreview';
 import { ZaloJoinGroupStudio } from '@/components/ZaloJoinGroupStudio';
 import { ZaloRadarHunterStudio } from '@/components/ZaloRadarHunterStudio';
 import '../email/email-campaigns.css';
@@ -206,6 +207,7 @@ const STEPS = [
 
 export function ZaloCreateCampaignPage() {
   const navigate = useNavigate();
+  const messageTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [searchParams] = useSearchParams();
   const { showToast } = useToast();
 
@@ -1011,8 +1013,13 @@ export function ZaloCreateCampaignPage() {
         content_task_id: taskType === 'join_group' ? null : selectedContentTaskId || null,
         draft: false,
       });
-      showToast(`Đã tạo chiến dịch ${created.code} ở trạng thái Chờ duyệt mức đỏ!`);
-      navigate('/approvals');
+      if (created.status === 'running') {
+        showToast(`Đã tạo & tự duyệt chiến dịch ${created.code} — đang chạy!`);
+        navigate(`/zalo/campaigns/${created.id}`);
+      } else {
+        showToast(`Đã tạo chiến dịch ${created.code} ở trạng thái Chờ duyệt mức đỏ!`);
+        navigate('/approvals');
+      }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Tạo chiến dịch Zalo thất bại.');
     } finally {
@@ -2351,18 +2358,27 @@ export function ZaloCreateCampaignPage() {
                 </select>
               </label>
 
-              <label className="small strong">
-                Nội dung chính
+              <div className="small strong">
+                <label htmlFor="zcs-message-content" style={{ display: 'block', marginBottom: 4 }}>
+                  Nội dung chính
+                </label>
                 <textarea
+                  id="zcs-message-content"
+                  ref={messageTextareaRef}
                   className="field"
-                  rows={5}
+                  rows={6}
+                  placeholder={'Ví dụ tách 2–3 tin ngắn:\nChào {ten} 😊\n\nBên em là SocGO, đang tuyển đối tác tài xế với chính sách linh hoạt.\n\n{xung_ho} có muốn em gửi thông tin đăng ký chi tiết không ạ?'}
                   value={messageContent}
                   onChange={(e) => setMessageContent(e.target.value)}
                 />
-                <span className="zcs-hint">
-                  Biến: <code>{'{ten}'}</code> · <code>{'{xung_ho}'}</code> (Anh/Chị) · <code>[icon]</code>
-                </span>
-              </label>
+                <ZaloMessageSplitTools
+                  value={messageContent}
+                  onChange={setMessageContent}
+                  textareaRef={messageTextareaRef}
+                  sampleTargetName={previewTargets[0]?.name}
+                  isFriendRequest={taskType === 'friend'}
+                />
+              </div>
 
               <label className="small strong">
                 Biến thể (tùy chọn, gửi luân phiên)

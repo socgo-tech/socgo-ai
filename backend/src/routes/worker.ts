@@ -2789,11 +2789,15 @@ workerRouter.post('/zalo/launch-campaign', async (req, res, next) => {
       /\b(tuong tac nhom|thanh vien nhom|nhom zalo)\b/.test(groupMentionHaystack) ||
       (/\bnhom\s*[:\-–]/.test(groupMentionHaystack) && !hasDirIndustry);
 
+    const explicitDirectoryPhrase =
+      /\b(doi tac|doanh nghiep|danh ba doi tac|nguoi la)\b/.test(groupMentionHaystack) ||
+      (/\bdanh ba\b/.test(groupMentionHaystack) && !/\bdanh ba (zalo|ban be)\b/.test(groupMentionHaystack));
+
     const isDirectoryPhoneCampaign =
       !explicitGroupIntent &&
       (body.target_mode === 'business_directory' ||
         hasDirIndustry ||
-        /\b(doi tac|doanh nghiep|danh ba doi tac|nguoi la)\b/.test(groupMentionHaystack) ||
+        explicitDirectoryPhrase ||
         ((hasDirProvince || Boolean(dirRegion)) && !/\b(ban be|ban be zalo)\b/.test(groupMentionHaystack)));
 
     const isGroupCampaign = explicitGroupIntent;
