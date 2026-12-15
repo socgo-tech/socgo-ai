@@ -588,31 +588,19 @@ export function ZaloCampaignDetailPage() {
 
       {/* Nhật ký */}
       <section className="card zcd-card zcd-logs-card" ref={logsRef}>
-        <div className="zcd-card-head" style={{ flexWrap: 'wrap', gap: 10 }}>
-          <div>
+        <div className="zcd-card-head zcd-logs-head">
+          <div className="zcd-logs-title-wrap">
             <h2>Danh sách người nhận &amp; Nhật ký gửi</h2>
-            <span className="zcd-muted" style={{ fontSize: 12 }}>
+            <span className="zcd-muted zcd-logs-sub">
               Theo dõi đầy đủ trước, trong và sau khi gửi ({allRecipients.length} người: {queuedRecipients.length} chờ · {okRecipients.length} thành công · {errRecipients.length} lỗi)
             </span>
           </div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-            <div style={{ position: 'relative', minWidth: 200 }}>
-              <Search
-                style={{
-                  position: 'absolute',
-                  left: 9,
-                  top: '50%',
-                  transform: 'translateY(-50%)',
-                  width: 13.5,
-                  height: 13.5,
-                  color: '#64748b',
-                  pointerEvents: 'none',
-                }}
-              />
+          <div className="zcd-logs-controls">
+            <div className="zcd-logs-search">
+              <Search className="zcd-logs-search-ico" />
               <input
                 type="search"
-                className="field"
-                style={{ height: 32, paddingLeft: 28, paddingRight: recipientSearch ? 26 : 10, fontSize: 12.5 }}
+                className="field zcd-logs-search-input"
                 placeholder="Tìm tên, SĐT, ngành..."
                 value={recipientSearch}
                 onChange={(e) => setRecipientSearch(e.target.value)}
@@ -620,34 +608,24 @@ export function ZaloCampaignDetailPage() {
               {recipientSearch && (
                 <button
                   type="button"
+                  className="zcd-logs-search-clear"
                   onClick={() => setRecipientSearch('')}
                   aria-label="Xóa tìm kiếm"
-                  style={{
-                    position: 'absolute',
-                    right: 6,
-                    top: '50%',
-                    transform: 'translateY(-50%)',
-                    border: 0,
-                    background: 'transparent',
-                    cursor: 'pointer',
-                    color: '#64748b',
-                    padding: 2,
-                  }}
                 >
                   <X style={{ width: 13, height: 13 }} />
                 </button>
               )}
             </div>
-            <div className="zcd-filter" role="tablist" aria-label="Lọc danh sách người nhận">
+            <div className="zcd-filter zcd-logs-filter" role="tablist" aria-label="Lọc danh sách người nhận">
               {(
                 [
-                  ['all', `Tất cả (${allRecipients.length})`],
-                  ['queued', `Chờ gửi (${queuedRecipients.length})`],
-                  ['success', `Thành công (${okRecipients.length})`],
-                  ['error', `Lỗi (${errRecipients.length})`],
-                  ['replied', `Phản hồi (${repliedRecipients.length})`],
-                ] as [LogFilter, string][]
-              ).map(([key, label]) => (
+                  ['all', 'Tất cả', 'Tất cả', allRecipients.length],
+                  ['queued', 'Chờ gửi', 'Chờ', queuedRecipients.length],
+                  ['success', 'Thành công', 'Xong', okRecipients.length],
+                  ['error', 'Lỗi', 'Lỗi', errRecipients.length],
+                  ['replied', 'Phản hồi', 'Trả lời', repliedRecipients.length],
+                ] as [LogFilter, string, string, number][]
+              ).map(([key, labelPc, labelMb, cnt]) => (
                 <button
                   key={key}
                   type="button"
@@ -656,7 +634,13 @@ export function ZaloCampaignDetailPage() {
                   className={logFilter === key ? 'active' : ''}
                   onClick={() => setLogFilter(key)}
                 >
-                  {label}
+                  <span className="zcd-flt-pc">
+                    {labelPc} ({cnt})
+                  </span>
+                  <span className="zcd-flt-mb">
+                    <b>{cnt}</b>
+                    <span>{labelMb}</span>
+                  </span>
                 </button>
               ))}
             </div>
