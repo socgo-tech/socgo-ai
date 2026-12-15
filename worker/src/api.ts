@@ -536,6 +536,27 @@ export const workerApi = {
     return req<{ data: AiConnectionsPayload }>('/worker/ai-connections');
   },
 
+  createFacebookPost(payload: {
+    source_task_id: string;
+    title: string;
+    caption: string;
+    hashtags?: string[];
+    media_urls?: string[];
+    scheduled_at?: string | null;
+  }) {
+    return req<{
+      data: {
+        post: { id: string; code: string; status: string };
+        approval_id?: string | null;
+        account_name: string;
+        already_exists?: boolean;
+      };
+    }>('/worker/social/create-facebook-post', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
   launchEmailCampaign(payload: {
     source_task_id: string;
     title: string;

@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { workerApi, type AiConnectionsPayload, type DependencyOutput, type WorkerSettings } from './api.js';
-import { runGeminiDirect, runOpenAiDirect } from './apiRunner.js';
+import { generateOpenAiImage, runGeminiDirect, runOpenAiDirect } from './apiRunner.js';
 import { exportMarkdownToPdf, makePdfSlug, shouldAutoExportPdf, wantsLandscape16x9 } from './pdfExporter.js';
 import {
   cliLimitedUntil,
@@ -10,7 +10,6 @@ import {
   installCodexAuthFromEnv,
   killAllActiveCliProcesses,
   runCli,
-  runImageExecutorPoC,
   type CliName,
   type CliRunResult,
   type DetectedTool,
@@ -1904,6 +1903,59 @@ async function executeGeminiImageAndFinish(params: {
   return true;
 }
 
+async function executeOpenAiImageAndFinish(params: {
+  task: ClaimedTaskPayload['task'];
+  run: ClaimedTaskPayload['run'];
+  depBrief: string;
+  openaiApiKey: string;
+  taskDir: string;
+}): Promise<boolean> {
+  const { task, run, depBrief, openaiApiKey, taskDir } = params;
+  const imgSeed = [
+    `Create a clean, modern, high-resolution commercial marketing visual for SOCGO (ride-hailing & driver network in Vietnam, brand palette royal blue #0056E0, warm orange #F9A10B, crisp white).`,
+    `Title: ${task.title}`,
+    task.goal ? `Goal: ${task.goal}` : '',
+    task.expected_output ? `Output requirements: ${task.expected_output}` : '',
+    depBrief ? `Reference content:\n${depBrief.slice(0, 1200)}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  await workerApi.updateRun(run.id, {
+    executor: 'openai-image (gpt-image-1)',
+    prompt: imgSeed,
+  });
+  const imgRes = await generateOpenAiImage({
+    apiKey: openaiApiKey,
+    prompt: imgSeed,
+    outDir: taskDir,
+    filePrefix: task.code,
+  });
+  if (!imgRes.ok || imgRes.files.length === 0) {
+    log(`OpenAI Image lỗi cho ${task.code}`, { error: imgRes.error });
+    return false;
+  }
+  const uploaded = await workerApi.uploadWorkspaceFiles(imgRes.files);
+  const outText = [
+    `Đã thiết kế **${uploaded.length} hình ảnh** bằng OpenAI Image (${imgRes.model || 'gpt-image-1'}).`,
+    `- Tệp ảnh: ${uploaded.map((u) => u.name).join(', ')}`,
+  ].join('\n');
+  await workerApi.finishRun(run.id, { status: 'succeeded', output: outText });
+  await workerApi.submitTaskOutput(task.id, {
+    text: outText,
+    files: uploaded.map((u) => u.url),
+    actor: task.assignee?.name || 'AI Designer',
+    workerId,
+  });
+  await workerApi.reviewTask(task.id, {
+    pass: true,
+    note: `Đã tạo ${uploaded.length} ảnh thiết kế thật bằng OpenAI Image (${imgRes.model || 'gpt-image-1'}).`,
+    actor: 'openai-image',
+  });
+  log(`Phiếu ảnh ${task.code} -> Đã tạo ${uploaded.length} ảnh thật bằng OpenAI Image!`);
+  return true;
+}
+
 async function executeVideoWithFlowOrVeo(params: {
   task: ClaimedTaskPayload['task'];
   run: ClaimedTaskPayload['run'];
@@ -2096,61 +2148,120 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
       return;
     }
 
-    // Thiết kế ảnh qua Gemini (API Key hoặc Email Google trên Chrome — giữ nguyên ChatGPT nếu CEO chọn 'chatgpt')
-    if (execLower === 'image' || (execLower === 'gemini' && task.task_category === 'image')) {
+    // Phiếu đăng bài Fanpage Facebook chính thức qua Meta Graph API (/social/facebook):
+    // Gom caption từ phiếu AI Content + file ảnh/video thật từ AI Designer / AI Video -> đẩy sang chờ duyệt mức đỏ!
+    // Phiếu chỉ COMPLETED khi Facebook Publishing Engine đăng thật & xác minh permalink!
+    if (execLower === 'facebook') {
+      const mediaExts = /\.(png|jpe?g|webp|gif|mp4|mov|webm)(\?.*)?$/i;
+      const upstreamMedia = Array.from(
+        new Set(
+          dependency_outputs
+            .flatMap((d) => d.output_files || [])
+            .filter((f) => mediaExts.test(f)),
+        ),
+      );
+      const captionParts = dependency_outputs
+        .filter((d) => (d.output_text || '').trim() && !(d.output_files || []).every((f) => mediaExts.test(f)))
+        .map((d) => d.output_text.trim());
+      const combinedCaption =
+        captionParts.join('\n\n').trim() ||
+        dependency_outputs.map((d) => d.output_text.trim()).filter(Boolean).join('\n\n') ||
+        task.goal ||
+        task.title;
+
+      const hashtags = Array.from(
+        new Set((combinedCaption.match(/#[\p{L}\p{N}_]+/gu) || []).slice(0, 12)),
+      );
+
+      await workerApi.updateRun(run.id, {
+        executor: 'facebook-api-handoff',
+        prompt: `Đẩy bài Facebook lên /social/facebook cho ${task.code}`,
+      });
+      try {
+        const fbRes = await workerApi.createFacebookPost({
+          source_task_id: task.id,
+          title: task.title,
+          caption: combinedCaption.slice(0, 18_000),
+          hashtags,
+          media_urls: upstreamMedia,
+          scheduled_at: null,
+        });
+        const summary = `Đã đẩy bài ${fbRes.data.post.code} sang Facebook Marketing Manager (${fbRes.data.account_name}, ${upstreamMedia.length} media). Phiếu giữ trạng thái Chờ duyệt cho tới khi đăng thật lên Fanpage!`;
+        await workerApi.finishRun(run.id, { status: 'succeeded', output: summary });
+        log(`Phiếu Facebook ${task.code} -> Đã đẩy sang /social/facebook (${fbRes.data.post.code}), chờ duyệt & đăng thật.`);
+        return;
+      } catch (fbErr) {
+        const errMsg = fbErr instanceof Error ? fbErr.message : String(fbErr);
+        await workerApi.finishRun(run.id, { status: 'failed', output: errMsg, error: errMsg });
+        await workerApi.blockTask(task.id, {
+          reason: `Không đẩy được bài lên Facebook Marketing Manager: ${errMsg}`,
+          actor: workerConfig.workerName,
+          createApproval: false,
+          workerId,
+        });
+        log(`Phiếu Facebook ${task.code} -> BLOCKED`, { error: errMsg });
+        return;
+      }
+    }
+
+    // BẮT BUỘC xuất FILE ẢNH THẬT cho mọi phiếu thiết kế hình ảnh / AI Designer (không báo xong ảo bằng text)
+    const assigneeLower = (task.assignee?.name || '').toLowerCase();
+    const titleGoalLower = `${task.title || ''} ${task.goal || ''}`.toLowerCase();
+    const isRealImageTask =
+      execLower === 'image' ||
+      task.task_category === 'image' ||
+      assigneeLower.includes('designer') ||
+      /(thiết kế (ảnh|hình|banner|poster|visual|thumbnail)|tạo (ảnh|hình|banner|poster)|hình ảnh minh họa)/i.test(
+        titleGoalLower,
+      );
+
+    if (isRealImageTask) {
+      // Ưu tiên 1: Gemini Image API
       if (geminiApiReady && aiConn && aiConn.gemini_mode !== 'browser') {
         const okImg = await executeGeminiImageAndFinish({ task, run, depBrief, aiConn, taskDir });
         if (okImg) return;
       }
-      if (execLower === 'gemini' && googleBrowserOnline) {
+      // Ưu tiên 2: OpenAI Image API (gpt-image-1 / dall-e-3)
+      const openaiKey = (currentSettings.direct_apis?.openai?.api_key || '').trim();
+      if (openaiKey) {
+        const okOpenAiImg = await executeOpenAiImageAndFinish({
+          task,
+          run,
+          depBrief,
+          openaiApiKey: openaiKey,
+          taskDir,
+        });
+        if (okOpenAiImg) return;
+      }
+      // Ưu tiên 3: Chrome Gemini / Flow (Email Google)
+      if (googleBrowserOnline) {
         await handoffToGoogleBrowser({
           task,
           run,
-          promptSeed: `Thiết kế ảnh trên Gemini Web: ${task.title}\nMục tiêu: ${task.goal}\n${depBrief}`,
+          promptSeed: `Thiết kế ảnh cho chiến dịch SocGO: ${task.title}\nMục tiêu: ${task.goal}\n${depBrief}`,
           fileSuffix: 'gemini-image-prompt',
           waitReason: aiConn?.flow_online
-            ? `Chuyển sang AI Gemini (${aiConn?.flow_worker_name || 'Chrome Email Google'}) thiết kế ảnh.`
+            ? `Chuyển sang AI Gemini (${aiConn?.flow_worker_name || 'Chrome Email Google'}) thiết kế ảnh thật.`
             : 'Chờ AI Gemini thiết kế ảnh bằng Email Google (chạy start-google-ai.bat).',
         });
         return;
       }
-    }
-
-    if (execLower === 'gemini' && task.task_category === 'image') {
-      // Gemini Image API lỗi/không có và trình duyệt Google không chạy -> Claude xử lý
-      mediaFallback = 'image';
-    }
-
-    // Special case: image executor PoC (khi chưa cấu hình Gemini API Key hoặc chọn image PoC)
-    if (execLower === 'image') {
-      await workerApi.updateRun(run.id, { executor: 'image-poc', prompt: `PoC tạo ảnh cho ${task.code}` });
-      const poc = await runImageExecutorPoC(task, taskDir);
-      let uploadedNames: string[] = [];
-      if (poc.generatedFiles.length > 0) {
-        try {
-          const uploaded = await workerApi.uploadWorkspaceFiles(poc.generatedFiles);
-          uploadedNames = uploaded.map((u) => u.name);
-        } catch (upErr) {
-          log('Upload file PoC lỗi (bỏ qua)', { err: String(upErr) });
-        }
-      }
-
-      if (!poc.supported) {
-        await workerApi.finishRun(run.id, {
-          status: 'failed',
-          output: uploadedNames.length ? `Đã tạo file prompt mẫu: ${uploadedNames.join(', ')}` : '',
-          error: poc.manualReason,
-        });
-        await workerApi.blockTask(task.id, {
-          reason: poc.manualReason,
-          actor: workerConfig.workerName,
-          createApproval: true,
-          approvalTitle: `Cần làm thủ công qua ChatGPT: ${task.code} – ${task.title}`,
-          workerId,
-        });
-        log(`Phiếu ảnh ${task.code} -> BLOCKED (cần làm thủ công qua ChatGPT)`);
-        return;
-      }
+      // Cổng nghiệm thu cứng: KHÔNG bao giờ rơi về text-only và báo COMPLETED giả!
+      const noImgReason =
+        'Phiếu thiết kế hình ảnh yêu cầu xuất tệp ảnh thật (.png/.jpg), nhưng hiện chưa có Gemini Image API Key, OpenAI Image API Key hay trình duyệt Gemini/Flow đang bật. Hãy cấu hình API Key trong Cài đặt → Kết nối AI để tạo ảnh thật.';
+      await workerApi.finishRun(run.id, {
+        status: 'failed',
+        output: noImgReason,
+        error: noImgReason,
+      });
+      await workerApi.blockTask(task.id, {
+        reason: noImgReason,
+        actor: workerConfig.workerName,
+        createApproval: false,
+        workerId,
+      });
+      log(`Phiếu ảnh ${task.code} -> BLOCKED (chưa xuất được file ảnh thật, không báo xong ảo)`);
+      return;
     }
 
     let executor = isAntigravityRole()

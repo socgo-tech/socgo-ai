@@ -297,3 +297,68 @@ export async function runGeminiDirect(
 
   return { ok: false, stdout: '', stderr: lastErr || 'Gemini không phản hồi.', timedOut: false, rateLimited: sawRateLimit, modelUsed: primaryModel };
 }
+
+export async function generateOpenAiImage(params: {
+  apiKey: string;
+  prompt: string;
+  outDir: string;
+  filePrefix: string;
+}): Promise<{ ok: boolean; files: string[]; model?: string; error?: string }> {
+  const fs = await import('node:fs/promises');
+  const path = await import('node:path');
+  const apiKey = params.apiKey.trim();
+  if (!apiKey) return { ok: false, files: [], error: 'Chưa cấu hình OpenAI API Key.' };
+
+  await fs.mkdir(params.outDir, { recursive: true });
+  const models = ['gpt-image-1', 'dall-e-3'];
+  let lastError = 'OpenAI Image API không trả về ảnh.';
+
+  for (const model of models) {
+    try {
+      const body: Record<string, unknown> = {
+        model,
+        prompt: params.prompt.slice(0, 3800),
+        n: 1,
+        size: '1024x1024',
+      };
+      if (model === 'dall-e-3') body.response_format = 'b64_json';
+
+      const res = await fetch('https://api.openai.com/v1/images/generations', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(90_000),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        data?: Array<{ b64_json?: string; url?: string }>;
+        error?: { message?: string };
+      };
+      if (!res.ok || !Array.isArray(json.data) || json.data.length === 0) {
+        lastError = json.error?.message || `HTTP ${res.status} (${model})`;
+        continue;
+      }
+      const first = json.data[0];
+      let buf: Buffer | null = null;
+      if (first.b64_json) {
+        buf = Buffer.from(first.b64_json, 'base64');
+      } else if (first.url) {
+        const imgRes = await fetch(first.url, { signal: AbortSignal.timeout(30_000) });
+        if (imgRes.ok) buf = Buffer.from(await imgRes.arrayBuffer());
+      }
+      if (!buf || buf.byteLength < 1024) {
+        lastError = `Ảnh trả về từ ${model} rỗng.`;
+        continue;
+      }
+      const safePrefix = params.filePrefix.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const filePath = path.join(params.outDir, `${safePrefix}-openai-${Date.now()}.png`);
+      await fs.writeFile(filePath, buf);
+      return { ok: true, files: [filePath], model };
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+    }
+  }
+  return { ok: false, files: [], error: lastError };
+}

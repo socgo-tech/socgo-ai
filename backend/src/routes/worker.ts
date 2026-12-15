@@ -3163,6 +3163,122 @@ const launchEmailCampaignSchema = z.object({
   body_html: z.string().trim().min(1).max(50_000),
 });
 
+const createFacebookPostWorkerSchema = z.object({
+  source_task_id: z.string().uuid(),
+  title: z.string().trim().min(1).max(300),
+  caption: z.string().trim().min(1).max(20_000),
+  hashtags: z.array(z.string().trim()).optional().default([]),
+  media_urls: z.array(z.string().trim()).optional().default([]),
+  scheduled_at: z.string().nullable().optional(),
+});
+
+workerRouter.post('/social/create-facebook-post', async (req, res, next) => {
+  try {
+    const body = createFacebookPostWorkerSchema.parse(req.body || {});
+    const sourceTask = await repo.getTask(body.source_task_id);
+    if (!sourceTask) throw new AppError('Không tìm thấy phiếu công việc nguồn.', 404, 'NOT_FOUND');
+
+    const [accounts, existingPosts] = await Promise.all([
+      socialRepo.listAccounts('facebook'),
+      socialRepo.listPosts('facebook'),
+    ]);
+
+    const already = existingPosts.find((p) => p.source_task_id === sourceTask.id);
+    if (already) {
+      res.json({
+        data: {
+          post: already,
+          already_exists: true,
+          account_name: accounts.find((a) => a.id === already.account_id)?.name || '',
+        },
+      });
+      return;
+    }
+
+    const connectedPages = accounts.filter(
+      (a) =>
+        a.account_type === 'page' &&
+        a.enabled &&
+        a.encrypted_credentials &&
+        (a.connection_status === 'CONNECTED' || a.status === 'active'),
+    );
+    const page =
+      connectedPages.find((a) => /socgo/i.test(a.name)) || connectedPages[0];
+    if (!page) {
+      throw new AppError(
+        'Chưa có Fanpage Facebook nào kết nối Meta Graph API. Vào Mạng xã hội → Facebook để kết nối trước.',
+        400,
+        'NO_FACEBOOK_PAGE',
+      );
+    }
+
+    const app = await repo.createApproval({
+      project_id: sourceTask.project_id,
+      task_id: sourceTask.id,
+      title: `[Facebook · ${page.name}] Duyệt đăng bài: "${body.title}"`,
+      content: [
+        `Fanpage: ${page.name} (Page ID: ${page.platform_account_id})`,
+        `Số ảnh/video đính kèm: ${body.media_urls.length}`,
+        body.scheduled_at
+          ? `Lịch đăng dự kiến: ${new Date(body.scheduled_at).toLocaleString('vi-VN')}`
+          : 'Đăng sau khi Giám đốc phê duyệt.',
+        `Nội dung:\n${body.caption.slice(0, 800)}`,
+      ].join('\n'),
+      plan_version: 1,
+      level: 'red',
+    });
+
+    const created = await socialRepo.createPost({
+      platform: 'facebook',
+      account_id: page.id,
+      content_type: 'post',
+      title: body.title,
+      caption: body.caption,
+      hashtags: body.hashtags,
+      media_urls: body.media_urls,
+      privacy: 'public',
+      scheduled_at: body.scheduled_at || null,
+      status: 'pending_approval',
+      approval_id: app.id,
+      source_task_id: sourceTask.id,
+      created_by: 'SOCGO AI Facebook Marketing Manager',
+    });
+
+    // Giữ phiếu ở trạng thái PENDING_APPROVAL (CHƯA COMPLETED cho tới khi đăng thật lên Page!)
+    await repo.updateTask(sourceTask.id, {
+      status: 'PENDING_APPROVAL',
+      output_text: [
+        `Đã đẩy bài **${created.code}** sang Facebook Marketing Manager (/social/facebook) cho Fanpage **${page.name}**.`,
+        `- Trạng thái: **Chờ Giám đốc phê duyệt (mức đỏ)**`,
+        `- Tệp ảnh/video đính kèm: ${body.media_urls.length}`,
+        `- Phiếu sẽ tự động chuyển **Hoàn thành (COMPLETED)** ngay sau khi bài được đăng thật lên Fanpage và xác minh permalink.`,
+      ].join('\n'),
+      output_files: body.media_urls,
+    });
+    await repo.addTaskLog({
+      task_id: sourceTask.id,
+      actor: 'SOCGO AI Facebook Marketing Manager',
+      action: 'FACEBOOK_POST_QUEUED_APPROVAL',
+      note: `Đã tạo bài ${created.code} trên Fanpage ${page.name} (${body.media_urls.length} media), đang chờ Giám đốc duyệt & đăng thật.`,
+    });
+
+    broadcastRealtime('approvals', 'INSERT', app.id);
+    broadcastRealtime('social_posts', 'INSERT', created.id);
+    broadcastRealtime('tasks', 'UPDATE', sourceTask.id);
+
+    res.status(201).json({
+      data: {
+        post: created,
+        approval_id: app.id,
+        account_name: page.name,
+        already_exists: false,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 workerRouter.post('/email/launch-campaign', async (req, res, next) => {
   try {
     const body = launchEmailCampaignSchema.parse(req.body);

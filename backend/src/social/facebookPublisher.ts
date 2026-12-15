@@ -13,6 +13,7 @@ import { config } from '../config.js';
 import { decryptSessionData } from '../zalo/crypto.js';
 import { logInfo, logWarn } from '../utils/logger.js';
 import { broadcastRealtime } from '../utils/realtime.js';
+import { repo } from '../db/index.js';
 import { socialRepo } from './socialRepo.js';
 import type { SocialAccount, SocialPost } from './types.js';
 import { isEmergencyStopActive } from '../emergency/emergencyService.js';
@@ -465,6 +466,34 @@ export async function executeLockedFacebookPublish(params: {
 
     broadcastRealtime('social_posts', 'UPDATE', post.id);
     broadcastRealtime('social_accounts', 'UPDATE', acc.id);
+
+    // Nếu bài viết gắn với phiếu công việc dự án (source_task_id), lúc này mới chính thức hoàn tất phiếu & dự án!
+    if (post.source_task_id) {
+      try {
+        await repo.updateTask(post.source_task_id, {
+          status: 'COMPLETED',
+          output_text: [
+            `Đã đăng bài **${post.code}** lên Fanpage **${acc.name}** thành công qua Meta Graph API!`,
+            `- Post ID: \`${out.id}\``,
+            `- Link bài viết thật: ${out.permalink_url}`,
+            `- Xác minh hiển thị trên Facebook: ${out.visibility_verified ? 'Đã xác minh (✓)' : 'Chưa xác minh'}`,
+          ].join('\n'),
+        });
+        await repo.addTaskLog({
+          task_id: post.source_task_id,
+          actor: 'FacebookPublisher',
+          action: 'FACEBOOK_POST_PUBLISHED_COMPLETED',
+          note: `Đã đăng thật bài ${post.code} lên Fanpage ${acc.name} (${out.permalink_url}). Tự động đóng phiếu COMPLETED.`,
+        });
+        broadcastRealtime('tasks', 'UPDATE', post.source_task_id);
+      } catch (taskErr) {
+        logWarn('Không thể tự đóng phiếu source_task_id sau khi đăng Facebook', {
+          source_task_id: post.source_task_id,
+          err: String(taskErr),
+        });
+      }
+    }
+
     logInfo(`Đã đăng bài ${post.code} lên Page ${acc.name}`, {
       external_id: out.id,
       permalink_url: out.permalink_url,
