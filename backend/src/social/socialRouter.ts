@@ -397,6 +397,7 @@ socialRouter.patch('/facebook/accounts/:id/token', async (req, res, next) => {
       metaAppId: body.meta_app_id || acc.meta_app_id,
       metaAppSecret: effectiveSecret || undefined,
       graphApiVersion: version,
+      requireDebugToken: Boolean(body.meta_app_secret || effectiveSecret),
     });
     if (!check.ok) {
       throw new AppError(
@@ -428,6 +429,8 @@ socialRouter.patch('/facebook/accounts/:id/token', async (req, res, next) => {
         scopes_verified: check.scopes_verified,
         profile_id: check.profile_id,
         granular_scopes: check.granular_scopes,
+        debug_token_error: check.debug_token_error || '',
+        debug_token_error_code: check.debug_token_error_code || '',
       },
     });
     await socialRepo.writeAuditLog({

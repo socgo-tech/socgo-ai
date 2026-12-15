@@ -221,6 +221,8 @@ export interface FacebookConnectionTestResult {
   token_expires_at: string | null;
   data_access_expires_at: string | null;
   debug_token_checked: boolean;
+  debug_token_error?: string;
+  debug_token_error_code?: string;
   warnings: string[];
   error_code?: string;
   error_subcode?: string;
@@ -442,14 +444,13 @@ export class FacebookGraphClient {
     metaAppSecret?: string;
     graphApiVersion?: string;
     declaredScopes?: string[];
+    requireDebugToken?: boolean;
   }): Promise<FacebookConnectionTestResult> {
     const version = normalizeGraphApiVersion(params.graphApiVersion || this.graphVersion);
     const pageId = String(params.pageId || '').trim();
     const accessToken = String(params.accessToken || '').trim();
     const metaAppId = String(params.metaAppId || process.env.META_APP_ID || '').trim();
     const effectiveAppSecret = String(params.metaAppSecret || this.appSecret || '').trim();
-    const effectiveAppAccessToken =
-      this.appAccessToken || (metaAppId && effectiveAppSecret ? `${metaAppId}|${effectiveAppSecret}` : '');
 
     if (!pageId || !accessToken) {
       return {
@@ -488,6 +489,8 @@ export class FacebookGraphClient {
     let tokenExpiresAt: string | null = null;
     let dataAccessExpiresAt: string | null = null;
     let debugChecked = false;
+    let debugTokenError = '';
+    let debugTokenErrorCode = '';
     let resolvedAppId = metaAppId;
 
     // 1. Verify Page node directly via Graph API
@@ -563,6 +566,61 @@ export class FacebookGraphClient {
       };
     }
 
+    // 1b. Auto-discover Meta App ID from GET /app if missing (prevents silent debug_token skip when acc.meta_app_id is empty)
+    if (!resolvedAppId && effectiveAppSecret) {
+      try {
+        const appUrl = new URL(`${this.baseUrl(version)}/app`);
+        appUrl.searchParams.set('fields', 'id,name');
+        appUrl.searchParams.set('access_token', accessToken);
+        const appInfo = await this.requestJson<{ id?: string }>(appUrl.toString(), {
+          method: 'GET',
+        });
+        if (appInfo.id) {
+          resolvedAppId = String(appInfo.id).trim();
+        }
+      } catch {
+        // Non-fatal; handled below if still missing
+      }
+    }
+
+    const effectiveAppAccessToken =
+      this.appAccessToken ||
+      (resolvedAppId && effectiveAppSecret ? `${resolvedAppId}|${effectiveAppSecret}` : '');
+
+    if (effectiveAppSecret && !resolvedAppId && !this.appAccessToken) {
+      debugTokenErrorCode = 'META_APP_ID_MISSING';
+      debugTokenError =
+        'Thiếu Meta App ID (không tự lấy được từ /app). Vui lòng nhập Meta App ID để chạy debug_token.';
+      warnings.push(debugTokenError);
+      if (params.requireDebugToken) {
+        return {
+          ok: false,
+          connection_status: 'CONNECTION_ERROR',
+          page_id: returnedPageId || pageId,
+          profile_id: '',
+          page_name: String(pageData.name || ''),
+          page_url: String(pageData.link || ''),
+          avatar: null,
+          followers_count: null,
+          graph_api_version: version,
+          meta_app_id: '',
+          token_type: '',
+          is_valid: null,
+          token_never_expires: false,
+          scopes_verified: false,
+          granted_scopes: [],
+          granular_scopes: [],
+          token_expires_at: null,
+          data_access_expires_at: null,
+          debug_token_checked: false,
+          debug_token_error: debugTokenError,
+          debug_token_error_code: debugTokenErrorCode,
+          warnings,
+          error_message: debugTokenError,
+        };
+      }
+    }
+
     // 2. Authoritative debug_token when App Access Token or (App ID + App Secret) is configured
     if (effectiveAppAccessToken) {
       try {
@@ -634,6 +692,8 @@ export class FacebookGraphClient {
             token_expires_at: tokenExpiresAt,
             data_access_expires_at: dataAccessExpiresAt,
             debug_token_checked: true,
+            debug_token_error: 'Token không hợp lệ hoặc đã bị thu hồi theo Meta debug_token.',
+            debug_token_error_code: 'TOKEN_INVALID',
             warnings: ['Meta debug_token báo Token không hợp lệ hoặc đã bị thu hồi.'],
             error_message: 'Token không hợp lệ hoặc đã bị thu hồi theo Meta debug_token.',
           };
@@ -660,13 +720,54 @@ export class FacebookGraphClient {
             token_expires_at: tokenExpiresAt,
             data_access_expires_at: dataAccessExpiresAt,
             debug_token_checked: true,
+            debug_token_error: 'Thời hạn truy cập dữ liệu (Data Access) của Token đã hết hạn.',
+            debug_token_error_code: 'TOKEN_EXPIRED',
             warnings: ['Thời hạn truy cập dữ liệu (data_access_expires_at) đã hết hạn.'],
             error_message: 'Thời hạn truy cập dữ liệu (Data Access) của Token đã hết hạn.',
           };
         }
       } catch (err) {
-        const msg = err instanceof Error ? redactToken(err.message) : 'Lỗi gọi debug_token';
-        warnings.push(`Không gọi được debug_token: ${msg}`);
+        const gErr = err instanceof FacebookGraphError ? err : null;
+        const rawMsg = err instanceof Error ? redactToken(err.message) : 'Lỗi gọi debug_token';
+        const isSecretErr =
+          gErr !== null &&
+          (['100', '101', '190'].includes(gErr.code) ||
+            /app secret|client secret|invalid.*access_token|application/i.test(rawMsg));
+        debugTokenErrorCode = isSecretErr ? 'META_APP_SECRET_INVALID' : 'META_API_ERROR';
+        debugTokenError = isSecretErr
+          ? `Sai Meta App Secret hoặc App ID không khớp với ứng dụng (${rawMsg}).`
+          : `Lỗi kết nối Meta khi gọi debug_token: ${rawMsg}`;
+        warnings.push(debugTokenError);
+        if (params.requireDebugToken) {
+          return {
+            ok: false,
+            connection_status: 'CONNECTION_ERROR',
+            page_id: returnedPageId || pageId,
+            profile_id: '',
+            page_name: String(pageData.name || ''),
+            page_url: String(pageData.link || ''),
+            avatar: null,
+            followers_count: null,
+            graph_api_version: version,
+            meta_app_id: resolvedAppId,
+            token_type: '',
+            is_valid: null,
+            token_never_expires: false,
+            scopes_verified: false,
+            granted_scopes: [],
+            granular_scopes: [],
+            token_expires_at: null,
+            data_access_expires_at: null,
+            debug_token_checked: false,
+            debug_token_error: debugTokenError,
+            debug_token_error_code: debugTokenErrorCode,
+            warnings,
+            error_code: gErr?.code || '',
+            error_subcode: gErr?.subcode || '',
+            error_message: debugTokenError,
+            fbtrace_id: gErr?.fbtraceId || '',
+          };
+        }
       }
     }
 
@@ -740,6 +841,8 @@ export class FacebookGraphClient {
       token_expires_at: tokenExpiresAt,
       data_access_expires_at: dataAccessExpiresAt,
       debug_token_checked: debugChecked,
+      ...(debugTokenError ? { debug_token_error: debugTokenError } : {}),
+      ...(debugTokenErrorCode ? { debug_token_error_code: debugTokenErrorCode } : {}),
       warnings: [...warnings, ...expiryWarns],
     };
   }

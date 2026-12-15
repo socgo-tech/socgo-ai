@@ -639,6 +639,8 @@ export async function runFacebookHealthCheck(accountId?: string) {
         scopes_verified: check.scopes_verified,
         profile_id: check.profile_id,
         granular_scopes: check.granular_scopes,
+        debug_token_error: check.debug_token_error || '',
+        debug_token_error_code: check.debug_token_error_code || '',
       },
     });
 

@@ -545,3 +545,82 @@ test('20. granular_scopes only enables Capability Gate when target_ids includes 
   assert.equal(caps.post_sync.enabled, false);
   assert.deepEqual(caps.post_sync.missing_scopes, ['pages_read_engagement']);
 });
+
+test('21. Auto-discovers Meta App ID from GET /app when meta_app_id is blank so debug_token ALWAYS runs', async () => {
+  const mockFetch = makeMockFetch((url) => {
+    if (url.includes('/app?')) {
+      return { body: { id: '2095743081085099', name: 'SocGO AI Publisher' } };
+    }
+    if (url.includes('/debug_token')) {
+      assert.ok(url.includes('2095743081085099%7CMOCK_SECRET_VALUE'));
+      return {
+        body: {
+          data: {
+            app_id: '2095743081085099',
+            type: 'PAGE',
+            profile_id: '103234235617073',
+            is_valid: true,
+            expires_at: 0,
+            data_access_expires_at: Math.floor(Date.now() / 1000) + 60 * 24 * 3600,
+            scopes: ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts'],
+          },
+        },
+      };
+    }
+    return { body: { id: '103234235617073', name: 'Socgo', followers_count: 15179 } };
+  });
+
+  const client = new FacebookGraphClient({
+    fetchImpl: mockFetch,
+    graphApiVersion: 'v27.0',
+    appSecret: 'MOCK_SECRET_VALUE',
+  });
+  // Intentionally pass empty metaAppId!
+  const res = await client.testConnection({
+    pageId: '103234235617073',
+    accessToken: 'EAAMOCK_PAGE_TOKEN_1234567890',
+    metaAppId: '',
+    metaAppSecret: 'MOCK_SECRET_VALUE',
+    requireDebugToken: true,
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.debug_token_checked, true);
+  assert.equal(res.meta_app_id, '2095743081085099');
+  assert.equal(res.token_type, 'PAGE');
+  assert.equal(res.is_valid, true);
+  assert.equal(res.scopes_verified, true);
+});
+
+test('22. Invalid Meta App Secret fails loudly with META_APP_SECRET_INVALID when requireDebugToken=true', async () => {
+  const mockFetch = makeMockFetch((url) => {
+    if (url.includes('/debug_token')) {
+      return {
+        status: 400,
+        body: {
+          error: {
+            message: 'Invalid OAuth access token - Cannot parse access token',
+            code: 190,
+            fbtrace_id: 'TRACE_BAD_SECRET',
+          },
+        },
+      };
+    }
+    return { body: { id: '103234235617073', name: 'Socgo' } };
+  });
+  const client = new FacebookGraphClient({
+    fetchImpl: mockFetch,
+    graphApiVersion: 'v27.0',
+    appSecret: 'WRONG_SECRET',
+  });
+  const res = await client.testConnection({
+    pageId: '103234235617073',
+    accessToken: 'EAAMOCK_PAGE_TOKEN_1234567890',
+    metaAppId: '2095743081085099',
+    metaAppSecret: 'WRONG_SECRET',
+    requireDebugToken: true,
+  });
+  assert.equal(res.ok, false);
+  assert.equal(res.debug_token_checked, false);
+  assert.equal(res.debug_token_error_code, 'META_APP_SECRET_INVALID');
+  assert.match(res.error_message || '', /Sai Meta App Secret/i);
+});

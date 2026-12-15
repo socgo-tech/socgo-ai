@@ -127,6 +127,7 @@ export function FacebookPagesPanel({
   // Update Token / App Secret modal state
   const [tokenModalAcc, setTokenModalAcc] = useState<SocialAccount | null>(null);
   const [newTokenValue, setNewTokenValue] = useState('');
+  const [newAppIdValue, setNewAppIdValue] = useState('2095743081085099');
   const [newAppSecretValue, setNewAppSecretValue] = useState('');
   const [showFormSecret, setShowFormSecret] = useState(false);
   const [showModalSecret, setShowModalSecret] = useState(false);
@@ -339,7 +340,7 @@ export function FacebookPagesPanel({
       await api.socialFacebookUpdateToken(tokenModalAcc.id, {
         ...(newTokenValue.trim() ? { access_token: newTokenValue.trim() } : {}),
         graph_api_version: tokenModalAcc.graph_api_version || 'v27.0',
-        meta_app_id: tokenModalAcc.meta_app_id || undefined,
+        meta_app_id: newAppIdValue.trim() || tokenModalAcc.meta_app_id || '2095743081085099',
         ...(newAppSecretValue.trim() ? { meta_app_secret: newAppSecretValue.trim() } : {}),
       });
       setTokenModalAcc(null);
@@ -1033,6 +1034,8 @@ export function FacebookPagesPanel({
                               onClick={() => {
                                 setTokenModalAcc(a);
                                 setNewTokenValue('');
+                                setNewAppIdValue(a.meta_app_id || '2095743081085099');
+                                setNewAppSecretValue('');
                               }}
                             >
                               <KeyRound className="icon" /> Đổi Token
@@ -1357,6 +1360,7 @@ export function FacebookPagesPanel({
                   onClick={() => {
                     setTokenModalAcc(primaryConnected);
                     setNewTokenValue('');
+                    setNewAppIdValue(primaryConnected.meta_app_id || '2095743081085099');
                     setNewAppSecretValue('');
                   }}
                 >
@@ -1427,24 +1431,8 @@ export function FacebookPagesPanel({
 
             return (
               <div className="stack" style={{ gap: 14 }}>
-                {/* Banner trạng thái tổng quan 1 dòng rõ ràng */}
-                {!isVerified ? (
-                  <div className="fbp-cap-banner warn">
-                    <div className="fbp-cap-banner-main">
-                      <AlertTriangle className="icon" />
-                      <div>
-                        <div className="strong small">
-                          Chưa xác minh danh sách quyền qua Meta <code>debug_token</code>
-                        </div>
-                        <div className="tiny muted">
-                          Fanpage <b>{primaryConnected.name}</b> đã kết nối, nhưng server chưa có{' '}
-                          <code>META_APP_SECRET</code> nên chưa đọc được danh sách quyền và hạn Data
-                          Access. Bấm <b>Nhập App Secret xác minh</b> để xác thực chính xác từ Meta.
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                ) : (
+                {/* Banner trạng thái tổng quan phân biệt chính xác từng nguyên nhân */}
+                {isVerified ? (
                   <div className="fbp-cap-banner ok">
                     <div className="fbp-cap-banner-main">
                       <CheckCircle2 className="icon" />
@@ -1456,7 +1444,57 @@ export function FacebookPagesPanel({
                         <div className="tiny muted">
                           Fanpage <b>{primaryConnected.name}</b> · Loại Token:{' '}
                           <b>{primaryConnected.token_type || 'PAGE'}</b> · Quyền đã cấp:{' '}
-                          <b>{(primaryConnected.granted_scopes || []).length}</b>
+                          <b>{(primaryConnected.granted_scopes || []).length}</b> · Xác minh gần
+                          nhất: <b>{fmtDateTime(primaryConnected.last_verified_at)}</b>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ) : primaryConnected.verification_flags?.debug_token_error ? (
+                  <div className="fbp-cap-banner warn">
+                    <div className="fbp-cap-banner-main">
+                      <AlertCircle className="icon" />
+                      <div>
+                        <div className="strong small">
+                          Xác minh <code>debug_token</code> không thành công (
+                          {primaryConnected.verification_flags.debug_token_error_code || 'LỖI META'}
+                          )
+                        </div>
+                        <div className="tiny muted">
+                          {primaryConnected.verification_flags.debug_token_error}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ) : primaryConnected.has_app_secret ? (
+                  <div className="fbp-cap-banner warn">
+                    <div className="fbp-cap-banner-main">
+                      <AlertTriangle className="icon" />
+                      <div>
+                        <div className="strong small">
+                          App Secret đã được lưu mã hóa — sẵn sàng chạy <code>debug_token</code>
+                        </div>
+                        <div className="tiny muted">
+                          Hệ thống đã có Meta App Secret được mã hóa AES-256-GCM trong Database cho
+                          Fanpage <b>{primaryConnected.name}</b>. Bấm <b>Kiểm tra lại</b> ở góc
+                          phải để gọi <code>debug_token</code> và mở các cổng năng lực ngay.
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="fbp-cap-banner warn">
+                    <div className="fbp-cap-banner-main">
+                      <AlertTriangle className="icon" />
+                      <div>
+                        <div className="strong small">
+                          Chưa cấu hình Meta App Secret (chưa chạy <code>debug_token</code>)
+                        </div>
+                        <div className="tiny muted">
+                          Database và server đều chưa có Meta App Secret cho App{' '}
+                          <code>{primaryConnected.meta_app_id || '2095743081085099'}</code>. Bấm{' '}
+                          <b>Nhập App Secret xác minh</b> để lưu mã hóa AES-256-GCM và xác thực
+                          quyền thật từ Meta.
                         </div>
                       </div>
                     </div>
@@ -1844,6 +1882,16 @@ export function FacebookPagesPanel({
         >
           <div className="v2-modal-body">
             <form className="stack" style={{ gap: 12 }} onSubmit={(e) => void handleUpdateToken(e)}>
+              <label className="zjg-field">
+                <span>Meta App ID *</span>
+                <input
+                  className="field"
+                  placeholder="2095743081085099"
+                  value={newAppIdValue}
+                  onChange={(e) => setNewAppIdValue(e.target.value)}
+                  required
+                />
+              </label>
               <label className="zjg-field">
                 <span>Page Access Token mới (để trống nếu chỉ muốn nhập App Secret)</span>
                 <input
