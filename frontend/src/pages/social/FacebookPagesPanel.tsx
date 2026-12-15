@@ -337,7 +337,7 @@ export function FacebookPagesPanel({
     }
     setUpdatingToken(true);
     try {
-      await api.socialFacebookUpdateToken(tokenModalAcc.id, {
+      const updated = await api.socialFacebookUpdateToken(tokenModalAcc.id, {
         ...(newTokenValue.trim() ? { access_token: newTokenValue.trim() } : {}),
         graph_api_version: tokenModalAcc.graph_api_version || 'v27.0',
         meta_app_id: newAppIdValue.trim() || tokenModalAcc.meta_app_id || '2095743081085099',
@@ -347,7 +347,16 @@ export function FacebookPagesPanel({
       setNewTokenValue('');
       setNewAppSecretValue('');
       await onChanged();
-      showToast('Đã xác minh qua Meta debug_token & cập nhật thành công.');
+      if (updated.verification_flags?.debug_token_checked) {
+        showToast(
+          `Đã xác minh debug_token thành công: loại ${updated.token_type || 'PAGE'} · ${(updated.granted_scopes || []).length} quyền API.`,
+        );
+      } else {
+        showToast(
+          updated.verification_flags?.debug_token_error ||
+            'Đã lưu, nhưng chưa xác minh được debug_token. Vui lòng kiểm tra lại Meta App ID & App Secret.',
+        );
+      }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Không xác minh/cập nhật được.');
     } finally {
