@@ -1323,11 +1323,164 @@ export const api = {
     });
     return res.data;
   },
-  async socialFacebookConnect(access_token: string, daily_post_limit?: number) {
+  async socialFacebookTestConnection(payload: {
+    page_id: string;
+    access_token: string;
+    meta_app_id?: string;
+    graph_api_version?: string;
+    granted_scopes?: string[];
+  }) {
+    const res = await request<{ data: import('@/types').FacebookTestConnectionResult }>(
+      '/social/facebook/test-connection',
+      { method: 'POST', body: JSON.stringify(payload) },
+    );
+    return res.data;
+  },
+  async socialFacebookConnect(
+    payloadOrToken:
+      | string
+      | {
+          account_id?: string;
+          name?: string;
+          page_id?: string;
+          page_url?: string;
+          access_token: string;
+          meta_app_id?: string;
+          graph_api_version?: string;
+          daily_post_limit?: number;
+          timezone?: string;
+          auto_publish_enabled?: boolean;
+          require_approval?: boolean;
+          granted_scopes?: string[];
+        },
+    daily_post_limit?: number,
+  ) {
+    const body =
+      typeof payloadOrToken === 'string'
+        ? { access_token: payloadOrToken, ...(daily_post_limit ? { daily_post_limit } : {}) }
+        : payloadOrToken;
     const res = await request<{ data: SocialAccount[] }>('/social/facebook/connect', {
       method: 'POST',
-      body: JSON.stringify({ access_token, ...(daily_post_limit ? { daily_post_limit } : {}) }),
+      body: JSON.stringify(body),
     });
+    return res.data;
+  },
+  async socialFacebookUpdateToken(
+    accountId: string,
+    payload: { access_token: string; graph_api_version?: string; meta_app_id?: string },
+  ) {
+    const res = await request<{ data: SocialAccount }>(
+      `/social/facebook/accounts/${encodeURIComponent(accountId)}/token`,
+      { method: 'PATCH', body: JSON.stringify(payload) },
+    );
+    return res.data;
+  },
+  async socialFacebookDisconnect(accountId: string) {
+    const res = await request<{ data: SocialAccount }>(
+      `/social/facebook/accounts/${encodeURIComponent(accountId)}/disconnect`,
+      { method: 'POST' },
+    );
+    return res.data;
+  },
+  async socialFacebookHealthCheck(accountId: string) {
+    const res = await request<{ data: SocialAccount }>(
+      `/social/facebook/accounts/${encodeURIComponent(accountId)}/health-check`,
+      { method: 'POST' },
+    );
+    return res.data;
+  },
+  async socialFacebookSyncPosts(accountId: string) {
+    const res = await request<{
+      data: { total: number; inserted: number; updated: number; last_synced_at: string };
+    }>(`/social/facebook/accounts/${encodeURIComponent(accountId)}/sync-posts`, {
+      method: 'POST',
+    });
+    return res.data;
+  },
+  async socialFacebookWorkerStatus() {
+    const res = await request<{
+      data: {
+        paused: boolean;
+        pause_reason: string;
+        ticking: boolean;
+        last_tick_at: string | null;
+        last_health_check_at: string | null;
+        default_graph_api_version: string;
+      };
+    }>('/social/facebook/worker-status');
+    return res.data;
+  },
+  async socialFacebookWorkerPause(reason?: string) {
+    const res = await request<{ data: { paused: boolean } }>('/social/facebook/worker/pause', {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    });
+    return res.data;
+  },
+  async socialFacebookWorkerResume() {
+    const res = await request<{ data: { paused: boolean } }>('/social/facebook/worker/resume', {
+      method: 'POST',
+    });
+    return res.data;
+  },
+  async socialApprovePost(id: string, scheduled_at?: string | null) {
+    const res = await request<{ data: SocialPost }>(
+      `/social/posts/${encodeURIComponent(id)}/approve`,
+      { method: 'POST', body: JSON.stringify({ scheduled_at }) },
+    );
+    return res.data;
+  },
+  async socialRejectPost(id: string, reason?: string) {
+    const res = await request<{ data: SocialPost }>(
+      `/social/posts/${encodeURIComponent(id)}/reject`,
+      { method: 'POST', body: JSON.stringify({ reason }) },
+    );
+    return res.data;
+  },
+  async socialSubmitApproval(id: string) {
+    const res = await request<{ data: SocialPost }>(
+      `/social/posts/${encodeURIComponent(id)}/submit-approval`,
+      { method: 'POST' },
+    );
+    return res.data;
+  },
+  async socialCancelPost(id: string) {
+    const res = await request<{ data: SocialPost }>(
+      `/social/posts/${encodeURIComponent(id)}/cancel`,
+      { method: 'POST' },
+    );
+    return res.data;
+  },
+  async socialPublishPostNow(id: string) {
+    const res = await request<{ data: SocialPost }>(
+      `/social/posts/${encodeURIComponent(id)}/publish-now`,
+      { method: 'POST' },
+    );
+    return res.data;
+  },
+  async socialListPublishAttempts(postId: string) {
+    const res = await request<{ data: import('@/types').SocialPublishAttempt[] }>(
+      `/social/posts/${encodeURIComponent(postId)}/attempts`,
+    );
+    return res.data;
+  },
+  async socialListAuditLogs(limit = 40) {
+    const res = await request<{ data: import('@/types').SocialAuditLog[] }>(
+      `/social/audit-logs?limit=${limit}`,
+    );
+    return res.data;
+  },
+  async socialGetBrandProfile() {
+    const res = await request<{ data: import('@/types').SocialBrandProfile }>(
+      '/social/brand-profile',
+    );
+    return res.data;
+  },
+  async socialUpdateBrandProfile(patch: Partial<import('@/types').SocialBrandProfile>) {
+    const res = await request<{ data: import('@/types').SocialBrandProfile }>(
+      '/social/brand-profile',
+      { method: 'PATCH', body: JSON.stringify(patch) },
+    );
     return res.data;
   },
   async socialOAuthInfo(platform: 'youtube' | 'tiktok', origin: string) {

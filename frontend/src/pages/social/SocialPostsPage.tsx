@@ -35,12 +35,15 @@ import { CONTENT_TOPICS, extractTopicAndHashtags, mergeTopicAndHashtags } from '
 
 const LIBRARY_STATUS_META: Record<SocialPostStatus, { label: string; cls: string }> = {
   draft: { label: 'Sẵn sàng', cls: 'green' },
-  pending_approval: { label: 'Đang chờ lịch', cls: 'yellow' },
+  pending_approval: { label: 'Chờ duyệt', cls: 'yellow' },
+  approved: { label: 'Đã duyệt', cls: 'green' },
   scheduled: { label: 'Đã lên lịch', cls: 'blue' },
   publishing: { label: 'Đang đăng', cls: 'blue' },
   published: { label: 'Đã đăng', cls: 'neutral' },
   failed: { label: 'Lỗi đăng', cls: 'red' },
   rejected: { label: 'Từ chối', cls: 'red' },
+  cancelled: { label: 'Đã hủy', cls: 'neutral' },
+  unknown_result: { label: 'Chưa rõ kết quả', cls: 'yellow' },
 };
 
 const CONTENT_TYPE_LABEL: Record<SocialContentType, string> = {

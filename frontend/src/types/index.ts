@@ -903,14 +903,43 @@ export type SocialAccountType = 'page' | 'profile' | 'group' | 'channel';
 export type SocialConnectionMode = 'api_token' | 'browser_ready' | 'manual';
 export type SocialAccountStatus = 'active' | 'disconnected' | 'restricted' | 'needs_auth';
 export type SocialContentType = 'post' | 'reel' | 'short' | 'video' | 'carousel';
+export type FacebookConnectionStatus =
+  | 'DISCONNECTED'
+  | 'CONNECTED'
+  | 'TOKEN_INVALID'
+  | 'TOKEN_EXPIRED'
+  | 'PERMISSION_MISSING'
+  | 'RATE_LIMITED'
+  | 'CONNECTION_ERROR'
+  | 'PAUSED';
+
 export type SocialPostStatus =
   | 'draft'
   | 'pending_approval'
+  | 'approved'
   | 'scheduled'
   | 'publishing'
   | 'published'
   | 'failed'
-  | 'rejected';
+  | 'rejected'
+  | 'cancelled'
+  | 'unknown_result';
+
+export interface FacebookCapabilityItem {
+  enabled: boolean;
+  required_scopes: string[];
+  missing_scopes: string[];
+  status_label: string;
+}
+
+export interface FacebookCapabilities {
+  publishing: FacebookCapabilityItem;
+  post_sync: FacebookCapabilityItem;
+  comments_moderation: FacebookCapabilityItem;
+  messenger: FacebookCapabilityItem;
+  insights: FacebookCapabilityItem;
+  webhook: FacebookCapabilityItem;
+}
 
 export interface SocialAccount {
   id: string;
@@ -924,6 +953,24 @@ export interface SocialAccount {
   followers_count: number;
   connection_mode: SocialConnectionMode;
   status: SocialAccountStatus;
+  connection_status?: FacebookConnectionStatus;
+  meta_app_id?: string;
+  graph_api_version?: string;
+  timezone?: string;
+  auto_publish_enabled?: boolean;
+  require_approval?: boolean;
+  granted_scopes?: string[];
+  token_type?: string;
+  token_expires_at?: string | null;
+  data_access_expires_at?: string | null;
+  last_verified_at?: string | null;
+  last_synced_at?: string | null;
+  last_error_code?: string;
+  last_error_subcode?: string;
+  last_error_message?: string;
+  last_fbtrace_id?: string;
+  expiry_warnings?: string[];
+  capabilities?: FacebookCapabilities;
   enabled: boolean;
   daily_post_limit: number;
   posted_today: number;
@@ -963,9 +1010,18 @@ export interface SocialPost {
   scheduled_at: string | null;
   published_at: string | null;
   published_url: string;
+  permalink_url?: string;
+  visibility_verified?: boolean;
   status: SocialPostStatus;
+  content_version?: number;
   approval_id: string | null;
+  approved_by?: string | null;
+  approved_at?: string | null;
   source_task_id: string | null;
+  attempt_count?: number;
+  last_error_code?: string;
+  last_fbtrace_id?: string;
+  is_synced_from_facebook?: boolean;
   views_count: number;
   likes_count: number;
   comments_count: number;
@@ -974,6 +1030,72 @@ export interface SocialPost {
   external_id?: string;
   created_at: string;
   account_name?: string;
+}
+
+export interface SocialPublishAttempt {
+  id: string;
+  post_id: string;
+  account_id: string | null;
+  attempt_no: number;
+  status: 'started' | 'published' | 'failed' | 'rate_limited' | 'unknown_result';
+  request_summary: Record<string, unknown>;
+  response_post_id: string;
+  permalink_url: string;
+  error_code: string;
+  error_subcode: string;
+  error_message: string;
+  fbtrace_id: string;
+  duration_ms: number;
+  created_at: string;
+}
+
+export interface SocialAuditLog {
+  id: string;
+  actor_name: string;
+  actor_role: string;
+  action: string;
+  resource_type: string;
+  resource_id: string;
+  summary: string;
+  metadata: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface SocialBrandProfile {
+  id: string;
+  brand_name: string;
+  slogan: string;
+  primary_colors: string[];
+  industry: string;
+  customer_website: string;
+  driver_website: string;
+  fanpage_url: string;
+  primary_language: string;
+  tone_of_voice: string;
+  content_pillars: string[];
+  hard_rules: string;
+  updated_at: string;
+}
+
+export interface FacebookTestConnectionResult {
+  ok: boolean;
+  connection_status: FacebookConnectionStatus;
+  page_id: string;
+  page_name: string;
+  page_url: string;
+  avatar: string | null;
+  followers_count: number | null;
+  graph_api_version: string;
+  meta_app_id: string;
+  token_type: string;
+  granted_scopes: string[];
+  token_expires_at: string | null;
+  data_access_expires_at: string | null;
+  debug_token_checked: boolean;
+  warnings: string[];
+  error_code?: string;
+  error_message?: string;
+  fbtrace_id?: string;
 }
 
 export interface SocialSummary {
