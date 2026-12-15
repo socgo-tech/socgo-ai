@@ -25300,3 +25300,53 @@ button.zcd-kpi.clickable.is-error.active {
   border-color: #fde68a;
   color: #b45309;
 }
+
+/* ---- Meta App Secret inline config form ---- */
+.fbp-secret-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.fbp-secret-grid {
+  display: grid;
+  grid-template-columns: minmax(180px, 240px) minmax(0, 1fr);
+  gap: 12px;
+}
+@media (max-width: 720px) {
+  .fbp-secret-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.fbp-secret-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.fbp-secret-input-wrap .field {
+  width: 100%;
+  padding-right: 38px;
+}
+.fbp-eye-btn {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 28px;
+  height: 28px;
+  border: 0;
+  background: transparent;
+  color: #64748b;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.fbp-eye-btn:hover {
+  background: #f1f5f9;
+  color: var(--ink);
+}
+.fbp-eye-btn svg {
+  width: 16px;
+  height: 16px;
+}

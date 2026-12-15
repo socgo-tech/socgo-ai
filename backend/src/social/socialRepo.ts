@@ -26,6 +26,23 @@ import type {
 export function sanitizeSocialAccount(acc: SocialAccount): PublicSocialAccount {
   const { encrypted_credentials, ...rest } = acc;
   const hasCreds = Boolean(encrypted_credentials);
+  let hasSavedAppSecret = Boolean(
+    (process.env.META_APP_SECRET || '').trim() ||
+      (process.env.META_APP_ACCESS_TOKEN || '').trim(),
+  );
+  if (!hasSavedAppSecret && encrypted_credentials) {
+    try {
+      const raw = decryptSessionData(encrypted_credentials);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { app_secret?: string };
+        if (parsed.app_secret && parsed.app_secret.trim()) {
+          hasSavedAppSecret = true;
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
   const connStatus: FacebookConnectionStatus =
     rest.connection_status ||
     (hasCreds && rest.status === 'active'
@@ -54,6 +71,7 @@ export function sanitizeSocialAccount(acc: SocialAccount): PublicSocialAccount {
     granted_scopes: Array.isArray(rest.granted_scopes) ? rest.granted_scopes : [],
     last_error_message: redactToken(rest.last_error_message || ''),
     has_credentials: hasCreds,
+    has_app_secret: hasSavedAppSecret,
   };
 
   if (rest.platform === 'facebook') {

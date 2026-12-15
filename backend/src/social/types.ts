@@ -67,6 +67,7 @@ export interface SocialAccount {
 
 export type PublicSocialAccount = Omit<SocialAccount, 'encrypted_credentials'> & {
   has_credentials: boolean;
+  has_app_secret?: boolean;
   expiry_warnings?: string[];
   capabilities?: FacebookCapabilities;
 };

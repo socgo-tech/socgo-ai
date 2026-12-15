@@ -7,6 +7,8 @@ import {
   CheckCircle2,
   Clock,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileText,
   History,
   KeyRound,
@@ -126,7 +128,15 @@ export function FacebookPagesPanel({
   const [tokenModalAcc, setTokenModalAcc] = useState<SocialAccount | null>(null);
   const [newTokenValue, setNewTokenValue] = useState('');
   const [newAppSecretValue, setNewAppSecretValue] = useState('');
+  const [showFormSecret, setShowFormSecret] = useState(false);
+  const [showModalSecret, setShowModalSecret] = useState(false);
   const [updatingToken, setUpdatingToken] = useState(false);
+
+  // Dedicated inline Meta App Secret config panel state
+  const [inlineAppId, setInlineAppId] = useState('2095743081085099');
+  const [inlineAppSecret, setInlineAppSecret] = useState('');
+  const [showInlineSecret, setShowInlineSecret] = useState(false);
+  const [savingInlineSecret, setSavingInlineSecret] = useState(false);
 
   // Compose Facebook Post modal state (draft -> submit -> approve -> publish-now)
   const [composeOpen, setComposeOpen] = useState(false);
@@ -198,6 +208,43 @@ export function FacebookPagesPanel({
     () => pages.find((p) => p.connection_status === 'CONNECTED') || pages[0] || null,
     [pages],
   );
+
+  useEffect(() => {
+    if (primaryConnected?.meta_app_id) {
+      setInlineAppId(primaryConnected.meta_app_id);
+    }
+  }, [primaryConnected?.meta_app_id]);
+
+  const handleSaveInlineAppSecret = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!primaryConnected) {
+      showToast('Chưa có Fanpage nào được kết nối.');
+      return;
+    }
+    if (!inlineAppSecret.trim() && !primaryConnected.has_app_secret) {
+      showToast('Vui lòng nhập Meta App Secret để xác minh quyền API qua debug_token.');
+      return;
+    }
+    setSavingInlineSecret(true);
+    try {
+      const updated = await api.socialFacebookUpdateToken(primaryConnected.id, {
+        meta_app_id: inlineAppId.trim() || '2095743081085099',
+        ...(inlineAppSecret.trim() ? { meta_app_secret: inlineAppSecret.trim() } : {}),
+        graph_api_version: primaryConnected.graph_api_version || 'v27.0',
+      });
+      setInlineAppSecret('');
+      setShowInlineSecret(false);
+      await onChanged();
+      const scopesCount = (updated.granted_scopes || []).length;
+      showToast(
+        `Đã lưu bảo mật & xác minh debug_token thành công: loại ${updated.token_type || 'PAGE'}, ${scopesCount} quyền API.`,
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Xác minh quyền API thất bại.');
+    } finally {
+      setSavingInlineSecret(false);
+    }
+  };
 
   const openConnectModal = (existing?: SocialAccount | null) => {
     setTargetAccount(existing || null);
@@ -1019,6 +1066,104 @@ export function FacebookPagesPanel({
             )}
           </section>
 
+          {/* Cấu hình kết nối Facebook API — Meta App Secret & debug_token */}
+          {primaryConnected && (
+            <section className="zo-panel">
+              <header className="zo-panel-head" style={{ flexWrap: 'wrap', gap: 8 }}>
+                <div>
+                  <h2 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <Lock className="icon" style={{ color: 'var(--brand)' }} />
+                    Cấu hình kết nối Facebook API (Meta App Secret)
+                  </h2>
+                  <div className="tiny muted">
+                    App Secret được mã hóa AES-256-GCM tại backend, tuyệt đối không trả về trình
+                    duyệt hay ghi log. Chỉ Quản trị viên (Giám đốc) được cấu hình.
+                  </div>
+                </div>
+                <span
+                  className={`fbp-pill ${primaryConnected.has_app_secret ? 'ok' : 'bad'}`}
+                >
+                  {primaryConnected.has_app_secret ? (
+                    <>
+                      <CheckCircle2 /> Đã lưu App Secret (mã hóa backend)
+                    </>
+                  ) : (
+                    <>
+                      <AlertCircle /> Chưa cấu hình App Secret
+                    </>
+                  )}
+                </span>
+              </header>
+
+              <form
+                className="fbp-secret-form"
+                onSubmit={(e) => void handleSaveInlineAppSecret(e)}
+              >
+                <div className="fbp-secret-grid">
+                  <label className="zjg-field">
+                    <span>Meta App ID</span>
+                    <input
+                      className="field"
+                      placeholder="2095743081085099"
+                      value={inlineAppId}
+                      onChange={(e) => setInlineAppId(e.target.value)}
+                      required
+                    />
+                  </label>
+                  <label className="zjg-field">
+                    <span>
+                      Meta App Secret{' '}
+                      {primaryConnected.has_app_secret
+                        ? '(đã lưu — nhập lại nếu muốn thay đổi)'
+                        : '*'}
+                    </span>
+                    <div className="fbp-secret-input-wrap">
+                      <input
+                        type={showInlineSecret ? 'text' : 'password'}
+                        className="field"
+                        autoComplete="new-password"
+                        placeholder={
+                          primaryConnected.has_app_secret
+                            ? '•••••••••••••••• (đã mã hóa backend)'
+                            : 'Dán Meta App Secret của App 2095743081085099...'
+                        }
+                        value={inlineAppSecret}
+                        onChange={(e) => setInlineAppSecret(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="fbp-eye-btn"
+                        aria-label={showInlineSecret ? 'Ẩn App Secret' : 'Hiện App Secret'}
+                        onClick={() => setShowInlineSecret((v) => !v)}
+                      >
+                        {showInlineSecret ? <EyeOff /> : <Eye />}
+                      </button>
+                    </div>
+                  </label>
+                </div>
+                <div className="row wrap" style={{ justifyContent: 'space-between', gap: 10 }}>
+                  <span className="tiny muted">
+                    Fanpage áp dụng: <b>{primaryConnected.name}</b> (Page ID{' '}
+                    <code>{primaryConnected.platform_account_id || 'Chưa có'}</code> · Graph{' '}
+                    <code>{primaryConnected.graph_api_version || 'v27.0'}</code>)
+                  </span>
+                  <button
+                    type="submit"
+                    className="btn primary sm"
+                    disabled={savingInlineSecret}
+                  >
+                    {savingInlineSecret ? (
+                      <Loader2 className="icon spin" />
+                    ) : (
+                      <ShieldCheck className="icon" />
+                    )}
+                    Lưu và xác minh quyền API
+                  </button>
+                </div>
+              </form>
+            </section>
+          )}
+
           {/* Posts table */}
           <section className="zo-panel">
             <header className="zo-panel-head" style={{ flexWrap: 'wrap', gap: 8 }}>
@@ -1584,13 +1729,24 @@ export function FacebookPagesPanel({
               </div>
               <label className="zjg-field">
                 <span>Meta App Secret (tùy chọn — bật debug_token, mã hóa AES-256-GCM backend)</span>
-                <input
-                  type="password"
-                  className="field"
-                  placeholder="Để trống nếu đã cấu hình META_APP_SECRET trên server..."
-                  value={formAppSecret}
-                  onChange={(e) => setFormAppSecret(e.target.value)}
-                />
+                <div className="fbp-secret-input-wrap">
+                  <input
+                    type={showFormSecret ? 'text' : 'password'}
+                    className="field"
+                    autoComplete="new-password"
+                    placeholder="Để trống nếu đã cấu hình META_APP_SECRET trên server..."
+                    value={formAppSecret}
+                    onChange={(e) => setFormAppSecret(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="fbp-eye-btn"
+                    aria-label={showFormSecret ? 'Ẩn App Secret' : 'Hiện App Secret'}
+                    onClick={() => setShowFormSecret((v) => !v)}
+                  >
+                    {showFormSecret ? <EyeOff /> : <Eye />}
+                  </button>
+                </div>
               </label>
               <div className="grid2">
                 <label className="zjg-field">
@@ -1700,21 +1856,32 @@ export function FacebookPagesPanel({
               </label>
               <label className="zjg-field">
                 <span>Meta App Secret (mã hóa AES-256-GCM tại backend, bật debug_token)</span>
-                <input
-                  type="password"
-                  className="field"
-                  placeholder="Dán App Secret của Meta App 2095743081085099..."
-                  value={newAppSecretValue}
-                  onChange={(e) => setNewAppSecretValue(e.target.value)}
-                />
+                <div className="fbp-secret-input-wrap">
+                  <input
+                    type={showModalSecret ? 'text' : 'password'}
+                    className="field"
+                    autoComplete="new-password"
+                    placeholder="Dán App Secret của Meta App 2095743081085099..."
+                    value={newAppSecretValue}
+                    onChange={(e) => setNewAppSecretValue(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="fbp-eye-btn"
+                    aria-label={showModalSecret ? 'Ẩn App Secret' : 'Hiện App Secret'}
+                    onClick={() => setShowModalSecret((v) => !v)}
+                  >
+                    {showModalSecret ? <EyeOff /> : <Eye />}
+                  </button>
+                </div>
               </label>
               <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
                 <button type="button" className="btn" onClick={() => setTokenModalAcc(null)}>
                   Hủy
                 </button>
                 <button type="submit" className="btn primary" disabled={updatingToken}>
-                  {updatingToken ? <Loader2 className="icon spin" /> : <KeyRound className="icon" />}
-                  Xác minh &amp; Lưu
+                  {updatingToken ? <Loader2 className="icon spin" /> : <ShieldCheck className="icon" />}
+                  Lưu và xác minh quyền API
                 </button>
               </div>
             </form>

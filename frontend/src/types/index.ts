@@ -985,6 +985,7 @@ export interface SocialAccount {
   last_posted_date?: string | null;
   notes: string;
   has_credentials: boolean;
+  has_app_secret?: boolean;
   created_at: string;
 }
 

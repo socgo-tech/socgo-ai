@@ -365,13 +365,6 @@ socialRouter.patch('/facebook/accounts/:id/token', async (req, res, next) => {
       })
       .parse(req.body || {});
     const acc = await socialRepo.getAccount(req.params.id);
-    if (!body.access_token && !body.meta_app_secret) {
-      throw new AppError(
-        'Vui lòng nhập Page Access Token mới hoặc Meta App Secret để xác minh.',
-        400,
-        'VALIDATION_ERROR',
-      );
-    }
     let existingToken = '';
     let existingSecret = '';
     try {
@@ -380,6 +373,13 @@ socialRouter.patch('/facebook/accounts/:id/token', async (req, res, next) => {
       existingSecret = creds.appSecret;
     } catch {
       // no existing creds
+    }
+    if (!body.access_token && !body.meta_app_secret && !existingSecret) {
+      throw new AppError(
+        'Vui lòng nhập Page Access Token mới hoặc Meta App Secret để xác minh.',
+        400,
+        'VALIDATION_ERROR',
+      );
     }
     const effectiveToken = body.access_token || existingToken;
     const effectiveSecret = body.meta_app_secret || existingSecret;
@@ -434,10 +434,21 @@ socialRouter.patch('/facebook/accounts/:id/token', async (req, res, next) => {
       actor_id: actor.id,
       actor_name: actor.name,
       actor_role: actor.role,
-      action: 'facebook_token_updated',
+      action: body.meta_app_secret && !body.access_token
+        ? 'facebook_app_secret_verified'
+        : 'facebook_token_updated',
       resource_type: 'social_account',
       resource_id: acc.id,
-      summary: `Cập nhật Page Access Token mới cho Fanpage ${acc.name}.`,
+      summary:
+        body.meta_app_secret && !body.access_token
+          ? `Lưu Meta App Secret (mã hóa AES-256-GCM) & xác minh quyền API qua debug_token cho Fanpage ${acc.name}.`
+          : `Cập nhật Page Access Token & xác minh quyền API cho Fanpage ${acc.name}.`,
+      metadata: {
+        meta_app_id: updated.meta_app_id,
+        debug_token_checked: check.debug_token_checked,
+        token_type: check.token_type,
+        scopes_count: check.granted_scopes.length,
+      },
     });
     broadcastRealtime('social_accounts', 'UPDATE', acc.id);
     res.json({ data: sanitizeSocialAccount(updated), verification: check });
