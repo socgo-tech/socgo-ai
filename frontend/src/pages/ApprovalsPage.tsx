@@ -554,7 +554,7 @@ export function ApprovalsPage() {
         </aside>
 
         {/* RIGHT: Spacious Decision Canvas */}
-        <section className="ap-detail-card">
+        <section className={`ap-detail-card ${!active ? 'is-empty' : ''}`}>
           {!active ? (
             <div className="ap-empty">Chọn một yêu cầu ở danh sách bên trái.</div>
           ) : (

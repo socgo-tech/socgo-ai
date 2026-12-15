@@ -23959,6 +23959,7 @@ button.zcd-kpi.clickable.is-error.active {
     width: auto !important;
     flex: 0 0 auto !important;
   }
+
   .zo-head-compact {
     display: flex !important;
     flex-direction: row !important;
@@ -23967,20 +23968,24 @@ button.zcd-kpi.clickable.is-error.active {
     gap: 8px !important;
     margin-bottom: 10px !important;
   }
+
   .zo-head-compact h1 {
     font-size: 18px !important;
     line-height: 1.25 !important;
     margin: 0 !important;
     white-space: nowrap;
   }
+
   .zo-head-compact .zo-state-pill {
     padding: 2px 7px !important;
     font-size: 11px !important;
   }
+
   .zo-head-actions {
     flex-wrap: nowrap !important;
     flex: 0 0 auto !important;
   }
+
   .zo-head-icon-act {
     width: 34px !important;
     min-width: 34px !important;
@@ -23989,6 +23994,63 @@ button.zcd-kpi.clickable.is-error.active {
     padding: 0 !important;
     border-radius: 9px !important;
     justify-content: center !important;
+  }
+
+  /* Approvals Page Mobile Polish — zero blank gaps, zero icon overlap, no orphan empty card */
+  .ap-legend {
+    display: none !important;
+  }
+  .ap-auto-panel {
+    padding: 10px 12px !important;
+    gap: 8px !important;
+  }
+  .ap-auto-main {
+    flex: none !important;
+    width: 100% !important;
+    min-width: 0 !important;
+  }
+  .ap-auto-field {
+    height: auto !important;
+    min-height: 0 !important;
+    flex: none !important;
+    justify-content: flex-start !important;
+    gap: 4px !important;
+  }
+  .ap-auto-field > span {
+    flex: none !important;
+    height: auto !important;
+    line-height: 1.2 !important;
+  }
+  .ap-auto-field:only-child {
+    grid-column: 1 / -1 !important;
+  }
+  .ap-toolbar {
+    gap: 8px !important;
+    padding: 10px 12px !important;
+  }
+  .ap-toolbar .tasks-filter-selects {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 8px !important;
+    width: 100% !important;
+  }
+  .ap-toolbar .tasks-filter-selects .drf-wrap {
+    grid-column: 1 / -1 !important;
+    width: 100% !important;
+  }
+  .ap-toolbar .tasks-select {
+    padding: 0 26px 0 10px !important;
+    font-size: 12.5px !important;
+  }
+  .ap-toolbar .drf-select {
+    padding: 0 26px 0 32px !important;
+    font-size: 12.5px !important;
+  }
+  .ap-toolbar .drf-ico {
+    left: 10px !important;
+  }
+  .ap-detail-card.is-empty {
+    display: none !important;
   }
 }
 
@@ -24825,6 +24887,7 @@ button.zcd-kpi.clickable.is-error.active {
     width: auto !important;
     flex: 0 0 auto !important;
   }
+
   .zo-head-compact {
     display: flex !important;
     flex-direction: row !important;
@@ -24833,20 +24896,24 @@ button.zcd-kpi.clickable.is-error.active {
     gap: 8px !important;
     margin-bottom: 10px !important;
   }
+
   .zo-head-compact h1 {
     font-size: 18px !important;
     line-height: 1.25 !important;
     margin: 0 !important;
     white-space: nowrap;
   }
+
   .zo-head-compact .zo-state-pill {
     padding: 2px 7px !important;
     font-size: 11px !important;
   }
+
   .zo-head-actions {
     flex-wrap: nowrap !important;
     flex: 0 0 auto !important;
   }
+
   .zo-head-icon-act {
     width: 34px !important;
     min-width: 34px !important;
@@ -24855,5 +24922,62 @@ button.zcd-kpi.clickable.is-error.active {
     padding: 0 !important;
     border-radius: 9px !important;
     justify-content: center !important;
+  }
+
+  /* Approvals Page Mobile Polish — zero blank gaps, zero icon overlap, no orphan empty card */
+  .ap-legend {
+    display: none !important;
+  }
+  .ap-auto-panel {
+    padding: 10px 12px !important;
+    gap: 8px !important;
+  }
+  .ap-auto-main {
+    flex: none !important;
+    width: 100% !important;
+    min-width: 0 !important;
+  }
+  .ap-auto-field {
+    height: auto !important;
+    min-height: 0 !important;
+    flex: none !important;
+    justify-content: flex-start !important;
+    gap: 4px !important;
+  }
+  .ap-auto-field > span {
+    flex: none !important;
+    height: auto !important;
+    line-height: 1.2 !important;
+  }
+  .ap-auto-field:only-child {
+    grid-column: 1 / -1 !important;
+  }
+  .ap-toolbar {
+    gap: 8px !important;
+    padding: 10px 12px !important;
+  }
+  .ap-toolbar .tasks-filter-selects {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 8px !important;
+    width: 100% !important;
+  }
+  .ap-toolbar .tasks-filter-selects .drf-wrap {
+    grid-column: 1 / -1 !important;
+    width: 100% !important;
+  }
+  .ap-toolbar .tasks-select {
+    padding: 0 26px 0 10px !important;
+    font-size: 12.5px !important;
+  }
+  .ap-toolbar .drf-select {
+    padding: 0 26px 0 32px !important;
+    font-size: 12.5px !important;
+  }
+  .ap-toolbar .drf-ico {
+    left: 10px !important;
+  }
+  .ap-detail-card.is-empty {
+    display: none !important;
   }
 }
