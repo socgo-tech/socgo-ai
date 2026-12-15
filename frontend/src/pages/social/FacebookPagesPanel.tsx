@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import {
   AlertCircle,
   AlertTriangle,
+  BarChart3,
   CheckCircle2,
   Clock,
   ExternalLink,
@@ -11,8 +12,11 @@ import {
   KeyRound,
   Loader2,
   Lock,
+  MessageCircle,
+  MessageSquare,
   PauseCircle,
   PlayCircle,
+  Radio,
   RefreshCw,
   Send,
   ShieldCheck,
@@ -1036,54 +1040,195 @@ export function FacebookPagesPanel({
       {/* TAB 2: CAPABILITY GATES */}
       {subTab === 'capabilities' && (
         <section className="zo-panel">
-          <header className="zo-panel-head">
+          <header className="zo-panel-head" style={{ flexWrap: 'wrap', gap: 10 }}>
             <div>
-              <h2>Cổng năng lực Meta Graph API (Capability Gates)</h2>
+              <h2>Quyền Meta Graph API &amp; Năng lực hệ thống</h2>
               <div className="tiny muted">
-                Chỉ kích hoạt tính năng khi Token đã được cấp đúng quyền. Không hiển thị dữ liệu giả.
+                Chỉ kích hoạt tính năng khi Token đã được Meta cấp đúng quyền — không suy đoán, không
+                giả lập dữ liệu.
               </div>
             </div>
+            {primaryConnected && (
+              <div className="row" style={{ gap: 6 }}>
+                <button
+                  type="button"
+                  className="btn sm"
+                  disabled={busyId === primaryConnected.id}
+                  onClick={() => void handleHealthCheck(primaryConnected)}
+                >
+                  <ShieldCheck className="icon" /> Kiểm tra lại
+                </button>
+                <button
+                  type="button"
+                  className="btn primary sm"
+                  onClick={() => {
+                    setTokenModalAcc(primaryConnected);
+                    setNewTokenValue('');
+                    setNewAppSecretValue('');
+                  }}
+                >
+                  <KeyRound className="icon" />
+                  {primaryConnected.verification_flags?.debug_token_checked
+                    ? 'Cập nhật Token'
+                    : 'Nhập App Secret xác minh'}
+                </button>
+              </div>
+            )}
           </header>
+
           {!primaryConnected?.capabilities ? (
             <div className="agp-empty">
               Hãy kết nối Facebook API để xem trạng thái quyền chi tiết của Fanpage.
             </div>
-          ) : (
-            <div className="fbp-grid">
-              {(
-                [
-                  ['Đăng bài Fanpage', primaryConnected.capabilities.publishing],
-                  ['Đồng bộ bài viết & tương tác cơ bản', primaryConnected.capabilities.post_sync],
-                  ['Quản lý bình luận (Comments)', primaryConnected.capabilities.comments_moderation],
-                  ['Hộp thư Messenger', primaryConnected.capabilities.messenger],
-                  ['Báo cáo chuyên sâu (Insights)', primaryConnected.capabilities.insights],
-                  ['Webhook sự kiện thời gian thực', primaryConnected.capabilities.webhook],
-                ] as const
-              ).map(([title, cap]) => (
-                <div key={title} className="fbp-card">
-                  <div className="row" style={{ justifyContent: 'space-between' }}>
-                    <span className="strong">{title}</span>
-                    {cap.enabled ? (
-                      <span className="badge zst zst-done">Đã sẵn sàng</span>
-                    ) : (
-                      <span className="badge zst zst-pending">
-                        <Lock style={{ width: 11, height: 11, display: 'inline', marginRight: 3 }} />
-                        {cap.status_label}
-                      </span>
-                    )}
-                  </div>
-                  <div className="tiny muted">
-                    Quyền yêu cầu: <code>{cap.required_scopes.join(', ')}</code>
-                  </div>
-                  {cap.missing_scopes.length > 0 && (
-                    <div className="tiny" style={{ color: '#b45309' }}>
-                      Còn thiếu: <code>{cap.missing_scopes.join(', ')}</code>
+          ) : (() => {
+            const caps = primaryConnected.capabilities;
+            const isVerified = Boolean(primaryConnected.verification_flags?.debug_token_checked);
+            const grantedSet = new Set(
+              (primaryConnected.granted_scopes || []).map((s) => s.toLowerCase()),
+            );
+            const capItems = [
+              {
+                key: 'publishing',
+                title: 'Đăng bài Fanpage',
+                desc: 'Đăng bài chữ, ảnh, nhiều ảnh, video và tự xác minh permalink sau khi duyệt.',
+                icon: Send,
+                cap: caps.publishing,
+              },
+              {
+                key: 'post_sync',
+                title: 'Đồng bộ bài viết & Tương tác',
+                desc: 'Kéo bài viết, hình ảnh, permalink và lượt thích/bình luận/chia sẻ thật từ Fanpage.',
+                icon: RefreshCw,
+                cap: caps.post_sync,
+              },
+              {
+                key: 'comments_moderation',
+                title: 'Quản lý bình luận',
+                desc: 'Đọc, phân loại, ẩn hoặc phản hồi bình luận khách hàng trên bài viết.',
+                icon: MessageSquare,
+                cap: caps.comments_moderation,
+              },
+              {
+                key: 'messenger',
+                title: 'Hộp thư Messenger',
+                desc: 'Tiếp nhận và phản hồi tin nhắn khách hàng gửi về Fanpage.',
+                icon: MessageCircle,
+                cap: caps.messenger,
+              },
+              {
+                key: 'insights',
+                title: 'Báo cáo chuyên sâu (Insights)',
+                desc: 'Thống kê lượt tiếp cận (Reach), hiển thị (Impressions) và tăng trưởng trang.',
+                icon: BarChart3,
+                cap: caps.insights,
+              },
+              {
+                key: 'webhook',
+                title: 'Webhook thời gian thực',
+                desc: 'Nhận thông báo tức thì khi có bình luận, tin nhắn hoặc sự kiện mới từ Meta.',
+                icon: Radio,
+                cap: caps.webhook,
+              },
+            ];
+            const readyCount = capItems.filter((i) => i.cap.enabled).length;
+
+            return (
+              <div className="stack" style={{ gap: 14 }}>
+                {/* Banner trạng thái tổng quan 1 dòng rõ ràng */}
+                {!isVerified ? (
+                  <div className="fbp-cap-banner warn">
+                    <div className="fbp-cap-banner-main">
+                      <AlertTriangle className="icon" />
+                      <div>
+                        <div className="strong small">
+                          Chưa xác minh danh sách quyền qua Meta <code>debug_token</code>
+                        </div>
+                        <div className="tiny muted">
+                          Fanpage <b>{primaryConnected.name}</b> đã kết nối, nhưng server chưa có{' '}
+                          <code>META_APP_SECRET</code> nên chưa đọc được danh sách quyền và hạn Data
+                          Access. Bấm <b>Nhập App Secret xác minh</b> để xác thực chính xác từ Meta.
+                        </div>
+                      </div>
                     </div>
-                  )}
+                  </div>
+                ) : (
+                  <div className="fbp-cap-banner ok">
+                    <div className="fbp-cap-banner-main">
+                      <CheckCircle2 className="icon" />
+                      <div>
+                        <div className="strong small">
+                          Đã xác minh qua <code>debug_token</code> · Sẵn sàng {readyCount}/
+                          {capItems.length} nhóm năng lực
+                        </div>
+                        <div className="tiny muted">
+                          Fanpage <b>{primaryConnected.name}</b> · Loại Token:{' '}
+                          <b>{primaryConnected.token_type || 'PAGE'}</b> · Quyền đã cấp:{' '}
+                          <b>{(primaryConnected.granted_scopes || []).length}</b>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Lưới 6 năng lực chuyên nghiệp */}
+                <div className="fbp-cap-grid">
+                  {capItems.map((item) => {
+                    const Icon = item.icon;
+                    const stateCls = item.cap.enabled
+                      ? 'ready'
+                      : !isVerified
+                        ? 'unverified'
+                        : 'missing';
+                    const badgeLabel = item.cap.enabled
+                      ? 'Sẵn sàng'
+                      : !isVerified
+                        ? 'Chưa xác minh'
+                        : 'Cần bổ sung quyền';
+
+                    return (
+                      <div key={item.key} className={`fbp-cap-card ${stateCls}`}>
+                        <div className="fbp-cap-top">
+                          <span className={`fbp-cap-ico ${stateCls}`}>
+                            <Icon />
+                          </span>
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div className="fbp-cap-head">
+                              <span className="strong">{item.title}</span>
+                              <span className={`fbp-cap-pill ${stateCls}`}>
+                                {item.cap.enabled ? (
+                                  <CheckCircle2 />
+                                ) : (
+                                  <Lock />
+                                )}
+                                {badgeLabel}
+                              </span>
+                            </div>
+                            <p className="tiny muted fbp-cap-desc">{item.desc}</p>
+                          </div>
+                        </div>
+
+                        <div className="fbp-cap-scopes">
+                          {item.cap.required_scopes.map((sc) => {
+                            const hasScope = isVerified && grantedSet.has(sc.toLowerCase());
+                            const missingScope = isVerified && !hasScope;
+                            return (
+                              <span
+                                key={sc}
+                                className={`fbp-scope-chip ${hasScope ? 'ok' : missingScope ? 'miss' : ''}`}
+                              >
+                                {hasScope ? '✓ ' : missingScope ? '✕ ' : '○ '}
+                                {sc}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
-              ))}
-            </div>
-          )}
+              </div>
+            );
+          })()}
         </section>
       )}
 

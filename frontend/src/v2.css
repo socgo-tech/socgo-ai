@@ -24000,15 +24000,18 @@ button.zcd-kpi.clickable.is-error.active {
   .ap-legend {
     display: none !important;
   }
+
   .ap-auto-panel {
     padding: 10px 12px !important;
     gap: 8px !important;
   }
+
   .ap-auto-main {
     flex: none !important;
     width: 100% !important;
     min-width: 0 !important;
   }
+
   .ap-auto-field {
     height: auto !important;
     min-height: 0 !important;
@@ -24016,39 +24019,48 @@ button.zcd-kpi.clickable.is-error.active {
     justify-content: flex-start !important;
     gap: 4px !important;
   }
-  .ap-auto-field > span {
+
+  .ap-auto-field>span {
     flex: none !important;
     height: auto !important;
     line-height: 1.2 !important;
   }
+
   .ap-auto-field:only-child {
     grid-column: 1 / -1 !important;
   }
+
   .ap-toolbar {
     gap: 8px !important;
     padding: 10px 12px !important;
   }
+
   .ap-toolbar .tasks-filter-selects {
     display: grid !important;
     grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
     gap: 8px !important;
     width: 100% !important;
   }
+
   .ap-toolbar .tasks-filter-selects .drf-wrap {
     grid-column: 1 / -1 !important;
     width: 100% !important;
   }
+
   .ap-toolbar .tasks-select {
     padding: 0 26px 0 10px !important;
     font-size: 12.5px !important;
   }
+
   .ap-toolbar .drf-select {
     padding: 0 26px 0 32px !important;
     font-size: 12.5px !important;
   }
+
   .ap-toolbar .drf-ico {
     left: 10px !important;
   }
+
   .ap-detail-card.is-empty {
     display: none !important;
   }
@@ -24928,15 +24940,18 @@ button.zcd-kpi.clickable.is-error.active {
   .ap-legend {
     display: none !important;
   }
+
   .ap-auto-panel {
     padding: 10px 12px !important;
     gap: 8px !important;
   }
+
   .ap-auto-main {
     flex: none !important;
     width: 100% !important;
     min-width: 0 !important;
   }
+
   .ap-auto-field {
     height: auto !important;
     min-height: 0 !important;
@@ -24944,39 +24959,48 @@ button.zcd-kpi.clickable.is-error.active {
     justify-content: flex-start !important;
     gap: 4px !important;
   }
-  .ap-auto-field > span {
+
+  .ap-auto-field>span {
     flex: none !important;
     height: auto !important;
     line-height: 1.2 !important;
   }
+
   .ap-auto-field:only-child {
     grid-column: 1 / -1 !important;
   }
+
   .ap-toolbar {
     gap: 8px !important;
     padding: 10px 12px !important;
   }
+
   .ap-toolbar .tasks-filter-selects {
     display: grid !important;
     grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
     gap: 8px !important;
     width: 100% !important;
   }
+
   .ap-toolbar .tasks-filter-selects .drf-wrap {
     grid-column: 1 / -1 !important;
     width: 100% !important;
   }
+
   .ap-toolbar .tasks-select {
     padding: 0 26px 0 10px !important;
     font-size: 12.5px !important;
   }
+
   .ap-toolbar .drf-select {
     padding: 0 26px 0 32px !important;
     font-size: 12.5px !important;
   }
+
   .ap-toolbar .drf-ico {
     left: 10px !important;
   }
+
   .ap-detail-card.is-empty {
     display: none !important;
   }
@@ -24993,6 +25017,7 @@ button.zcd-kpi.clickable.is-error.active {
   border: 1px solid var(--border);
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
 }
+
 .fbp-title-row {
   display: flex;
   align-items: center;
@@ -25000,6 +25025,7 @@ button.zcd-kpi.clickable.is-error.active {
   gap: 8px;
   flex-wrap: wrap;
 }
+
 .fbp-sub-row {
   display: flex;
   align-items: center;
@@ -25007,6 +25033,7 @@ button.zcd-kpi.clickable.is-error.active {
   margin-top: 2px;
   flex-wrap: wrap;
 }
+
 .fbp-pill {
   display: inline-flex;
   align-items: center;
@@ -25019,18 +25046,22 @@ button.zcd-kpi.clickable.is-error.active {
   color: #475569;
   white-space: nowrap;
 }
+
 .fbp-pill svg {
   width: 12px;
   height: 12px;
 }
+
 .fbp-pill.ok {
   background: #ecfdf5;
   color: #047857;
 }
+
 .fbp-pill.bad {
   background: #fff7ed;
   color: #c2410c;
 }
+
 .fbp-unlinked-box {
   background: #f8fafc;
   border: 1px dashed #cbd5e1;
@@ -25039,6 +25070,7 @@ button.zcd-kpi.clickable.is-error.active {
   padding: 10px 12px;
   line-height: 1.45;
 }
+
 .fbp-mini-stats {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -25048,15 +25080,18 @@ button.zcd-kpi.clickable.is-error.active {
   border-radius: 10px;
   padding: 8px 10px;
 }
-.fbp-mini-stats > div {
+
+.fbp-mini-stats>div {
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
+
 .fbp-mini-stats b {
   font-size: 13px;
   color: var(--ink);
 }
+
 .fbp-warn-strip {
   background: #fffbeb;
   border: 1px solid #fde68a;
@@ -25067,18 +25102,21 @@ button.zcd-kpi.clickable.is-error.active {
   flex-direction: column;
   gap: 3px;
 }
+
 .fbp-details {
   border: 1px solid var(--border);
   border-radius: 10px;
   background: #fafbfc;
   padding: 8px 10px;
 }
+
 .fbp-details summary {
   cursor: pointer;
   font-weight: 600;
   color: var(--ink);
   user-select: none;
 }
+
 .fbp-details-body {
   display: flex;
   flex-direction: column;
@@ -25087,11 +25125,13 @@ button.zcd-kpi.clickable.is-error.active {
   padding-top: 8px;
   border-top: 1px solid var(--border);
 }
+
 .fbp-meta-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 4px 8px;
 }
+
 .fbp-act-bar {
   display: flex;
   align-items: center;
@@ -25099,4 +25139,148 @@ button.zcd-kpi.clickable.is-error.active {
   gap: 6px;
   padding-top: 4px;
   border-top: 1px solid var(--border);
-}
+}
+
+
+/* ---- Facebook Marketing Manager — Capability Gates Professional Grid ---- */
+.fbp-cap-banner {
+  border-radius: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  background: #f8fafc;
+}
+.fbp-cap-banner.warn {
+  background: #fffbeb;
+  border-color: #fde68a;
+  color: #92400e;
+}
+.fbp-cap-banner.ok {
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+  color: #065f46;
+}
+.fbp-cap-banner-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.fbp-cap-banner-main > svg {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.fbp-cap-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+@media (max-width: 720px) {
+  .fbp-cap-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.fbp-cap-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--surface, #fff);
+  border: 1px solid var(--border);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.fbp-cap-card.ready {
+  border-color: #bbf7d0;
+  background: linear-gradient(180deg, #ffffff 0%, #f6fef9 100%);
+}
+.fbp-cap-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.fbp-cap-ico {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: #f1f5f9;
+  color: #475569;
+}
+.fbp-cap-ico svg {
+  width: 17px;
+  height: 17px;
+}
+.fbp-cap-ico.ready {
+  background: #dcfce7;
+  color: #15803d;
+}
+.fbp-cap-ico.missing {
+  background: #fef3c7;
+  color: #b45309;
+}
+.fbp-cap-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.fbp-cap-desc {
+  margin: 4px 0 0;
+  line-height: 1.45;
+}
+.fbp-cap-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: #475569;
+  white-space: nowrap;
+}
+.fbp-cap-pill svg {
+  width: 11px;
+  height: 11px;
+}
+.fbp-cap-pill.ready {
+  background: #dcfce7;
+  color: #15803d;
+}
+.fbp-cap-pill.missing {
+  background: #fef3c7;
+  color: #b45309;
+}
+.fbp-cap-scopes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+}
+.fbp-scope-chip {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  color: #475569;
+}
+.fbp-scope-chip.ok {
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+  color: #047857;
+}
+.fbp-scope-chip.miss {
+  background: #fffbeb;
+  border-color: #fde68a;
+  color: #b45309;
+}
