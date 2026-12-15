@@ -405,7 +405,7 @@ export function ZaloCampaignProjectPanel({ campaignIds, onChanged }: Props) {
           <div style={{ border: '1px solid #e2e8f0', borderRadius: 10, padding: 12, background: '#fff' }}>
             <div className="between" style={{ marginBottom: 8 }}>
               <span className="small strong">Tài khoản gửi ({camp.by_account?.length || 0})</span>
-              <span className="tiny muted">Cập nhật realtime</span>
+              <span className="tiny muted pd-label-pc">Cập nhật realtime</span>
             </div>
             {(!camp.by_account || camp.by_account.length === 0) ? (
               <div className="tiny muted">Chưa gắn tài khoản Zalo.</div>
@@ -444,39 +444,40 @@ export function ZaloCampaignProjectPanel({ campaignIds, onChanged }: Props) {
 
             {/* Danh sách người nhận (Trước · Trong · Sau gửi) */}
             <div className="line" style={{ margin: '10px 0' }} />
-            <div className="between wrap" style={{ marginBottom: 6, gap: 6 }}>
-              <span className="small strong">
-                Danh sách gửi ({allRecipients.length} người · {queuedRecipients.length} chờ)
+            <div className="between" style={{ marginBottom: 8, gap: 6 }}>
+              <span className="small strong" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <span>Danh sách gửi</span>
+                <span className="pd-count-pill">{allRecipients.length}</span>
               </span>
-              <Link to={`/zalo/campaigns/${camp.id}`} className="tiny blue">
+              <Link to={`/zalo/campaigns/${camp.id}`} className="tiny blue" style={{ whiteSpace: 'nowrap', fontWeight: 600 }}>
                 Xem đầy đủ →
               </Link>
             </div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 8 }}>
+            <div className="zcd-filter zcd-logs-filter" role="tablist" aria-label="Lọc danh sách gửi" style={{ marginBottom: 8, width: '100%' }}>
               {(
                 [
-                  ['all', `Tất cả (${allRecipients.length})`],
-                  ['queued', `Chờ (${queuedRecipients.length})`],
-                  ['success', `OK (${okRecipients.length})`],
-                  ['error', `Lỗi (${errRecipients.length})`],
-                  ['replied', `Phản hồi (${repliedRecipients.length})`],
+                  ['all', 'Tất cả', 'Tất cả', allRecipients.length],
+                  ['queued', 'Chờ', 'Chờ', queuedRecipients.length],
+                  ['success', 'OK', 'Xong', okRecipients.length],
+                  ['error', 'Lỗi', 'Lỗi', errRecipients.length],
+                  ['replied', 'Phản hồi', 'Trả lời', repliedRecipients.length],
                 ] as const
-              ).map(([k, lbl]) => (
+              ).map(([k, lblPc, lblMb, cnt]) => (
                 <button
                   key={k}
                   type="button"
+                  role="tab"
+                  aria-selected={logFilter === k}
+                  className={logFilter === k ? 'active' : ''}
                   onClick={() => setLogFilter(k)}
-                  style={{
-                    border: '1px solid #cbd5e1',
-                    background: logFilter === k ? '#2563eb' : '#fff',
-                    color: logFilter === k ? '#fff' : '#334155',
-                    borderRadius: 999,
-                    padding: '2px 8px',
-                    fontSize: 11,
-                    cursor: 'pointer',
-                  }}
                 >
-                  {lbl}
+                  <span className="zcd-flt-pc">
+                    {lblPc} ({cnt})
+                  </span>
+                  <span className="zcd-flt-mb">
+                    <b>{cnt}</b>
+                    <span>{lblMb}</span>
+                  </span>
                 </button>
               ))}
             </div>
