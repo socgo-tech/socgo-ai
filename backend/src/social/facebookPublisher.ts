@@ -238,7 +238,7 @@ export async function publishToPage(
   const version = normalizeGraphApiVersion(acc.graph_api_version);
   const client = clientOverride ?? new FacebookGraphClient({ graphApiVersion: version });
   const message = buildMessage(post);
-  const localUploadDir = path.join(config.uploadsDir, 'social');
+  const localUploadDir = path.resolve(config.uploadsDir);
 
   const media = (post.media_urls || []).map((m) => ({ ref: m, ...resolveMedia(m) }));
   const missing = media.filter((m) => !m.file && !m.url);
@@ -255,9 +255,7 @@ export async function publishToPage(
 
   const toClientMediaRef = (m: { ref: string; file?: string; url?: string }) => {
     if (m.url) return m.url;
-    if (m.file && m.file.startsWith(localUploadDir)) {
-      return `/api/uploads/social/${path.basename(m.file)}`;
-    }
+    if (m.file) return m.file;
     return m.ref;
   };
 

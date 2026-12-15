@@ -730,3 +730,43 @@ test('24. Rejects APP Token, App ID mismatch, and Page ID (profile_id) mismatch'
   assert.equal(resWrongPage.ok, false);
   assert.equal(resWrongPage.debug_token_error_code, 'PAGE_ID_MISMATCH');
 });
+
+test('25. publishSinglePhoto uploads local AI Designer banner from uploads/ via FormData and verifies permalink', async () => {
+  const os = await import('node:os');
+  const fs = await import('node:fs/promises');
+  const path = await import('node:path');
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'socgo-fb-img-'));
+  const imgFile = path.join(tmpDir, 'SG-104-banner.png');
+  // Minimal valid PNG header bytes
+  await fs.writeFile(imgFile, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]));
+
+  let sawMultipart = false;
+  const mockFetch = makeMockFetch((url, init) => {
+    if (url.includes('/photos')) {
+      sawMultipart = init?.body instanceof FormData;
+      return { body: { id: 'photo_111', post_id: '103234235617073_555666' } };
+    }
+    return {
+      body: {
+        id: '103234235617073_555666',
+        permalink_url: 'https://www.facebook.com/socgo.official/posts/555666',
+        is_published: true,
+      },
+    };
+  });
+
+  const client = new FacebookGraphClient({ fetchImpl: mockFetch, graphApiVersion: 'v27.0' });
+  const res = await client.publishSinglePhoto({
+    pageId: '103234235617073',
+    accessToken: 'EAAMOCK_PAGE_TOKEN_1234567890',
+    message: 'Chúc mừng Giáng sinh cùng SocGO!',
+    mediaUrl: '/uploads/SG-104-banner.png',
+    localUploadDir: tmpDir,
+  });
+  await fs.rm(tmpDir, { recursive: true, force: true });
+
+  assert.equal(sawMultipart, true);
+  assert.equal(res.external_id, '103234235617073_555666');
+  assert.equal(res.permalink_url, 'https://www.facebook.com/socgo.official/posts/555666');
+  assert.equal(res.visibility_verified, true);
+});

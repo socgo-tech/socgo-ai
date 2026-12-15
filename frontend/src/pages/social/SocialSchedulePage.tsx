@@ -675,17 +675,86 @@ export function SocialSchedulePage() {
                         <div className="tiny muted">
                           {acc ? `Kênh: ${acc.name} · ` : ''}
                           Giờ dự kiến: <b>{formatDateTimeVn(p.scheduled_at || p.created_at)}</b>
+                          {' · '}
+                          Trạng thái:{' '}
+                          <b>
+                            {p.status === 'pending_approval'
+                              ? 'Chờ duyệt'
+                              : p.status === 'scheduled'
+                                ? 'Đã lên lịch'
+                                : p.status === 'approved'
+                                  ? 'Đã duyệt'
+                                  : p.status === 'failed'
+                                    ? 'Lỗi đăng'
+                                    : p.status}
+                          </b>
                         </div>
+                        {p.platform === 'facebook' &&
+                          acc &&
+                          !acc.auto_publish_enabled &&
+                          (p.status === 'scheduled' || p.status === 'approved') && (
+                            <div className="tiny" style={{ color: '#b45309', marginTop: 2 }}>
+                              Fanpage đang tắt Tự động đăng — bấm <b>Đăng ngay qua API</b> hoặc bật
+                              công tắc tại <Link to="/social/facebook">/social/facebook</Link>.
+                            </div>
+                          )}
+                        {p.error_msg && (
+                          <div className="tiny" style={{ color: '#b91c1c', marginTop: 2 }}>
+                            {p.error_msg}
+                          </div>
+                        )}
                       </div>
                       <div className="row" style={{ gap: 6 }}>
-                        <button
-                          type="button"
-                          className="btn ghost sm"
-                          onClick={() => void handleMarkPublished(p)}
-                        >
-                          <CheckCircle2 style={{ width: 13, height: 13 }} />
-                          Đã đăng
-                        </button>
+                        {p.platform === 'facebook' ? (
+                          p.status === 'pending_approval' ? (
+                            <button
+                              type="button"
+                              className="btn primary sm"
+                              onClick={async () => {
+                                try {
+                                  await api.socialApprovePost(p.id, p.scheduled_at);
+                                  await loadData();
+                                  showToast(`Đã duyệt bài ${p.code}.`);
+                                } catch (err) {
+                                  showToast(err instanceof Error ? err.message : 'Không duyệt được bài.');
+                                }
+                              }}
+                            >
+                              <CheckCircle2 style={{ width: 13, height: 13 }} />
+                              Phê duyệt
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn primary sm"
+                              onClick={async () => {
+                                if (!window.confirm(`Đăng ngay bài ${p.code} lên Fanpage qua Meta Graph API?`))
+                                  return;
+                                try {
+                                  const pub = await api.socialPublishPostNow(p.id);
+                                  await loadData();
+                                  showToast(
+                                    `Đã đăng thật lên Facebook! ${pub.permalink_url || pub.published_url || ''}`,
+                                  );
+                                } catch (err) {
+                                  showToast(err instanceof Error ? err.message : 'Đăng bài Facebook thất bại.');
+                                }
+                              }}
+                            >
+                              <CheckCircle2 style={{ width: 13, height: 13 }} />
+                              Đăng ngay qua API
+                            </button>
+                          )
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn ghost sm"
+                            onClick={() => void handleMarkPublished(p)}
+                          >
+                            <CheckCircle2 style={{ width: 13, height: 13 }} />
+                            Đánh dấu đã đăng tay
+                          </button>
+                        )}
                       </div>
                     </div>
                   );

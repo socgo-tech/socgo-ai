@@ -1034,6 +1034,26 @@ export class FacebookGraphClient {
     return { external_id: postId, ...verified };
   }
 
+  private resolveLocalUploadPath(mediaUrl: string, localUploadDir?: string): string | null {
+    if (!localUploadDir) return null;
+    const root = path.resolve(localUploadDir);
+    const clean = String(mediaUrl || '').split('?')[0].trim();
+    if (!clean || /^https?:\/\//i.test(clean)) return null;
+
+    if (path.isAbsolute(clean)) {
+      const abs = path.resolve(clean);
+      if (abs.startsWith(root + path.sep)) return abs;
+    }
+
+    const stripped = clean
+      .replace(/^\/?api\/uploads\//i, '')
+      .replace(/^\/?uploads\//i, '')
+      .replace(/^\/?api\/social-media\//i, 'social/');
+    const candidate = path.resolve(root, stripped);
+    if (candidate.startsWith(root + path.sep)) return candidate;
+    return null;
+  }
+
   private async uploadLocalOrRemotePhoto(params: {
     pageId: string;
     accessToken: string;
@@ -1046,9 +1066,9 @@ export class FacebookGraphClient {
     const version = normalizeGraphApiVersion(params.graphApiVersion || this.graphVersion);
     const endpoint = `${this.baseUrl(version)}/${encodeURIComponent(params.pageId)}/photos`;
 
-    if (params.localUploadDir && params.mediaUrl.startsWith('/api/uploads/social/')) {
-      const fileName = path.basename(params.mediaUrl);
-      const localPath = path.join(params.localUploadDir, fileName);
+    const localPath = this.resolveLocalUploadPath(params.mediaUrl, params.localUploadDir);
+    if (localPath) {
+      const fileName = path.basename(localPath);
       const buf = await fs.readFile(localPath);
       const ext = path.extname(fileName).toLowerCase();
       const mime =
@@ -1179,10 +1199,10 @@ export class FacebookGraphClient {
     const endpoint = `${this.baseUrl(version)}/${encodeURIComponent(params.pageId)}/videos`;
 
     let res: { id?: string };
-    if (params.localUploadDir && params.mediaUrl.startsWith('/api/uploads/social/')) {
-      const fileName = path.basename(params.mediaUrl);
-      const localPath = path.join(params.localUploadDir, fileName);
-      const buf = await fs.readFile(localPath);
+    const localVideoPath = this.resolveLocalUploadPath(params.mediaUrl, params.localUploadDir);
+    if (localVideoPath) {
+      const fileName = path.basename(localVideoPath);
+      const buf = await fs.readFile(localVideoPath);
       validateUploadMedia('video/mp4', buf.byteLength);
       const form = new FormData();
       form.append('source', new Blob([buf], { type: 'video/mp4' }), fileName);
