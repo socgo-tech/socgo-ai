@@ -23443,6 +23443,77 @@ button.zcd-kpi.clickable.is-error.active {
 }
 
 /* ==========================================================================
+   Project Detail — Clean Goal & Task List Headers (PC & Mobile)
+   ========================================================================== */
+.pd-goal-head {
+  gap: 10px;
+  margin-bottom: 12px;
+  align-items: center;
+}
+.pd-goal-head h2 {
+  margin: 0;
+  min-width: 0;
+}
+.pd-kanban-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  flex: 0 0 auto;
+  font-weight: 600;
+}
+.pd-tasks-head {
+  gap: 10px;
+  margin-bottom: 10px;
+  align-items: center;
+}
+.pd-count-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--primary-soft, #eff6ff);
+  color: var(--primary-text, #0056e0);
+  font-size: 11.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.pd-label-mb {
+  display: none;
+}
+
+@media (max-width: 767px) {
+  .pd-label-pc {
+    display: none !important;
+  }
+  .pd-label-mb {
+    display: inline !important;
+  }
+  .pd-goal-head h2 {
+    font-size: 16px !important;
+  }
+  .pd-kanban-link {
+    padding: 4px 9px;
+    border-radius: 8px;
+    background: var(--primary-soft, #eff6ff);
+    font-size: 12px !important;
+  }
+  .pd-goal-text {
+    font-size: 13.5px;
+    line-height: 1.45;
+  }
+  .pd-tasks-head h3 {
+    font-size: 14px !important;
+  }
+  .pd-tasks-hint {
+    display: none !important;
+  }
+}
+
+/* ==========================================================================
    Emergency Stop Confirmation Modal — Executive Critical Action Design
    ========================================================================== */
 .em-stop-modal {
@@ -23774,5 +23845,76 @@ button.zcd-kpi.clickable.is-error.active {
     font-size: 10.5px;
     font-weight: 500;
     white-space: nowrap;
+  }
+}
+
+/* ==========================================================================
+   Project Detail — Clean Goal & Task List Headers (PC & Mobile)
+   ========================================================================== */
+.pd-goal-head {
+  gap: 10px;
+  margin-bottom: 12px;
+  align-items: center;
+}
+.pd-goal-head h2 {
+  margin: 0;
+  min-width: 0;
+}
+.pd-kanban-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  flex: 0 0 auto;
+  font-weight: 600;
+}
+.pd-tasks-head {
+  gap: 10px;
+  margin-bottom: 10px;
+  align-items: center;
+}
+.pd-count-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--primary-soft, #eff6ff);
+  color: var(--primary-text, #0056e0);
+  font-size: 11.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.pd-label-mb {
+  display: none;
+}
+
+@media (max-width: 767px) {
+  .pd-label-pc {
+    display: none !important;
+  }
+  .pd-label-mb {
+    display: inline !important;
+  }
+  .pd-goal-head h2 {
+    font-size: 16px !important;
+  }
+  .pd-kanban-link {
+    padding: 4px 9px;
+    border-radius: 8px;
+    background: var(--primary-soft, #eff6ff);
+    font-size: 12px !important;
+  }
+  .pd-goal-text {
+    font-size: 13.5px;
+    line-height: 1.45;
+  }
+  .pd-tasks-head h3 {
+    font-size: 14px !important;
+  }
+  .pd-tasks-hint {
+    display: none !important;
   }
 }

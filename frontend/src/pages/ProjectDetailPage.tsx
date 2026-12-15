@@ -263,18 +263,25 @@ export function ProjectDetailPage() {
 
           <div className="split">
             <section className="card">
-              <div className="between" style={{ marginBottom: 15 }}>
-                <h2>Mục tiêu & Lộ trình công việc</h2>
-                <Link className="small blue" to={`/tasks?projectId=${project.id}`} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                  Mở Kanban dự án
-                  <ArrowUpRight style={{ width: 13, height: 13 }} />
+              <div className="between pd-goal-head">
+                <h2>
+                  <span className="pd-label-pc">Mục tiêu &amp; Lộ trình công việc</span>
+                  <span className="pd-label-mb">Mục tiêu &amp; Lộ trình</span>
+                </h2>
+                <Link className="small blue pd-kanban-link" to={`/tasks?projectId=${project.id}`}>
+                  <span className="pd-label-pc">Mở Kanban dự án</span>
+                  <span className="pd-label-mb">Kanban</span>
+                  <ArrowUpRight style={{ width: 13, height: 13, flexShrink: 0 }} />
                 </Link>
               </div>
-              <p>{project.goal || 'Chưa cập nhật mô tả mục tiêu.'}</p>
+              <p className="pd-goal-text">{project.goal || 'Chưa cập nhật mô tả mục tiêu.'}</p>
               <div className="line" />
-              <div className="between" style={{ marginBottom: 10 }}>
-                <h3 style={{ margin: 0 }}>Danh sách phiếu triển khai ({project.tasks.length})</h3>
-                <span className="tiny muted">Bấm vào từng việc để xem chi tiết</span>
+              <div className="between pd-tasks-head">
+                <h3 style={{ margin: 0, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <span>Danh sách phiếu triển khai</span>
+                  <span className="pd-count-pill">{project.tasks.length}</span>
+                </h3>
+                <span className="tiny muted pd-tasks-hint">Bấm vào từng việc để xem chi tiết</span>
               </div>
               {project.tasks.length === 0 ? (
                 <div className="empty">Chưa có công việc nào trong dự án này.</div>
