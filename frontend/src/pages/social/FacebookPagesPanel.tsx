@@ -947,7 +947,7 @@ export function FacebookPagesPanel({
                                       ? formatDateVi(a.token_expires_at)
                                       : a.verification_flags?.debug_token_checked &&
                                           a.verification_flags?.token_never_expires
-                                        ? 'Không hết hạn (Never)'
+                                        ? 'Không có thời hạn cố định'
                                         : 'Chưa xác minh'}
                                   </b>
                                 </span>

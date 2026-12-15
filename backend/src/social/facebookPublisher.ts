@@ -649,6 +649,7 @@ export async function runFacebookHealthCheck(accountId?: string) {
     await socialRepo.updateAccount(acc.id, {
       connection_status: check.connection_status,
       status: check.ok ? 'active' : 'needs_auth',
+      ...(!check.ok ? { auto_publish_enabled: false } : {}),
       avatar: check.avatar || acc.avatar,
       followers_count:
         check.followers_count !== null ? check.followers_count : acc.followers_count,

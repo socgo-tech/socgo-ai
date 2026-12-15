@@ -635,8 +635,10 @@ export class FacebookGraphClient {
         debugChecked = true;
         isValid = Boolean(info.is_valid);
         if (info.type) tokenType = String(info.type).toUpperCase();
-        if (info.app_id) resolvedAppId = String(info.app_id);
-        if (info.profile_id) profileId = String(info.profile_id);
+        const returnedAppId = info.app_id ? String(info.app_id).trim() : '';
+        const expectedAppId = resolvedAppId;
+        if (returnedAppId) resolvedAppId = returnedAppId;
+        if (info.profile_id) profileId = String(info.profile_id).trim();
         if (Array.isArray(info.scopes)) {
           grantedScopes = info.scopes.map((s) => String(s));
           scopesVerified = true;
@@ -665,12 +667,7 @@ export class FacebookGraphClient {
           dataAccessExpiresAt = new Date(dataExp * 1000).toISOString();
         }
 
-        if (tokenType === 'PAGE' && profileId && profileId !== (returnedPageId || pageId)) {
-          warnings.push(
-            `profile_id trong debug_token (${profileId}) khác với Page ID (${returnedPageId || pageId}).`,
-          );
-        }
-
+        // Strict validation #1: Token validity
         if (!isValid) {
           return {
             ok: false,
@@ -696,6 +693,107 @@ export class FacebookGraphClient {
             debug_token_error_code: 'TOKEN_INVALID',
             warnings: ['Meta debug_token báo Token không hợp lệ hoặc đã bị thu hồi.'],
             error_message: 'Token không hợp lệ hoặc đã bị thu hồi theo Meta debug_token.',
+          };
+        }
+
+        // Strict validation #2: ONLY accept PAGE Access Token (reject USER & APP tokens!)
+        if (tokenType !== 'PAGE') {
+          const isUserTok = tokenType === 'USER';
+          const isAppTok = tokenType === 'APP';
+          const errCode = isUserTok
+            ? 'USER_TOKEN_REJECTED'
+            : isAppTok
+              ? 'APP_TOKEN_REJECTED'
+              : 'INVALID_TOKEN_TYPE';
+          const errMsg = isUserTok
+            ? 'Từ chối USER Access Token! Hệ thống chỉ chấp nhận PAGE Access Token (debug_token.data.type = PAGE). Hướng dẫn lấy Page Access Token: mở Meta Graph API Explorer → chọn đúng ứng dụng → tại mục "User or Page" chọn "Page Access Tokens" → chọn Fanpage cần kết nối → bấm Generate Access Token rồi dán lại.'
+            : isAppTok
+              ? 'Từ chối APP Access Token! Hệ thống chỉ chấp nhận PAGE Access Token của Fanpage (debug_token.data.type = PAGE).'
+              : `Loại Token không hợp lệ (${tokenType || 'UNKNOWN'}). Hệ thống chỉ chấp nhận PAGE Access Token (type = PAGE).`;
+          return {
+            ok: false,
+            connection_status: 'TOKEN_INVALID',
+            page_id: returnedPageId || pageId,
+            profile_id: profileId,
+            page_name: String(pageData.name || ''),
+            page_url: String(pageData.link || ''),
+            avatar: null,
+            followers_count: null,
+            graph_api_version: version,
+            meta_app_id: resolvedAppId,
+            token_type: tokenType,
+            is_valid: true,
+            token_never_expires: tokenNeverExpires,
+            scopes_verified: scopesVerified,
+            granted_scopes: grantedScopes,
+            granular_scopes: granularScopes,
+            token_expires_at: tokenExpiresAt,
+            data_access_expires_at: dataAccessExpiresAt,
+            debug_token_checked: true,
+            debug_token_error: errMsg,
+            debug_token_error_code: errCode,
+            warnings: [errMsg],
+            error_message: errMsg,
+          };
+        }
+
+        // Strict validation #3: App ID must match configured Meta App ID
+        if (expectedAppId && returnedAppId && returnedAppId !== expectedAppId) {
+          const errMsg = `App ID của Token (${returnedAppId}) không khớp với Meta App ID đã cấu hình (${expectedAppId}). Token cũ vẫn được giữ nguyên.`;
+          return {
+            ok: false,
+            connection_status: 'TOKEN_INVALID',
+            page_id: returnedPageId || pageId,
+            profile_id: profileId,
+            page_name: String(pageData.name || ''),
+            page_url: String(pageData.link || ''),
+            avatar: null,
+            followers_count: null,
+            graph_api_version: version,
+            meta_app_id: resolvedAppId,
+            token_type: tokenType,
+            is_valid: true,
+            token_never_expires: tokenNeverExpires,
+            scopes_verified: scopesVerified,
+            granted_scopes: grantedScopes,
+            granular_scopes: granularScopes,
+            token_expires_at: tokenExpiresAt,
+            data_access_expires_at: dataAccessExpiresAt,
+            debug_token_checked: true,
+            debug_token_error: errMsg,
+            debug_token_error_code: 'APP_ID_MISMATCH',
+            warnings: [errMsg],
+            error_message: errMsg,
+          };
+        }
+
+        // Strict validation #4: Page ID (profile_id) must match configured Page ID
+        if (profileId && profileId !== (returnedPageId || pageId)) {
+          const errMsg = `Page ID của Token (${profileId}) không khớp với Page ID đã cấu hình (${returnedPageId || pageId}). Token cũ vẫn được giữ nguyên.`;
+          return {
+            ok: false,
+            connection_status: 'TOKEN_INVALID',
+            page_id: returnedPageId || pageId,
+            profile_id: profileId,
+            page_name: String(pageData.name || ''),
+            page_url: String(pageData.link || ''),
+            avatar: null,
+            followers_count: null,
+            graph_api_version: version,
+            meta_app_id: resolvedAppId,
+            token_type: tokenType,
+            is_valid: true,
+            token_never_expires: tokenNeverExpires,
+            scopes_verified: scopesVerified,
+            granted_scopes: grantedScopes,
+            granular_scopes: granularScopes,
+            token_expires_at: tokenExpiresAt,
+            data_access_expires_at: dataAccessExpiresAt,
+            debug_token_checked: true,
+            debug_token_error: errMsg,
+            debug_token_error_code: 'PAGE_ID_MISMATCH',
+            warnings: [errMsg],
+            error_message: errMsg,
           };
         }
 
@@ -789,10 +887,33 @@ export class FacebookGraphClient {
         if (metaType === 'page' || (meData.id && meData.id === returnedPageId)) {
           tokenType = 'PAGE';
         } else if (metaType === 'user') {
-          tokenType = 'USER';
-          warnings.push(
-            'Meta trả về đây là User Access Token. Khuyến nghị dùng Page Access Token của Fanpage.',
-          );
+          const userErr =
+            'Từ chối USER Access Token! Hệ thống chỉ chấp nhận PAGE Access Token. Hướng dẫn: vào Meta Graph API Explorer → chọn đúng ứng dụng → tại mục "User or Page" chọn "Page Access Tokens" → chọn Fanpage → bấm Generate Access Token rồi dán lại.';
+          return {
+            ok: false,
+            connection_status: 'TOKEN_INVALID',
+            page_id: returnedPageId || pageId,
+            profile_id: '',
+            page_name: String(pageData.name || ''),
+            page_url: String(pageData.link || ''),
+            avatar: null,
+            followers_count: null,
+            graph_api_version: version,
+            meta_app_id: resolvedAppId,
+            token_type: 'USER',
+            is_valid: true,
+            token_never_expires: false,
+            scopes_verified: false,
+            granted_scopes: [],
+            granular_scopes: [],
+            token_expires_at: null,
+            data_access_expires_at: null,
+            debug_token_checked: false,
+            debug_token_error: userErr,
+            debug_token_error_code: 'USER_TOKEN_REJECTED',
+            warnings: [userErr],
+            error_message: userErr,
+          };
         }
       } catch {
         // Non-fatal; keep tokenType empty ("Chưa xác minh")

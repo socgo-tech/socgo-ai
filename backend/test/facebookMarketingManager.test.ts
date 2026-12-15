@@ -624,3 +624,109 @@ test('22. Invalid Meta App Secret fails loudly with META_APP_SECRET_INVALID when
   assert.equal(res.debug_token_error_code, 'META_APP_SECRET_INVALID');
   assert.match(res.error_message || '', /Sai Meta App Secret/i);
 });
+
+test('23. Rejects USER Token with clear guide to obtain Page Access Token (never overwrites valid token)', async () => {
+  const mockFetch = makeMockFetch((url) => {
+    if (url.includes('/debug_token')) {
+      return {
+        body: {
+          data: {
+            app_id: '2095743081085099',
+            type: 'USER',
+            is_valid: true,
+            expires_at: Math.floor(Date.now() / 1000) + 3600,
+            scopes: ['pages_show_list', 'pages_manage_posts'],
+          },
+        },
+      };
+    }
+    return { body: { id: '103234235617073', name: 'Socgo' } };
+  });
+  const client = new FacebookGraphClient({
+    fetchImpl: mockFetch,
+    graphApiVersion: 'v27.0',
+    appSecret: 'MOCK_SECRET',
+  });
+  const res = await client.testConnection({
+    pageId: '103234235617073',
+    accessToken: 'EAAMOCK_USER_TOKEN_1234567890',
+    metaAppId: '2095743081085099',
+  });
+  assert.equal(res.ok, false);
+  assert.equal(res.debug_token_error_code, 'USER_TOKEN_REJECTED');
+  assert.match(res.error_message || '', /Page Access Token/i);
+  assert.match(res.error_message || '', /Graph API Explorer/i);
+});
+
+test('24. Rejects APP Token, App ID mismatch, and Page ID (profile_id) mismatch', async () => {
+  // Case A: APP Token
+  const clientApp = new FacebookGraphClient({
+    fetchImpl: makeMockFetch((url) =>
+      url.includes('/debug_token')
+        ? { body: { data: { app_id: '2095743081085099', type: 'APP', is_valid: true, expires_at: 0 } } }
+        : { body: { id: '103234235617073', name: 'Socgo' } },
+    ),
+    appSecret: 'MOCK_SECRET',
+  });
+  const resApp = await clientApp.testConnection({
+    pageId: '103234235617073',
+    accessToken: '2095743081085099|MOCK_APP_TOKEN_123456',
+    metaAppId: '2095743081085099',
+  });
+  assert.equal(resApp.ok, false);
+  assert.equal(resApp.debug_token_error_code, 'APP_TOKEN_REJECTED');
+
+  // Case B: App ID mismatch
+  const clientWrongApp = new FacebookGraphClient({
+    fetchImpl: makeMockFetch((url) =>
+      url.includes('/debug_token')
+        ? {
+            body: {
+              data: {
+                app_id: '999999999999',
+                type: 'PAGE',
+                profile_id: '103234235617073',
+                is_valid: true,
+                expires_at: 0,
+              },
+            },
+          }
+        : { body: { id: '103234235617073', name: 'Socgo' } },
+    ),
+    appSecret: 'MOCK_SECRET',
+  });
+  const resWrongApp = await clientWrongApp.testConnection({
+    pageId: '103234235617073',
+    accessToken: 'EAAMOCK_PAGE_TOKEN_1234567890',
+    metaAppId: '2095743081085099',
+  });
+  assert.equal(resWrongApp.ok, false);
+  assert.equal(resWrongApp.debug_token_error_code, 'APP_ID_MISMATCH');
+
+  // Case C: Page ID (profile_id) mismatch
+  const clientWrongPage = new FacebookGraphClient({
+    fetchImpl: makeMockFetch((url) =>
+      url.includes('/debug_token')
+        ? {
+            body: {
+              data: {
+                app_id: '2095743081085099',
+                type: 'PAGE',
+                profile_id: '888888888888',
+                is_valid: true,
+                expires_at: 0,
+              },
+            },
+          }
+        : { body: { id: '103234235617073', name: 'Socgo' } },
+    ),
+    appSecret: 'MOCK_SECRET',
+  });
+  const resWrongPage = await clientWrongPage.testConnection({
+    pageId: '103234235617073',
+    accessToken: 'EAAMOCK_PAGE_TOKEN_1234567890',
+    metaAppId: '2095743081085099',
+  });
+  assert.equal(resWrongPage.ok, false);
+  assert.equal(resWrongPage.debug_token_error_code, 'PAGE_ID_MISMATCH');
+});
