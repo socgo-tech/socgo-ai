@@ -313,7 +313,8 @@ export function ApprovalsPage() {
                 onChange={(e) => handleToggleAuto(e.target.checked)}
               />
               <ShieldCheck style={{ width: 16, height: 16, color: autoEnabled ? 'var(--brand, #2563eb)' : 'var(--muted)' }} />
-              <span className="strong small">Phê duyệt tự động khi Giám đốc không phản hồi</span>
+              <span className="strong small pd-label-pc">Phê duyệt tự động khi Giám đốc không phản hồi</span>
+              <span className="strong small pd-label-mb">Tự động duyệt</span>
             </label>
             <span className={`badge ${autoEnabled ? 'green' : 'neutral'}`}>
               {autoEnabled
@@ -389,16 +390,16 @@ export function ApprovalsPage() {
       </section>
 
       {/* Unified Filter Bar */}
-      <div className="tasks-toolbar">
-        <div className="tasks-view-switch" role="tablist" aria-label="Lọc trạng thái phê duyệt">
+      <div className="tasks-toolbar ap-toolbar">
+        <div className="tasks-view-switch ap-status-switch" role="tablist" aria-label="Lọc trạng thái phê duyệt">
           {(
             [
-              { key: 'pending', label: `Chờ duyệt (${pendingList.length})` },
-              { key: 'approved', label: 'Đã duyệt' },
-              { key: 'changes_requested', label: 'Cần sửa' },
-              { key: 'rejected', label: 'Từ chối' },
-              { key: 'all', label: `Tất cả (${approvals.length})` },
-            ] as const
+              { key: 'pending', label: `Chờ duyệt (${pendingList.length})`, short: 'Chờ', count: pendingList.length },
+              { key: 'approved', label: 'Đã duyệt', short: 'Duyệt' },
+              { key: 'changes_requested', label: 'Cần sửa', short: 'Sửa' },
+              { key: 'rejected', label: 'Từ chối', short: 'Từ chối' },
+              { key: 'all', label: `Tất cả (${approvals.length})`, short: 'Tất cả', count: approvals.length },
+            ] as Array<{ key: 'pending' | 'approved' | 'changes_requested' | 'rejected' | 'all'; label: string; short: string; count?: number }>
           ).map((item) => (
             <button
               key={item.key}
@@ -408,7 +409,17 @@ export function ApprovalsPage() {
               className={`tasks-view-btn ${filterStatus === item.key ? 'active' : ''}`}
               onClick={() => setFilterStatus(item.key)}
             >
-              {item.label}
+              <span className="pd-label-pc">{item.label}</span>
+              <span className="ap-tab-mb">
+                {typeof item.count === 'number' ? (
+                  <>
+                    <b>{item.count}</b>
+                    <span>{item.short}</span>
+                  </>
+                ) : (
+                  <span className="ap-tab-mb-only">{item.short}</span>
+                )}
+              </span>
             </button>
           ))}
         </div>

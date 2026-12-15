@@ -23702,6 +23702,101 @@ button.zcd-kpi.clickable.is-error.active {
   display: none;
 }
 
+.ap-tab-mb {
+  display: none;
+}
+
+@media (max-width: 767px) {
+  /* Approvals Page: compact 2-row Auto-Approve panel & 5-col single-row status tabs */
+  .ap-auto-panel {
+    padding: 12px !important;
+    gap: 10px !important;
+  }
+  .ap-auto-title-row {
+    display: flex !important;
+    flex-wrap: nowrap !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    gap: 8px !important;
+  }
+  .ap-auto-desc {
+    display: none !important;
+  }
+  .ap-auto-controls {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 8px !important;
+    width: 100% !important;
+  }
+  .ap-auto-field {
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 4px !important;
+    min-width: 0 !important;
+  }
+  .ap-auto-field .tasks-select {
+    width: 100% !important;
+    min-height: 36px !important;
+    height: 36px !important;
+    font-size: 12.5px !important;
+  }
+  .ap-auto-custom {
+    grid-column: 1 / -1;
+  }
+
+  .ap-status-switch {
+    display: grid !important;
+    grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
+    gap: 3px !important;
+    width: 100% !important;
+    padding: 3px !important;
+  }
+  .ap-status-switch .tasks-view-btn {
+    padding: 6px 2px !important;
+    min-width: 0 !important;
+    justify-content: center !important;
+  }
+  .ap-tab-mb {
+    display: flex !important;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 1px;
+    line-height: 1.15;
+  }
+  .ap-tab-mb b {
+    font-size: 12px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+  .ap-tab-mb span {
+    font-size: 10.5px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .ap-tab-mb .ap-tab-mb-only {
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .ap-toolbar .tasks-filter-selects {
+    display: grid !important;
+    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+    gap: 6px !important;
+    width: 100% !important;
+  }
+  .ap-toolbar .tasks-filter-selects > * {
+    min-width: 0 !important;
+    width: 100% !important;
+  }
+  .ap-toolbar .tasks-select {
+    height: 36px !important;
+    min-height: 36px !important;
+    font-size: 12px !important;
+    padding: 0 6px !important;
+  }
+}
+
 /* ==========================================================================
    Emergency Stop Confirmation Modal — Executive Critical Action Design
    ========================================================================== */
@@ -24295,4 +24390,99 @@ button.zcd-kpi.clickable.is-error.active {
 
 .pd-tab-mb {
   display: none;
+}
+
+.ap-tab-mb {
+  display: none;
+}
+
+@media (max-width: 767px) {
+  /* Approvals Page: compact 2-row Auto-Approve panel & 5-col single-row status tabs */
+  .ap-auto-panel {
+    padding: 12px !important;
+    gap: 10px !important;
+  }
+  .ap-auto-title-row {
+    display: flex !important;
+    flex-wrap: nowrap !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    gap: 8px !important;
+  }
+  .ap-auto-desc {
+    display: none !important;
+  }
+  .ap-auto-controls {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 8px !important;
+    width: 100% !important;
+  }
+  .ap-auto-field {
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 4px !important;
+    min-width: 0 !important;
+  }
+  .ap-auto-field .tasks-select {
+    width: 100% !important;
+    min-height: 36px !important;
+    height: 36px !important;
+    font-size: 12.5px !important;
+  }
+  .ap-auto-custom {
+    grid-column: 1 / -1;
+  }
+
+  .ap-status-switch {
+    display: grid !important;
+    grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
+    gap: 3px !important;
+    width: 100% !important;
+    padding: 3px !important;
+  }
+  .ap-status-switch .tasks-view-btn {
+    padding: 6px 2px !important;
+    min-width: 0 !important;
+    justify-content: center !important;
+  }
+  .ap-tab-mb {
+    display: flex !important;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 1px;
+    line-height: 1.15;
+  }
+  .ap-tab-mb b {
+    font-size: 12px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+  .ap-tab-mb span {
+    font-size: 10.5px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .ap-tab-mb .ap-tab-mb-only {
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .ap-toolbar .tasks-filter-selects {
+    display: grid !important;
+    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+    gap: 6px !important;
+    width: 100% !important;
+  }
+  .ap-toolbar .tasks-filter-selects > * {
+    min-width: 0 !important;
+    width: 100% !important;
+  }
+  .ap-toolbar .tasks-select {
+    height: 36px !important;
+    min-height: 36px !important;
+    font-size: 12px !important;
+    padding: 0 6px !important;
+  }
 }
