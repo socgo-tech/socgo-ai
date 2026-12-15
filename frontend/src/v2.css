@@ -23721,6 +23721,7 @@ button.zcd-kpi.clickable.is-error.active {
     gap: 8px !important;
     width: 100% !important;
   }
+
   .pd-actions .pd-chat {
     order: -1 !important;
     flex: 1 1 auto !important;
@@ -23734,6 +23735,7 @@ button.zcd-kpi.clickable.is-error.active {
     justify-content: center !important;
     white-space: nowrap !important;
   }
+
   .pd-actions .pd-edit,
   .pd-actions .pd-delete {
     width: 38px !important;
@@ -23745,6 +23747,7 @@ button.zcd-kpi.clickable.is-error.active {
     border-radius: 10px !important;
     justify-content: center !important;
   }
+
   .tabs.pd-tabs {
     display: grid !important;
     grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
@@ -23755,6 +23758,7 @@ button.zcd-kpi.clickable.is-error.active {
     border: 1px solid var(--border) !important;
     margin-bottom: 12px !important;
   }
+
   .tabs.pd-tabs .tab {
     border: 0 !important;
     background: transparent !important;
@@ -23763,11 +23767,13 @@ button.zcd-kpi.clickable.is-error.active {
     justify-content: center !important;
     min-width: 0 !important;
   }
+
   .tabs.pd-tabs .tab.active {
     background: var(--primary, #0056e0) !important;
     color: #ffffff !important;
     box-shadow: 0 2px 6px rgba(0, 86, 224, 0.22);
   }
+
   .pd-tab-mb {
     display: flex !important;
     flex-direction: column;
@@ -23775,11 +23781,13 @@ button.zcd-kpi.clickable.is-error.active {
     gap: 1px;
     line-height: 1.2;
   }
+
   .pd-tab-mb b {
     font-size: 12.5px;
     font-weight: 700;
     font-variant-numeric: tabular-nums;
   }
+
   .pd-tab-mb span {
     font-size: 10px;
     font-weight: 500;
@@ -23796,11 +23804,13 @@ button.zcd-kpi.clickable.is-error.active {
 }
 
 @media (max-width: 767px) {
+
   /* Approvals Page: compact 2-row Auto-Approve panel & 5-col single-row status tabs */
   .ap-auto-panel {
     padding: 12px !important;
     gap: 10px !important;
   }
+
   .ap-auto-title-row {
     display: flex !important;
     flex-wrap: nowrap !important;
@@ -23808,15 +23818,18 @@ button.zcd-kpi.clickable.is-error.active {
     justify-content: space-between !important;
     gap: 8px !important;
   }
+
   .ap-auto-desc {
     display: none !important;
   }
+
   .ap-auto-controls {
     display: grid !important;
     grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
     gap: 8px !important;
     width: 100% !important;
   }
+
   .ap-auto-field {
     display: flex !important;
     flex-direction: column !important;
@@ -23824,12 +23837,14 @@ button.zcd-kpi.clickable.is-error.active {
     gap: 4px !important;
     min-width: 0 !important;
   }
+
   .ap-auto-field .tasks-select {
     width: 100% !important;
     min-height: 36px !important;
     height: 36px !important;
     font-size: 12.5px !important;
   }
+
   .ap-auto-custom {
     grid-column: 1 / -1;
   }
@@ -23841,11 +23856,13 @@ button.zcd-kpi.clickable.is-error.active {
     width: 100% !important;
     padding: 3px !important;
   }
+
   .ap-status-switch .tasks-view-btn {
     padding: 6px 2px !important;
     min-width: 0 !important;
     justify-content: center !important;
   }
+
   .ap-tab-mb {
     display: flex !important;
     flex-direction: column;
@@ -23854,30 +23871,36 @@ button.zcd-kpi.clickable.is-error.active {
     gap: 1px;
     line-height: 1.15;
   }
+
   .ap-tab-mb b {
     font-size: 12px;
     font-weight: 700;
     font-variant-numeric: tabular-nums;
   }
+
   .ap-tab-mb span {
     font-size: 10.5px;
     font-weight: 500;
     white-space: nowrap;
   }
+
   .ap-tab-mb .ap-tab-mb-only {
     font-size: 11px;
     font-weight: 600;
   }
+
   .ap-toolbar .tasks-filter-selects {
     display: grid !important;
     grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
     gap: 6px !important;
     width: 100% !important;
   }
-  .ap-toolbar .tasks-filter-selects > * {
+
+  .ap-toolbar .tasks-filter-selects>* {
     min-width: 0 !important;
     width: 100% !important;
   }
+
   .ap-toolbar .tasks-select {
     height: 36px !important;
     min-height: 36px !important;
@@ -23895,10 +23918,12 @@ button.zcd-kpi.clickable.is-error.active {
     gap: 8px !important;
     margin-bottom: 10px !important;
   }
+
   .zg-pagehead .eyebrow,
   .zcl .pagehead .eyebrow {
     display: none !important;
   }
+
   .zg-pagehead h1,
   .zcl .pagehead h1 {
     font-size: 18px !important;
@@ -23906,10 +23931,12 @@ button.zcd-kpi.clickable.is-error.active {
     margin: 0 !important;
     white-space: nowrap;
   }
+
   .zg-head-actions {
     flex-wrap: nowrap !important;
     flex: 0 0 auto !important;
   }
+
   .zg-refresh-btn {
     width: 34px !important;
     min-width: 34px !important;
@@ -23919,14 +23946,49 @@ button.zcd-kpi.clickable.is-error.active {
     border-radius: 9px !important;
     justify-content: center !important;
   }
+
   .zg-sync-btn,
-  .zcl .pagehead .btn.primary {
+  .zcl .pagehead .btn.primary,
+  .zo-head-compact .zo-head-cta {
     height: 34px !important;
     min-height: 34px !important;
-    padding: 0 12px !important;
+    padding: 0 11px !important;
     border-radius: 9px !important;
     font-size: 12.5px !important;
     white-space: nowrap !important;
+    width: auto !important;
+    flex: 0 0 auto !important;
+  }
+  .zo-head-compact {
+    display: flex !important;
+    flex-direction: row !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    gap: 8px !important;
+    margin-bottom: 10px !important;
+  }
+  .zo-head-compact h1 {
+    font-size: 18px !important;
+    line-height: 1.25 !important;
+    margin: 0 !important;
+    white-space: nowrap;
+  }
+  .zo-head-compact .zo-state-pill {
+    padding: 2px 7px !important;
+    font-size: 11px !important;
+  }
+  .zo-head-actions {
+    flex-wrap: nowrap !important;
+    flex: 0 0 auto !important;
+  }
+  .zo-head-icon-act {
+    width: 34px !important;
+    min-width: 34px !important;
+    height: 34px !important;
+    min-height: 34px !important;
+    padding: 0 !important;
+    border-radius: 9px !important;
+    justify-content: center !important;
   }
 }
 
@@ -24525,6 +24587,7 @@ button.zcd-kpi.clickable.is-error.active {
     gap: 8px !important;
     width: 100% !important;
   }
+
   .pd-actions .pd-chat {
     order: -1 !important;
     flex: 1 1 auto !important;
@@ -24538,6 +24601,7 @@ button.zcd-kpi.clickable.is-error.active {
     justify-content: center !important;
     white-space: nowrap !important;
   }
+
   .pd-actions .pd-edit,
   .pd-actions .pd-delete {
     width: 38px !important;
@@ -24549,6 +24613,7 @@ button.zcd-kpi.clickable.is-error.active {
     border-radius: 10px !important;
     justify-content: center !important;
   }
+
   .tabs.pd-tabs {
     display: grid !important;
     grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
@@ -24559,6 +24624,7 @@ button.zcd-kpi.clickable.is-error.active {
     border: 1px solid var(--border) !important;
     margin-bottom: 12px !important;
   }
+
   .tabs.pd-tabs .tab {
     border: 0 !important;
     background: transparent !important;
@@ -24567,11 +24633,13 @@ button.zcd-kpi.clickable.is-error.active {
     justify-content: center !important;
     min-width: 0 !important;
   }
+
   .tabs.pd-tabs .tab.active {
     background: var(--primary, #0056e0) !important;
     color: #ffffff !important;
     box-shadow: 0 2px 6px rgba(0, 86, 224, 0.22);
   }
+
   .pd-tab-mb {
     display: flex !important;
     flex-direction: column;
@@ -24579,11 +24647,13 @@ button.zcd-kpi.clickable.is-error.active {
     gap: 1px;
     line-height: 1.2;
   }
+
   .pd-tab-mb b {
     font-size: 12.5px;
     font-weight: 700;
     font-variant-numeric: tabular-nums;
   }
+
   .pd-tab-mb span {
     font-size: 10px;
     font-weight: 500;
@@ -24600,11 +24670,13 @@ button.zcd-kpi.clickable.is-error.active {
 }
 
 @media (max-width: 767px) {
+
   /* Approvals Page: compact 2-row Auto-Approve panel & 5-col single-row status tabs */
   .ap-auto-panel {
     padding: 12px !important;
     gap: 10px !important;
   }
+
   .ap-auto-title-row {
     display: flex !important;
     flex-wrap: nowrap !important;
@@ -24612,15 +24684,18 @@ button.zcd-kpi.clickable.is-error.active {
     justify-content: space-between !important;
     gap: 8px !important;
   }
+
   .ap-auto-desc {
     display: none !important;
   }
+
   .ap-auto-controls {
     display: grid !important;
     grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
     gap: 8px !important;
     width: 100% !important;
   }
+
   .ap-auto-field {
     display: flex !important;
     flex-direction: column !important;
@@ -24628,12 +24703,14 @@ button.zcd-kpi.clickable.is-error.active {
     gap: 4px !important;
     min-width: 0 !important;
   }
+
   .ap-auto-field .tasks-select {
     width: 100% !important;
     min-height: 36px !important;
     height: 36px !important;
     font-size: 12.5px !important;
   }
+
   .ap-auto-custom {
     grid-column: 1 / -1;
   }
@@ -24645,11 +24722,13 @@ button.zcd-kpi.clickable.is-error.active {
     width: 100% !important;
     padding: 3px !important;
   }
+
   .ap-status-switch .tasks-view-btn {
     padding: 6px 2px !important;
     min-width: 0 !important;
     justify-content: center !important;
   }
+
   .ap-tab-mb {
     display: flex !important;
     flex-direction: column;
@@ -24658,30 +24737,36 @@ button.zcd-kpi.clickable.is-error.active {
     gap: 1px;
     line-height: 1.15;
   }
+
   .ap-tab-mb b {
     font-size: 12px;
     font-weight: 700;
     font-variant-numeric: tabular-nums;
   }
+
   .ap-tab-mb span {
     font-size: 10.5px;
     font-weight: 500;
     white-space: nowrap;
   }
+
   .ap-tab-mb .ap-tab-mb-only {
     font-size: 11px;
     font-weight: 600;
   }
+
   .ap-toolbar .tasks-filter-selects {
     display: grid !important;
     grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
     gap: 6px !important;
     width: 100% !important;
   }
-  .ap-toolbar .tasks-filter-selects > * {
+
+  .ap-toolbar .tasks-filter-selects>* {
     min-width: 0 !important;
     width: 100% !important;
   }
+
   .ap-toolbar .tasks-select {
     height: 36px !important;
     min-height: 36px !important;
@@ -24699,10 +24784,12 @@ button.zcd-kpi.clickable.is-error.active {
     gap: 8px !important;
     margin-bottom: 10px !important;
   }
+
   .zg-pagehead .eyebrow,
   .zcl .pagehead .eyebrow {
     display: none !important;
   }
+
   .zg-pagehead h1,
   .zcl .pagehead h1 {
     font-size: 18px !important;
@@ -24710,10 +24797,12 @@ button.zcd-kpi.clickable.is-error.active {
     margin: 0 !important;
     white-space: nowrap;
   }
+
   .zg-head-actions {
     flex-wrap: nowrap !important;
     flex: 0 0 auto !important;
   }
+
   .zg-refresh-btn {
     width: 34px !important;
     min-width: 34px !important;
@@ -24723,13 +24812,48 @@ button.zcd-kpi.clickable.is-error.active {
     border-radius: 9px !important;
     justify-content: center !important;
   }
+
   .zg-sync-btn,
-  .zcl .pagehead .btn.primary {
+  .zcl .pagehead .btn.primary,
+  .zo-head-compact .zo-head-cta {
     height: 34px !important;
     min-height: 34px !important;
-    padding: 0 12px !important;
+    padding: 0 11px !important;
     border-radius: 9px !important;
     font-size: 12.5px !important;
     white-space: nowrap !important;
+    width: auto !important;
+    flex: 0 0 auto !important;
+  }
+  .zo-head-compact {
+    display: flex !important;
+    flex-direction: row !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    gap: 8px !important;
+    margin-bottom: 10px !important;
+  }
+  .zo-head-compact h1 {
+    font-size: 18px !important;
+    line-height: 1.25 !important;
+    margin: 0 !important;
+    white-space: nowrap;
+  }
+  .zo-head-compact .zo-state-pill {
+    padding: 2px 7px !important;
+    font-size: 11px !important;
+  }
+  .zo-head-actions {
+    flex-wrap: nowrap !important;
+    flex: 0 0 auto !important;
+  }
+  .zo-head-icon-act {
+    width: 34px !important;
+    min-width: 34px !important;
+    height: 34px !important;
+    min-height: 34px !important;
+    padding: 0 !important;
+    border-radius: 9px !important;
+    justify-content: center !important;
   }
 }

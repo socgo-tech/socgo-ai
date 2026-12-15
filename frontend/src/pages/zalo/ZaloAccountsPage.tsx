@@ -289,13 +289,14 @@ export function ZaloAccountsPage() {
   return (
     <div className="zo-page m-bleed">
       {/* Architectural Header */}
-      <header className="zo-head">
-        <div>
-          <div className="row" style={{ gap: 10 }}>
+      <header className="zo-head zo-head-compact">
+        <div className="zo-head-left">
+          <div className="row" style={{ gap: 8, alignItems: 'center' }}>
             <h1>Tài khoản Zalo</h1>
             <span className={`zo-state-pill ${stats.onlineCount > 0 ? 'live' : ''}`}>
               <i />
-              {stats.onlineCount} trực tuyến
+              <span className="pd-label-pc">{stats.onlineCount} trực tuyến</span>
+              <span className="pd-label-mb">{stats.onlineCount}</span>
             </span>
           </div>
           <p className="muted small" style={{ marginTop: 4 }}>
@@ -303,9 +304,10 @@ export function ZaloAccountsPage() {
           </p>
         </div>
 
-        <button type="button" className="btn primary" onClick={() => startQrFlow()}>
+        <button type="button" className="btn primary zo-head-cta" onClick={() => startQrFlow()}>
           <Plus className="icon" />
-          Thêm tài khoản (QR)
+          <span className="pd-label-pc">Thêm tài khoản (QR)</span>
+          <span className="pd-label-mb">Thêm QR</span>
         </button>
       </header>
 

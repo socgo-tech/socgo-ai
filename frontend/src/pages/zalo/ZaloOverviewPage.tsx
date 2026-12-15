@@ -144,13 +144,14 @@ export function ZaloOverviewPage() {
   return (
     <div className="zo-page m-bleed">
       {/* Architectural Header */}
-      <header className="zo-head">
-        <div>
-          <div className="row" style={{ gap: 10 }}>
+      <header className="zo-head zo-head-compact">
+        <div className="zo-head-left">
+          <div className="row" style={{ gap: 8, alignItems: 'center' }}>
             <h1>Kênh Zalo</h1>
             <span className={`zo-state-pill ${data?.global_paused ? 'paused' : 'live'}`}>
               <i />
-              {data?.global_paused ? 'Đang tạm dừng' : 'Đang hoạt động'}
+              <span className="pd-label-pc">{data?.global_paused ? 'Đang tạm dừng' : 'Đang hoạt động'}</span>
+              <span className="pd-label-mb">{data?.global_paused ? 'Dừng' : 'Chạy'}</span>
             </span>
           </div>
           <p className="muted small" style={{ marginTop: 4 }}>
@@ -158,19 +159,22 @@ export function ZaloOverviewPage() {
           </p>
         </div>
 
-        <div className="row wrap" style={{ gap: 8 }}>
+        <div className="row zo-head-actions" style={{ gap: 6 }}>
           <button
             type="button"
-            className={`btn ${data?.global_paused ? 'primary' : 'zo-pause-btn'}`}
+            className={`btn zo-head-icon-act ${data?.global_paused ? 'primary' : 'zo-pause-btn'}`}
             disabled={togglingPause || !data}
+            title={data?.global_paused ? 'Tiếp tục gửi' : 'Tạm dừng toàn bộ'}
+            aria-label={data?.global_paused ? 'Tiếp tục gửi' : 'Tạm dừng toàn bộ'}
             onClick={handleToggleGlobalPause}
           >
             {data?.global_paused ? <Play className="icon" /> : <Pause className="icon" />}
-            {data?.global_paused ? 'Tiếp tục gửi' : 'Tạm dừng toàn bộ'}
+            <span className="pd-label-pc">{data?.global_paused ? 'Tiếp tục gửi' : 'Tạm dừng toàn bộ'}</span>
           </button>
-          <Link className="btn primary" to="/zalo/campaigns/new">
+          <Link className="btn primary zo-head-cta" to="/zalo/campaigns/new">
             <Plus className="icon" />
-            Tạo chiến dịch
+            <span className="pd-label-pc">Tạo chiến dịch</span>
+            <span className="pd-label-mb">Tạo mới</span>
           </Link>
         </div>
       </header>
