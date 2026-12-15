@@ -525,9 +525,18 @@ export function ZaloCampaignProjectPanel({ campaignIds, onChanged }: Props) {
                                 : 'Lỗi'}
                         </span>
                       </div>
-                      <div className="tiny muted" style={{ marginTop: 2 }}>
-                        {item.phone || item.uid || 'Zalo'}
-                        {item.basis ? ` · ${item.basis}` : ''}
+                      <div
+                        className="tiny muted truncate"
+                        style={{ marginTop: 3 }}
+                        title={[item.phone || item.uid, item.basis].filter(Boolean).join(' · ')}
+                      >
+                        {(() => {
+                          const cleanBasis = (item.basis || '')
+                            .replace(/Bạn bè Zalo đã đồng bộ\s*\(Bạn bè\)/gi, 'Bạn bè Zalo')
+                            .trim();
+                          const contact = item.phone || (cleanBasis ? '' : 'Bạn bè Zalo');
+                          return [contact, cleanBasis].filter(Boolean).join(' · ') || 'Zalo';
+                        })()}
                       </div>
                       {lg?.message_content && (
                         <div className="tiny muted" style={{ marginTop: 2, whiteSpace: 'pre-wrap' }}>
