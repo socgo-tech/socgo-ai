@@ -617,167 +617,183 @@ export function FacebookPagesPanel({
                   const warnings = a.expiry_warnings || [];
 
                   return (
-                    <div key={a.id} className={`fbp-card ${!a.enabled ? 'off' : ''}`}>
+                    <div key={a.id} className={`fbp-card fbp-card-pro ${!a.enabled ? 'off' : ''}`}>
+                      {/* Header gọn: Avatar + Tên + Badge trạng thái + Mở Page */}
                       <div className="fbp-card-top">
                         <PageAvatar acc={a} />
                         <div style={{ minWidth: 0, flex: 1 }}>
-                          <div className="strong truncate">{a.name}</div>
-                          <div className="tiny muted">
-                            Page ID: <b>{a.platform_account_id || 'Chưa cấu hình'}</b>
-                            {' · '}
-                            {isConnected
-                              ? a.followers_count > 0
-                                ? `${a.followers_count.toLocaleString('vi-VN')} người theo dõi`
-                                : 'Chưa có dữ liệu theo dõi'
-                              : 'Chưa có dữ liệu'}
+                          <div className="fbp-title-row">
+                            <span className="strong truncate">{a.name}</span>
+                            <span className={`fbp-pill ${meta.cls}`}>
+                              {isConnected ? <CheckCircle2 /> : <AlertCircle />}
+                              {meta.label}
+                            </span>
                           </div>
-                          {a.profile_url && (
-                            <a
-                              href={a.profile_url}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="agp-inline-link tiny"
-                            >
-                              {a.profile_url}{' '}
-                              <ExternalLink style={{ width: 10, height: 10, display: 'inline' }} />
-                            </a>
+                          <div className="fbp-sub-row tiny muted">
+                            <span>
+                              {a.platform_account_id
+                                ? `ID: ${a.platform_account_id}`
+                                : 'Chưa gắn Page ID'}
+                            </span>
+                            {a.profile_url && (
+                              <>
+                                <span>·</span>
+                                <a
+                                  href={a.profile_url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="agp-inline-link"
+                                >
+                                  Mở Page{' '}
+                                  <ExternalLink
+                                    style={{ width: 10, height: 10, display: 'inline' }}
+                                  />
+                                </a>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      {!isConnected ? (
+                        /* Trạng thái chưa kết nối API: 1 dòng gọn gàng, không nhồi nhét switch tắt & 4 ô trống */
+                        <div className="fbp-unlinked-box tiny">
+                          Kênh mới lưu đường dẫn. Bấm <b>Kết nối Facebook API</b> để xác minh Page
+                          ID, đồng bộ bài viết và bật đăng bài có phê duyệt.
+                        </div>
+                      ) : (
+                        <>
+                          {/* 3 chỉ số chính trên 1 hàng gọn đẹp */}
+                          <div className="fbp-mini-stats">
+                            <div>
+                              <span className="tiny muted">Theo dõi</span>
+                              <b>
+                                {a.followers_count > 0
+                                  ? a.followers_count.toLocaleString('vi-VN')
+                                  : 'Chưa có'}
+                              </b>
+                            </div>
+                            <div>
+                              <span className="tiny muted">Hôm nay</span>
+                              <b>
+                                {used}/{a.daily_post_limit || 3} bài
+                              </b>
+                            </div>
+                            <div>
+                              <span className="tiny muted">Đồng bộ</span>
+                              <b>
+                                {a.last_synced_at ? formatTimeVi(a.last_synced_at) : 'Chưa đồng bộ'}
+                              </b>
+                            </div>
+                          </div>
+
+                          {/* Cảnh báo hết hạn (chỉ hiện khi có) */}
+                          {warnings.length > 0 && (
+                            <div className="fbp-warn-strip tiny">
+                              {warnings.map((w, idx) => (
+                                <span
+                                  key={idx}
+                                  style={{ display: 'flex', alignItems: 'center', gap: 5 }}
+                                >
+                                  <AlertTriangle style={{ width: 12, height: 12, flexShrink: 0 }} />
+                                  {w}
+                                </span>
+                              ))}
+                            </div>
                           )}
-                        </div>
-                      </div>
 
-                      {/* Connection status */}
-                      <div className={`fbp-status ${meta.cls}`}>
-                        {isConnected ? <CheckCircle2 /> : <AlertCircle />}
-                        <span>{meta.label}</span>
-                        {a.graph_api_version && (
-                          <span className="tiny muted" style={{ marginLeft: 'auto' }}>
-                            Graph {a.graph_api_version}
-                          </span>
-                        )}
-                      </div>
-
-                      {/* Expiry / health warnings */}
-                      {warnings.length > 0 && (
-                        <div
-                          className="tiny"
-                          style={{
-                            background: '#fffbeb',
-                            border: '1px solid #fde68a',
-                            color: '#92400e',
-                            borderRadius: 8,
-                            padding: '6px 8px',
-                            display: 'flex',
-                            flexDirection: 'column',
-                            gap: 2,
-                          }}
-                        >
-                          {warnings.map((w, idx) => (
-                            <span key={idx} style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                              <AlertTriangle style={{ width: 12, height: 12, flexShrink: 0 }} />
-                              {w}
-                            </span>
-                          ))}
-                        </div>
+                          {/* Cấu hình & Chi tiết Token gập gọn 1 chạm */}
+                          <details className="fbp-details">
+                            <summary className="tiny">
+                              Cấu hình đăng bài &amp; Chi tiết Token (Graph{' '}
+                              {a.graph_api_version || 'v27.0'})
+                            </summary>
+                            <div className="fbp-details-body">
+                              <div className="row" style={{ justifyContent: 'space-between' }}>
+                                <span className="tiny">Tự động đăng (chỉ bài đã duyệt)</span>
+                                <input
+                                  type="checkbox"
+                                  className="switch"
+                                  checked={Boolean(a.auto_publish_enabled)}
+                                  disabled={busyId === a.id}
+                                  onChange={() => void toggleAutoPublish(a)}
+                                />
+                              </div>
+                              <div className="row" style={{ justifyContent: 'space-between' }}>
+                                <span className="tiny">Bắt buộc phê duyệt trước khi đăng</span>
+                                <input
+                                  type="checkbox"
+                                  className="switch"
+                                  checked={a.require_approval !== false}
+                                  disabled={busyId === a.id}
+                                  onChange={() => void toggleRequireApproval(a)}
+                                />
+                              </div>
+                              <div className="fbp-quota">
+                                <span className="tiny muted">
+                                  Giới hạn:{' '}
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    max={50}
+                                    defaultValue={a.daily_post_limit || 3}
+                                    className="fbp-limit"
+                                    title="Số bài tối đa mỗi ngày"
+                                    onBlur={(e) => void changeLimit(a, Number(e.target.value))}
+                                  />{' '}
+                                  bài/ngày · {a.timezone || 'Asia/Ho_Chi_Minh'}
+                                </span>
+                                <span className="zacc-bar">
+                                  <i
+                                    style={{ width: `${pct}%` }}
+                                    className={pct >= 100 ? 'full' : ''}
+                                  />
+                                </span>
+                              </div>
+                              <div className="fbp-meta-grid tiny muted">
+                                <span>
+                                  Loại Token: <b>{a.token_type || 'PAGE'}</b>
+                                </span>
+                                <span>
+                                  Hạn Token:{' '}
+                                  <b>
+                                    {a.token_expires_at
+                                      ? formatDateVi(a.token_expires_at)
+                                      : 'Không cố định'}
+                                  </b>
+                                </span>
+                                <span>
+                                  Data Access:{' '}
+                                  <b>
+                                    {a.data_access_expires_at
+                                      ? formatDateVi(a.data_access_expires_at)
+                                      : 'Chưa có'}
+                                  </b>
+                                </span>
+                                <span>
+                                  Xác minh: <b>{fmtDateTime(a.last_verified_at)}</b>
+                                </span>
+                              </div>
+                              {(a.granted_scopes || []).length > 0 && (
+                                <div className="row wrap" style={{ gap: 4 }}>
+                                  {(a.granted_scopes || []).map((sc) => (
+                                    <span
+                                      key={sc}
+                                      className="badge"
+                                      style={{ fontSize: 10.5, padding: '2px 6px' }}
+                                    >
+                                      {sc}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          </details>
+                        </>
                       )}
 
-                      {/* Token & sync metadata */}
-                      <div
-                        className="tiny muted"
-                        style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}
-                      >
-                        <span>
-                          Loại Token: <b>{a.token_type || (isConnected ? 'PAGE' : 'Chưa có')}</b>
-                        </span>
-                        <span>
-                          Hạn Token:{' '}
-                          <b>
-                            {a.token_expires_at
-                              ? formatDateVi(a.token_expires_at)
-                              : isConnected
-                                ? 'Không hết hạn cố định'
-                                : 'Chưa có dữ liệu'}
-                          </b>
-                        </span>
-                        <span>
-                          Hạn Data Access:{' '}
-                          <b>
-                            {a.data_access_expires_at
-                              ? formatDateVi(a.data_access_expires_at)
-                              : 'Chưa có dữ liệu'}
-                          </b>
-                        </span>
-                        <span>
-                          Đồng bộ gần nhất: <b>{fmtDateTime(a.last_synced_at)}</b>
-                        </span>
-                      </div>
-
-                      {/* Granted scopes */}
-                      {(a.granted_scopes || []).length > 0 && (
-                        <div className="row wrap" style={{ gap: 4 }}>
-                          {(a.granted_scopes || []).map((sc) => (
-                            <span
-                              key={sc}
-                              className="badge"
-                              style={{ fontSize: 10.5, padding: '2px 6px' }}
-                            >
-                              {sc}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-
-                      {/* Safety toggles & daily limit */}
-                      <div
-                        style={{
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: 6,
-                          borderTop: '1px solid var(--border)',
-                          paddingTop: 8,
-                        }}
-                      >
-                        <div className="row" style={{ justifyContent: 'space-between' }}>
-                          <span className="tiny">Tự động đăng bài (khi đã duyệt)</span>
-                          <input
-                            type="checkbox"
-                            className="switch"
-                            checked={Boolean(a.auto_publish_enabled)}
-                            disabled={busyId === a.id || !isConnected}
-                            onChange={() => void toggleAutoPublish(a)}
-                          />
-                        </div>
-                        <div className="row" style={{ justifyContent: 'space-between' }}>
-                          <span className="tiny">Bắt buộc phê duyệt trước khi đăng</span>
-                          <input
-                            type="checkbox"
-                            className="switch"
-                            checked={a.require_approval !== false}
-                            disabled={busyId === a.id}
-                            onChange={() => void toggleRequireApproval(a)}
-                          />
-                        </div>
-                        <div className="fbp-quota">
-                          <span className="tiny muted">
-                            Hôm nay {used}/
-                            <input
-                              type="number"
-                              min={1}
-                              max={50}
-                              defaultValue={a.daily_post_limit || 3}
-                              className="fbp-limit"
-                              title="Số bài tối đa mỗi ngày"
-                              onBlur={(e) => void changeLimit(a, Number(e.target.value))}
-                            />{' '}
-                            bài · {a.timezone || 'Asia/Ho_Chi_Minh'}
-                          </span>
-                          <span className="zacc-bar">
-                            <i style={{ width: `${pct}%` }} className={pct >= 100 ? 'full' : ''} />
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* Actions */}
-                      <div className="fbp-card-act" style={{ flexWrap: 'wrap', gap: 6 }}>
+                      {/* Thanh thao tác gọn 1 hàng */}
+                      <div className="fbp-card-act fbp-act-bar">
                         {!isConnected ? (
                           <button
                             type="button"
@@ -799,7 +815,7 @@ export function FacebookPagesPanel({
                               ) : (
                                 <RefreshCw className="icon" />
                               )}
-                              Đồng bộ dữ liệu
+                              Đồng bộ
                             </button>
                             <button
                               type="button"
@@ -807,7 +823,7 @@ export function FacebookPagesPanel({
                               disabled={busyId === a.id}
                               onClick={() => void handleHealthCheck(a)}
                             >
-                              <ShieldCheck className="icon" /> Kiểm tra kết nối
+                              <ShieldCheck className="icon" /> Kiểm tra
                             </button>
                             <button
                               type="button"
@@ -817,7 +833,7 @@ export function FacebookPagesPanel({
                                 setNewTokenValue('');
                               }}
                             >
-                              <KeyRound className="icon" /> Cập nhật Token
+                              <KeyRound className="icon" /> Đổi Token
                             </button>
                             <button
                               type="button"
@@ -826,7 +842,7 @@ export function FacebookPagesPanel({
                               onClick={() => void handleDisconnect(a)}
                               title="Ngắt kết nối API và xóa Token"
                             >
-                              <Unplug className="icon" /> Ngắt kết nối
+                              <Unplug className="icon" /> Ngắt
                             </button>
                           </>
                         )}
