@@ -3,8 +3,9 @@ import { Check, ExternalLink, Globe, Pencil, Plus, Trash2, X } from 'lucide-reac
 import { api } from '@/lib/api';
 import { useRealtime } from '@/context/RealtimeContext';
 import { useToast } from '@/context/ToastContext';
-import type { SocialAccount, SocialAccountType, SocialPlatform } from '@/types';
+import type { SocialAccount, SocialAccountType, SocialPlatform, SocialPost } from '@/types';
 import { SocialNav } from './SocialNav';
+import { FacebookPagesPanel } from './FacebookPagesPanel';
 
 const PLATFORM_META: Record<
   SocialPlatform,
@@ -51,6 +52,7 @@ export function SocialPlatformPage({ platform }: { platform: SocialPlatform }) {
   const meta = PLATFORM_META[platform];
 
   const [channels, setChannels] = useState<SocialAccount[]>([]);
+  const [fbPosts, setFbPosts] = useState<SocialPost[]>([]);
   const [loading, setLoading] = useState(true);
 
   // Form thêm mới nhanh (Tên kênh + Link kênh -> Lưu)
@@ -66,8 +68,17 @@ export function SocialPlatformPage({ platform }: { platform: SocialPlatform }) {
 
   const loadChannels = useCallback(async () => {
     try {
-      const list = await api.socialListAccounts(platform);
-      setChannels(list);
+      if (platform === 'facebook') {
+        const [list, posts] = await Promise.all([
+          api.socialListAccounts('facebook'),
+          api.socialListPosts('facebook'),
+        ]);
+        setChannels(list);
+        setFbPosts(posts);
+      } else {
+        const list = await api.socialListAccounts(platform);
+        setChannels(list);
+      }
     } catch (err) {
       showToast(err instanceof Error ? err.message : `Không tải được danh sách kênh ${meta.name}.`);
     } finally {
@@ -83,7 +94,7 @@ export function SocialPlatformPage({ platform }: { platform: SocialPlatform }) {
     void loadChannels();
   }, [loadChannels]);
 
-  useRealtime(['social_accounts'], loadChannels);
+  useRealtime(['social_accounts', 'social_posts'], loadChannels);
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -170,13 +181,23 @@ export function SocialPlatformPage({ platform }: { platform: SocialPlatform }) {
             Kênh {meta.name}
           </h1>
           <p>
-            Điền tên kênh và dán đường dẫn {meta.name} rồi lưu lại — AI CEO sẽ tự dùng đúng các link này để truy cập và đăng bài khi anh yêu cầu.
+            {platform === 'facebook'
+              ? 'Quản trị Fanpage chính thức qua Meta Graph API — AI CEO & Phòng Marketing lập kế hoạch, soạn bài, trình duyệt và đồng bộ dữ liệu thật.'
+              : `Điền tên kênh và dán đường dẫn ${meta.name} rồi lưu lại — AI CEO sẽ tự dùng đúng các link này để truy cập và đăng bài khi anh yêu cầu.`}
           </p>
         </div>
         <span className="badge blue">{channels.length} kênh đã lưu</span>
       </div>
 
-      {/* Form thêm kênh siêu gọn: Tên kênh + Link kênh + Lưu */}
+      {platform === 'facebook' ? (
+        loading ? (
+          <div className="empty">Đang tải Facebook Marketing Manager...</div>
+        ) : (
+          <FacebookPagesPanel pages={channels} posts={fbPosts} onChanged={loadChannels} />
+        )
+      ) : (
+        <>
+          {/* Form thêm kênh siêu gọn: Tên kênh + Link kênh + Lưu */}
       <section className="card" style={{ padding: '18px 20px' }}>
         <form onSubmit={handleAdd} className="stack" style={{ gap: 12 }}>
           <div className="strong small" style={{ color: 'var(--ink)' }}>
@@ -368,6 +389,8 @@ export function SocialPlatformPage({ platform }: { platform: SocialPlatform }) {
           </div>
         )}
       </section>
+        </>
+      )}
     </div>
   );
 }
