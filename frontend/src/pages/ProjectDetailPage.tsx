@@ -133,12 +133,12 @@ export function ProjectDetailPage() {
     );
   }
 
-  const tabs: { key: ProjectTab; label: string }[] = [
-    { key: 'overview', label: 'Tổng quan' },
-    { key: 'tasks', label: `Công việc (${project.tasks.length})` },
-    { key: 'people', label: `Nhân sự (${project.agents.length})` },
-    { key: 'docs', label: `Tài liệu (${project.documents.length})` },
-    { key: 'knowledge', label: `Tri thức (${project.knowledge.length})` },
+  const tabs: { key: ProjectTab; label: string; short: string; count?: number }[] = [
+    { key: 'overview', label: 'Tổng quan', short: 'Tổng quan' },
+    { key: 'tasks', label: `Công việc (${project.tasks.length})`, short: 'Việc', count: project.tasks.length },
+    { key: 'people', label: `Nhân sự (${project.agents.length})`, short: 'Nhân sự', count: project.agents.length },
+    { key: 'docs', label: `Tài liệu (${project.documents.length})`, short: 'Tài liệu', count: project.documents.length },
+    { key: 'knowledge', label: `Tri thức (${project.knowledge.length})`, short: 'Tri thức', count: project.knowledge.length },
   ];
 
   return (
@@ -155,18 +155,20 @@ export function ProjectDetailPage() {
           </p>
         </div>
         <div className="row wrap pd-actions" style={{ gap: 8 }}>
-          <button type="button" className="btn pd-edit" onClick={openEditModal}>
+          <button type="button" className="btn pd-edit" onClick={openEditModal} title="Sửa dự án" aria-label="Sửa dự án">
             <Pencil className="icon" />
-            Sửa dự án
+            <span className="pd-label-pc">Sửa dự án</span>
           </button>
           <button
             type="button"
             className="btn ghost pd-delete"
             style={{ color: 'var(--danger)' }}
             onClick={() => setDeleteOpen(true)}
+            title="Xóa dự án"
+            aria-label="Xóa dự án"
           >
             <Trash2 className="icon" />
-            Xóa
+            <span className="pd-label-pc">Xóa</span>
           </button>
           <Link className="btn primary pd-chat" to={`/ceo?projectId=${project.id}`}>
             <Bot className="icon" />
@@ -185,7 +187,11 @@ export function ProjectDetailPage() {
             className={`tab ${tab === t.key ? 'active' : ''}`}
             onClick={() => setTab(t.key)}
           >
-            {t.label}
+            <span className="pd-label-pc">{t.label}</span>
+            <span className="pd-tab-mb">
+              {typeof t.count === 'number' ? <b>{t.count}</b> : <b>•</b>}
+              <span>{t.short}</span>
+            </span>
           </button>
         ))}
       </div>

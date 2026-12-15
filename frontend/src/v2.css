@@ -23623,6 +23623,83 @@ button.zcd-kpi.clickable.is-error.active {
     height: 14px !important;
     flex: 0 0 auto;
   }
+
+  /* Project Detail Mobile Header: 1-row action bar + 5-col single-row tabs */
+  .pd-actions {
+    display: flex !important;
+    flex-wrap: nowrap !important;
+    align-items: center !important;
+    gap: 8px !important;
+    width: 100% !important;
+  }
+  .pd-actions .pd-chat {
+    order: -1 !important;
+    flex: 1 1 auto !important;
+    min-width: 0 !important;
+    height: 38px !important;
+    min-height: 38px !important;
+    padding: 0 12px !important;
+    border-radius: 10px !important;
+    font-size: 13px !important;
+    font-weight: 600 !important;
+    justify-content: center !important;
+    white-space: nowrap !important;
+  }
+  .pd-actions .pd-edit,
+  .pd-actions .pd-delete {
+    width: 38px !important;
+    min-width: 38px !important;
+    height: 38px !important;
+    min-height: 38px !important;
+    padding: 0 !important;
+    flex: 0 0 38px !important;
+    border-radius: 10px !important;
+    justify-content: center !important;
+  }
+  .tabs.pd-tabs {
+    display: grid !important;
+    grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
+    gap: 3px !important;
+    padding: 3px !important;
+    border-radius: 11px !important;
+    background: var(--surface-subtle, #f1f5f9) !important;
+    border: 1px solid var(--border) !important;
+    margin-bottom: 12px !important;
+  }
+  .tabs.pd-tabs .tab {
+    border: 0 !important;
+    background: transparent !important;
+    border-radius: 8px !important;
+    padding: 6px 2px !important;
+    justify-content: center !important;
+    min-width: 0 !important;
+  }
+  .tabs.pd-tabs .tab.active {
+    background: var(--primary, #0056e0) !important;
+    color: #ffffff !important;
+    box-shadow: 0 2px 6px rgba(0, 86, 224, 0.22);
+  }
+  .pd-tab-mb {
+    display: flex !important;
+    flex-direction: column;
+    align-items: center;
+    gap: 1px;
+    line-height: 1.2;
+  }
+  .pd-tab-mb b {
+    font-size: 12.5px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+  .pd-tab-mb span {
+    font-size: 10px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+}
+
+.pd-tab-mb {
+  display: none;
 }
 
 /* ==========================================================================
@@ -24141,4 +24218,81 @@ button.zcd-kpi.clickable.is-error.active {
     height: 14px !important;
     flex: 0 0 auto;
   }
+
+  /* Project Detail Mobile Header: 1-row action bar + 5-col single-row tabs */
+  .pd-actions {
+    display: flex !important;
+    flex-wrap: nowrap !important;
+    align-items: center !important;
+    gap: 8px !important;
+    width: 100% !important;
+  }
+  .pd-actions .pd-chat {
+    order: -1 !important;
+    flex: 1 1 auto !important;
+    min-width: 0 !important;
+    height: 38px !important;
+    min-height: 38px !important;
+    padding: 0 12px !important;
+    border-radius: 10px !important;
+    font-size: 13px !important;
+    font-weight: 600 !important;
+    justify-content: center !important;
+    white-space: nowrap !important;
+  }
+  .pd-actions .pd-edit,
+  .pd-actions .pd-delete {
+    width: 38px !important;
+    min-width: 38px !important;
+    height: 38px !important;
+    min-height: 38px !important;
+    padding: 0 !important;
+    flex: 0 0 38px !important;
+    border-radius: 10px !important;
+    justify-content: center !important;
+  }
+  .tabs.pd-tabs {
+    display: grid !important;
+    grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
+    gap: 3px !important;
+    padding: 3px !important;
+    border-radius: 11px !important;
+    background: var(--surface-subtle, #f1f5f9) !important;
+    border: 1px solid var(--border) !important;
+    margin-bottom: 12px !important;
+  }
+  .tabs.pd-tabs .tab {
+    border: 0 !important;
+    background: transparent !important;
+    border-radius: 8px !important;
+    padding: 6px 2px !important;
+    justify-content: center !important;
+    min-width: 0 !important;
+  }
+  .tabs.pd-tabs .tab.active {
+    background: var(--primary, #0056e0) !important;
+    color: #ffffff !important;
+    box-shadow: 0 2px 6px rgba(0, 86, 224, 0.22);
+  }
+  .pd-tab-mb {
+    display: flex !important;
+    flex-direction: column;
+    align-items: center;
+    gap: 1px;
+    line-height: 1.2;
+  }
+  .pd-tab-mb b {
+    font-size: 12.5px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+  .pd-tab-mb span {
+    font-size: 10px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+}
+
+.pd-tab-mb {
+  display: none;
 }
