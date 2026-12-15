@@ -260,26 +260,29 @@ export function ZaloGroupsPage() {
   return (
     <div className="zg-page m-bleed">
       {/* Page Head */}
-      <div className="pagehead">
+      <div className="pagehead zg-pagehead">
         <div>
           <div className="eyebrow">KÊNH ZALO</div>
           <h1>Nhóm & Danh bạ</h1>
           <p>Quản lý tập trung nhóm Zalo đã tham gia, phân quyền đăng bài và danh bạ lead đồng bộ.</p>
         </div>
-        <div className="row wrap" style={{ gap: 8 }}>
+        <div className="row zg-head-actions" style={{ gap: 6 }}>
           <button
             type="button"
-            className="btn"
+            className="btn zg-refresh-btn"
+            title="Làm mới"
+            aria-label="Làm mới"
             onClick={() => {
               setLoading(true);
               void loadData();
             }}
           >
             <RefreshCw className="icon" />
-            Làm mới
+            <span className="pd-label-pc">Làm mới</span>
           </button>
-          <Link to="/zalo/accounts" className="btn primary">
-            Đồng bộ từ Zalo
+          <Link to="/zalo/accounts" className="btn primary zg-sync-btn">
+            <span className="pd-label-pc">Đồng bộ từ Zalo</span>
+            <span className="pd-label-mb">Đồng bộ</span>
           </Link>
         </div>
       </div>
