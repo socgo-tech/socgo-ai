@@ -107,6 +107,7 @@ export function FacebookPagesPanel({
   const [formPageUrl, setFormPageUrl] = useState('');
   const [formToken, setFormToken] = useState('');
   const [formAppId, setFormAppId] = useState('');
+  const [formAppSecret, setFormAppSecret] = useState('');
   const [formGraphVer, setFormGraphVer] = useState('v27.0');
   const [formDailyLimit, setFormDailyLimit] = useState(3);
   const [formTimezone, setFormTimezone] = useState('Asia/Ho_Chi_Minh');
@@ -119,6 +120,7 @@ export function FacebookPagesPanel({
   // Update Token modal state
   const [tokenModalAcc, setTokenModalAcc] = useState<SocialAccount | null>(null);
   const [newTokenValue, setNewTokenValue] = useState('');
+  const [newAppSecretValue, setNewAppSecretValue] = useState('');
   const [updatingToken, setUpdatingToken] = useState(false);
 
   // Attempts modal state
@@ -189,6 +191,7 @@ export function FacebookPagesPanel({
     setFormPageUrl(existing?.profile_url || '');
     setFormToken('');
     setFormAppId(existing?.meta_app_id || '');
+    setFormAppSecret('');
     setFormGraphVer(existing?.graph_api_version || 'v27.0');
     setFormDailyLimit(existing?.daily_post_limit || 3);
     setFormTimezone(existing?.timezone || 'Asia/Ho_Chi_Minh');
@@ -210,6 +213,7 @@ export function FacebookPagesPanel({
         page_id: formPageId.trim(),
         access_token: formToken.trim(),
         meta_app_id: formAppId.trim() || undefined,
+        meta_app_secret: formAppSecret.trim() || undefined,
         graph_api_version: formGraphVer.trim() || 'v27.0',
       });
       setTestResult(res);
@@ -242,6 +246,7 @@ export function FacebookPagesPanel({
         page_url: formPageUrl.trim() || undefined,
         access_token: formToken.trim(),
         meta_app_id: formAppId.trim() || undefined,
+        meta_app_secret: formAppSecret.trim() || undefined,
         graph_api_version: formGraphVer.trim() || 'v27.0',
         daily_post_limit: formDailyLimit,
         timezone: formTimezone.trim() || 'Asia/Ho_Chi_Minh',
@@ -269,9 +274,11 @@ export function FacebookPagesPanel({
         access_token: newTokenValue.trim(),
         graph_api_version: tokenModalAcc.graph_api_version || 'v27.0',
         meta_app_id: tokenModalAcc.meta_app_id || undefined,
+        meta_app_secret: newAppSecretValue.trim() || undefined,
       });
       setTokenModalAcc(null);
       setNewTokenValue('');
+      setNewAppSecretValue('');
       await onChanged();
       showToast('Đã cập nhật & xác minh Token mới thành công.');
     } catch (err) {
@@ -752,14 +759,28 @@ export function FacebookPagesPanel({
                               </div>
                               <div className="fbp-meta-grid tiny muted">
                                 <span>
-                                  Loại Token: <b>{a.token_type || 'PAGE'}</b>
+                                  Loại Token:{' '}
+                                  <b>{a.token_type ? a.token_type : 'Chưa xác minh'}</b>
+                                </span>
+                                <span>
+                                  Trạng thái Token:{' '}
+                                  <b>
+                                    {a.verification_flags?.is_valid === true
+                                      ? 'Hợp lệ (is_valid = true)'
+                                      : a.verification_flags?.is_valid === false
+                                        ? 'Không hợp lệ / Đã thu hồi'
+                                        : 'Chưa xác minh'}
+                                  </b>
                                 </span>
                                 <span>
                                   Hạn Token:{' '}
                                   <b>
                                     {a.token_expires_at
                                       ? formatDateVi(a.token_expires_at)
-                                      : 'Không cố định'}
+                                      : a.verification_flags?.debug_token_checked &&
+                                          a.verification_flags?.token_never_expires
+                                        ? 'Không hết hạn (Never)'
+                                        : 'Chưa xác minh'}
                                   </b>
                                 </span>
                                 <span>
@@ -767,14 +788,22 @@ export function FacebookPagesPanel({
                                   <b>
                                     {a.data_access_expires_at
                                       ? formatDateVi(a.data_access_expires_at)
-                                      : 'Chưa có'}
+                                      : 'Chưa xác minh'}
                                   </b>
                                 </span>
                                 <span>
-                                  Xác minh: <b>{fmtDateTime(a.last_verified_at)}</b>
+                                  Xác minh gần nhất: <b>{fmtDateTime(a.last_verified_at)}</b>
+                                </span>
+                                <span>
+                                  debug_token:{' '}
+                                  <b>
+                                    {a.verification_flags?.debug_token_checked
+                                      ? 'Đã xác minh'
+                                      : 'Chưa xác minh'}
+                                  </b>
                                 </span>
                               </div>
-                              {(a.granted_scopes || []).length > 0 && (
+                              {(a.granted_scopes || []).length > 0 ? (
                                 <div className="row wrap" style={{ gap: 4 }}>
                                   {(a.granted_scopes || []).map((sc) => (
                                     <span
@@ -785,6 +814,11 @@ export function FacebookPagesPanel({
                                       {sc}
                                     </span>
                                   ))}
+                                </div>
+                              ) : (
+                                <div className="tiny muted">
+                                  Quyền (scopes): <b>Chưa xác minh</b> (cấu hình Meta App Secret
+                                  phía backend để đọc từ debug_token).
                                 </div>
                               )}
                             </div>
@@ -1261,6 +1295,16 @@ export function FacebookPagesPanel({
                   />
                 </label>
               </div>
+              <label className="zjg-field">
+                <span>Meta App Secret (tùy chọn — bật debug_token, mã hóa AES-256-GCM backend)</span>
+                <input
+                  type="password"
+                  className="field"
+                  placeholder="Để trống nếu đã cấu hình META_APP_SECRET trên server..."
+                  value={formAppSecret}
+                  onChange={(e) => setFormAppSecret(e.target.value)}
+                />
+              </label>
               <div className="grid2">
                 <label className="zjg-field">
                   <span>Giới hạn bài/ngày (mặc định 3)</span>
@@ -1366,6 +1410,16 @@ export function FacebookPagesPanel({
                   value={newTokenValue}
                   onChange={(e) => setNewTokenValue(e.target.value)}
                   required
+                />
+              </label>
+              <label className="zjg-field">
+                <span>Meta App Secret (tùy chọn — bật debug_token)</span>
+                <input
+                  type="password"
+                  className="field"
+                  placeholder="Để trống để giữ nguyên hoặc dùng META_APP_SECRET trên server..."
+                  value={newAppSecretValue}
+                  onChange={(e) => setNewAppSecretValue(e.target.value)}
                 />
               </label>
               <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>

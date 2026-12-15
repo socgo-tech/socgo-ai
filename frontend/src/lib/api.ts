@@ -1327,6 +1327,7 @@ export const api = {
     page_id: string;
     access_token: string;
     meta_app_id?: string;
+    meta_app_secret?: string;
     graph_api_version?: string;
     granted_scopes?: string[];
   }) {
@@ -1346,6 +1347,7 @@ export const api = {
           page_url?: string;
           access_token: string;
           meta_app_id?: string;
+          meta_app_secret?: string;
           graph_api_version?: string;
           daily_post_limit?: number;
           timezone?: string;
@@ -1367,7 +1369,12 @@ export const api = {
   },
   async socialFacebookUpdateToken(
     accountId: string,
-    payload: { access_token: string; graph_api_version?: string; meta_app_id?: string },
+    payload: {
+      access_token: string;
+      graph_api_version?: string;
+      meta_app_id?: string;
+      meta_app_secret?: string;
+    },
   ) {
     const res = await request<{ data: SocialAccount }>(
       `/social/facebook/accounts/${encodeURIComponent(accountId)}/token`,

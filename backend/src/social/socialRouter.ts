@@ -141,6 +141,7 @@ const fbTestConnectionSchema = z.object({
   page_id: z.string().trim().min(3, 'Page ID không hợp lệ.'),
   access_token: z.string().trim().min(20, 'Page Access Token không hợp lệ.'),
   meta_app_id: z.string().trim().optional().default(''),
+  meta_app_secret: z.string().trim().optional().default(''),
   graph_api_version: z.string().trim().optional().default(DEFAULT_META_GRAPH_API_VERSION),
   granted_scopes: z.array(z.string()).optional(),
 });
@@ -151,11 +152,13 @@ socialRouter.post('/facebook/test-connection', async (req, res, next) => {
     const body = fbTestConnectionSchema.parse(req.body || {});
     const client = new FacebookGraphClient({
       graphApiVersion: normalizeGraphApiVersion(body.graph_api_version),
+      appSecret: body.meta_app_secret || undefined,
     });
     const result = await client.testConnection({
       pageId: body.page_id,
       accessToken: body.access_token,
       metaAppId: body.meta_app_id,
+      metaAppSecret: body.meta_app_secret || undefined,
       graphApiVersion: body.graph_api_version,
       declaredScopes: body.granted_scopes,
     });
@@ -172,6 +175,7 @@ const fbConnectSchema = z.object({
   page_url: z.string().trim().optional(),
   access_token: z.string().trim().min(20, 'Mã truy cập không hợp lệ.'),
   meta_app_id: z.string().trim().optional().default(''),
+  meta_app_secret: z.string().trim().optional().default(''),
   graph_api_version: z.string().trim().optional().default(DEFAULT_META_GRAPH_API_VERSION),
   daily_post_limit: z.number().int().min(1).max(50).optional().default(3),
   timezone: z.string().trim().optional().default('Asia/Ho_Chi_Minh'),
@@ -188,11 +192,15 @@ socialRouter.post('/facebook/connect', async (req, res, next) => {
 
     // Mode A: Direct Page ID + Token (Official Facebook Marketing Manager V1.0 flow)
     if (body.page_id) {
-      const client = new FacebookGraphClient({ graphApiVersion: version });
+      const client = new FacebookGraphClient({
+        graphApiVersion: version,
+        appSecret: body.meta_app_secret || undefined,
+      });
       const check = await client.testConnection({
         pageId: body.page_id,
         accessToken: body.access_token,
         metaAppId: body.meta_app_id,
+        metaAppSecret: body.meta_app_secret || undefined,
         graphApiVersion: version,
         declaredScopes: body.granted_scopes,
       });
@@ -230,7 +238,7 @@ socialRouter.post('/facebook/connect', async (req, res, next) => {
         daily_post_limit: body.daily_post_limit ?? 3,
         auto_publish_enabled: body.auto_publish_enabled ?? false,
         require_approval: body.require_approval ?? true,
-        granted_scopes: check.granted_scopes,
+        granted_scopes: check.debug_token_checked ? check.granted_scopes : [],
         token_type: check.token_type,
         token_expires_at: check.token_expires_at,
         data_access_expires_at: check.data_access_expires_at,
@@ -239,8 +247,15 @@ socialRouter.post('/facebook/connect', async (req, res, next) => {
         last_error_subcode: '',
         last_error_message: '',
         last_fbtrace_id: '',
+        verification_flags: {
+          is_valid: check.is_valid,
+          debug_token_checked: check.debug_token_checked,
+          token_never_expires: check.token_never_expires,
+          scopes_verified: check.scopes_verified,
+        },
         enabled: true,
         access_token: body.access_token,
+        ...(body.meta_app_secret ? { app_secret: body.meta_app_secret } : {}),
       };
 
       const saved = existing
@@ -343,15 +358,20 @@ socialRouter.patch('/facebook/accounts/:id/token', async (req, res, next) => {
         access_token: z.string().trim().min(20, 'Page Access Token không hợp lệ.'),
         graph_api_version: z.string().trim().optional(),
         meta_app_id: z.string().trim().optional(),
+        meta_app_secret: z.string().trim().optional(),
       })
       .parse(req.body || {});
     const acc = await socialRepo.getAccount(req.params.id);
     const version = normalizeGraphApiVersion(body.graph_api_version || acc.graph_api_version);
-    const client = new FacebookGraphClient({ graphApiVersion: version });
+    const client = new FacebookGraphClient({
+      graphApiVersion: version,
+      appSecret: body.meta_app_secret || undefined,
+    });
     const check = await client.testConnection({
       pageId: acc.platform_account_id,
       accessToken: body.access_token,
       metaAppId: body.meta_app_id || acc.meta_app_id,
+      metaAppSecret: body.meta_app_secret || undefined,
       graphApiVersion: version,
     });
     if (!check.ok) {
@@ -363,11 +383,12 @@ socialRouter.patch('/facebook/accounts/:id/token', async (req, res, next) => {
     }
     const updated = await socialRepo.updateAccount(acc.id, {
       access_token: body.access_token,
+      ...(body.meta_app_secret ? { app_secret: body.meta_app_secret } : {}),
       graph_api_version: version,
       meta_app_id: check.meta_app_id || body.meta_app_id || acc.meta_app_id,
       connection_status: 'CONNECTED',
       status: 'active',
-      granted_scopes: check.granted_scopes,
+      granted_scopes: check.debug_token_checked ? check.granted_scopes : [],
       token_type: check.token_type,
       token_expires_at: check.token_expires_at,
       data_access_expires_at: check.data_access_expires_at,
@@ -376,6 +397,12 @@ socialRouter.patch('/facebook/accounts/:id/token', async (req, res, next) => {
       last_error_subcode: '',
       last_error_message: '',
       last_fbtrace_id: '',
+      verification_flags: {
+        is_valid: check.is_valid,
+        debug_token_checked: check.debug_token_checked,
+        token_never_expires: check.token_never_expires,
+        scopes_verified: check.scopes_verified,
+      },
     });
     await socialRepo.writeAuditLog({
       actor_id: actor.id,

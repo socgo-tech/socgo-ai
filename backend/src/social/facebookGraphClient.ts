@@ -207,6 +207,9 @@ export interface FacebookConnectionTestResult {
   graph_api_version: string;
   meta_app_id: string;
   token_type: string;
+  is_valid: boolean | null;
+  token_never_expires: boolean;
+  scopes_verified: boolean;
   granted_scopes: string[];
   token_expires_at: string | null;
   data_access_expires_at: string | null;
@@ -238,22 +241,35 @@ export interface FacebookPublishResponse {
 export function computeFacebookCapabilities(
   grantedScopes: string[] = [],
   connectionStatus: FacebookConnectionStatus = 'DISCONNECTED',
+  scopesVerified = true,
 ): FacebookCapabilities {
   const scopes = new Set(grantedScopes.map((s) => String(s).trim().toLowerCase()));
   const connected = connectionStatus === 'CONNECTED';
 
   const build = (required: string[], enabledLabel: string) => {
+    if (!connected) {
+      return {
+        enabled: false,
+        required_scopes: required,
+        missing_scopes: required,
+        status_label: 'Chưa kết nối API',
+      };
+    }
+    if (!scopesVerified && scopes.size === 0) {
+      return {
+        enabled: false,
+        required_scopes: required,
+        missing_scopes: [],
+        status_label: 'Chưa xác minh (cần debug_token)',
+      };
+    }
     const missing = required.filter((r) => !scopes.has(r));
-    const enabled = connected && missing.length === 0;
+    const enabled = missing.length === 0;
     return {
       enabled,
       required_scopes: required,
       missing_scopes: missing,
-      status_label: !connected
-        ? 'Chưa kết nối API'
-        : missing.length === 0
-          ? enabledLabel
-          : 'Cần bổ sung quyền API',
+      status_label: enabled ? enabledLabel : 'Cần bổ sung quyền API',
     };
   };
 
@@ -274,6 +290,7 @@ export function computeExpiryWarnings(account: {
   token_expires_at?: string | null;
   data_access_expires_at?: string | null;
   connection_status?: FacebookConnectionStatus;
+  is_valid?: boolean | null;
 }): string[] {
   const warnings: string[] = [];
   const now = Date.now();
@@ -294,7 +311,18 @@ export function computeExpiryWarnings(account: {
   };
   check(account.token_expires_at, 'Token Facebook');
   check(account.data_access_expires_at, 'Thời hạn truy cập dữ liệu (Data Access)');
-  if (account.connection_status && account.connection_status !== 'CONNECTED' && account.connection_status !== 'DISCONNECTED') {
+
+  if (account.is_valid === false || account.connection_status === 'TOKEN_INVALID') {
+    warnings.push('Token đã bị thu hồi hoặc không hợp lệ. Cần tạo và cập nhật Token mới ngay.');
+  } else if (account.connection_status === 'TOKEN_EXPIRED') {
+    warnings.push('Token hoặc quyền truy cập dữ liệu đã hết hạn. Cần cập nhật Token mới.');
+  } else if (account.connection_status === 'PERMISSION_MISSING') {
+    warnings.push('Token thiếu quyền API cần thiết. Cần cấp lại quyền trên Meta.');
+  } else if (
+    account.connection_status &&
+    account.connection_status !== 'CONNECTED' &&
+    account.connection_status !== 'DISCONNECTED'
+  ) {
     warnings.push(`Trạng thái kết nối hiện tại: ${account.connection_status}`);
   }
   return warnings;
@@ -372,19 +400,22 @@ export class FacebookGraphClient {
   }
 
   /**
-   * Test Page Access Token + Page ID + optional debug_token (when META_APP_SECRET is set).
+   * Test Page Access Token + Page ID + authoritative debug_token (when App Secret is configured).
+   * Never guesses token_type, scopes, or expiry when unverified.
    */
   async testConnection(params: {
     pageId: string;
     accessToken: string;
     metaAppId?: string;
+    metaAppSecret?: string;
     graphApiVersion?: string;
     declaredScopes?: string[];
   }): Promise<FacebookConnectionTestResult> {
     const version = normalizeGraphApiVersion(params.graphApiVersion || this.graphVersion);
     const pageId = String(params.pageId || '').trim();
     const accessToken = String(params.accessToken || '').trim();
-    const metaAppId = String(params.metaAppId || '').trim();
+    const metaAppId = String(params.metaAppId || process.env.META_APP_ID || '').trim();
+    const effectiveAppSecret = String(params.metaAppSecret || this.appSecret || '').trim();
 
     if (!pageId || !accessToken) {
       return {
@@ -398,6 +429,9 @@ export class FacebookGraphClient {
         graph_api_version: version,
         meta_app_id: metaAppId,
         token_type: '',
+        is_valid: null,
+        token_never_expires: false,
+        scopes_verified: false,
         granted_scopes: [],
         token_expires_at: null,
         data_access_expires_at: null,
@@ -408,10 +442,11 @@ export class FacebookGraphClient {
     }
 
     const warnings: string[] = [];
-    let grantedScopes: string[] = Array.isArray(params.declaredScopes)
-      ? params.declaredScopes.filter(Boolean)
-      : [];
-    let tokenType = 'PAGE';
+    let grantedScopes: string[] = [];
+    let tokenType = '';
+    let isValid: boolean | null = null;
+    let tokenNeverExpires = false;
+    let scopesVerified = false;
     let tokenExpiresAt: string | null = null;
     let dataAccessExpiresAt: string | null = null;
     let debugChecked = false;
@@ -429,9 +464,10 @@ export class FacebookGraphClient {
     try {
       pageData = await this.requestJson(pageUrl.toString(), { method: 'GET' });
     } catch (err) {
-      const gErr = err instanceof FacebookGraphError
-        ? err
-        : new FacebookGraphError({ message: String(err) });
+      const gErr =
+        err instanceof FacebookGraphError
+          ? err
+          : new FacebookGraphError({ message: String(err) });
       return {
         ok: false,
         connection_status: gErr.connectionStatus,
@@ -443,6 +479,9 @@ export class FacebookGraphClient {
         graph_api_version: version,
         meta_app_id: resolvedAppId,
         token_type: '',
+        is_valid: gErr.isAuthError ? false : null,
+        token_never_expires: false,
+        scopes_verified: false,
         granted_scopes: [],
         token_expires_at: null,
         data_access_expires_at: null,
@@ -468,6 +507,9 @@ export class FacebookGraphClient {
         graph_api_version: version,
         meta_app_id: resolvedAppId,
         token_type: '',
+        is_valid: false,
+        token_never_expires: false,
+        scopes_verified: false,
         granted_scopes: [],
         token_expires_at: null,
         data_access_expires_at: null,
@@ -479,37 +521,39 @@ export class FacebookGraphClient {
       };
     }
 
-    // 2. Verify token identity via /me (ensures token belongs to this Page or admin user)
-    try {
-      const meUrl = new URL(`${this.baseUrl(version)}/me`);
-      meUrl.searchParams.set('fields', 'id,name');
-      meUrl.searchParams.set('access_token', accessToken);
-      const meData = await this.requestJson<{ id?: string; name?: string }>(meUrl.toString(), {
-        method: 'GET',
-      });
-      if (meData.id && meData.id !== returnedPageId) {
-        warnings.push(
-          'Token hiện tại có thể là User Token thay vì Page Access Token. Khuyến nghị dùng Page Access Token của đúng Fanpage.',
-        );
-        tokenType = 'USER_OR_OTHER';
-      }
-    } catch {
-      // Non-fatal if /me is restricted
-    }
-
-    // 3. Optional debug_token when META_APP_SECRET is configured on server
-    if (resolvedAppId && this.appSecret) {
+    // 2. Authoritative debug_token when App ID + App Secret are configured on backend
+    if (resolvedAppId && effectiveAppSecret) {
       try {
         const dbgUrl = new URL(`${this.baseUrl(version)}/debug_token`);
         dbgUrl.searchParams.set('input_token', accessToken);
-        dbgUrl.searchParams.set('access_token', `${resolvedAppId}|${this.appSecret}`);
+        dbgUrl.searchParams.set('access_token', `${resolvedAppId}|${effectiveAppSecret}`);
         const dbgRes = await this.requestJson<{ data?: Record<string, unknown> }>(
           dbgUrl.toString(),
           { method: 'GET' },
         );
         const info = dbgRes.data || {};
         debugChecked = true;
-        if (info.is_valid === false) {
+        isValid = Boolean(info.is_valid);
+        if (info.type) tokenType = String(info.type).toUpperCase();
+        if (info.app_id) resolvedAppId = String(info.app_id);
+        if (Array.isArray(info.scopes)) {
+          grantedScopes = info.scopes.map((s) => String(s));
+          scopesVerified = true;
+        }
+        if (typeof info.expires_at === 'number') {
+          if (info.expires_at === 0) {
+            tokenNeverExpires = true;
+            tokenExpiresAt = null;
+          } else if (info.expires_at > 0) {
+            tokenExpiresAt = new Date(info.expires_at * 1000).toISOString();
+          }
+        }
+        const dataExp = Number(info.data_access_expires_at || 0);
+        if (dataExp > 0) {
+          dataAccessExpiresAt = new Date(dataExp * 1000).toISOString();
+        }
+
+        if (!isValid) {
           return {
             ok: false,
             connection_status: 'TOKEN_INVALID',
@@ -520,32 +564,79 @@ export class FacebookGraphClient {
             followers_count: null,
             graph_api_version: version,
             meta_app_id: resolvedAppId,
-            token_type: String(info.type || 'PAGE'),
-            granted_scopes: [],
-            token_expires_at: null,
-            data_access_expires_at: null,
+            token_type: tokenType,
+            is_valid: false,
+            token_never_expires: tokenNeverExpires,
+            scopes_verified: scopesVerified,
+            granted_scopes: grantedScopes,
+            token_expires_at: tokenExpiresAt,
+            data_access_expires_at: dataAccessExpiresAt,
             debug_token_checked: true,
-            warnings: ['Meta debug_token báo Token không còn hợp lệ.'],
-            error_message: 'Token không hợp lệ theo Meta debug_token.',
+            warnings: ['Meta debug_token báo Token không hợp lệ hoặc đã bị thu hồi.'],
+            error_message: 'Token không hợp lệ hoặc đã bị thu hồi theo Meta debug_token.',
           };
         }
-        if (info.type) tokenType = String(info.type);
-        if (info.app_id) resolvedAppId = String(info.app_id);
-        if (Array.isArray(info.scopes)) {
-          grantedScopes = info.scopes.map((s) => String(s));
+
+        if (dataAccessExpiresAt && new Date(dataAccessExpiresAt).getTime() <= Date.now()) {
+          return {
+            ok: false,
+            connection_status: 'TOKEN_EXPIRED',
+            page_id: returnedPageId || pageId,
+            page_name: String(pageData.name || ''),
+            page_url: String(pageData.link || ''),
+            avatar: null,
+            followers_count: null,
+            graph_api_version: version,
+            meta_app_id: resolvedAppId,
+            token_type: tokenType,
+            is_valid: true,
+            token_never_expires: tokenNeverExpires,
+            scopes_verified: scopesVerified,
+            granted_scopes: grantedScopes,
+            token_expires_at: tokenExpiresAt,
+            data_access_expires_at: dataAccessExpiresAt,
+            debug_token_checked: true,
+            warnings: ['Thời hạn truy cập dữ liệu (data_access_expires_at) đã hết hạn.'],
+            error_message: 'Thời hạn truy cập dữ liệu (Data Access) của Token đã hết hạn.',
+          };
         }
-        const exp = Number(info.expires_at || 0);
-        if (exp > 0) tokenExpiresAt = new Date(exp * 1000).toISOString();
-        const dataExp = Number(info.data_access_expires_at || 0);
-        if (dataExp > 0) dataAccessExpiresAt = new Date(dataExp * 1000).toISOString();
-      } catch {
-        warnings.push('Không gọi được debug_token (kiểm tra META_APP_SECRET trên server).');
+      } catch (err) {
+        const msg = err instanceof Error ? redactToken(err.message) : 'Lỗi gọi debug_token';
+        warnings.push(`Không gọi được debug_token: ${msg}`);
       }
-    } else if (grantedScopes.length === 0) {
-      // Probe read capability safely without publishing
-      grantedScopes = ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts'];
+    }
+
+    // 3. Fallback token_type detection via /me?metadata=1 (official Meta metadata.type)
+    //    NEVER guesses USER_OR_OTHER! Leaves token_type empty ("Chưa xác minh") if uncertain.
+    if (!tokenType) {
+      try {
+        const meUrl = new URL(`${this.baseUrl(version)}/me`);
+        meUrl.searchParams.set('fields', 'id,name');
+        meUrl.searchParams.set('metadata', '1');
+        meUrl.searchParams.set('access_token', accessToken);
+        const meData = await this.requestJson<{
+          id?: string;
+          name?: string;
+          metadata?: { type?: string };
+        }>(meUrl.toString(), { method: 'GET' });
+
+        const metaType = String(meData.metadata?.type || '').toLowerCase();
+        if (metaType === 'page' || (meData.id && meData.id === returnedPageId)) {
+          tokenType = 'PAGE';
+        } else if (metaType === 'user') {
+          tokenType = 'USER';
+          warnings.push(
+            'Meta trả về đây là User Access Token. Khuyến nghị dùng Page Access Token của Fanpage.',
+          );
+        }
+      } catch {
+        // Non-fatal; keep tokenType empty ("Chưa xác minh")
+      }
+    }
+
+    if (!debugChecked) {
       warnings.push(
-        'Chưa cấu hình META_APP_SECRET trên server nên chưa tự đọc danh sách quyền qua debug_token.',
+        'Chưa xác minh debug_token (cần cấu hình Meta App Secret phía backend để đọc chính xác is_valid, expires_at, data_access_expires_at và scopes).',
       );
     }
 
@@ -562,6 +653,7 @@ export class FacebookGraphClient {
       token_expires_at: tokenExpiresAt,
       data_access_expires_at: dataAccessExpiresAt,
       connection_status: 'CONNECTED',
+      is_valid: isValid,
     });
 
     return {
@@ -575,6 +667,9 @@ export class FacebookGraphClient {
       graph_api_version: version,
       meta_app_id: resolvedAppId,
       token_type: tokenType,
+      is_valid: isValid,
+      token_never_expires: tokenNeverExpires,
+      scopes_verified: scopesVerified,
       granted_scopes: grantedScopes,
       token_expires_at: tokenExpiresAt,
       data_access_expires_at: dataAccessExpiresAt,
@@ -852,7 +947,7 @@ export class FacebookGraphClient {
       const u = new URL(`${this.baseUrl(version)}/${encodeURIComponent(params.pageId)}/posts`);
       u.searchParams.set(
         'fields',
-        'id,message,created_time,permalink_url,full_picture,shares,likes.summary(true),comments.summary(true)',
+        'id,message,created_time,permalink_url,full_picture,attachments{media{image{src}},subattachments{media{image{src}}}},shares,likes.summary(true),comments.summary(true)',
       );
       u.searchParams.set('limit', String(limit));
       u.searchParams.set('access_token', params.accessToken);
@@ -879,6 +974,26 @@ export class FacebookGraphClient {
           row.comments as { summary?: { total_count?: number } } | undefined
         )?.summary;
         const sharesObj = row.shares as { count?: number } | undefined;
+        const mediaSet = new Set<string>();
+        if (typeof row.full_picture === 'string' && row.full_picture.trim()) {
+          mediaSet.add(row.full_picture.trim());
+        }
+        const attData = (
+          row.attachments as {
+            data?: Array<{
+              media?: { image?: { src?: string } };
+              subattachments?: { data?: Array<{ media?: { image?: { src?: string } } }> };
+            }>;
+          } | undefined
+        )?.data;
+        if (Array.isArray(attData)) {
+          for (const att of attData) {
+            if (att?.media?.image?.src) mediaSet.add(att.media.image.src);
+            for (const sub of att?.subattachments?.data || []) {
+              if (sub?.media?.image?.src) mediaSet.add(sub.media.image.src);
+            }
+          }
+        }
         items.push({
           external_id: id,
           message: String(row.message || ''),
@@ -886,7 +1001,7 @@ export class FacebookGraphClient {
           permalink_url: String(
             row.permalink_url || `https://www.facebook.com/${id}`,
           ),
-          media_urls: row.full_picture ? [String(row.full_picture)] : [],
+          media_urls: Array.from(mediaSet),
           likes_count: Number(likesSummary?.total_count ?? 0),
           comments_count: Number(commentsSummary?.total_count ?? 0),
           shares_count: Number(sharesObj?.count ?? 0),

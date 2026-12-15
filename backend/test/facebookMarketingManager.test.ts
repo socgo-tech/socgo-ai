@@ -323,3 +323,176 @@ test('15. Worker pause/resume and URL/version normalization work accurately', ()
   assert.equal(normalizeGraphApiVersion('v27.0'), 'v27.0');
   assert.equal(normalizeGraphApiVersion('invalid'), DEFAULT_META_GRAPH_API_VERSION);
 });
+
+test('16. New Pages Experience Page Token returns PAGE via metadata.type (never USER_OR_OTHER)', async () => {
+  const mockFetch = makeMockFetch((url) => {
+    if (url.includes('/me?')) {
+      return {
+        body: {
+          id: '61559999999999', // New Pages Experience profile ID differs from classic Page ID
+          name: 'Socgo',
+          metadata: { type: 'page' },
+        },
+      };
+    }
+    return {
+      body: {
+        id: '103234235617073',
+        name: 'Socgo',
+        followers_count: 15179,
+      },
+    };
+  });
+  const client = new FacebookGraphClient({ fetchImpl: mockFetch, graphApiVersion: 'v27.0' });
+  const res = await client.testConnection({
+    pageId: '103234235617073',
+    accessToken: 'EAAMOCK_PAGE_TOKEN_1234567890',
+    metaAppId: '2095743081085099',
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.token_type, 'PAGE');
+  assert.equal(res.followers_count, 15179);
+  // Without App Secret, debug_token is NOT checked -> NEVER guess scopes or is_valid
+  assert.equal(res.debug_token_checked, false);
+  assert.equal(res.is_valid, null);
+  assert.equal(res.scopes_verified, false);
+  assert.deepEqual(res.granted_scopes, []);
+});
+
+test('17. debug_token with backend App Secret returns authoritative PAGE, is_valid, expires_at, data_access_expires_at, scopes', async () => {
+  const futureDataAccess = Math.floor(Date.now() / 1000) + 60 * 24 * 3600;
+  const mockFetch = makeMockFetch((url) => {
+    if (url.includes('/debug_token')) {
+      return {
+        body: {
+          data: {
+            app_id: '2095743081085099',
+            type: 'PAGE',
+            is_valid: true,
+            expires_at: 0,
+            data_access_expires_at: futureDataAccess,
+            scopes: [
+              'pages_show_list',
+              'pages_read_engagement',
+              'pages_manage_posts',
+              'public_profile',
+            ],
+          },
+        },
+      };
+    }
+    return {
+      body: {
+        id: '103234235617073',
+        name: 'Socgo',
+        followers_count: 15179,
+      },
+    };
+  });
+  const client = new FacebookGraphClient({
+    fetchImpl: mockFetch,
+    graphApiVersion: 'v27.0',
+    appSecret: 'MOCK_BACKEND_APP_SECRET',
+  });
+  const res = await client.testConnection({
+    pageId: '103234235617073',
+    accessToken: 'EAAMOCK_PAGE_TOKEN_1234567890',
+    metaAppId: '2095743081085099',
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.debug_token_checked, true);
+  assert.equal(res.is_valid, true);
+  assert.equal(res.token_type, 'PAGE');
+  assert.equal(res.token_never_expires, true);
+  assert.equal(res.token_expires_at, null);
+  assert.ok(res.data_access_expires_at);
+  assert.equal(res.scopes_verified, true);
+  assert.deepEqual(res.granted_scopes, [
+    'pages_show_list',
+    'pages_read_engagement',
+    'pages_manage_posts',
+    'public_profile',
+  ]);
+});
+
+test('18. Expired data_access_expires_at triggers TOKEN_EXPIRED and warning banner', async () => {
+  const pastDataAccess = Math.floor(Date.now() / 1000) - 3600;
+  const mockFetch = makeMockFetch((url) => {
+    if (url.includes('/debug_token')) {
+      return {
+        body: {
+          data: {
+            app_id: '2095743081085099',
+            type: 'PAGE',
+            is_valid: true,
+            expires_at: 0,
+            data_access_expires_at: pastDataAccess,
+            scopes: ['pages_manage_posts'],
+          },
+        },
+      };
+    }
+    return { body: { id: '103234235617073', name: 'Socgo' } };
+  });
+  const client = new FacebookGraphClient({
+    fetchImpl: mockFetch,
+    appSecret: 'MOCK_BACKEND_APP_SECRET',
+  });
+  const res = await client.testConnection({
+    pageId: '103234235617073',
+    accessToken: 'EAAMOCK_PAGE_TOKEN_1234567890',
+    metaAppId: '2095743081085099',
+  });
+  assert.equal(res.ok, false);
+  assert.equal(res.connection_status, 'TOKEN_EXPIRED');
+  const warnings = computeExpiryWarnings({
+    data_access_expires_at: new Date(pastDataAccess * 1000).toISOString(),
+    connection_status: 'TOKEN_EXPIRED',
+  });
+  assert.ok(warnings.some((w) => /hết hạn/i.test(w)));
+});
+
+test('19. syncPagePosts extracts multi-photo attachments + permalink_url without duplicates', async () => {
+  const mockFetch = makeMockFetch(() => ({
+    body: {
+      data: [
+        {
+          id: '103234235617073_999001',
+          message: 'Bài truyền thông SocGO',
+          created_time: '2026-12-15T03:00:00+0000',
+          permalink_url: 'https://www.facebook.com/socgo.official/posts/999001',
+          full_picture: 'https://cdn.example.com/img1.jpg',
+          attachments: {
+            data: [
+              {
+                media: { image: { src: 'https://cdn.example.com/img1.jpg' } },
+                subattachments: {
+                  data: [
+                    { media: { image: { src: 'https://cdn.example.com/img2.jpg' } } },
+                    { media: { image: { src: 'https://cdn.example.com/img3.jpg' } } },
+                  ],
+                },
+              },
+            ],
+          },
+          likes: { summary: { total_count: 18 } },
+          comments: { summary: { total_count: 4 } },
+          shares: { count: 2 },
+        },
+      ],
+    },
+  }));
+  const client = new FacebookGraphClient({ fetchImpl: mockFetch, graphApiVersion: 'v27.0' });
+  const synced = await client.syncPagePosts({
+    pageId: '103234235617073',
+    accessToken: 'EAAMOCK_PAGE_TOKEN_1234567890',
+  });
+  assert.equal(synced.length, 1);
+  assert.equal(synced[0].permalink_url, 'https://www.facebook.com/socgo.official/posts/999001');
+  assert.deepEqual(synced[0].media_urls, [
+    'https://cdn.example.com/img1.jpg',
+    'https://cdn.example.com/img2.jpg',
+    'https://cdn.example.com/img3.jpg',
+  ]);
+  assert.equal(synced[0].likes_count, 18);
+});

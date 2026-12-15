@@ -80,7 +80,10 @@ export function getFacebookWorkerStatus() {
   };
 }
 
-export function getDecryptedPageToken(acc: SocialAccount): string {
+export function getDecryptedPageCredentials(acc: SocialAccount): {
+  token: string;
+  appSecret: string;
+} {
   const raw = decryptSessionData(acc.encrypted_credentials);
   if (!raw) {
     throw new FacebookApiError(
@@ -89,12 +92,21 @@ export function getDecryptedPageToken(acc: SocialAccount): string {
     );
   }
   try {
-    const parsed = JSON.parse(raw) as { token?: string };
-    if (parsed.token) return parsed.token;
+    const parsed = JSON.parse(raw) as { token?: string; app_secret?: string };
+    if (parsed.token) {
+      return {
+        token: parsed.token,
+        appSecret: String(parsed.app_secret || process.env.META_APP_SECRET || '').trim(),
+      };
+    }
   } catch {
     // ignore
   }
   throw new FacebookApiError('Mã truy cập Page bị hỏng. Hãy cập nhật Token mới.', { code: 190 });
+}
+
+export function getDecryptedPageToken(acc: SocialAccount): string {
+  return getDecryptedPageCredentials(acc).token;
 }
 
 export interface FacebookPageInfo {
@@ -570,8 +582,11 @@ export async function runFacebookHealthCheck(accountId?: string) {
   for (const acc of accounts) {
     if (!acc.encrypted_credentials || !acc.platform_account_id) continue;
     let token = '';
+    let appSecret = '';
     try {
-      token = getDecryptedPageToken(acc);
+      const creds = getDecryptedPageCredentials(acc);
+      token = creds.token;
+      appSecret = creds.appSecret;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       await socialRepo.updateAccount(acc.id, {
@@ -579,6 +594,10 @@ export async function runFacebookHealthCheck(accountId?: string) {
         status: 'needs_auth',
         last_verified_at: new Date().toISOString(),
         last_error_message: msg,
+        verification_flags: {
+          ...(acc.verification_flags || {}),
+          is_valid: false,
+        },
       });
       results.push({ account_id: acc.id, ok: false, connection_status: 'TOKEN_INVALID', error: msg });
       continue;
@@ -586,11 +605,13 @@ export async function runFacebookHealthCheck(accountId?: string) {
 
     const client = new FacebookGraphClient({
       graphApiVersion: acc.graph_api_version || DEFAULT_META_GRAPH_API_VERSION,
+      appSecret,
     });
     const check = await client.testConnection({
       pageId: acc.platform_account_id,
       accessToken: token,
       metaAppId: acc.meta_app_id,
+      metaAppSecret: appSecret,
       graphApiVersion: acc.graph_api_version,
       declaredScopes: acc.granted_scopes,
     });
@@ -602,16 +623,38 @@ export async function runFacebookHealthCheck(accountId?: string) {
       avatar: check.avatar || acc.avatar,
       followers_count:
         check.followers_count !== null ? check.followers_count : acc.followers_count,
-      granted_scopes: check.granted_scopes.length ? check.granted_scopes : acc.granted_scopes,
-      token_type: check.token_type || acc.token_type,
-      token_expires_at: check.token_expires_at ?? acc.token_expires_at,
-      data_access_expires_at: check.data_access_expires_at ?? acc.data_access_expires_at,
+      granted_scopes: check.debug_token_checked ? check.granted_scopes : [],
+      token_type: check.token_type,
+      token_expires_at: check.token_expires_at,
+      data_access_expires_at: check.data_access_expires_at,
       last_verified_at: nowIso,
       last_error_code: check.error_code || '',
       last_error_subcode: check.error_subcode || '',
       last_error_message: check.error_message || '',
       last_fbtrace_id: check.fbtrace_id || '',
+      verification_flags: {
+        is_valid: check.is_valid,
+        debug_token_checked: check.debug_token_checked,
+        token_never_expires: check.token_never_expires,
+        scopes_verified: check.scopes_verified,
+      },
     });
+
+    if (!check.ok) {
+      await socialRepo.writeAuditLog({
+        actor_name: 'FacebookHealthCheck',
+        actor_role: 'system',
+        action: 'facebook_token_alert',
+        resource_type: 'social_account',
+        resource_id: acc.id,
+        summary: `Cảnh báo kết nối Fanpage ${acc.name} (${check.connection_status}): ${check.error_message || 'Token không hợp lệ hoặc hết hạn.'}`,
+        metadata: {
+          connection_status: check.connection_status,
+          is_valid: check.is_valid,
+          data_access_expires_at: check.data_access_expires_at,
+        },
+      });
+    }
 
     broadcastRealtime('social_accounts', 'UPDATE', acc.id);
     results.push({

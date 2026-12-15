@@ -969,6 +969,12 @@ export interface SocialAccount {
   last_error_subcode?: string;
   last_error_message?: string;
   last_fbtrace_id?: string;
+  verification_flags?: {
+    is_valid?: boolean | null;
+    debug_token_checked?: boolean;
+    token_never_expires?: boolean;
+    scopes_verified?: boolean;
+  };
   expiry_warnings?: string[];
   capabilities?: FacebookCapabilities;
   enabled: boolean;
@@ -1088,6 +1094,9 @@ export interface FacebookTestConnectionResult {
   graph_api_version: string;
   meta_app_id: string;
   token_type: string;
+  is_valid: boolean | null;
+  token_never_expires: boolean;
+  scopes_verified: boolean;
   granted_scopes: string[];
   token_expires_at: string | null;
   data_access_expires_at: string | null;

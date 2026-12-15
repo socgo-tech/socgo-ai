@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { getPool, pgDb, type PgClient } from '../db/pgClient.js';
 import { config } from '../config.js';
 import { AppError } from '../utils/errors.js';
-import { encryptSessionData } from '../zalo/crypto.js';
+import { decryptSessionData, encryptSessionData } from '../zalo/crypto.js';
 import {
   computeExpiryWarnings,
   computeFacebookCapabilities,
@@ -34,6 +34,14 @@ export function sanitizeSocialAccount(acc: SocialAccount): PublicSocialAccount {
         ? 'TOKEN_INVALID'
         : 'DISCONNECTED');
 
+  const vFlags = (rest.verification_flags || {}) as {
+    is_valid?: boolean | null;
+    debug_token_checked?: boolean;
+    token_never_expires?: boolean;
+    scopes_verified?: boolean;
+  };
+  const scopesVerified = Boolean(vFlags.scopes_verified ?? vFlags.debug_token_checked);
+
   const safeAccount: PublicSocialAccount = {
     ...rest,
     connection_status: connStatus,
@@ -50,11 +58,13 @@ export function sanitizeSocialAccount(acc: SocialAccount): PublicSocialAccount {
     safeAccount.capabilities = computeFacebookCapabilities(
       safeAccount.granted_scopes,
       connStatus,
+      scopesVerified,
     );
     safeAccount.expiry_warnings = computeExpiryWarnings({
       token_expires_at: safeAccount.token_expires_at,
       data_access_expires_at: safeAccount.data_access_expires_at,
       connection_status: connStatus,
+      is_valid: vFlags.is_valid ?? null,
     });
   }
 
@@ -141,12 +151,19 @@ class SocialRepository {
     token_expires_at?: string | null;
     data_access_expires_at?: string | null;
     last_verified_at?: string | null;
+    verification_flags?: Record<string, unknown>;
     access_token?: string;
+    app_secret?: string;
     daily_post_limit?: number;
     notes?: string;
   }): Promise<SocialAccount> {
     const encrypted = data.access_token?.trim()
-      ? encryptSessionData(JSON.stringify({ token: data.access_token.trim() }))
+      ? encryptSessionData(
+          JSON.stringify({
+            token: data.access_token.trim(),
+            ...(data.app_secret?.trim() ? { app_secret: data.app_secret.trim() } : {}),
+          }),
+        )
       : null;
     const isFb = data.platform === 'facebook';
     const connStatus: FacebookConnectionStatus =
@@ -179,6 +196,7 @@ class SocialRepository {
         token_expires_at: data.token_expires_at ?? null,
         data_access_expires_at: data.data_access_expires_at ?? null,
         last_verified_at: data.last_verified_at ?? null,
+        verification_flags: data.verification_flags ?? {},
         enabled: true,
         daily_post_limit: data.daily_post_limit ?? (isFb ? 3 : 5),
         notes: (data.notes || '').trim(),
@@ -190,9 +208,13 @@ class SocialRepository {
 
   async updateAccount(
     id: string,
-    patch: Partial<SocialAccount> & { access_token?: string; clear_credentials?: boolean },
+    patch: Partial<SocialAccount> & {
+      access_token?: string;
+      app_secret?: string;
+      clear_credentials?: boolean;
+    },
   ): Promise<SocialAccount> {
-    const { access_token, clear_credentials, ...rest } = patch;
+    const { access_token, app_secret, clear_credentials, ...rest } = patch;
     const finalPatch: Record<string, unknown> = {
       ...rest,
       updated_at: new Date().toISOString(),
@@ -209,11 +231,32 @@ class SocialRepository {
       finalPatch.token_type = '';
       finalPatch.token_expires_at = null;
       finalPatch.data_access_expires_at = null;
-    } else if (access_token && access_token.trim()) {
-      finalPatch.encrypted_credentials = encryptSessionData(
-        JSON.stringify({ token: access_token.trim() }),
-      );
-      finalPatch.connection_mode = 'api_token';
+      finalPatch.verification_flags = {};
+    } else if ((access_token && access_token.trim()) || (app_secret && app_secret.trim())) {
+      let existingToken = '';
+      let existingSecret = '';
+      try {
+        const cur = await this.getAccount(id);
+        const raw = decryptSessionData(cur.encrypted_credentials);
+        if (raw) {
+          const parsed = JSON.parse(raw) as { token?: string; app_secret?: string };
+          existingToken = parsed.token || '';
+          existingSecret = parsed.app_secret || '';
+        }
+      } catch {
+        // ignore
+      }
+      const nextToken = access_token?.trim() || existingToken;
+      const nextSecret = app_secret?.trim() || existingSecret;
+      if (nextToken) {
+        finalPatch.encrypted_credentials = encryptSessionData(
+          JSON.stringify({
+            token: nextToken,
+            ...(nextSecret ? { app_secret: nextSecret } : {}),
+          }),
+        );
+        finalPatch.connection_mode = 'api_token';
+      }
     }
     const res = await this.db()
       .from('social_accounts')
