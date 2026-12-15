@@ -157,14 +157,19 @@ export function ZaloCampaignProjectPanel({ campaignIds, onChanged }: Props) {
       <section className="card" style={{ marginBottom: 16, display: 'flex', flexDirection: 'column', gap: 14 }}>
         {/* Header đồng bộ */}
         <div className="between wrap" style={{ gap: 10, alignItems: 'center' }}>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <div className="row wrap" style={{ gap: 8, alignItems: 'center' }}>
-              <span className="tasks-code-chip">{camp.code}</span>
-              <h2 style={{ margin: 0, fontSize: 16 }}>{camp.title}</h2>
-              <span className={`badge ${st.badge}`}>{st.label}</span>
-              <span className="tiny muted">{ZALO_TASK_TYPE_LABELS[camp.task_type] || camp.task_type}</span>
+          <div className="zcp-head-info">
+            <div className="zcp-title-row">
+              <div className="zcp-title-left">
+                <span className="tasks-code-chip">{camp.code}</span>
+                <h2 className="zcp-title">{camp.title}</h2>
+              </div>
+              <span className={`badge ${st.badge} zcp-status-badge`}>{st.label}</span>
+              <span className="tiny muted pd-label-pc">{ZALO_TASK_TYPE_LABELS[camp.task_type] || camp.task_type}</span>
             </div>
-            <div className="row wrap tiny muted" style={{ gap: 12 }}>
+            <div className="zcp-meta-row tiny muted">
+              <span className="pd-label-mb" style={{ fontWeight: 600, color: 'var(--ink)' }}>
+                {ZALO_TASK_TYPE_LABELS[camp.task_type] || camp.task_type}
+              </span>
               <span className="row" style={{ gap: 4 }}>
                 <CalendarClock style={{ width: 13, height: 13 }} /> {camp.start_time}–{camp.end_time}
               </span>
@@ -175,18 +180,18 @@ export function ZaloCampaignProjectPanel({ campaignIds, onChanged }: Props) {
                 <Gauge style={{ width: 13, height: 13 }} /> {camp.daily_limit}/ngày
               </span>
               {camp.target_source && (
-                <span className="row" style={{ gap: 4 }}>
-                  <Users style={{ width: 13, height: 13 }} /> {camp.target_source}
+                <span className="row zcp-meta-src" style={{ gap: 4 }}>
+                  <Users style={{ width: 13, height: 13, flexShrink: 0 }} />
+                  <span className="truncate">{camp.target_source}</span>
                 </span>
               )}
             </div>
           </div>
 
-          <div className="row wrap" style={{ gap: 8 }}>
+          <div className="zcp-head-actions">
             {campaignIds.length > 1 && (
               <select
-                className="field"
-                style={{ width: 'auto', minWidth: 130, height: 32, padding: '0 8px', fontSize: 12.5 }}
+                className="field zcp-camp-select"
                 value={selectedId}
                 onChange={(e) => setSelectedId(e.target.value)}
               >
@@ -198,23 +203,27 @@ export function ZaloCampaignProjectPanel({ campaignIds, onChanged }: Props) {
               </select>
             )}
             {camp.status === 'running' && (
-              <button type="button" className="btn" disabled={busy} onClick={handleTogglePause}>
+              <button type="button" className="btn zcp-act-btn" disabled={busy} onClick={handleTogglePause}>
                 <Pause className="icon" />
-                Tạm dừng
+                <span className="pd-label-pc">Tạm dừng</span>
+                <span className="pd-label-mb">Dừng</span>
               </button>
             )}
             {camp.status === 'paused' && (
-              <button type="button" className="btn primary" disabled={busy} onClick={handleTogglePause}>
+              <button type="button" className="btn primary zcp-act-btn" disabled={busy} onClick={handleTogglePause}>
                 <Play className="icon" />
-                Chạy tiếp
+                <span className="pd-label-pc">Chạy tiếp</span>
+                <span className="pd-label-mb">Chạy tiếp</span>
               </button>
             )}
-            <button type="button" className="btn" onClick={() => setEditOpen(true)}>
+            <button type="button" className="btn zcp-act-btn" onClick={() => setEditOpen(true)}>
               <Pencil className="icon" />
-              Sửa nội dung
+              <span className="pd-label-pc">Sửa nội dung</span>
+              <span className="pd-label-mb">Sửa</span>
             </button>
-            <Link to={`/zalo/campaigns/${camp.id}`} className="btn primary">
-              Mở trang chiến dịch
+            <Link to={`/zalo/campaigns/${camp.id}`} className="btn primary zcp-act-btn zcp-act-open">
+              <span className="pd-label-pc">Mở trang chiến dịch</span>
+              <span className="pd-label-mb">Chi tiết</span>
               <ArrowUpRight className="icon" />
             </Link>
           </div>
@@ -222,13 +231,13 @@ export function ZaloCampaignProjectPanel({ campaignIds, onChanged }: Props) {
 
         {/* Thanh tiến độ + 4 KPI đồng bộ */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <div className="between tiny">
+          <div className="zcp-prog-meta tiny">
             <span>
-              Tiến độ: <b>{pct}%</b> ({processed}/{total} người)
+              Tiến độ: <b>{pct}%</b> ({processed}/{total})
             </span>
             <span className="muted">
-              Thành công <b style={{ color: '#16a34a' }}>{success}</b> · Lỗi{' '}
-              <b style={{ color: errors > 0 ? '#dc2626' : 'inherit' }}>{errors}</b> · Chưa gửi <b>{remaining}</b>
+              OK <b style={{ color: '#16a34a' }}>{success}</b> · Lỗi{' '}
+              <b style={{ color: errors > 0 ? '#dc2626' : 'inherit' }}>{errors}</b> · Chờ <b>{remaining}</b>
             </span>
           </div>
           <div
