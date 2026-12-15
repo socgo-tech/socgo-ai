@@ -15,3 +15,4 @@ da_xac_nhan: false
 - Kết nối: `browser_ready` (qua trình duyệt đã đăng nhập), `api_token`, hoặc thủ công.
 - Facebook không cho tự đăng vào nhóm qua API → đăng qua trình duyệt, có anh Hải đồng ý.
 - Đăng công khai = mức đỏ.
+- Fanpage chính thức `https://www.facebook.com/socgo.official/` do Phòng Marketing phụ trách (xem chi tiết tại `05-kenh/fanpage-socgo-official.md` và các mẫu việc `FB_SOCGO_POST`, `FB_SOCGO_REELS`, `FB_SOCGO_WEEKLY_PLAN`).
