@@ -11,6 +11,7 @@ import type { Approval, KnowledgeItem, PlanPayload, Task, TaskLog, TaskStatus } 
 import { AppError } from '../utils/errors.js';
 import {
   classifyTaskRouting,
+  isFacebookPagePostTask,
   detectSystemAnomalies,
   normalizeViText,
   rankAndFilterKnowledge,
@@ -429,7 +430,7 @@ const ceoReplySchema = z.object({
 // Việc nhanh: đánh dấu phiếu bằng tool này để khi CEO nghiệm thu thì gửi nguyên nội dung vào chat CEO.
 const QUICK_REPLY_TOOL = 'quick_reply';
 // Phiếu việc nhanh chỉ được là việc viết nội bộ: không gửi/đăng/đọc giọng nói/thao tác trình duyệt/code.
-const QUICK_UNSAFE_EXECUTORS = new Set(['browser', 'zalo', 'email', 'antigravity', 'flow', 'veo', 'manual', 'image']);
+const QUICK_UNSAFE_EXECUTORS = new Set(['browser', 'zalo', 'email', 'facebook', 'antigravity', 'flow', 'veo', 'manual', 'image']);
 const QUICK_UNSAFE_TITLE_RE =
   /(nh[aắ]n tin|g[uử]i (tin|email|cho)|đ[aă]ng b[aà]i|đọc (lại|to|cho)|chuyển (thành )?giọng|text.?to.?speech|tts|ghi âm|gọi điện)/i;
 function isQuickSafeTask(t: { title: string; executor?: string; autonomy?: string }): boolean {
@@ -702,9 +703,11 @@ workerRouter.post('/claim', async (req, res, next) => {
         const isOutgoing =
           ex === 'zalo' ||
           ex === 'email' ||
+          ex === 'facebook' ||
           ex === 'browser' ||
           cat === 'zalo' ||
           cat === 'email' ||
+          cat === 'facebook' ||
           (candidate.autonomy === 'red' &&
             /(gui|dang|nhan|zalo|email|facebook|tiktok|youtube|quang cao)/i.test(
               normalizeViText(`${candidate.title} ${candidate.goal || ''}`)
@@ -1581,7 +1584,25 @@ workerRouter.post('/ceo/reply', async (req, res, next) => {
               tools: Array.from(new Set([...(t.tools || []), QUICK_REPLY_TOOL])),
               depends_on_index: (t.depends_on_index || []).filter((d) => d < i),
             }))
-          : body.plan.tasks || [],
+          : (body.plan.tasks || []).map((t, i, arr) => {
+              if (isFacebookPagePostTask(t)) {
+                const existingDeps = (t.depends_on_index || []).filter((d) => d >= 0 && d < i);
+                const autoDeps =
+                  existingDeps.length > 0
+                    ? existingDeps
+                    : arr
+                        .map((prev, idx) => ({ prev, idx }))
+                        .filter(({ prev, idx }) => idx < i && !isFacebookPagePostTask(prev))
+                        .map(({ idx }) => idx);
+                return {
+                  ...t,
+                  executor: 'facebook',
+                  autonomy: 'red' as const,
+                  depends_on_index: autoDeps,
+                };
+              }
+              return t;
+            }),
         ...(isQuick ? { quick: true } : {}),
         ...(body.plan.due_date ? { due_date: body.plan.due_date } : {}),
         ...(body.plan.project_code ? { project_code: body.plan.project_code } : {}),

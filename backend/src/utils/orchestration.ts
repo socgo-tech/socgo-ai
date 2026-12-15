@@ -19,10 +19,47 @@ export function normalizeViText(text: string): string {
 }
 
 export interface TaskRoutingDecision {
-  category: 'code' | 'zalo' | 'email' | 'browser' | 'image' | 'video' | 'content' | 'manual' | 'general';
+  category:
+    | 'code'
+    | 'zalo'
+    | 'email'
+    | 'facebook'
+    | 'browser'
+    | 'image'
+    | 'video'
+    | 'content'
+    | 'manual'
+    | 'general';
   executor: string | null;
   shouldWaitAntigravity: boolean;
   shouldWaitChatgpt: boolean;
+}
+
+/**
+ * Detect Facebook Fanpage scheduling/publishing tasks (handled natively via Meta Graph API /social/facebook).
+ * Excludes Facebook Groups ("nhóm facebook") and pure drafting/design tasks.
+ */
+export function isFacebookPagePostTask(input: {
+  title?: string;
+  goal?: string;
+  expected_output?: string;
+  executor?: string | null;
+}): boolean {
+  const exec = (input.executor || '').toLowerCase().trim();
+  if (exec === 'facebook') return true;
+  const titleNorm = normalizeViText(input.title || '');
+  const fullNorm = normalizeViText(`${input.title || ''} ${input.goal || ''}`);
+  // Exclude pure drafting / designing tasks (handled by AI Content / AI Designer)
+  if (/^(soan|viet|thiet ke|tao banner|tao anh|ve |dung video|lam video)/i.test(titleNorm)) {
+    return false;
+  }
+  // Exclude Facebook Groups (not supported by Graph API)
+  if (fullNorm.includes('nhom facebook') || fullNorm.includes('group facebook') || fullNorm.includes('tim nhom')) {
+    return false;
+  }
+  const hasPublishVerb = /(dang bai|len lich|xuat ban|post bai|tu dong dang)/i.test(fullNorm);
+  const mentionsPage = /(fanpage|facebook|page socgo|page chinh thuc)/i.test(fullNorm);
+  return hasPublishVerb && mentionsPage;
 }
 
 // Từ khóa CHẮC CHẮN là lập trình mã nguồn thật (dù thuộc phòng nào)
@@ -127,6 +164,9 @@ export function classifyTaskRouting(input: {
   }
   if (exec === 'email' || (exec === 'browser' && isEmailSendTask(input))) {
     return { category: 'email', executor: 'email', shouldWaitAntigravity: false, shouldWaitChatgpt: false };
+  }
+  if (exec === 'facebook' || isFacebookPagePostTask(input)) {
+    return { category: 'facebook', executor: 'facebook', shouldWaitAntigravity: false, shouldWaitChatgpt: false };
   }
   if (exec === 'browser') {
     return { category: 'browser', executor: 'browser', shouldWaitAntigravity: false, shouldWaitChatgpt: false };

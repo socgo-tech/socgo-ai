@@ -357,6 +357,47 @@ function isEmailSendTask(task: { executor?: string | null; task_category?: strin
  *              -> BLOCKED with reason 'Cần thực hiện thủ công (AI CEO cùng Giám đốc)'
  * - null:      safe to execute via CLI or integrated engines (including drafting/writing, code, QA, Zalo Campaign Engine)
  */
+function isFacebookPagePostTask(task: {
+  executor?: string | null;
+  task_category?: string | null;
+  title: string;
+  goal: string;
+}): boolean {
+  const exec = (task.executor || '').toLowerCase().trim();
+  const cat = (task.task_category || '').toLowerCase().trim();
+  if (exec === 'facebook' || cat === 'facebook') return true;
+  const titleNorm = normalizeVi(task.title || '');
+  const fullNorm = normalizeVi(`${task.title || ''} ${task.goal || ''}`);
+  if (/^(soan|viet|thiet ke|tao banner|tao anh|ve |dung video|lam video)/i.test(titleNorm)) {
+    return false;
+  }
+  if (fullNorm.includes('nhom facebook') || fullNorm.includes('group facebook') || fullNorm.includes('tim nhom')) {
+    return false;
+  }
+  return /(dang bai|len lich|xuat ban|post bai|tu dong dang)/i.test(fullNorm) &&
+    /(fanpage|facebook|page socgo|page chinh thuc)/i.test(fullNorm);
+}
+
+/**
+ * Extract scheduled time in Asia/Ho_Chi_Minh (+07:00) from task text, e.g. "lúc 12h30", "19:00", "20h".
+ */
+function parseScheduledTimeVn(text: string): string | null {
+  const m = /\b(?:luc|vao|gio|hen|dang luc)?\s*(\d{1,2})\s*(?:h|:)\s*(\d{2})?\b/i.exec(text || '');
+  if (!m) return null;
+  const hh = Number(m[1]);
+  const mm = m[2] ? Number(m[2]) : 0;
+  if (!Number.isFinite(hh) || hh < 0 || hh > 23 || !Number.isFinite(mm) || mm < 0 || mm > 59) {
+    return null;
+  }
+  const nowVn = new Date(Date.now() + 7 * 3600_000);
+  const yyyy = nowVn.getUTCFullYear();
+  const mo = String(nowVn.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(nowVn.getUTCDate()).padStart(2, '0');
+  const isoVn = `${yyyy}-${mo}-${dd}T${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:00+07:00`;
+  const targetMs = new Date(isoVn).getTime();
+  return Number.isFinite(targetMs) ? new Date(targetMs).toISOString() : null;
+}
+
 function classifyNonWorkerTask(task: {
   executor?: string | null;
   task_category?: string | null;
@@ -366,6 +407,7 @@ function classifyNonWorkerTask(task: {
 }): 'browser' | 'manual' | null {
   if (isZaloCampaignTask(task)) return null;
   if (isEmailSendTask(task)) return null;
+  if (isFacebookPagePostTask(task)) return null;
   // Phiếu lập trình (code) đã có cổng duyệt ở bước claim (nếu red) -> tuyệt đối không bị manual-guard chặn oan sau khi đã duyệt
   if (task.task_category === 'code') return null;
 
@@ -2151,17 +2193,17 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
     // Phiếu đăng bài Fanpage Facebook chính thức qua Meta Graph API (/social/facebook):
     // Gom caption từ phiếu AI Content + file ảnh/video thật từ AI Designer / AI Video -> đẩy sang chờ duyệt mức đỏ!
     // Phiếu chỉ COMPLETED khi Facebook Publishing Engine đăng thật & xác minh permalink!
-    if (execLower === 'facebook') {
+    if (execLower === 'facebook' || isFacebookPagePostTask(task)) {
       const mediaExts = /\.(png|jpe?g|webp|gif|mp4|mov|webm)(\?.*)?$/i;
       const upstreamMedia = Array.from(
         new Set(
           dependency_outputs
             .flatMap((d) => d.output_files || [])
-            .filter((f) => mediaExts.test(f)),
+            .filter((f: string) => mediaExts.test(f)),
         ),
       );
       const captionParts = dependency_outputs
-        .filter((d) => (d.output_text || '').trim() && !(d.output_files || []).every((f) => mediaExts.test(f)))
+        .filter((d) => (d.output_text || '').trim() && !(d.output_files || []).every((f: string) => mediaExts.test(f)))
         .map((d) => d.output_text.trim());
       const combinedCaption =
         captionParts.join('\n\n').trim() ||
@@ -2172,6 +2214,7 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
       const hashtags = Array.from(
         new Set((combinedCaption.match(/#[\p{L}\p{N}_]+/gu) || []).slice(0, 12)),
       );
+      const scheduledAt = parseScheduledTimeVn(`${task.title || ''} ${task.goal || ''}`);
 
       await workerApi.updateRun(run.id, {
         executor: 'facebook-api-handoff',
@@ -2184,9 +2227,9 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
           caption: combinedCaption.slice(0, 18_000),
           hashtags,
           media_urls: upstreamMedia,
-          scheduled_at: null,
+          scheduled_at: scheduledAt,
         });
-        const summary = `Đã đẩy bài ${fbRes.data.post.code} sang Facebook Marketing Manager (${fbRes.data.account_name}, ${upstreamMedia.length} media). Phiếu giữ trạng thái Chờ duyệt cho tới khi đăng thật lên Fanpage!`;
+        const summary = `Đã đẩy bài ${fbRes.data.post.code} sang Facebook Marketing Manager (${fbRes.data.account_name}, ${upstreamMedia.length} media${scheduledAt ? `, hẹn giờ ${scheduledAt}` : ''}). Phiếu giữ trạng thái Chờ duyệt cho tới khi đăng thật lên Fanpage!`;
         await workerApi.finishRun(run.id, { status: 'succeeded', output: summary });
         log(`Phiếu Facebook ${task.code} -> Đã đẩy sang /social/facebook (${fbRes.data.post.code}), chờ duyệt & đăng thật.`);
         return;
