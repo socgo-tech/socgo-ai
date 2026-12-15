@@ -974,6 +974,8 @@ export interface SocialAccount {
     debug_token_checked?: boolean;
     token_never_expires?: boolean;
     scopes_verified?: boolean;
+    profile_id?: string;
+    granular_scopes?: Array<{ scope: string; target_ids?: string[] }>;
   };
   expiry_warnings?: string[];
   capabilities?: FacebookCapabilities;

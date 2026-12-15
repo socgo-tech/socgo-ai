@@ -1370,7 +1370,7 @@ export const api = {
   async socialFacebookUpdateToken(
     accountId: string,
     payload: {
-      access_token: string;
+      access_token?: string;
       graph_api_version?: string;
       meta_app_id?: string;
       meta_app_secret?: string;

@@ -12,6 +12,7 @@ import { broadcastRealtime } from '../utils/realtime.js';
 import { sanitizeSocialAccount, socialRepo } from './socialRepo.js';
 import {
   executeLockedFacebookPublish,
+  getDecryptedPageCredentials,
   getFacebookWorkerStatus,
   pauseFacebookWorker,
   resolvePagesFromToken,
@@ -252,6 +253,8 @@ socialRouter.post('/facebook/connect', async (req, res, next) => {
           debug_token_checked: check.debug_token_checked,
           token_never_expires: check.token_never_expires,
           scopes_verified: check.scopes_verified,
+          profile_id: check.profile_id,
+          granular_scopes: check.granular_scopes,
         },
         enabled: true,
         access_token: body.access_token,
@@ -355,34 +358,55 @@ socialRouter.patch('/facebook/accounts/:id/token', async (req, res, next) => {
     const actor = requireDirectorRole(req);
     const body = z
       .object({
-        access_token: z.string().trim().min(20, 'Page Access Token không hợp lệ.'),
+        access_token: z.string().trim().optional().default(''),
         graph_api_version: z.string().trim().optional(),
         meta_app_id: z.string().trim().optional(),
-        meta_app_secret: z.string().trim().optional(),
+        meta_app_secret: z.string().trim().optional().default(''),
       })
       .parse(req.body || {});
     const acc = await socialRepo.getAccount(req.params.id);
+    if (!body.access_token && !body.meta_app_secret) {
+      throw new AppError(
+        'Vui lòng nhập Page Access Token mới hoặc Meta App Secret để xác minh.',
+        400,
+        'VALIDATION_ERROR',
+      );
+    }
+    let existingToken = '';
+    let existingSecret = '';
+    try {
+      const creds = getDecryptedPageCredentials(acc);
+      existingToken = creds.token;
+      existingSecret = creds.appSecret;
+    } catch {
+      // no existing creds
+    }
+    const effectiveToken = body.access_token || existingToken;
+    const effectiveSecret = body.meta_app_secret || existingSecret;
+    if (!effectiveToken) {
+      throw new AppError('Chưa có Page Access Token để xác minh.', 400, 'FB_TOKEN_INVALID');
+    }
     const version = normalizeGraphApiVersion(body.graph_api_version || acc.graph_api_version);
     const client = new FacebookGraphClient({
       graphApiVersion: version,
-      appSecret: body.meta_app_secret || undefined,
+      appSecret: effectiveSecret || undefined,
     });
     const check = await client.testConnection({
       pageId: acc.platform_account_id,
-      accessToken: body.access_token,
+      accessToken: effectiveToken,
       metaAppId: body.meta_app_id || acc.meta_app_id,
-      metaAppSecret: body.meta_app_secret || undefined,
+      metaAppSecret: effectiveSecret || undefined,
       graphApiVersion: version,
     });
     if (!check.ok) {
       throw new AppError(
-        check.error_message || 'Token mới không hợp lệ.',
+        check.error_message || 'Token hoặc App Secret không hợp lệ.',
         400,
         check.connection_status || 'FB_TOKEN_INVALID',
       );
     }
     const updated = await socialRepo.updateAccount(acc.id, {
-      access_token: body.access_token,
+      ...(body.access_token ? { access_token: body.access_token } : {}),
       ...(body.meta_app_secret ? { app_secret: body.meta_app_secret } : {}),
       graph_api_version: version,
       meta_app_id: check.meta_app_id || body.meta_app_id || acc.meta_app_id,
@@ -402,6 +426,8 @@ socialRouter.patch('/facebook/accounts/:id/token', async (req, res, next) => {
         debug_token_checked: check.debug_token_checked,
         token_never_expires: check.token_never_expires,
         scopes_verified: check.scopes_verified,
+        profile_id: check.profile_id,
+        granular_scopes: check.granular_scopes,
       },
     });
     await socialRepo.writeAuditLog({

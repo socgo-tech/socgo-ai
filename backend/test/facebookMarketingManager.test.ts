@@ -496,3 +496,52 @@ test('19. syncPagePosts extracts multi-photo attachments + permalink_url without
   ]);
   assert.equal(synced[0].likes_count, 18);
 });
+
+test('20. granular_scopes only enables Capability Gate when target_ids includes the Fanpage ID', async () => {
+  const mockFetch = makeMockFetch((url) => {
+    if (url.includes('/debug_token')) {
+      return {
+        body: {
+          data: {
+            app_id: '2095743081085099',
+            type: 'PAGE',
+            profile_id: '103234235617073',
+            is_valid: true,
+            expires_at: 0,
+            data_access_expires_at: Math.floor(Date.now() / 1000) + 90 * 24 * 3600,
+            scopes: ['pages_manage_posts', 'pages_read_engagement'],
+            granular_scopes: [
+              { scope: 'pages_manage_posts', target_ids: ['103234235617073'] },
+              { scope: 'pages_read_engagement', target_ids: ['999999999999999'] }, // different page!
+            ],
+          },
+        },
+      };
+    }
+    return { body: { id: '103234235617073', name: 'Socgo', followers_count: 15179 } };
+  });
+
+  const client = new FacebookGraphClient({
+    fetchImpl: mockFetch,
+    graphApiVersion: 'v27.0',
+    appAccessToken: '2095743081085099|MOCK_APP_TOKEN',
+  });
+  const res = await client.testConnection({
+    pageId: '103234235617073',
+    accessToken: 'EAAMOCK_PAGE_TOKEN_1234567890',
+    metaAppId: '2095743081085099',
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.profile_id, '103234235617073');
+  assert.equal(res.granular_scopes.length, 2);
+
+  const caps = computeFacebookCapabilities(res.granted_scopes, 'CONNECTED', true, {
+    pageId: '103234235617073',
+    granularScopes: res.granular_scopes,
+  });
+  // Allowed for 103234235617073
+  assert.equal(caps.publishing.enabled, true);
+  // Locked because granular_scopes target_ids only authorized a different Page!
+  assert.equal(caps.post_sync.enabled, false);
+  assert.deepEqual(caps.post_sync.missing_scopes, ['pages_read_engagement']);
+});

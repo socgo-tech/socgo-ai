@@ -196,10 +196,16 @@ export class FacebookGraphError extends Error {
   }
 }
 
+export interface GranularScopeItem {
+  scope: string;
+  target_ids?: string[];
+}
+
 export interface FacebookConnectionTestResult {
   ok: boolean;
   connection_status: FacebookConnectionStatus;
   page_id: string;
+  profile_id: string;
   page_name: string;
   page_url: string;
   avatar: string | null;
@@ -211,6 +217,7 @@ export interface FacebookConnectionTestResult {
   token_never_expires: boolean;
   scopes_verified: boolean;
   granted_scopes: string[];
+  granular_scopes: GranularScopeItem[];
   token_expires_at: string | null;
   data_access_expires_at: string | null;
   debug_token_checked: boolean;
@@ -242,9 +249,29 @@ export function computeFacebookCapabilities(
   grantedScopes: string[] = [],
   connectionStatus: FacebookConnectionStatus = 'DISCONNECTED',
   scopesVerified = true,
+  opts?: { pageId?: string; granularScopes?: GranularScopeItem[] },
 ): FacebookCapabilities {
   const scopes = new Set(grantedScopes.map((s) => String(s).trim().toLowerCase()));
   const connected = connectionStatus === 'CONNECTED';
+  const pageId = String(opts?.pageId || '').trim();
+  const granularMap = new Map<string, string[] | undefined>();
+  for (const g of opts?.granularScopes || []) {
+    if (g?.scope) {
+      granularMap.set(String(g.scope).trim().toLowerCase(), g.target_ids);
+    }
+  }
+
+  const hasScopeForPage = (reqScope: string): boolean => {
+    const key = reqScope.toLowerCase();
+    if (!scopes.has(key)) return false;
+    if (pageId && granularMap.has(key)) {
+      const targetIds = granularMap.get(key);
+      if (Array.isArray(targetIds) && targetIds.length > 0) {
+        return targetIds.map(String).includes(pageId);
+      }
+    }
+    return true;
+  };
 
   const build = (required: string[], enabledLabel: string) => {
     if (!connected) {
@@ -255,7 +282,7 @@ export function computeFacebookCapabilities(
         status_label: 'Chưa kết nối API',
       };
     }
-    if (!scopesVerified && scopes.size === 0) {
+    if (!scopesVerified) {
       return {
         enabled: false,
         required_scopes: required,
@@ -263,7 +290,7 @@ export function computeFacebookCapabilities(
         status_label: 'Chưa xác minh (cần debug_token)',
       };
     }
-    const missing = required.filter((r) => !scopes.has(r));
+    const missing = required.filter((r) => !hasScopeForPage(r));
     const enabled = missing.length === 0;
     return {
       enabled,
@@ -332,16 +359,21 @@ export class FacebookGraphClient {
   private readonly fetchFn: FetchLike;
   private readonly graphVersion: string;
   private readonly appSecret: string;
+  private readonly appAccessToken: string;
 
   constructor(opts?: {
     fetchImpl?: FetchLike;
     graphApiVersion?: string;
     appSecret?: string;
+    appAccessToken?: string;
   }) {
     this.fetchFn = opts?.fetchImpl ?? fetch;
     this.graphVersion = normalizeGraphApiVersion(opts?.graphApiVersion);
     this.appSecret = String(
       opts?.appSecret ?? process.env.META_APP_SECRET ?? '',
+    ).trim();
+    this.appAccessToken = String(
+      opts?.appAccessToken ?? process.env.META_APP_ACCESS_TOKEN ?? '',
     ).trim();
   }
 
@@ -416,12 +448,15 @@ export class FacebookGraphClient {
     const accessToken = String(params.accessToken || '').trim();
     const metaAppId = String(params.metaAppId || process.env.META_APP_ID || '').trim();
     const effectiveAppSecret = String(params.metaAppSecret || this.appSecret || '').trim();
+    const effectiveAppAccessToken =
+      this.appAccessToken || (metaAppId && effectiveAppSecret ? `${metaAppId}|${effectiveAppSecret}` : '');
 
     if (!pageId || !accessToken) {
       return {
         ok: false,
         connection_status: 'DISCONNECTED',
         page_id: pageId,
+        profile_id: '',
         page_name: '',
         page_url: '',
         avatar: null,
@@ -433,6 +468,7 @@ export class FacebookGraphClient {
         token_never_expires: false,
         scopes_verified: false,
         granted_scopes: [],
+        granular_scopes: [],
         token_expires_at: null,
         data_access_expires_at: null,
         debug_token_checked: false,
@@ -443,6 +479,8 @@ export class FacebookGraphClient {
 
     const warnings: string[] = [];
     let grantedScopes: string[] = [];
+    let granularScopes: GranularScopeItem[] = [];
+    let profileId = '';
     let tokenType = '';
     let isValid: boolean | null = null;
     let tokenNeverExpires = false;
@@ -472,6 +510,7 @@ export class FacebookGraphClient {
         ok: false,
         connection_status: gErr.connectionStatus,
         page_id: pageId,
+        profile_id: '',
         page_name: '',
         page_url: '',
         avatar: null,
@@ -483,6 +522,7 @@ export class FacebookGraphClient {
         token_never_expires: false,
         scopes_verified: false,
         granted_scopes: [],
+        granular_scopes: [],
         token_expires_at: null,
         data_access_expires_at: null,
         debug_token_checked: false,
@@ -500,6 +540,7 @@ export class FacebookGraphClient {
         ok: false,
         connection_status: 'TOKEN_INVALID',
         page_id: returnedPageId,
+        profile_id: '',
         page_name: String(pageData.name || ''),
         page_url: String(pageData.link || ''),
         avatar: null,
@@ -511,6 +552,7 @@ export class FacebookGraphClient {
         token_never_expires: false,
         scopes_verified: false,
         granted_scopes: [],
+        granular_scopes: [],
         token_expires_at: null,
         data_access_expires_at: null,
         debug_token_checked: false,
@@ -521,12 +563,12 @@ export class FacebookGraphClient {
       };
     }
 
-    // 2. Authoritative debug_token when App ID + App Secret are configured on backend
-    if (resolvedAppId && effectiveAppSecret) {
+    // 2. Authoritative debug_token when App Access Token or (App ID + App Secret) is configured
+    if (effectiveAppAccessToken) {
       try {
         const dbgUrl = new URL(`${this.baseUrl(version)}/debug_token`);
         dbgUrl.searchParams.set('input_token', accessToken);
-        dbgUrl.searchParams.set('access_token', `${resolvedAppId}|${effectiveAppSecret}`);
+        dbgUrl.searchParams.set('access_token', effectiveAppAccessToken);
         const dbgRes = await this.requestJson<{ data?: Record<string, unknown> }>(
           dbgUrl.toString(),
           { method: 'GET' },
@@ -536,9 +578,21 @@ export class FacebookGraphClient {
         isValid = Boolean(info.is_valid);
         if (info.type) tokenType = String(info.type).toUpperCase();
         if (info.app_id) resolvedAppId = String(info.app_id);
+        if (info.profile_id) profileId = String(info.profile_id);
         if (Array.isArray(info.scopes)) {
           grantedScopes = info.scopes.map((s) => String(s));
           scopesVerified = true;
+        }
+        if (Array.isArray(info.granular_scopes)) {
+          granularScopes = info.granular_scopes
+            .filter((g): g is Record<string, unknown> => Boolean(g && typeof g === 'object'))
+            .map((g) => ({
+              scope: String(g.scope || ''),
+              ...(Array.isArray(g.target_ids)
+                ? { target_ids: g.target_ids.map((id) => String(id)) }
+                : {}),
+            }))
+            .filter((g) => Boolean(g.scope));
         }
         if (typeof info.expires_at === 'number') {
           if (info.expires_at === 0) {
@@ -553,11 +607,18 @@ export class FacebookGraphClient {
           dataAccessExpiresAt = new Date(dataExp * 1000).toISOString();
         }
 
+        if (tokenType === 'PAGE' && profileId && profileId !== (returnedPageId || pageId)) {
+          warnings.push(
+            `profile_id trong debug_token (${profileId}) khác với Page ID (${returnedPageId || pageId}).`,
+          );
+        }
+
         if (!isValid) {
           return {
             ok: false,
             connection_status: 'TOKEN_INVALID',
             page_id: returnedPageId || pageId,
+            profile_id: profileId,
             page_name: String(pageData.name || ''),
             page_url: String(pageData.link || ''),
             avatar: null,
@@ -569,6 +630,7 @@ export class FacebookGraphClient {
             token_never_expires: tokenNeverExpires,
             scopes_verified: scopesVerified,
             granted_scopes: grantedScopes,
+            granular_scopes: granularScopes,
             token_expires_at: tokenExpiresAt,
             data_access_expires_at: dataAccessExpiresAt,
             debug_token_checked: true,
@@ -582,6 +644,7 @@ export class FacebookGraphClient {
             ok: false,
             connection_status: 'TOKEN_EXPIRED',
             page_id: returnedPageId || pageId,
+            profile_id: profileId,
             page_name: String(pageData.name || ''),
             page_url: String(pageData.link || ''),
             avatar: null,
@@ -593,6 +656,7 @@ export class FacebookGraphClient {
             token_never_expires: tokenNeverExpires,
             scopes_verified: scopesVerified,
             granted_scopes: grantedScopes,
+            granular_scopes: granularScopes,
             token_expires_at: tokenExpiresAt,
             data_access_expires_at: dataAccessExpiresAt,
             debug_token_checked: true,
@@ -660,6 +724,7 @@ export class FacebookGraphClient {
       ok: true,
       connection_status: 'CONNECTED',
       page_id: returnedPageId || pageId,
+      profile_id: profileId,
       page_name: String(pageData.name || ''),
       page_url: String(pageData.link || ''),
       avatar,
@@ -671,6 +736,7 @@ export class FacebookGraphClient {
       token_never_expires: tokenNeverExpires,
       scopes_verified: scopesVerified,
       granted_scopes: grantedScopes,
+      granular_scopes: granularScopes,
       token_expires_at: tokenExpiresAt,
       data_access_expires_at: dataAccessExpiresAt,
       debug_token_checked: debugChecked,

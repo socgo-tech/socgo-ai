@@ -16,6 +16,7 @@ import {
   MessageSquare,
   PauseCircle,
   PlayCircle,
+  Plus,
   Radio,
   RefreshCw,
   Send,
@@ -121,11 +122,21 @@ export function FacebookPagesPanel({
   const [testResult, setTestResult] = useState<FacebookTestConnectionResult | null>(null);
   const [connecting, setConnecting] = useState(false);
 
-  // Update Token modal state
+  // Update Token / App Secret modal state
   const [tokenModalAcc, setTokenModalAcc] = useState<SocialAccount | null>(null);
   const [newTokenValue, setNewTokenValue] = useState('');
   const [newAppSecretValue, setNewAppSecretValue] = useState('');
   const [updatingToken, setUpdatingToken] = useState(false);
+
+  // Compose Facebook Post modal state (draft -> submit -> approve -> publish-now)
+  const [composeOpen, setComposeOpen] = useState(false);
+  const [compAccountId, setCompAccountId] = useState('');
+  const [compTitle, setCompTitle] = useState('');
+  const [compCaption, setCompCaption] = useState('');
+  const [compHashtags, setCompHashtags] = useState('#SocGO #HenGioDiChonGiaTot');
+  const [compMediaUrl, setCompMediaUrl] = useState('');
+  const [compScheduledAt, setCompScheduledAt] = useState('');
+  const [savingPost, setSavingPost] = useState(false);
 
   // Attempts modal state
   const [attemptsPost, setAttemptsPost] = useState<SocialPost | null>(null);
@@ -271,24 +282,106 @@ export function FacebookPagesPanel({
 
   const handleUpdateToken = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!tokenModalAcc || !newTokenValue.trim()) return;
+    if (!tokenModalAcc) return;
+    if (!newTokenValue.trim() && !newAppSecretValue.trim()) {
+      showToast('Vui lòng nhập Page Access Token mới hoặc Meta App Secret để xác minh.');
+      return;
+    }
     setUpdatingToken(true);
     try {
       await api.socialFacebookUpdateToken(tokenModalAcc.id, {
-        access_token: newTokenValue.trim(),
+        ...(newTokenValue.trim() ? { access_token: newTokenValue.trim() } : {}),
         graph_api_version: tokenModalAcc.graph_api_version || 'v27.0',
         meta_app_id: tokenModalAcc.meta_app_id || undefined,
-        meta_app_secret: newAppSecretValue.trim() || undefined,
+        ...(newAppSecretValue.trim() ? { meta_app_secret: newAppSecretValue.trim() } : {}),
       });
       setTokenModalAcc(null);
       setNewTokenValue('');
       setNewAppSecretValue('');
       await onChanged();
-      showToast('Đã cập nhật & xác minh Token mới thành công.');
+      showToast('Đã xác minh qua Meta debug_token & cập nhật thành công.');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Không cập nhật được Token.');
+      showToast(err instanceof Error ? err.message : 'Không xác minh/cập nhật được.');
     } finally {
       setUpdatingToken(false);
+    }
+  };
+
+  const openComposeModal = () => {
+    setCompAccountId(primaryConnected?.id || pages[0]?.id || '');
+    setCompTitle('');
+    setCompCaption('');
+    setCompHashtags('#SocGO #HenGioDiChonGiaTot');
+    setCompMediaUrl('');
+    setCompScheduledAt('');
+    setComposeOpen(true);
+  };
+
+  const handleCreatePost = async (submitForApproval: boolean) => {
+    if (!compTitle.trim() || !compCaption.trim()) {
+      showToast('Vui lòng nhập đầy đủ Tiêu đề và Nội dung bài viết.');
+      return;
+    }
+    if (!compAccountId) {
+      showToast('Vui lòng chọn Fanpage.');
+      return;
+    }
+    setSavingPost(true);
+    try {
+      const hashtags = compHashtags
+        .split(/[\s,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const mediaUrls = compMediaUrl.trim() ? [compMediaUrl.trim()] : [];
+      await api.socialCreatePosts({
+        platforms: ['facebook'],
+        account_map: { facebook: compAccountId },
+        content_type: 'post',
+        title: compTitle.trim(),
+        caption: compCaption.trim(),
+        hashtags,
+        media_urls: mediaUrls,
+        scheduled_at: compScheduledAt ? new Date(compScheduledAt).toISOString() : null,
+        submit_for_approval: submitForApproval,
+      });
+      setComposeOpen(false);
+      await onChanged();
+      showToast(
+        submitForApproval
+          ? 'Đã tạo bài viết và gửi sang trạng thái Chờ duyệt.'
+          : 'Đã lưu Bản nháp thành công (chưa đăng).',
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không tạo được bài viết.');
+    } finally {
+      setSavingPost(false);
+    }
+  };
+
+  const handleSubmitApproval = async (p: SocialPost) => {
+    setBusyId(p.id);
+    try {
+      await api.socialSubmitApproval(p.id);
+      await onChanged();
+      showToast(`Đã gửi bài ${p.code} sang Chờ duyệt.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không gửi duyệt được.');
+    } finally {
+      setBusyId('');
+    }
+  };
+
+  const handleRejectPost = async (p: SocialPost) => {
+    const reason = window.prompt(`Lý do từ chối bài ${p.code} (tùy chọn):`, '') ?? '';
+    setBusyId(p.id);
+    try {
+      await api.socialRejectPost(p.id, reason || undefined);
+      await onChanged();
+      showToast(`Đã từ chối bài ${p.code}.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không từ chối được.');
+    } finally {
+      setBusyId('');
     }
   };
 
@@ -510,22 +603,36 @@ export function FacebookPagesPanel({
           </div>
           <div className="row wrap" style={{ gap: 8 }}>
             {workerStatus && (
-              <button
-                type="button"
-                className={`btn sm ${workerStatus.paused ? 'primary' : ''}`}
-                onClick={() => void toggleWorker()}
-                title={workerStatus.paused ? workerStatus.pause_reason : 'Tạm dừng worker tự đăng'}
-              >
-                {workerStatus.paused ? (
-                  <>
-                    <PlayCircle className="icon" /> Mở lại Worker
-                  </>
-                ) : (
-                  <>
-                    <PauseCircle className="icon" /> Tạm dừng Worker
-                  </>
-                )}
-              </button>
+              <>
+                <span
+                  className={`fbp-pill ${workerStatus.paused ? 'bad' : 'ok'}`}
+                  title={
+                    workerStatus.last_tick_at
+                      ? `Quét gần nhất: ${fmtDateTime(workerStatus.last_tick_at)}`
+                      : 'Facebook Publishing Worker (chạy nội bộ Backend)'
+                  }
+                >
+                  {workerStatus.paused
+                    ? 'Publishing Worker: Tạm dừng'
+                    : 'Publishing Worker: Hoạt động'}
+                </span>
+                <button
+                  type="button"
+                  className={`btn sm ${workerStatus.paused ? 'primary' : ''}`}
+                  onClick={() => void toggleWorker()}
+                  title={workerStatus.paused ? workerStatus.pause_reason : 'Tạm dừng worker tự đăng'}
+                >
+                  {workerStatus.paused ? (
+                    <>
+                      <PlayCircle className="icon" /> Mở lại Worker
+                    </>
+                  ) : (
+                    <>
+                      <PauseCircle className="icon" /> Tạm dừng Worker
+                    </>
+                  )}
+                </button>
+              </>
             )}
             <button type="button" className="btn primary sm" onClick={() => openConnectModal(null)}>
               <KeyRound className="icon" /> Kết nối Facebook API
@@ -806,6 +913,16 @@ export function FacebookPagesPanel({
                                       : 'Chưa xác minh'}
                                   </b>
                                 </span>
+                                {a.meta_app_id && (
+                                  <span>
+                                    App ID: <b>{a.meta_app_id}</b>
+                                  </span>
+                                )}
+                                {a.verification_flags?.profile_id && (
+                                  <span>
+                                    Profile ID: <b>{a.verification_flags.profile_id}</b>
+                                  </span>
+                                )}
                               </div>
                               {(a.granted_scopes || []).length > 0 ? (
                                 <div className="row wrap" style={{ gap: 4 }}>
@@ -904,11 +1021,21 @@ export function FacebookPagesPanel({
 
           {/* Posts table */}
           <section className="zo-panel">
-            <header className="zo-panel-head">
+            <header className="zo-panel-head" style={{ flexWrap: 'wrap', gap: 8 }}>
               <h2>Bài viết Fanpage ({pagePosts.length})</h2>
-              <Link to="/approvals" className="zo-text-link">
-                Trung tâm phê duyệt
-              </Link>
+              <div className="row wrap" style={{ gap: 8 }}>
+                <button
+                  type="button"
+                  className="btn primary sm"
+                  onClick={openComposeModal}
+                  disabled={pages.length === 0}
+                >
+                  <Plus className="icon" /> Tạo bài viết
+                </button>
+                <Link to="/approvals" className="zo-text-link">
+                  Trung tâm phê duyệt
+                </Link>
+              </div>
             </header>
             {pagePosts.length === 0 ? (
               <div className="agp-empty">
@@ -974,25 +1101,46 @@ export function FacebookPagesPanel({
                             )}
                           </td>
                           <td style={{ textAlign: 'right' }}>
-                            <div className="row" style={{ justifyContent: 'flex-end', gap: 4 }}>
-                              {p.status === 'pending_approval' && (
-                                <button
-                                  type="button"
-                                  className="btn primary sm"
-                                  disabled={busyId === p.id}
-                                  onClick={() => void handleApprovePost(p)}
-                                >
-                                  <ShieldCheck className="icon" /> Duyệt
-                                </button>
-                              )}
-                              {(p.status === 'approved' || p.status === 'scheduled') && (
+                            <div className="row wrap" style={{ justifyContent: 'flex-end', gap: 4 }}>
+                              {(p.status === 'draft' || p.status === 'rejected') && (
                                 <button
                                   type="button"
                                   className="btn sm"
                                   disabled={busyId === p.id}
-                                  onClick={() => void handlePublishNow(p)}
+                                  onClick={() => void handleSubmitApproval(p)}
                                 >
-                                  <Send className="icon" /> Đăng ngay
+                                  <ShieldCheck className="icon" /> Gửi duyệt
+                                </button>
+                              )}
+                              {p.status === 'pending_approval' && (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="btn primary sm"
+                                    disabled={busyId === p.id}
+                                    onClick={() => void handleApprovePost(p)}
+                                  >
+                                    <ShieldCheck className="icon" /> Duyệt
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn ghost sm"
+                                    disabled={busyId === p.id}
+                                    onClick={() => void handleRejectPost(p)}
+                                  >
+                                    Từ chối
+                                  </button>
+                                </>
+                              )}
+                              {(p.status === 'approved' || p.status === 'scheduled') && (
+                                <button
+                                  type="button"
+                                  className="btn primary sm"
+                                  disabled={busyId === p.id}
+                                  onClick={() => void handlePublishNow(p)}
+                                  title="Đăng thử / đăng ngay bài đã được phê duyệt lên Facebook và xác minh permalink"
+                                >
+                                  <Send className="icon" /> Đăng thử ngay
                                 </button>
                               )}
                               {(p.status === 'failed' || p.status === 'unknown_result') && (
@@ -1191,21 +1339,15 @@ export function FacebookPagesPanel({
                           <span className={`fbp-cap-ico ${stateCls}`}>
                             <Icon />
                           </span>
-                          <div style={{ minWidth: 0, flex: 1 }}>
-                            <div className="fbp-cap-head">
-                              <span className="strong">{item.title}</span>
-                              <span className={`fbp-cap-pill ${stateCls}`}>
-                                {item.cap.enabled ? (
-                                  <CheckCircle2 />
-                                ) : (
-                                  <Lock />
-                                )}
-                                {badgeLabel}
-                              </span>
-                            </div>
-                            <p className="tiny muted fbp-cap-desc">{item.desc}</p>
+                          <div className="fbp-cap-title-wrap">
+                            <div className="fbp-cap-title">{item.title}</div>
+                            <span className={`fbp-cap-pill ${stateCls}`}>
+                              {item.cap.enabled ? <CheckCircle2 /> : <Lock />}
+                              {badgeLabel}
+                            </span>
                           </div>
                         </div>
+                        <p className="tiny muted fbp-cap-desc">{item.desc}</p>
 
                         <div className="fbp-cap-scopes">
                           {item.cap.required_scopes.map((sc) => {
@@ -1537,32 +1679,31 @@ export function FacebookPagesPanel({
         </DialogContent>
       </Dialog>
 
-      {/* MODAL: Update Token */}
+      {/* MODAL: Update Token / App Secret */}
       <Dialog open={Boolean(tokenModalAcc)} onOpenChange={(o) => !o && setTokenModalAcc(null)}>
         <DialogContent
-          title="Cập nhật Page Access Token"
+          title="Cập nhật Token & Xác minh debug_token"
           description={`Fanpage: ${tokenModalAcc?.name || ''} (ID ${tokenModalAcc?.platform_account_id || ''})`}
-          style={{ maxWidth: 460 }}
+          style={{ maxWidth: 480 }}
         >
           <div className="v2-modal-body">
             <form className="stack" style={{ gap: 12 }} onSubmit={(e) => void handleUpdateToken(e)}>
               <label className="zjg-field">
-                <span>Page Access Token mới *</span>
+                <span>Page Access Token mới (để trống nếu chỉ muốn nhập App Secret)</span>
                 <input
                   type="password"
                   className="field"
-                  placeholder="Dán Token mới..."
+                  placeholder="Để trống để giữ nguyên Token hiện tại..."
                   value={newTokenValue}
                   onChange={(e) => setNewTokenValue(e.target.value)}
-                  required
                 />
               </label>
               <label className="zjg-field">
-                <span>Meta App Secret (tùy chọn — bật debug_token)</span>
+                <span>Meta App Secret (mã hóa AES-256-GCM tại backend, bật debug_token)</span>
                 <input
                   type="password"
                   className="field"
-                  placeholder="Để trống để giữ nguyên hoặc dùng META_APP_SECRET trên server..."
+                  placeholder="Dán App Secret của Meta App 2095743081085099..."
                   value={newAppSecretValue}
                   onChange={(e) => setNewAppSecretValue(e.target.value)}
                 />
@@ -1573,10 +1714,107 @@ export function FacebookPagesPanel({
                 </button>
                 <button type="submit" className="btn primary" disabled={updatingToken}>
                   {updatingToken ? <Loader2 className="icon spin" /> : <KeyRound className="icon" />}
-                  Xác minh & Cập nhật
+                  Xác minh &amp; Lưu
                 </button>
               </div>
             </form>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* MODAL: Compose Facebook Post */}
+      <Dialog open={composeOpen} onOpenChange={setComposeOpen}>
+        <DialogContent
+          title="Tạo bài viết Fanpage Facebook"
+          description="Lưu nháp hoặc gửi duyệt mức đỏ. Hệ thống chỉ cho phép đăng sau khi Giám đốc phê duyệt."
+          style={{ maxWidth: 560 }}
+        >
+          <div className="v2-modal-body">
+            <div className="stack" style={{ gap: 10 }}>
+              <label className="zjg-field">
+                <span>Fanpage đăng bài *</span>
+                <select
+                  className="field"
+                  value={compAccountId}
+                  onChange={(e) => setCompAccountId(e.target.value)}
+                >
+                  {pages.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.platform_account_id || 'Chưa có ID'})
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="zjg-field">
+                <span>Tiêu đề quản trị *</span>
+                <input
+                  className="field"
+                  placeholder="VD: Giới thiệu tính năng đặt xe hẹn giờ SocGO"
+                  value={compTitle}
+                  onChange={(e) => setCompTitle(e.target.value)}
+                />
+              </label>
+              <label className="zjg-field">
+                <span>Nội dung bài viết *</span>
+                <textarea
+                  className="field"
+                  rows={5}
+                  placeholder="Soạn nội dung đăng lên Fanpage SocGO Official..."
+                  value={compCaption}
+                  onChange={(e) => setCompCaption(e.target.value)}
+                />
+              </label>
+              <div className="grid2">
+                <label className="zjg-field">
+                  <span>Hashtags</span>
+                  <input
+                    className="field"
+                    value={compHashtags}
+                    onChange={(e) => setCompHashtags(e.target.value)}
+                  />
+                </label>
+                <label className="zjg-field">
+                  <span>Lịch đăng dự kiến (tùy chọn)</span>
+                  <input
+                    type="datetime-local"
+                    className="field"
+                    value={compScheduledAt}
+                    onChange={(e) => setCompScheduledAt(e.target.value)}
+                  />
+                </label>
+              </div>
+              <label className="zjg-field">
+                <span>URL ảnh / video công khai (tùy chọn)</span>
+                <input
+                  className="field"
+                  placeholder="https://..."
+                  value={compMediaUrl}
+                  onChange={(e) => setCompMediaUrl(e.target.value)}
+                />
+              </label>
+              <div className="row wrap" style={{ justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
+                <button type="button" className="btn" onClick={() => setComposeOpen(false)}>
+                  Hủy
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={savingPost}
+                  onClick={() => void handleCreatePost(false)}
+                >
+                  <FileText className="icon" /> Lưu nháp
+                </button>
+                <button
+                  type="button"
+                  className="btn primary"
+                  disabled={savingPost}
+                  onClick={() => void handleCreatePost(true)}
+                >
+                  {savingPost ? <Loader2 className="icon spin" /> : <ShieldCheck className="icon" />}
+                  Gửi duyệt
+                </button>
+              </div>
+            </div>
           </div>
         </DialogContent>
       </Dialog>

@@ -23,6 +23,11 @@ export const config = {
   // Hoặc chỉ lưu mã băm SHA-256 của mã Worker máy Giám đốc (không cần secret)
   workerTokenPcSha256: (process.env.WORKER_TOKEN_PC_SHA256 || '').trim().toLowerCase(),
   zaloSessionSecret: (process.env.ZALO_SESSION_SECRET || '').trim(),
+  // Meta / Facebook Graph API (tuyệt đối không lưu secret vào Git/frontend)
+  metaAppId: (process.env.META_APP_ID || '').trim(),
+  metaAppSecret: (process.env.META_APP_SECRET || '').trim(),
+  metaAppAccessToken: (process.env.META_APP_ACCESS_TOKEN || '').trim(),
+  metaGraphApiVersion: (process.env.META_GRAPH_API_VERSION || 'v27.0').trim(),
   defaultCompanyId: '11111111-1111-4111-8111-111111111111',
   uploadsDir: path.resolve(__dirname, '../uploads'),
   migrationsDir: path.resolve(__dirname, '../db'),

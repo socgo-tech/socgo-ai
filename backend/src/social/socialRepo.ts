@@ -39,6 +39,8 @@ export function sanitizeSocialAccount(acc: SocialAccount): PublicSocialAccount {
     debug_token_checked?: boolean;
     token_never_expires?: boolean;
     scopes_verified?: boolean;
+    profile_id?: string;
+    granular_scopes?: Array<{ scope: string; target_ids?: string[] }>;
   };
   const scopesVerified = Boolean(vFlags.scopes_verified ?? vFlags.debug_token_checked);
 
@@ -59,6 +61,10 @@ export function sanitizeSocialAccount(acc: SocialAccount): PublicSocialAccount {
       safeAccount.granted_scopes,
       connStatus,
       scopesVerified,
+      {
+        pageId: safeAccount.platform_account_id,
+        granularScopes: vFlags.granular_scopes,
+      },
     );
     safeAccount.expiry_warnings = computeExpiryWarnings({
       token_expires_at: safeAccount.token_expires_at,

@@ -25173,9 +25173,9 @@ button.zcd-kpi.clickable.is-error.active {
 .fbp-cap-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  gap: 14px;
 }
-@media (max-width: 720px) {
+@media (max-width: 900px) {
   .fbp-cap-grid {
     grid-template-columns: 1fr;
   }
@@ -25184,11 +25184,13 @@ button.zcd-kpi.clickable.is-error.active {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 12px;
-  padding: 14px 16px;
+  gap: 10px;
+  padding: 16px;
   border-radius: 14px;
   background: var(--surface, #fff);
   border: 1px solid var(--border);
+  overflow: hidden;
+  min-width: 0;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 .fbp-cap-card.ready {
@@ -25199,10 +25201,26 @@ button.zcd-kpi.clickable.is-error.active {
   display: flex;
   align-items: flex-start;
   gap: 12px;
+  min-width: 0;
+}
+.fbp-cap-title-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+.fbp-cap-title {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.35;
+  word-break: break-word;
 }
 .fbp-cap-ico {
-  width: 36px;
-  height: 36px;
+  width: 38px;
+  height: 38px;
   border-radius: 10px;
   display: inline-flex;
   align-items: center;
@@ -25212,8 +25230,8 @@ button.zcd-kpi.clickable.is-error.active {
   color: #475569;
 }
 .fbp-cap-ico svg {
-  width: 17px;
-  height: 17px;
+  width: 18px;
+  height: 18px;
 }
 .fbp-cap-ico.ready {
   background: #dcfce7;
@@ -25223,16 +25241,10 @@ button.zcd-kpi.clickable.is-error.active {
   background: #fef3c7;
   color: #b45309;
 }
-.fbp-cap-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-}
 .fbp-cap-desc {
-  margin: 4px 0 0;
-  line-height: 1.45;
+  margin: 0;
+  line-height: 1.5;
+  word-break: break-word;
 }
 .fbp-cap-pill {
   display: inline-flex;
@@ -25240,15 +25252,17 @@ button.zcd-kpi.clickable.is-error.active {
   gap: 4px;
   font-size: 11px;
   font-weight: 600;
-  padding: 2px 8px;
+  padding: 2px 9px;
   border-radius: 999px;
   background: #f1f5f9;
   color: #475569;
+  max-width: 100%;
   white-space: nowrap;
 }
 .fbp-cap-pill svg {
   width: 11px;
   height: 11px;
+  flex-shrink: 0;
 }
 .fbp-cap-pill.ready {
   background: #dcfce7;
@@ -25273,6 +25287,8 @@ button.zcd-kpi.clickable.is-error.active {
   background: #f8fafc;
   border: 1px solid #e2e8f0;
   color: #475569;
+  max-width: 100%;
+  word-break: break-all;
 }
 .fbp-scope-chip.ok {
   background: #ecfdf5;
