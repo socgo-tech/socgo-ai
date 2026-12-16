@@ -144,6 +144,23 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [resumeModalOpen, setResumeModalOpen] = useState(false);
   const [selectedResumeIds, setSelectedResumeIds] = useState<string[]>([]);
   const [resumeBusy, setResumeBusy] = useState(false);
+  const [envBanner, setEnvBanner] = useState<{
+    socgo_env: string;
+    is_sandbox: boolean;
+    is_locked: boolean;
+    banner_text: string;
+  } | null>(null);
+
+  useEffect(() => {
+    fetch('/api/health')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json) => {
+        if (json?.environment?.banner_text) {
+          setEnvBanner(json.environment);
+        }
+      })
+      .catch(() => undefined);
+  }, []);
 
   const loadShellData = useCallback(async () => {
     try {
@@ -628,6 +645,23 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         </header>
 
+        {envBanner?.banner_text && (
+          <div
+            role="status"
+            aria-live="polite"
+            style={{
+              background: envBanner.is_locked ? '#991b1b' : '#b45309',
+              color: '#ffffff',
+              fontSize: 12,
+              fontWeight: 600,
+              padding: '6px 14px',
+              textAlign: 'center',
+              letterSpacing: '0.01em',
+            }}
+          >
+            {envBanner.banner_text}
+          </div>
+        )}
         <main className="v2-main-content">{children}</main>
       </div>
 

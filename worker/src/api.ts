@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { workerConfig } from './config.js';
+import { resolveEnvironmentPolicy } from './sandbox/envPolicy.js';
 
 export interface DirectApiSettings {
   openai?: { api_key: string; model: string; base_url: string } | null;
@@ -42,8 +43,10 @@ export interface ProjectTaskSummary {
 }
 
 async function req<T>(endpoint: string, init?: RequestInit): Promise<T> {
+  const envPolicy = resolveEnvironmentPolicy();
   const headers: Record<string, string> = {
     'x-worker-token': workerConfig.workerToken,
+    'x-socgo-env': envPolicy.env,
     ...(init?.headers as Record<string, string>),
   };
   if (!(init?.body instanceof FormData) && !headers['Content-Type']) {

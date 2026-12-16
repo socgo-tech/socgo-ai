@@ -4,6 +4,7 @@ import { ImapFlow } from 'imapflow';
 import { simpleParser } from 'mailparser';
 import { config } from '../config.js';
 import { AppError } from '../utils/errors.js';
+import { decideSideEffect } from '../sandbox/executionGuard.js';
 import { logInfo, logWarn } from '../utils/logger.js';
 import { emailRepo } from './emailRepo.js';
 import type { EmailAccount } from './types.js';
@@ -128,6 +129,28 @@ export async function verifyEmailCredentials(opts: {
   imapPort: number;
   imapSecure: boolean;
 }): Promise<{ smtpOk: boolean; imapOk: boolean; message: string }> {
+  // Step 05/48: Final execution guard BEFORE opening any SMTP/IMAP verification connection
+  const guard = decideSideEffect({
+    channel: 'connection_test',
+    action: 'email_verify_connection',
+    targetId: opts.email,
+    hasSimulatedAdapter: true,
+  });
+  if (guard.decision === 'BLOCKED') {
+    return {
+      smtpOk: false,
+      imapOk: false,
+      message: `Chặn kiểm tra kết nối SMTP/IMAP theo chính sách môi trường (${guard.reason}).`,
+    };
+  }
+  if (guard.decision === 'SIMULATED') {
+    return {
+      smtpOk: true,
+      imapOk: true,
+      message: `MÔ PHỎNG (${guard.trace_id}) — Không kết nối SMTP/IMAP thật.`,
+    };
+  }
+
   const transporter = nodemailer.createTransport({
     host: opts.smtpHost,
     port: opts.smtpPort,
@@ -185,6 +208,26 @@ export async function sendAccountEmail(params: {
       400,
       'EMAIL_CREDENTIALS_MISSING'
     );
+  }
+
+  // Step 05/48: Final execution guard BEFORE opening any real SMTP send connection
+  const guard = decideSideEffect({
+    channel: 'email',
+    action: 'smtp_send',
+    targetId: params.to,
+    hasSimulatedAdapter: true,
+  });
+  if (guard.decision === 'BLOCKED') {
+    throw new AppError(
+      `Chặn gửi email theo chính sách môi trường (${guard.reason}).`,
+      403,
+      'SANDBOX_BLOCKED'
+    );
+  }
+  if (guard.decision === 'SIMULATED') {
+    return {
+      messageId: `<sim_email_${guard.trace_id}@sandbox.local>`,
+    };
   }
 
   const transporter = nodemailer.createTransport({

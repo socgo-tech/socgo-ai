@@ -540,7 +540,10 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
   });
 }
 
+import { resolveEnvironmentPolicy } from '../sandbox/envPolicy.js';
+
 export function isZaloDryRunMode(): boolean {
+  if (!resolveEnvironmentPolicy().allowRealSideEffects) return true;
   return process.env.DRY_RUN === '1' || process.env.DRY_RUN === 'true' || process.env.NODE_ENV === 'test';
 }
 

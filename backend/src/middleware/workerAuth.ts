@@ -2,6 +2,10 @@ import crypto from 'node:crypto';
 import type { Request, Response, NextFunction } from 'express';
 import { config } from '../config.js';
 import { AppError } from '../utils/errors.js';
+import {
+  resolveEnvironmentPolicy,
+  verifyWorkerEnvironmentMatch,
+} from '../sandbox/envPolicy.js';
 
 export function requireWorkerAuth(req: Request, _res: Response, next: NextFunction) {
   try {
@@ -30,6 +34,21 @@ export function requireWorkerAuth(req: Request, _res: Response, next: NextFuncti
         'WORKER_UNAUTHORIZED'
       );
     }
+
+    // Step 05/48: Enforce cross-environment isolation between Backend and Worker (S03)
+    const policy = resolveEnvironmentPolicy();
+    if (policy.rawSocgoEnv || policy.isSandbox || policy.isStaging) {
+      const workerEnv = String(req.headers['x-socgo-env'] || '').trim();
+      const check = verifyWorkerEnvironmentMatch(policy.env, workerEnv);
+      if (!check.ok) {
+        throw new AppError(
+          check.reason || 'Worker không khớp môi trường với Backend.',
+          403,
+          check.code || 'WORKER_ENV_MISMATCH',
+        );
+      }
+    }
+
     next();
   } catch (err) {
     next(err);

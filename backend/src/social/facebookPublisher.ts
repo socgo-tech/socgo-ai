@@ -24,6 +24,7 @@ import {
   normalizeGraphApiVersion,
   redactToken,
 } from './facebookGraphClient.js';
+import { decideSideEffect } from '../sandbox/executionGuard.js';
 
 const VIDEO_EXT = new Set(['.mp4', '.mov', '.m4v', '.avi', '.webm']);
 
@@ -229,6 +230,26 @@ export async function publishToPage(
   post: SocialPost,
   clientOverride?: FacebookGraphClient,
 ): Promise<{ id: string; url: string; permalink_url: string; visibility_verified: boolean }> {
+  // Step 05/48: Final execution guard BEFORE calling Meta Graph API
+  const guard = decideSideEffect({
+    channel: 'facebook',
+    action: 'publish_to_page',
+    targetId: acc.platform_account_id || acc.id,
+    taskId: post.source_task_id,
+    hasSimulatedAdapter: true,
+  });
+  if (guard.decision === 'BLOCKED') {
+    throw new FacebookApiError(`Chặn đăng Facebook theo chính sách môi trường (${guard.reason}).`);
+  }
+  if (guard.decision === 'SIMULATED') {
+    return {
+      id: `sim_fb_post_${guard.trace_id}`,
+      url: '',
+      permalink_url: '',
+      visibility_verified: false,
+    };
+  }
+
   const token = getDecryptedPageToken(acc);
   const pageId = String(acc.platform_account_id || '').trim();
   if (!pageId) {

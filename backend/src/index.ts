@@ -43,6 +43,11 @@ import { startCeoMemoryScheduler } from './memory/ceoMemoryService.js';
 import { errorHandler } from './utils/errors.js';
 import { logInfo, logWarn, requestLogger } from './utils/logger.js';
 import { closeAllSseClients, registerSseClient } from './utils/realtime.js';
+import {
+  assertStartupEnvironmentSafe,
+  getPublicEnvironmentIndicator,
+} from './sandbox/envPolicy.js';
+import { sandboxAuditStore } from './sandbox/executionGuard.js';
 
 export const app = express();
 
@@ -106,15 +111,31 @@ app.use('/uploads', requireAuth, express.static(config.uploadsDir));
 app.use('/api/zalo-media', requireAuth, express.static(zaloMediaDir));
 app.use('/api/social-media', requireAuth, express.static(socialMediaDir));
 
-// Health check
+// Health check (includes read-only environment indicator, zero secrets)
 app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
     service: 'socgo-ai-backend',
     mode: repo.mode,
+    environment: getPublicEnvironmentIndicator(),
     timestamp: new Date().toISOString(),
     uptime_sec: Math.round(process.uptime()),
   });
+});
+
+// Read-only Sandbox observability endpoints (zero secrets, no UI env-switch endpoint)
+app.get('/api/sandbox/status', requireAuth, (_req, res) => {
+  res.json({
+    data: {
+      ...getPublicEnvironmentIndicator(),
+      channel_stats: sandboxAuditStore.getStatsByChannel(),
+    },
+  });
+});
+
+app.get('/api/sandbox/audit-logs', requireAuth, (req, res) => {
+  const limit = Number(req.query.limit || 100);
+  res.json({ data: sandboxAuditStore.list(limit) });
 });
 
 // Public auth endpoints (strict rate-limited on login)
@@ -194,6 +215,18 @@ process.on('uncaughtException', (err) => {
 let shuttingDown = false;
 
 async function bootstrap() {
+  // Step 05/48: Validate environment & storage invariants BEFORE migrations and all 9 schedulers
+  const envPolicy = assertStartupEnvironmentSafe(process.env, {
+    requireDatabaseUrl: true,
+    requireUploadsDir: true,
+    uploadsDir: config.uploadsDir,
+  });
+  logInfo(`Khởi động với chính sách môi trường SOCGO_ENV=${envPolicy.env}`, {
+    allow_real_side_effects: envPolicy.allowRealSideEffects,
+    is_sandbox: envPolicy.isSandbox,
+    is_dry_run: envPolicy.isDryRun,
+  });
+
   warnInsecureConfig(logWarn);
   await runMigrations();
 

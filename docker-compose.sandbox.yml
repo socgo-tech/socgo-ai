@@ -1,0 +1,92 @@
+# =============================================================================
+# SOCGO AI CEO 2.0 — Step 05/48: Isolated Local Sandbox Stack
+# - Completely separate from production docker-compose.yml (zero shared env_file,
+#   volumes, networks, containers, DB, browser profiles, or queues).
+# - Uses internal: true Docker network to block outbound internet egress from
+#   backend, worker, and postgres at the network layer.
+# - Loopback-only host ports (127.0.0.1:4100) — never exposed publicly.
+# =============================================================================
+
+name: socgo-ceo-sandbox
+
+networks:
+  sandbox_isolated:
+    driver: bridge
+    internal: true
+  sandbox_loopback:
+    driver: bridge
+
+services:
+  sandbox-postgres:
+    image: postgres:16-alpine
+    container_name: socgo-sandbox-postgres
+    environment:
+      POSTGRES_USER: socgo_sandbox
+      POSTGRES_PASSWORD: sandbox_only_password_not_for_prod
+      POSTGRES_DB: socgo_sandbox_db
+    networks:
+      - sandbox_isolated
+    volumes:
+      - ./.sandbox-data/pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U socgo_sandbox -d socgo_sandbox_db"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  sandbox-backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: socgo-sandbox-backend
+    depends_on:
+      sandbox-postgres:
+        condition: service_healthy
+    environment:
+      SOCGO_ENV: sandbox
+      DRY_RUN: "1"
+      PORT: "4100"
+      CORS_ORIGIN: http://127.0.0.1:5185
+      DATABASE_URL: postgresql://socgo_sandbox:sandbox_only_password_not_for_prod@sandbox-postgres:5432/socgo_sandbox_db
+      JWT_SECRET: sandbox_only_jwt_secret_00000000000000000000000000000000
+      WORKER_TOKEN: sandbox_only_worker_token_0000000000000000
+      ZALO_SESSION_SECRET: 0000000000000000000000000000000000000000000000000000000000000000
+      DIRECTOR_EMAIL: director@sandbox.local
+      DIRECTOR_PASSWORD: sandbox-only-password
+      SOCGO_SANDBOX_AUDIT_LOG: /app/uploads/sandbox-audit.jsonl
+    networks:
+      - sandbox_isolated
+      - sandbox_loopback
+    ports:
+      - "127.0.0.1:4100:4100"
+    volumes:
+      - ./.sandbox-data/uploads:/app/uploads
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  sandbox-worker:
+    build:
+      context: ./worker
+      dockerfile: Dockerfile
+    container_name: socgo-sandbox-worker
+    depends_on:
+      - sandbox-backend
+    environment:
+      SOCGO_ENV: sandbox
+      DRY_RUN: "1"
+      API_URL: http://sandbox-backend:4100/api
+      WORKER_TOKEN: sandbox_only_worker_token_0000000000000000
+      WORKER_NAME: Sandbox-Worker-01
+      WORKSPACE_DIR: /sandbox-workspace
+    networks:
+      - sandbox_isolated
+    volumes:
+      - ./.sandbox-data/worker-workspace:/sandbox-workspace
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1g
+    pids_limit: 256
