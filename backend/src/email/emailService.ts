@@ -5,6 +5,8 @@ import { simpleParser } from 'mailparser';
 import { config } from '../config.js';
 import { AppError } from '../utils/errors.js';
 import { decideSideEffect } from '../sandbox/executionGuard.js';
+import { evaluateExecutionPolicy } from '../policy/policyEngine.js';
+import { isEmergencyStopActive } from '../emergency/emergencyService.js';
 import { logInfo, logWarn } from '../utils/logger.js';
 import { emailRepo } from './emailRepo.js';
 import type { EmailAccount } from './types.js';
@@ -207,6 +209,45 @@ export async function sendAccountEmail(params: {
       `Tài khoản ${params.account.email} chưa có mật khẩu ứng dụng (App Password).`,
       400,
       'EMAIL_CREDENTIALS_MISSING'
+    );
+  }
+
+  // Step 06/48: Backend Policy Engine check BEFORE opening any real SMTP send connection
+  const emergencyActive = await isEmergencyStopActive().catch(() => false);
+  const policyCheck = evaluateExecutionPolicy({
+    entryPoint: 'scheduler',
+    action: 'email.campaign_send',
+    subject: {
+      actorType: 'scheduler',
+      actorId: 'email_service',
+      companyId: config.defaultCompanyId,
+      verifiedRole: 'scheduler',
+      allowedTools: ['email'],
+      originSubject: {
+        actorType: 'director',
+        actorId: 'company_director',
+        companyId: config.defaultCompanyId,
+        verifiedRole: 'director',
+        allowedTools: ['*'],
+      },
+    },
+    resource: {
+      companyId: config.defaultCompanyId,
+      resourceOwnerCompanyId: params.account.company_id || config.defaultCompanyId,
+      senderAccountId: params.account.id,
+      targetId: params.to,
+      serverAutonomy: 'red',
+    },
+    approval: {
+      requiresApproval: false, // Pre-approved at campaign/manual-send level; emergency & scope still enforced
+    },
+    emergencyStopActive: emergencyActive,
+  });
+  if (policyCheck.decision === 'DENY') {
+    throw new AppError(
+      `Chặn gửi email theo chính sách Backend (${policyCheck.reason_code}): ${policyCheck.message}`,
+      403,
+      policyCheck.reason_code,
     );
   }
 

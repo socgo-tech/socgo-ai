@@ -48,6 +48,7 @@ import {
   getPublicEnvironmentIndicator,
 } from './sandbox/envPolicy.js';
 import { sandboxAuditStore } from './sandbox/executionGuard.js';
+import { POLICY_VERSION, policyAuditStore } from './policy/policyEngine.js';
 
 export const app = express();
 
@@ -192,6 +193,20 @@ app.use('/api/recurring-tasks', requireAuth, recurringRouter);
 app.use('/api/templates', requireAuth, templateRouter);
 app.use('/api/assets', requireAuth, assetRouter);
 app.use('/api/emergency', requireAuth, emergencyRouter);
+// Step 06/48: Read-only Backend Policy Engine status & audit logs (authenticated)
+app.get('/api/policy/status', requireAuth, (_req, res) => {
+  res.json({
+    data: {
+      policy_version: POLICY_VERSION,
+      environment: getPublicEnvironmentIndicator(),
+      recent_decisions: policyAuditStore.list(20).length,
+    },
+  });
+});
+app.get('/api/policy/audit-logs', requireAuth, (req, res) => {
+  const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 500);
+  res.json({ data: policyAuditStore.list(limit) });
+});
 app.get('/api/health/full', requireAuth, handleGetFullHealth);
 app.use('/api/system-tests', requireAuth, systemTestsRouter);
 

@@ -5,7 +5,23 @@ import { AppError } from '../utils/errors.js';
 import {
   resolveEnvironmentPolicy,
   verifyWorkerEnvironmentMatch,
+  type SocgoEnv,
 } from '../sandbox/envPolicy.js';
+
+export interface VerifiedWorkerScope {
+  serviceScope: 'vps_worker' | 'pc_worker';
+  companyId: string;
+  env: SocgoEnv;
+  allowedTools: string[];
+}
+
+declare global {
+  namespace Express {
+    interface Request {
+      workerScope?: VerifiedWorkerScope;
+    }
+  }
+}
 
 export function requireWorkerAuth(req: Request, _res: Response, next: NextFunction) {
   try {
@@ -27,7 +43,9 @@ export function requireWorkerAuth(req: Request, _res: Response, next: NextFuncti
       const h = crypto.createHash('sha256').update(provided, 'utf8').digest();
       return crypto.timingSafeEqual(h, Buffer.from(config.workerTokenPcSha256, 'hex'));
     };
-    if (!matches(config.workerToken) && !matches(config.workerTokenPc) && !hashMatches()) {
+    const isVpsToken = matches(config.workerToken);
+    const isPcToken = !isVpsToken && (matches(config.workerTokenPc) || hashMatches());
+    if (!isVpsToken && !isPcToken) {
       throw new AppError(
         `x-worker-token không hợp lệ (máy chủ: mã PC ${config.workerTokenPc ? `có, ${config.workerTokenPc.length} ký tự` : 'chưa cấu hình'}; mã gửi lên ${provided.length} ký tự).`,
         401,
@@ -48,6 +66,16 @@ export function requireWorkerAuth(req: Request, _res: Response, next: NextFuncti
         );
       }
     }
+
+    // Step 06/48: Attach server-proven worker scope (never derived from client-supplied workerName)
+    req.workerScope = {
+      serviceScope: isPcToken ? 'pc_worker' : 'vps_worker',
+      companyId: config.defaultCompanyId,
+      env: policy.env,
+      allowedTools: isPcToken
+        ? ['browser', 'ai_video', 'ai_image', 'ai_text', 'content_draft', 'design_asset', 'analysis']
+        : ['ai_text', 'ai_image', 'content_draft', 'design_asset', 'analysis', 'zalo', 'email', 'facebook', 'tiktok', 'youtube'],
+    };
 
     next();
   } catch (err) {

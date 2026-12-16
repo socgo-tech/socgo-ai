@@ -17,6 +17,9 @@ import { buildMessage, resolveMedia } from './facebookPublisher.js';
 import { socialRepo } from './socialRepo.js';
 import type { SocialAccount, SocialPlatform, SocialPost } from './types.js';
 import { isEmergencyStopActive } from '../emergency/emergencyService.js';
+import { config } from '../config.js';
+import { evaluateExecutionPolicy } from '../policy/policyEngine.js';
+import { decideSideEffect } from '../sandbox/executionGuard.js';
 
 export type VideoPlatform = 'youtube' | 'tiktok';
 const VIDEO_EXT = new Set(['.mp4', '.mov', '.m4v', '.avi', '.webm', '.mkv']);
@@ -305,7 +308,70 @@ async function ytAccessToken(acc: SocialAccount): Promise<string> {
   return creds.access_token as string;
 }
 
+async function enforceVideoPublishPolicy(
+  platform: VideoPlatform,
+  acc: SocialAccount,
+  post: SocialPost,
+): Promise<PublishResult | null> {
+  const emergencyActive = await isEmergencyStopActive().catch(() => false);
+  const policy = evaluateExecutionPolicy({
+    entryPoint: 'scheduler',
+    action: platform === 'youtube' ? 'youtube.upload_video' : 'tiktok.upload_video',
+    subject: {
+      actorType: 'scheduler',
+      actorId: `${platform}_publisher`,
+      companyId: config.defaultCompanyId,
+      verifiedRole: 'scheduler',
+      allowedTools: [platform],
+      originSubject: {
+        actorType: 'director',
+        actorId: 'company_director',
+        companyId: config.defaultCompanyId,
+        verifiedRole: 'director',
+        allowedTools: ['*'],
+      },
+    },
+    resource: {
+      companyId: config.defaultCompanyId,
+      resourceOwnerCompanyId: acc.company_id || config.defaultCompanyId,
+      taskId: post.source_task_id,
+      senderAccountId: acc.id,
+      targetId: acc.platform_account_id || acc.id,
+      serverAutonomy: 'red',
+    },
+    approval: {
+      requiresApproval: acc.require_approval !== false,
+      approvalStatus: post.status === 'scheduled' || post.status === 'publishing' ? 'approved' : 'none',
+    },
+    emergencyStopActive: emergencyActive,
+  });
+  if (policy.decision !== 'ALLOW') {
+    throw new SocialApiError(`Chặn đăng ${platform} theo chính sách Backend (${policy.reason_code}): ${policy.message}`);
+  }
+  const guard = decideSideEffect({
+    channel: platform,
+    action: 'upload_video',
+    taskId: post.source_task_id,
+    targetId: acc.platform_account_id || acc.id,
+    hasSimulatedAdapter: true,
+  });
+  if (guard.decision === 'BLOCKED') {
+    throw new SocialApiError(`Chặn đăng ${platform} theo chính sách môi trường (${guard.reason}).`);
+  }
+  if (guard.decision === 'SIMULATED') {
+    return {
+      done: true,
+      external_id: `sim_${platform}_${guard.trace_id}`,
+      url: '',
+      note: `MÔ PHỎNG (${guard.trace_id}) — Không tải video thật lên ${platform}.`,
+    };
+  }
+  return null;
+}
+
 async function publishYouTube(acc: SocialAccount, post: SocialPost): Promise<PublishResult> {
+  const sim = await enforceVideoPublishPolicy('youtube', acc, post);
+  if (sim) return sim;
   const file = pickVideo(post);
   const token = await ytAccessToken(acc);
   const size = fs.statSync(file).size;
@@ -482,6 +548,8 @@ async function ttAccessToken(acc: SocialAccount): Promise<string> {
 }
 
 async function publishTikTok(acc: SocialAccount, post: SocialPost): Promise<PublishResult> {
+  const sim = await enforceVideoPublishPolicy('tiktok', acc, post);
+  if (sim) return sim;
   const file = pickVideo(post);
   const token = await ttAccessToken(acc);
   const creator = await ttApi(token, `${TT}/post/publish/creator_info/query/`, {});

@@ -3,6 +3,7 @@ import { getPool } from '../db/pgClient.js';
 import { decideApproval } from '../routes/approvals.js';
 import { broadcastRealtime } from './realtime.js';
 import { logInfo, logWarn } from './logger.js';
+import { isEmergencyStopActive } from '../emergency/emergencyService.js';
 
 /**
  * Chế độ Tự động phê duyệt khi Giám đốc không phản hồi:
@@ -32,6 +33,11 @@ export function isFullAutoApproveEnabled(settings: {
 
 export async function autoApproveIfFullMode(approvalId: string, reason?: string): Promise<boolean> {
   try {
+    // Step 06/48: Full auto-approve NEVER overrides Emergency Stop
+    if (await isEmergencyStopActive()) {
+      logWarn('autoApproveIfFullMode bị chặn vì đang bật Dừng khẩn cấp', { approvalId });
+      return false;
+    }
     const settings = await repo.getSettings();
     if (!isFullAutoApproveEnabled(settings)) return false;
     await decideApproval(
@@ -98,6 +104,8 @@ export async function runAutoApproveTick(): Promise<number> {
 
     const settings = await repo.getSettings();
     if (settings.auto_approve_all === false) return 0;
+    // Step 06/48: Auto-approve scheduler NEVER overrides Emergency Stop
+    if (await isEmergencyStopActive()) return 0;
 
     const delayMinutes = Math.max(0, Math.floor(Number(settings.auto_approve_delay_minutes ?? 0) || 0));
     const scope = normalizeAutoApproveScope(settings.auto_approve_scope);

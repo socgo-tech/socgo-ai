@@ -14,6 +14,7 @@ import { broadcastRealtime } from '../utils/realtime.js';
 import { socialRepo } from './socialRepo.js';
 import type { SocialAccount, SocialPost } from './types.js';
 import { isEmergencyStopActive } from '../emergency/emergencyService.js';
+import { evaluateExecutionPolicy } from '../policy/policyEngine.js';
 
 const COMPANY = config.defaultCompanyId;
 const MIN_GAP_MS = 4 * 60_000;
@@ -203,6 +204,39 @@ export async function claimBrowserJob(workerName: string): Promise<{
     if (used >= acc.daily_post_limit) continue; // hết lượt hôm nay -> để mai
     const post = await socialRepo.getPost(job.post_id).catch(() => null);
     if (!post) continue;
+
+    // Step 06/48: Re-evaluate Backend Policy Engine right before dispatching browser job
+    const browserPolicy = evaluateExecutionPolicy({
+      entryPoint: 'browser_job',
+      action: 'facebook.browser_post',
+      subject: {
+        actorType: 'worker',
+        actorId: 'pc_browser_worker',
+        companyId: COMPANY,
+        verifiedRole: 'pc_worker',
+        allowedTools: ['browser'],
+      },
+      resource: {
+        companyId: COMPANY,
+        resourceOwnerCompanyId: acc.company_id || COMPANY,
+        taskId: post.source_task_id,
+        senderAccountId: acc.id,
+        targetId: job.target_url || job.target_id || acc.profile_url,
+        serverAutonomy: 'red',
+      },
+      approval: {
+        requiresApproval: true,
+        approvalStatus: post.status === 'scheduled' || post.status === 'publishing' ? 'approved' : 'none',
+      },
+      emergencyStopActive: false,
+      untrustedClaims: { workerName },
+    });
+    if (browserPolicy.decision !== 'ALLOW') {
+      return { wait_reason: `Chặn bởi chính sách Backend (${browserPolicy.reason_code}): ${browserPolicy.message}` };
+    }
+    if (browserPolicy.execution_mode === 'simulated') {
+      return { wait_reason: `MÔ PHỎNG (${browserPolicy.trace_id}) — Không mở trình duyệt thật trong Sandbox/DRY_RUN.` };
+    }
     const upd = await pool.query<BrowserJob>(
       `UPDATE social_browser_jobs SET status='running', started_at=now(), attempts=attempts+1, claimed_by=$2, updated_at=now()
        WHERE id=$1 AND status='queued' RETURNING *`,

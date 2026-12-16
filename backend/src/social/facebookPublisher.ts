@@ -25,6 +25,7 @@ import {
   redactToken,
 } from './facebookGraphClient.js';
 import { decideSideEffect } from '../sandbox/executionGuard.js';
+import { evaluateExecutionPolicy } from '../policy/policyEngine.js';
 
 const VIDEO_EXT = new Set(['.mp4', '.mov', '.m4v', '.avi', '.webm']);
 
@@ -230,6 +231,46 @@ export async function publishToPage(
   post: SocialPost,
   clientOverride?: FacebookGraphClient,
 ): Promise<{ id: string; url: string; permalink_url: string; visibility_verified: boolean }> {
+  // Step 06/48: Backend Policy Engine check BEFORE side-effect & Meta Graph API
+  const emergencyActive = await isEmergencyStopActive().catch(() => false);
+  const policyCheck = evaluateExecutionPolicy({
+    entryPoint: 'scheduler',
+    action: 'facebook.publish_page',
+    subject: {
+      actorType: 'scheduler',
+      actorId: 'facebook_publisher',
+      companyId: config.defaultCompanyId,
+      verifiedRole: 'scheduler',
+      allowedTools: ['facebook'],
+      originSubject: {
+        actorType: 'director',
+        actorId: 'company_director',
+        companyId: config.defaultCompanyId,
+        verifiedRole: 'director',
+        allowedTools: ['*'],
+      },
+    },
+    resource: {
+      companyId: config.defaultCompanyId,
+      resourceOwnerCompanyId: acc.company_id || config.defaultCompanyId,
+      taskId: post.source_task_id,
+      senderAccountId: acc.id,
+      targetId: acc.platform_account_id || acc.id,
+      serverAutonomy: 'red',
+    },
+    approval: {
+      requiresApproval: acc.require_approval !== false,
+      approvalStatus: post.status === 'scheduled' || post.status === 'publishing' ? 'approved' : 'none',
+    },
+    emergencyStopActive: emergencyActive,
+  });
+  if (policyCheck.decision === 'DENY') {
+    throw new FacebookApiError(`Chặn đăng Facebook theo chính sách Backend (${policyCheck.reason_code}): ${policyCheck.message}`);
+  }
+  if (policyCheck.decision === 'REQUIRE_APPROVAL') {
+    throw new FacebookApiError(`Bài đăng Facebook đang chờ phê duyệt (${policyCheck.reason_code}).`);
+  }
+
   // Step 05/48: Final execution guard BEFORE calling Meta Graph API
   const guard = decideSideEffect({
     channel: 'facebook',

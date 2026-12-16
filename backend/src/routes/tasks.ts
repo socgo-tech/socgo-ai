@@ -10,6 +10,8 @@ import { classifyTaskRouting, writeAntigravityTaskFile, writeChatgptTaskFile } f
 import { isFullAutoApproveEnabled } from '../utils/autoApprove.js';
 import { broadcastRealtime } from '../utils/realtime.js';
 import { invalidateAgentScoreCache } from '../utils/agentScoring.js';
+import { isEmergencyStopActive } from '../emergency/emergencyService.js';
+import { evaluateExecutionPolicy } from '../policy/policyEngine.js';
 
 export const tasksRouter = Router();
 
@@ -68,16 +70,57 @@ const reviewSchema = z.object({
   actor: z.string().optional().default('ceo'),
 });
 
-async function enforceRedAutonomyRule(taskId: string, autonomy: AutonomyLevel, nextStatus: TaskStatus) {
+async function enforceRedAutonomyRule(
+  taskId: string,
+  autonomy: AutonomyLevel,
+  nextStatus: TaskStatus,
+  ctx?: { projectId?: string | null; userId?: string | null; clientActor?: string | null },
+) {
   if (autonomy === 'red' && nextStatus === 'QUEUED') {
-    const [approvals, settings] = await Promise.all([repo.listApprovals({ taskId }), repo.getSettings()]);
-    if (isFullAutoApproveEnabled(settings)) return;
-    const hasApproved = approvals.some((a) => a.status === 'approved');
-    if (!hasApproved) {
+    const [approvals, settings, emergencyActive] = await Promise.all([
+      repo.listApprovals({ taskId }),
+      repo.getSettings(),
+      isEmergencyStopActive(),
+    ]);
+    const approvedRec = approvals.find((a) => a.status === 'approved') || null;
+    const latestRec = approvals[0] || null;
+    const policy = evaluateExecutionPolicy({
+      entryPoint: 'manual_api',
+      action: 'internal.task_queue',
+      subject: {
+        actorType: 'director',
+        actorId: ctx?.userId || 'director',
+        companyId: config.defaultCompanyId,
+        verifiedRole: 'director',
+        allowedTools: ['*'],
+      },
+      resource: {
+        companyId: config.defaultCompanyId,
+        projectId: ctx?.projectId || undefined,
+        taskId,
+        serverAutonomy: autonomy,
+      },
+      approval: {
+        requiresApproval: true,
+        approvalStatus: approvedRec ? 'approved' : (latestRec?.status || 'none'),
+        approvalId: approvedRec?.id || latestRec?.id || null,
+        fullAutoApproveEnabled: isFullAutoApproveEnabled(settings),
+      },
+      emergencyStopActive: emergencyActive,
+      untrustedClaims: { actor: ctx?.clientActor },
+    });
+    if (policy.decision === 'DENY') {
+      throw new AppError(
+        `Chặn chuyển phiếu sang QUEUED (${policy.reason_code}): ${policy.message}`,
+        403,
+        policy.reason_code,
+      );
+    }
+    if (policy.decision === 'REQUIRE_APPROVAL') {
       throw new AppError(
         'Quy tắc phê duyệt: Công việc mức đỏ (autonomy = red) không được chuyển sang QUEUED khi yêu cầu phê duyệt liên quan chưa được Giám đốc duyệt (approved).',
         400,
-        'RED_APPROVAL_REQUIRED'
+        'RED_APPROVAL_REQUIRED',
       );
     }
   }
