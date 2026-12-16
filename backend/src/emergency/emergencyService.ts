@@ -37,6 +37,8 @@ export interface EmergencyStatus {
   recent_logs: EmergencyLogRecord[];
 }
 
+export type EmergencyStopState = 'active' | 'inactive' | 'unverified';
+
 // Fast in-memory guard cache (2s TTL), invalidated immediately on stop/resume
 let cachedFlag: { value: boolean; expiresAt: number } | null = null;
 
@@ -49,11 +51,17 @@ export function invalidateEmergencyCache(knownValue?: boolean): void {
 }
 
 /**
- * Chốt chặn cuối cùng cho mọi bộ hẹn giờ, hàng đợi gửi (Zalo, Email, Social, Browser, Recurring, Worker).
+ * Step 06/48: Đọc trạng thái dừng khẩn cấp với 3 trạng thái rõ ràng:
+ * - 'active': đang bật dừng khẩn cấp
+ * - 'inactive': đã xác minh từ DB là đang tắt
+ * - 'unverified': lỗi đọc DB/kết nối -> mọi tác động ngoài phải CHẶN (fail-closed)
  */
-export async function isEmergencyStopActive(): Promise<boolean> {
+export async function readEmergencyStopState(): Promise<{
+  state: EmergencyStopState;
+  error?: string;
+}> {
   if (cachedFlag && Date.now() < cachedFlag.expiresAt) {
-    return cachedFlag.value;
+    return { state: cachedFlag.value ? 'active' : 'inactive' };
   }
   try {
     const { rows } = await getPool().query<{ emergency_stop: boolean }>(
@@ -65,10 +73,22 @@ export async function isEmergencyStopActive(): Promise<boolean> {
     );
     const val = Boolean(rows[0]?.emergency_stop);
     cachedFlag = { value: val, expiresAt: Date.now() + 2000 };
-    return val;
-  } catch {
-    return false;
+    return { state: val ? 'active' : 'inactive' };
+  } catch (err) {
+    return {
+      state: 'unverified',
+      error: err instanceof Error ? err.message : String(err),
+    };
   }
+}
+
+/**
+ * Chốt chặn cuối cùng cho mọi bộ hẹn giờ, hàng đợi gửi (Zalo, Email, Social, Browser, Recurring, Worker).
+ * Fail-closed: nếu không xác minh được trạng thái dừng từ DB -> coi như đang dừng (true).
+ */
+export async function isEmergencyStopActive(): Promise<boolean> {
+  const res = await readEmergencyStopState();
+  return res.state !== 'inactive';
 }
 
 export async function getEmergencyStatus(): Promise<EmergencyStatus> {

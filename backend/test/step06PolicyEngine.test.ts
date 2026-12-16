@@ -22,6 +22,11 @@ import { signJwt } from '../src/middleware/auth.js';
 import { config } from '../src/config.js';
 import { zaloPersonalService } from '../src/zalo/zaloPersonalService.js';
 import { publishToPage } from '../src/social/facebookPublisher.js';
+import { sendAccountEmail } from '../src/email/emailService.js';
+import { socialRepo } from '../src/social/socialRepo.js';
+import * as pgClient from '../src/db/pgClient.js';
+import * as emergencyService from '../src/emergency/emergencyService.js';
+import type { EmailAccount } from '../src/email/types.js';
 import type { SocialAccount, SocialPost } from '../src/social/types.js';
 import type { FacebookGraphClient } from '../src/social/facebookGraphClient.js';
 
@@ -836,13 +841,16 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
     });
 
     try {
+      const verifiedZaloAcc = { id: 'zalo_acc_01', company_id: config.defaultCompanyId, status: 'active' };
+
       // 1. Direct message in Sandbox -> simulated, 0 SDK calls
       const directRes = await zaloPersonalService.sendMessage('zalo_acc_01', 'sim_peer_01', {
         content: 'Xin chào mô phỏng',
         policyContext: {
           entryPoint: 'manual_api',
           policyOverride: SANDBOX_ENV,
-          emergencyStopOverride: false,
+          emergencyStopStateOverride: 'inactive',
+          verifiedAccountOverride: verifiedZaloAcc,
         },
       });
       expect(directRes.ok).toBe(true);
@@ -855,26 +863,41 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
         policyContext: {
           entryPoint: 'scheduler',
           policyOverride: SANDBOX_ENV,
-          emergencyStopOverride: false,
+          emergencyStopStateOverride: 'inactive',
+          verifiedAccountOverride: verifiedZaloAcc,
         },
       });
       expect(friendRes.ok).toBe(true);
       expect((friendRes as { simulated?: boolean }).simulated).toBe(true);
 
-      // 3. Permission revoked before SDK call -> throws PERMISSION_REVOKED, 0 SDK calls
+      // 3. Unverified account (null) -> DENIED (no fabricated director/'*' fallback!), 0 SDK calls
+      await expect(
+        zaloPersonalService.sendMessage('zalo_unknown_acc', 'sim_peer_01', {
+          content: 'Sẽ bị chặn do thiếu tài khoản xác minh',
+          policyContext: {
+            entryPoint: 'manual_api',
+            policyOverride: SANDBOX_ENV,
+            emergencyStopStateOverride: 'inactive',
+            verifiedAccountOverride: null,
+          },
+        }),
+      ).rejects.toThrow(/ACTOR_UNVERIFIED/);
+
+      // 4. Permission revoked before SDK call -> throws PERMISSION_REVOKED, 0 SDK calls
       await expect(
         zaloPersonalService.sendMessage('zalo_acc_01', 'sim_peer_01', {
           content: 'Sẽ bị chặn',
           policyContext: {
             entryPoint: 'scheduler',
             policyOverride: SANDBOX_ENV,
-            emergencyStopOverride: false,
+            emergencyStopStateOverride: 'inactive',
+            verifiedAccountOverride: verifiedZaloAcc,
             livePermissionLookup: () => ({ revoked: true }),
           },
         }),
       ).rejects.toThrow(/PERMISSION_REVOKED/);
 
-      // 4. Emergency stop active -> throws EMERGENCY_STOP_ACTIVE, 0 SDK calls
+      // 5. Emergency stop active -> throws EMERGENCY_STOP_ACTIVE, 0 SDK calls
       await expect(
         zaloPersonalService.sendFriendRequest('zalo_acc_01', {
           userId: 'sim_uid_123',
@@ -882,7 +905,8 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
           policyContext: {
             entryPoint: 'scheduler',
             policyOverride: SANDBOX_ENV,
-            emergencyStopOverride: true,
+            emergencyStopStateOverride: 'active',
+            verifiedAccountOverride: verifiedZaloAcc,
           },
         }),
       ).rejects.toThrow(/EMERGENCY_STOP_ACTIVE/);
@@ -891,6 +915,190 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
       expect(sdkSendFriendRequest).toHaveBeenCalledTimes(0);
     } finally {
       getSessionSpy.mockRestore();
+    }
+  });
+
+  it('INT-ZALO-VIDEO — Truy vết gửi video Zalo qua zaloPersonalService.sendVideoFile với SDK giả → 0 lời gọi zca-js', async () => {
+    const sdkUploadAttachment = vi.fn();
+    const sdkSendVideo = vi.fn();
+    const getSessionSpy = vi.spyOn(zaloPersonalService, 'getSession').mockReturnValue({
+      uploadAttachment: sdkUploadAttachment,
+      sendVideo: sdkSendVideo,
+    });
+    const verifiedZaloAcc = { id: 'zalo_acc_01', company_id: config.defaultCompanyId, status: 'active' };
+
+    try {
+      // 1. Sandbox simulated -> returns simulated result, 0 SDK calls
+      const simVid = await zaloPersonalService.sendVideoFile('zalo_acc_01', 'sim_peer_01', {
+        videoPath: '/tmp/sim-video.mp4',
+        msg: 'Video mô phỏng',
+        policyContext: {
+          entryPoint: 'scheduler',
+          policyOverride: SANDBOX_ENV,
+          emergencyStopStateOverride: 'inactive',
+          verifiedAccountOverride: verifiedZaloAcc,
+        },
+      });
+      expect(simVid.ok).toBe(true);
+      expect((simVid as { simulated?: boolean }).simulated).toBe(true);
+
+      // 2. Unverified account -> DENIED, 0 SDK calls
+      await expect(
+        zaloPersonalService.sendVideoFile('zalo_unknown', 'sim_peer_01', {
+          videoPath: '/tmp/sim-video.mp4',
+          policyContext: {
+            entryPoint: 'manual_api',
+            policyOverride: SANDBOX_ENV,
+            emergencyStopStateOverride: 'inactive',
+            verifiedAccountOverride: null,
+          },
+        }),
+      ).rejects.toThrow(/ACTOR_UNVERIFIED/);
+
+      // 3. Emergency stop unverified -> DENIED (fail-closed), 0 SDK calls
+      await expect(
+        zaloPersonalService.sendVideoFile('zalo_acc_01', 'sim_peer_01', {
+          videoPath: '/tmp/sim-video.mp4',
+          policyContext: {
+            entryPoint: 'scheduler',
+            policyOverride: SANDBOX_ENV,
+            emergencyStopStateOverride: 'unverified',
+            verifiedAccountOverride: verifiedZaloAcc,
+          },
+        }),
+      ).rejects.toThrow(/EMERGENCY_STATE_UNVERIFIED/);
+
+      expect(sdkUploadAttachment).toHaveBeenCalledTimes(0);
+      expect(sdkSendVideo).toHaveBeenCalledTimes(0);
+    } finally {
+      getSessionSpy.mockRestore();
+    }
+  });
+
+  it('INT-EMAIL — sendEmail kiểm tra REQUIRE_APPROVAL, tài khoản xác minh & Sandbox trước SMTP → 0 lời gọi SMTP', async () => {
+    const fakeEmailAcc = {
+      id: 'email_acc_01',
+      company_id: config.defaultCompanyId,
+      email: 'sender@sandbox.local',
+      status: 'active',
+      smtp_host: 'smtp.sandbox.local',
+      smtp_port: 465,
+      smtp_secure: true,
+    } as unknown as EmailAccount;
+
+    // 1. Missing approval -> throws APPROVAL_REQUIRED BEFORE SMTP
+    await expect(
+      sendAccountEmail({
+        account: fakeEmailAcc,
+        to: 'sim_lead@sandbox.local',
+        subject: 'Thử nghiệm chờ duyệt',
+        html: '<p>Test</p>',
+        policyContext: {
+          entryPoint: 'manual_api',
+          action: 'email.manual_send',
+          requiresApproval: true,
+          approvalStatus: 'pending',
+          emergencyStopStateOverride: 'inactive',
+          policyOverride: SANDBOX_ENV,
+        },
+      }),
+    ).rejects.toThrow(/APPROVAL_REQUIRED/);
+
+    // 2. Unverified account (missing company_id) -> DENIED (no fabricated director/'*'!)
+    await expect(
+      sendAccountEmail({
+        account: { ...fakeEmailAcc, company_id: '' } as unknown as EmailAccount,
+        to: 'sim_lead@sandbox.local',
+        subject: 'Chặn thiếu company_id',
+        html: '<p>Test</p>',
+        policyContext: {
+          entryPoint: 'scheduler',
+          approvalStatus: 'approved',
+          emergencyStopStateOverride: 'inactive',
+          policyOverride: SANDBOX_ENV,
+        },
+      }),
+    ).rejects.toThrow(/ACTOR_UNVERIFIED/);
+
+    // 3. Approved in Sandbox -> simulated messageId, 0 SMTP calls
+    const simRes = await sendAccountEmail({
+      account: fakeEmailAcc,
+      to: 'sim_lead@sandbox.local',
+      subject: 'Đã duyệt mô phỏng',
+      html: '<p>Test</p>',
+      policyContext: {
+        entryPoint: 'scheduler',
+        approvalStatus: 'approved',
+        emergencyStopStateOverride: 'inactive',
+        policyOverride: SANDBOX_ENV,
+      },
+    });
+    expect(simRes.messageId).toMatch(/^<sim_email_/);
+  });
+
+  it('INT-EMERGENCY-UNVERIFIED — Khi không xác minh được trạng thái Dừng khẩn cấp (DB lỗi) → 0 lời gọi SMTP, Zalo SDK, Facebook & Browser', async () => {
+    const emergencySpy = vi
+      .spyOn(emergencyService, 'readEmergencyStopState')
+      .mockResolvedValue({ state: 'unverified', error: 'Simulated DB timeout' });
+    const zaloSdkSend = vi.fn();
+    const zaloSessionSpy = vi.spyOn(zaloPersonalService, 'getSession').mockReturnValue({
+      sendMessage: zaloSdkSend,
+    });
+    const fbClientSpy = { publishText: vi.fn() } as unknown as FacebookGraphClient;
+
+    const prevSocgoEnv = process.env.SOCGO_ENV;
+    process.env.SOCGO_ENV = 'sandbox';
+    try {
+      // 1. Email SMTP blocked
+      await expect(
+        sendAccountEmail({
+          account: {
+            id: 'email_acc_01',
+            company_id: config.defaultCompanyId,
+            email: 'sender@sandbox.local',
+            status: 'active',
+          } as unknown as EmailAccount,
+          to: 'sim_lead@sandbox.local',
+          subject: 'Blocked',
+          html: '<p>x</p>',
+          policyContext: { approvalStatus: 'approved', policyOverride: SANDBOX_ENV },
+        }),
+      ).rejects.toThrow(/EMERGENCY_STATE_UNVERIFIED/);
+
+      // 2. Zalo SDK blocked
+      await expect(
+        zaloPersonalService.sendMessage('zalo_acc_01', 'sim_peer_01', {
+          content: 'Blocked',
+          policyContext: {
+            verifiedAccountOverride: { id: 'zalo_acc_01', company_id: config.defaultCompanyId, status: 'active' },
+            policyOverride: SANDBOX_ENV,
+          },
+        }),
+      ).rejects.toThrow(/EMERGENCY_STATE_UNVERIFIED/);
+
+      // 3. Facebook publishToPage blocked
+      await expect(
+        publishToPage(
+          {
+            id: 'acc_fb_01',
+            company_id: config.defaultCompanyId,
+            platform: 'facebook',
+            platform_account_id: 'sim_page_103234',
+            require_approval: true,
+            enabled: true,
+          } as unknown as SocialAccount,
+          { id: 'p1', status: 'scheduled', title: 't', caption: 'c', media_urls: [] } as unknown as SocialPost,
+          fbClientSpy,
+        ),
+      ).rejects.toThrow(/EMERGENCY_STATE_UNVERIFIED/);
+
+      expect(zaloSdkSend).toHaveBeenCalledTimes(0);
+      expect(fbClientSpy.publishText).toHaveBeenCalledTimes(0);
+    } finally {
+      emergencySpy.mockRestore();
+      zaloSessionSpy.mockRestore();
+      if (prevSocgoEnv === undefined) delete process.env.SOCGO_ENV;
+      else process.env.SOCGO_ENV = prevSocgoEnv;
     }
   });
 
@@ -995,6 +1203,9 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
 
     const prevSocgoEnv = process.env.SOCGO_ENV;
     process.env.SOCGO_ENV = 'sandbox';
+    const emergencySpy = vi
+      .spyOn(emergencyService, 'readEmergencyStopState')
+      .mockResolvedValue({ state: 'inactive' });
     try {
       // 1. Unapproved post -> blocked BEFORE Meta Graph Client
       await expect(publishToPage(fakeAcc, draftPost, spyClient)).rejects.toThrow(/APPROVAL_REQUIRED/);
@@ -1007,6 +1218,124 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
       expect(simRes.visibility_verified).toBe(false);
       expect(spyClient.publishText).toHaveBeenCalledTimes(0);
     } finally {
+      emergencySpy.mockRestore();
+      if (prevSocgoEnv === undefined) delete process.env.SOCGO_ENV;
+      else process.env.SOCGO_ENV = prevSocgoEnv;
+    }
+  });
+
+  it('INT-BROWSER-ENDPOINT — Đi qua POST /api/worker/social/browser/jobs/:id/authorize với Worker đã xác thực & DB fixture → runCli gọi 0 lần khi từ chối', async () => {
+    const prevWorkerToken = config.workerToken;
+    const prevWorkerTokenPc = config.workerTokenPc;
+    const prevSocgoEnv = process.env.SOCGO_ENV;
+    (config as { workerToken: string }).workerToken = 'synthetic-vps-worker-token';
+    (config as { workerTokenPc: string }).workerTokenPc = 'synthetic-pc-worker-token';
+    process.env.SOCGO_ENV = 'sandbox';
+
+    let dbJobStatus: 'queued' | 'running' = 'queued';
+    let accEnabled = true;
+
+    const emergencySpy = vi
+      .spyOn(emergencyService, 'readEmergencyStopState')
+      .mockResolvedValue({ state: 'inactive' });
+    const querySpy = vi.spyOn(pgClient, 'getPool').mockReturnValue({
+      query: async (sql: unknown) => {
+        const q = String(sql || '');
+        if (q.includes('FROM social_browser_jobs')) {
+          return {
+            rows: [
+              {
+                id: 'job_fixture_01',
+                post_id: 'post_fixture_01',
+                account_id: 'fb_acc_fixture_01',
+                target_id: 'grp_01',
+                target_name: 'Nhóm thử',
+                target_url: 'https://www.facebook.com/groups/sim_grp_01',
+                status: dbJobStatus,
+              },
+            ],
+            rowCount: 1,
+          };
+        }
+        return { rows: [], rowCount: 0 };
+      },
+    } as unknown as ReturnType<typeof pgClient.getPool>);
+
+    const getAccSpy = vi.spyOn(socialRepo, 'getAccount').mockImplementation(async () => ({
+      id: 'fb_acc_fixture_01',
+      company_id: config.defaultCompanyId,
+      platform: 'facebook',
+      enabled: accEnabled,
+      status: accEnabled ? 'connected' : 'needs_auth',
+      profile_url: 'https://www.facebook.com/sim_profile',
+    } as unknown as SocialAccount));
+
+    const getPostSpy = vi.spyOn(socialRepo, 'getPost').mockResolvedValue({
+      id: 'post_fixture_01',
+      status: 'scheduled',
+      source_task_id: 'task_fixture_01',
+    } as unknown as SocialPost);
+
+    const fakeRunCli = vi.fn();
+
+    try {
+      // 1. Unclaimed job (status='queued') -> DENIED (PERMISSION_REVOKED), even with valid pc_worker token
+      const resUnclaimed = await request(app)
+        .post('/api/worker/social/browser/jobs/job_fixture_01/authorize')
+        .set('x-worker-token', 'synthetic-pc-worker-token')
+        .set('x-socgo-env', 'sandbox')
+        .send({ workerName: 'May-Anh-Hai' });
+      expect(resUnclaimed.status).toBe(200);
+      expect(resUnclaimed.body.data.allowed).toBe(false);
+      expect(resUnclaimed.body.data.reason_code).toBe('PERMISSION_REVOKED');
+
+      // 2. Claimed job (status='running') BUT requested by vps_worker (lacks 'browser' tool) -> DENIED (TOOL_NOT_ALLOWED)
+      dbJobStatus = 'running';
+      const resWrongScope = await request(app)
+        .post('/api/worker/social/browser/jobs/job_fixture_01/authorize')
+        .set('x-worker-token', 'synthetic-vps-worker-token')
+        .set('x-socgo-env', 'sandbox')
+        .send({ workerName: 'May-Anh-Hai-Spoofed' });
+      expect(resWrongScope.status).toBe(200);
+      expect(resWrongScope.body.data.allowed).toBe(false);
+      expect(resWrongScope.body.data.reason_code).toBe('TOOL_NOT_ALLOWED');
+
+      // 3. Claimed job (status='running') with pc_worker BUT account revoked after claim -> DENIED (PERMISSION_REVOKED)
+      accEnabled = false;
+      const resRevoked = await request(app)
+        .post('/api/worker/social/browser/jobs/job_fixture_01/authorize')
+        .set('x-worker-token', 'synthetic-pc-worker-token')
+        .set('x-socgo-env', 'sandbox')
+        .send({ workerName: 'May-Anh-Hai' });
+      expect(resRevoked.status).toBe(200);
+      expect(resRevoked.body.data.allowed).toBe(false);
+      expect(resRevoked.body.data.reason_code).toBe('PERMISSION_REVOKED');
+
+      // Simulate Browser Worker pre-post gate consuming the real /authorize response
+      if (resRevoked.body.data.allowed) {
+        await fakeRunCli();
+      }
+      expect(fakeRunCli).toHaveBeenCalledTimes(0);
+
+      // 4. Emergency state unverified -> DENIED (EMERGENCY_STATE_UNVERIFIED), 0 runCli calls
+      accEnabled = true;
+      emergencySpy.mockResolvedValueOnce({ state: 'unverified', error: 'DB unreachable' });
+      const resUnverifiedEmergency = await request(app)
+        .post('/api/worker/social/browser/jobs/job_fixture_01/authorize')
+        .set('x-worker-token', 'synthetic-pc-worker-token')
+        .set('x-socgo-env', 'sandbox')
+        .send({ workerName: 'May-Anh-Hai' });
+      expect(resUnverifiedEmergency.status).toBe(200);
+      expect(resUnverifiedEmergency.body.data.allowed).toBe(false);
+      expect(resUnverifiedEmergency.body.data.reason_code).toBe('EMERGENCY_STATE_UNVERIFIED');
+      expect(fakeRunCli).toHaveBeenCalledTimes(0);
+    } finally {
+      emergencySpy.mockRestore();
+      querySpy.mockRestore();
+      getAccSpy.mockRestore();
+      getPostSpy.mockRestore();
+      (config as { workerToken: string }).workerToken = prevWorkerToken;
+      (config as { workerTokenPc: string }).workerTokenPc = prevWorkerTokenPc;
       if (prevSocgoEnv === undefined) delete process.env.SOCGO_ENV;
       else process.env.SOCGO_ENV = prevSocgoEnv;
     }

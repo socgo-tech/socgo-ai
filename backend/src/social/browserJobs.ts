@@ -13,8 +13,9 @@ import { logInfo, logWarn } from '../utils/logger.js';
 import { broadcastRealtime } from '../utils/realtime.js';
 import { socialRepo } from './socialRepo.js';
 import type { SocialAccount, SocialPost } from './types.js';
-import { isEmergencyStopActive } from '../emergency/emergencyService.js';
+import { isEmergencyStopActive, readEmergencyStopState } from '../emergency/emergencyService.js';
 import { evaluateExecutionPolicy } from '../policy/policyEngine.js';
+import type { VerifiedWorkerScope } from '../middleware/workerAuth.js';
 
 const COMPANY = config.defaultCompanyId;
 const MIN_GAP_MS = 4 * 60_000;
@@ -370,14 +371,16 @@ export async function browserStatus(): Promise<{
 
 /**
  * Step 06/48: Pre-execute authorization re-check right BEFORE Browser Worker launches Playwright/Post.
- * Re-reads live emergency stop, account status/ownership, and post approval state from DB.
- * Even if the worker already claimed the job, a revoked account/post/permission or active emergency
- * stop blocks execution immediately (0 browser post calls).
+ * - Uses ONLY server-verified workerScope from requireWorkerAuth (NEVER trusts client workerName).
+ * - Uses tri-state readEmergencyStopState() (fail-closed on 'unverified').
+ * - Requires job to be actively claimed ('running') in this company; unclaimed ('queued') or
+ *   revoked/finished jobs are DENIED.
  */
 export async function authorizeBrowserJob(
   jobId: string,
-  workerName: string,
+  workerScope: VerifiedWorkerScope | undefined,
   opts?: {
+    workerNameHint?: string;
     livePermissionLookup?: () => { revoked?: boolean; allowedTools?: string[]; emergencyStopActive?: boolean };
   },
 ): Promise<{
@@ -387,21 +390,57 @@ export async function authorizeBrowserJob(
   message: string;
   execution_mode: string;
 }> {
-  const emergencyActive = await isEmergencyStopActive().catch(() => false);
-  const { rows } = await getPool().query<BrowserJob>(
-    `SELECT * FROM social_browser_jobs WHERE id = $1 AND company_id = $2 LIMIT 1`,
-    [jobId, COMPANY],
-  );
-  const job = rows[0];
-  if (!job || (job.status !== 'running' && job.status !== 'queued')) {
+  if (!workerScope) {
+    return {
+      allowed: false,
+      decision: 'DENY',
+      reason_code: 'ACTOR_UNVERIFIED',
+      message: 'Thiếu phạm vi Worker đã xác thực phía máy chủ.',
+      execution_mode: 'blocked',
+    };
+  }
+
+  const emergencyRes = await readEmergencyStopState();
+  if (emergencyRes.state === 'unverified') {
+    return {
+      allowed: false,
+      decision: 'DENY',
+      reason_code: 'EMERGENCY_STATE_UNVERIFIED',
+      message: 'Không xác minh được trạng thái Dừng khẩn cấp — chặn thao tác trình duyệt (fail-closed).',
+      execution_mode: 'blocked',
+    };
+  }
+
+  let job: BrowserJob | undefined;
+  try {
+    const { rows } = await getPool().query<BrowserJob>(
+      `SELECT * FROM social_browser_jobs WHERE id = $1 AND company_id = $2 LIMIT 1`,
+      [jobId, COMPANY],
+    );
+    job = rows[0];
+  } catch {
+    return {
+      allowed: false,
+      decision: 'DENY',
+      reason_code: 'POLICY_LOOKUP_ERROR',
+      message: 'Lỗi truy vấn trạng thái công việc trình duyệt — chặn theo nguyên tắc fail-closed.',
+      execution_mode: 'blocked',
+    };
+  }
+
+  // Must be actively claimed ('running'). Unclaimed ('queued') or finished/failed/revoked -> DENY!
+  if (!job || job.status !== 'running') {
     return {
       allowed: false,
       decision: 'DENY',
       reason_code: 'PERMISSION_REVOKED',
-      message: 'Công việc trình duyệt không còn ở trạng thái hợp lệ để đăng.',
+      message: !job
+        ? 'Không tìm thấy công việc trình duyệt trong phạm vi doanh nghiệp.'
+        : `Công việc trình duyệt chưa được nhận hoặc đã bị thu hồi (trạng thái: ${job.status}).`,
       execution_mode: 'blocked',
     };
   }
+
   const [acc, post] = await Promise.all([
     job.account_id ? socialRepo.getAccount(job.account_id).catch(() => null) : Promise.resolve(null),
     socialRepo.getPost(job.post_id).catch(() => null),
@@ -412,10 +451,10 @@ export async function authorizeBrowserJob(
     action: 'facebook.browser_post',
     subject: {
       actorType: 'worker',
-      actorId: 'pc_browser_worker',
-      companyId: COMPANY,
-      verifiedRole: 'pc_worker',
-      allowedTools: ['browser'],
+      actorId: workerScope.serviceScope,
+      companyId: workerScope.companyId,
+      verifiedRole: workerScope.serviceScope,
+      allowedTools: workerScope.allowedTools,
       active: accountActive,
     },
     resource: {
@@ -430,8 +469,8 @@ export async function authorizeBrowserJob(
       requiresApproval: true,
       approvalStatus: post && (post.status === 'scheduled' || post.status === 'publishing') ? 'approved' : 'none',
     },
-    emergencyStopActive: emergencyActive,
-    untrustedClaims: { workerName },
+    emergencyStopState: emergencyRes.state,
+    untrustedClaims: { workerName: opts?.workerNameHint },
     livePermissionLookup: opts?.livePermissionLookup,
   });
 

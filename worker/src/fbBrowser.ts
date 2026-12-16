@@ -150,6 +150,46 @@ function newestPng(dir: string): string | null {
   return pngs[0]?.f || null;
 }
 
+export interface BrowserJobExecutionDeps {
+  authorizeJob: (jobId: string) => Promise<{
+    allowed: boolean;
+    decision: string;
+    reason_code: string;
+    message: string;
+  }>;
+  reportResult: (jobId: string, payload: Record<string, unknown>) => Promise<void>;
+  runBrowserCli: () => Promise<{ stdout: string; stderr: string; timedOut?: boolean }>;
+  onLog?: (msg: string) => void;
+}
+
+/**
+ * Step 06/48: Exported pre-post authorization gate for Browser Worker.
+ * Calls Backend /authorize right before launching Playwright/runCli.
+ * If denied or error (fail-closed) -> reports blocked result and NEVER invokes runBrowserCli.
+ */
+export async function executeBrowserJobWithGate(
+  jobId: string,
+  deps: BrowserJobExecutionDeps,
+): Promise<{ executed: boolean; blockedReason?: string; cliResult?: { stdout: string; stderr: string; timedOut?: boolean } }> {
+  try {
+    const auth = await deps.authorizeJob(jobId);
+    if (!auth?.allowed) {
+      const reason = `Chặn trước khi đăng (${auth?.reason_code || 'DENY'}): ${auth?.message || 'Không đủ điều kiện thực thi.'}`;
+      deps.onLog?.(reason);
+      await deps.reportResult(jobId, { ok: false, error: reason });
+      return { executed: false, blockedReason: reason };
+    }
+  } catch (err) {
+    const reason = `Không xác minh được quyền thực thi trước khi đăng (fail-closed): ${err instanceof Error ? err.message : err}`;
+    deps.onLog?.(reason);
+    await deps.reportResult(jobId, { ok: false, error: reason });
+    return { executed: false, blockedReason: reason };
+  }
+
+  const cliResult = await deps.runBrowserCli();
+  return { executed: true, cliResult };
+}
+
 async function runJob(c: Claimed): Promise<void> {
   const jobDir = path.join(JOBS_DIR, c.job.id);
   const mediaDir = path.join(jobDir, 'media');
@@ -170,34 +210,6 @@ async function runJob(c: Claimed): Promise<void> {
     return;
   }
 
-  // Step 06/48: Re-verify Backend Policy Engine right BEFORE launching Playwright/Post!
-  // If permission/approval was revoked or Emergency Stop activated after claim, abort with 0 post calls.
-  try {
-    const auth = await api<{
-      allowed: boolean;
-      decision: string;
-      reason_code: string;
-      message: string;
-    }>(`/worker/social/browser/jobs/${c.job.id}/authorize`, { workerName: NAME });
-    if (!auth?.allowed) {
-      const reason = `Chặn trước khi đăng (${auth?.reason_code || 'DENY'}): ${auth?.message || 'Không đủ điều kiện thực thi.'}`;
-      log(reason);
-      await api(`/worker/social/browser/jobs/${c.job.id}/result`, {
-        ok: false,
-        error: reason,
-      });
-      return;
-    }
-  } catch (err) {
-    const reason = `Không xác minh được quyền thực thi trước khi đăng (fail-closed): ${err instanceof Error ? err.message : err}`;
-    log(reason);
-    await api(`/worker/social/browser/jobs/${c.job.id}/result`, {
-      ok: false,
-      error: reason,
-    });
-    return;
-  }
-
   const mcpConfig = {
     mcpServers: {
       playwright: {
@@ -209,12 +221,25 @@ async function runJob(c: Claimed): Promise<void> {
   const mcpFile = path.join(jobDir, 'mcp.json');
   fs.writeFileSync(mcpFile, JSON.stringify(mcpConfig, null, 2), 'utf8');
 
-  const result = await runCli('claude', buildPrompt(c, files), jobDir, JOB_TIMEOUT_MS, {
-    model: MODEL,
-    maxTurns: 60,
-    permissionMode: 'default',
-    extraArgs: ['--mcp-config', `"${mcpFile}"`, '--strict-mcp-config', '--allowedTools', 'mcp__playwright'],
+  // Step 06/48: Re-verify Backend Policy Engine right BEFORE launching Playwright/Post via shared gate
+  const gate = await executeBrowserJobWithGate(c.job.id, {
+    authorizeJob: (id) =>
+      api<{ allowed: boolean; decision: string; reason_code: string; message: string }>(
+        `/worker/social/browser/jobs/${id}/authorize`,
+        { workerName: NAME },
+      ),
+    reportResult: (id, payload) => api(`/worker/social/browser/jobs/${id}/result`, payload),
+    runBrowserCli: () =>
+      runCli('claude', buildPrompt(c, files), jobDir, JOB_TIMEOUT_MS, {
+        model: MODEL,
+        maxTurns: 60,
+        permissionMode: 'default',
+        extraArgs: ['--mcp-config', `"${mcpFile}"`, '--strict-mcp-config', '--allowedTools', 'mcp__playwright'],
+      }),
+    onLog: log,
   });
+  if (!gate.executed || !gate.cliResult) return;
+  const result = gate.cliResult;
   fs.writeFileSync(path.join(jobDir, 'claude-output.txt'), `${result.stdout}\n\n--- stderr ---\n${result.stderr}`, 'utf8');
 
   let screenshot_url = '';

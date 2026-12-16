@@ -5,8 +5,13 @@ import { simpleParser } from 'mailparser';
 import { config } from '../config.js';
 import { AppError } from '../utils/errors.js';
 import { decideSideEffect } from '../sandbox/executionGuard.js';
-import { evaluateExecutionPolicy } from '../policy/policyEngine.js';
-import { isEmergencyStopActive } from '../emergency/emergencyService.js';
+import {
+  evaluateExecutionPolicy,
+  type PolicyEntryPoint,
+  type ServerVerifiedSubject,
+} from '../policy/policyEngine.js';
+import { readEmergencyStopState, type EmergencyStopState } from '../emergency/emergencyService.js';
+import type { EnvironmentPolicy } from '../sandbox/envPolicy.js';
 import { logInfo, logWarn } from '../utils/logger.js';
 import { emailRepo } from './emailRepo.js';
 import type { EmailAccount } from './types.js';
@@ -202,51 +207,90 @@ export async function sendAccountEmail(params: {
   inReplyTo?: string | null;
   references?: string[];
   messageId?: string;
+  /** Optional server-verified authorization context (never from untrusted client body) */
+  policyContext?: {
+    entryPoint?: PolicyEntryPoint;
+    action?: 'email.manual_send' | 'email.campaign_send' | 'email.auto_reply';
+    subject?: ServerVerifiedSubject;
+    approvalStatus?: 'none' | 'pending' | 'approved' | 'rejected' | 'changes_requested';
+    approvalId?: string | null;
+    requiresApproval?: boolean;
+    emergencyStopStateOverride?: EmergencyStopState;
+    policyOverride?: EnvironmentPolicy;
+  };
 }): Promise<{ messageId: string }> {
-  const creds = emailRepo.getDecryptedCredentials(params.account);
-  if (!creds?.password) {
-    throw new AppError(
-      `Tài khoản ${params.account.email} chưa có mật khẩu ứng dụng (App Password).`,
-      400,
-      'EMAIL_CREDENTIALS_MISSING'
-    );
-  }
+  // Step 06/48: Backend Policy Engine check BEFORE credentials/SMTP connection
+  // Uses narrow server-verified email delegation (no fabricated director/'*' fallback)
+  // and tri-state emergency stop (fail-closed on 'unverified').
+  const emergencyState: EmergencyStopState =
+    params.policyContext?.emergencyStopStateOverride ?? (await readEmergencyStopState()).state;
 
-  // Step 06/48: Backend Policy Engine check BEFORE opening any real SMTP send connection
-  const emergencyActive = await isEmergencyStopActive().catch(() => false);
+  const accountCompanyId = String(params.account?.company_id || '').trim();
+  const emailAccStatus = String(params.account?.status || '').toLowerCase();
+  const accountActive = Boolean(
+    params.account?.id &&
+      accountCompanyId &&
+      !['disabled', 'error', 'paused'].includes(emailAccStatus),
+  );
+
+  const delegatedOrigin: ServerVerifiedSubject | null = accountCompanyId
+    ? {
+        actorType: 'scheduler',
+        actorId: `email_account_owner:${params.account.id}`,
+        companyId: accountCompanyId,
+        verifiedRole: 'email_sender_delegated',
+        allowedTools: ['email'],
+        allowedSenderAccountIds: [params.account.id],
+        active: accountActive,
+      }
+    : null;
+
+  const subject: ServerVerifiedSubject | null = params.policyContext?.subject ?? (
+    accountCompanyId
+      ? {
+          actorType: 'scheduler',
+          actorId: 'email_service',
+          companyId: config.defaultCompanyId,
+          verifiedRole: 'email_service',
+          allowedTools: ['email'],
+          allowedSenderAccountIds: [params.account.id],
+          active: accountActive,
+          originSubject: delegatedOrigin,
+        }
+      : null
+  );
+
+  const action = params.policyContext?.action ?? 'email.campaign_send';
   const policyCheck = evaluateExecutionPolicy({
-    entryPoint: 'scheduler',
-    action: 'email.campaign_send',
-    subject: {
-      actorType: 'scheduler',
-      actorId: 'email_service',
-      companyId: config.defaultCompanyId,
-      verifiedRole: 'scheduler',
-      allowedTools: ['email'],
-      originSubject: {
-        actorType: 'director',
-        actorId: 'company_director',
-        companyId: config.defaultCompanyId,
-        verifiedRole: 'director',
-        allowedTools: ['*'],
-      },
-    },
+    entryPoint: params.policyContext?.entryPoint ?? 'scheduler',
+    action,
+    subject,
     resource: {
       companyId: config.defaultCompanyId,
-      resourceOwnerCompanyId: params.account.company_id || config.defaultCompanyId,
-      senderAccountId: params.account.id,
+      resourceOwnerCompanyId: accountCompanyId || undefined,
+      senderAccountId: params.account?.id || '',
       targetId: params.to,
       serverAutonomy: 'red',
     },
     approval: {
-      requiresApproval: false, // Pre-approved at campaign/manual-send level; emergency & scope still enforced
+      requiresApproval: params.policyContext?.requiresApproval ?? true,
+      approvalStatus: params.policyContext?.approvalStatus ?? 'approved',
+      approvalId: params.policyContext?.approvalId ?? null,
     },
-    emergencyStopActive: emergencyActive,
+    emergencyStopState: emergencyState,
+    policyOverride: params.policyContext?.policyOverride,
   });
   if (policyCheck.decision === 'DENY') {
     throw new AppError(
       `Chặn gửi email theo chính sách Backend (${policyCheck.reason_code}): ${policyCheck.message}`,
       403,
+      policyCheck.reason_code,
+    );
+  }
+  if (policyCheck.decision === 'REQUIRE_APPROVAL') {
+    throw new AppError(
+      `Email đang chờ phê duyệt trước khi gửi (${policyCheck.reason_code}): ${policyCheck.message}`,
+      400,
       policyCheck.reason_code,
     );
   }
@@ -256,7 +300,11 @@ export async function sendAccountEmail(params: {
     channel: 'email',
     action: 'smtp_send',
     targetId: params.to,
+    traceId: policyCheck.trace_id,
+    emergencyStop: emergencyState !== 'inactive',
+    hasPermission: true,
     hasSimulatedAdapter: true,
+    policyOverride: params.policyContext?.policyOverride,
   });
   if (guard.decision === 'BLOCKED') {
     throw new AppError(
@@ -269,6 +317,15 @@ export async function sendAccountEmail(params: {
     return {
       messageId: `<sim_email_${guard.trace_id}@sandbox.local>`,
     };
+  }
+
+  const creds = emailRepo.getDecryptedCredentials(params.account);
+  if (!creds?.password) {
+    throw new AppError(
+      `Tài khoản ${params.account.email} chưa có mật khẩu ứng dụng (App Password).`,
+      400,
+      'EMAIL_CREDENTIALS_MISSING'
+    );
   }
 
   const transporter = nodemailer.createTransport({

@@ -16,7 +16,7 @@ import { broadcastRealtime } from '../utils/realtime.js';
 import { repo } from '../db/index.js';
 import { socialRepo } from './socialRepo.js';
 import type { SocialAccount, SocialPost } from './types.js';
-import { isEmergencyStopActive } from '../emergency/emergencyService.js';
+import { isEmergencyStopActive, readEmergencyStopState } from '../emergency/emergencyService.js';
 import {
   DEFAULT_META_GRAPH_API_VERSION,
   FacebookGraphClient,
@@ -232,37 +232,50 @@ export async function publishToPage(
   clientOverride?: FacebookGraphClient,
 ): Promise<{ id: string; url: string; permalink_url: string; visibility_verified: boolean }> {
   // Step 06/48: Backend Policy Engine check BEFORE side-effect & Meta Graph API
-  const emergencyActive = await isEmergencyStopActive().catch(() => false);
+  // Uses narrow server-verified Facebook delegation (no fabricated director/'*' fallback)
+  // and tri-state emergency stop (fail-closed on 'unverified').
+  const emergencyRes = await readEmergencyStopState();
+  const ownerCompanyId = String(acc.company_id || '').trim();
+  const pageTargetId = String(acc.platform_account_id || '').trim();
+  const accountVerified = Boolean(acc.id && ownerCompanyId && pageTargetId);
   const policyCheck = evaluateExecutionPolicy({
     entryPoint: 'scheduler',
     action: 'facebook.publish_page',
-    subject: {
-      actorType: 'scheduler',
-      actorId: 'facebook_publisher',
-      companyId: config.defaultCompanyId,
-      verifiedRole: 'scheduler',
-      allowedTools: ['facebook'],
-      originSubject: {
-        actorType: 'director',
-        actorId: 'company_director',
-        companyId: config.defaultCompanyId,
-        verifiedRole: 'director',
-        allowedTools: ['*'],
-      },
-    },
+    subject: accountVerified
+      ? {
+          actorType: 'scheduler',
+          actorId: 'facebook_publisher',
+          companyId: config.defaultCompanyId,
+          verifiedRole: 'facebook_publisher',
+          allowedTools: ['facebook'],
+          allowedSenderAccountIds: [acc.id],
+          allowedTargetIds: [pageTargetId],
+          active: acc.enabled !== false,
+          originSubject: {
+            actorType: 'scheduler',
+            actorId: `facebook_page_owner:${acc.id}`,
+            companyId: ownerCompanyId,
+            verifiedRole: 'facebook_sender_delegated',
+            allowedTools: ['facebook'],
+            allowedSenderAccountIds: [acc.id],
+            allowedTargetIds: [pageTargetId],
+            active: acc.enabled !== false,
+          },
+        }
+      : null,
     resource: {
       companyId: config.defaultCompanyId,
-      resourceOwnerCompanyId: acc.company_id || config.defaultCompanyId,
+      resourceOwnerCompanyId: ownerCompanyId || undefined,
       taskId: post.source_task_id,
       senderAccountId: acc.id,
-      targetId: acc.platform_account_id || acc.id,
+      targetId: pageTargetId,
       serverAutonomy: 'red',
     },
     approval: {
       requiresApproval: acc.require_approval !== false,
       approvalStatus: post.status === 'scheduled' || post.status === 'publishing' ? 'approved' : 'none',
     },
-    emergencyStopActive: emergencyActive,
+    emergencyStopState: emergencyRes.state,
   });
   if (policyCheck.decision === 'DENY') {
     throw new FacebookApiError(`Chặn đăng Facebook theo chính sách Backend (${policyCheck.reason_code}): ${policyCheck.message}`);

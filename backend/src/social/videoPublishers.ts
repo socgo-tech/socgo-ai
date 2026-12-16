@@ -16,7 +16,7 @@ import { broadcastRealtime } from '../utils/realtime.js';
 import { buildMessage, resolveMedia } from './facebookPublisher.js';
 import { socialRepo } from './socialRepo.js';
 import type { SocialAccount, SocialPlatform, SocialPost } from './types.js';
-import { isEmergencyStopActive } from '../emergency/emergencyService.js';
+import { isEmergencyStopActive, readEmergencyStopState } from '../emergency/emergencyService.js';
 import { config } from '../config.js';
 import { evaluateExecutionPolicy } from '../policy/policyEngine.js';
 import { decideSideEffect } from '../sandbox/executionGuard.js';
@@ -313,37 +313,48 @@ async function enforceVideoPublishPolicy(
   acc: SocialAccount,
   post: SocialPost,
 ): Promise<PublishResult | null> {
-  const emergencyActive = await isEmergencyStopActive().catch(() => false);
+  const emergencyRes = await readEmergencyStopState();
+  const ownerCompanyId = String(acc.company_id || '').trim();
+  const channelTargetId = String(acc.platform_account_id || acc.id || '').trim();
+  const accountVerified = Boolean(acc.id && ownerCompanyId && channelTargetId);
   const policy = evaluateExecutionPolicy({
     entryPoint: 'scheduler',
     action: platform === 'youtube' ? 'youtube.upload_video' : 'tiktok.upload_video',
-    subject: {
-      actorType: 'scheduler',
-      actorId: `${platform}_publisher`,
-      companyId: config.defaultCompanyId,
-      verifiedRole: 'scheduler',
-      allowedTools: [platform],
-      originSubject: {
-        actorType: 'director',
-        actorId: 'company_director',
-        companyId: config.defaultCompanyId,
-        verifiedRole: 'director',
-        allowedTools: ['*'],
-      },
-    },
+    subject: accountVerified
+      ? {
+          actorType: 'scheduler',
+          actorId: `${platform}_publisher`,
+          companyId: config.defaultCompanyId,
+          verifiedRole: `${platform}_publisher`,
+          allowedTools: [platform],
+          allowedSenderAccountIds: [acc.id],
+          allowedTargetIds: [channelTargetId],
+          active: acc.enabled !== false,
+          originSubject: {
+            actorType: 'scheduler',
+            actorId: `${platform}_account_owner:${acc.id}`,
+            companyId: ownerCompanyId,
+            verifiedRole: `${platform}_sender_delegated`,
+            allowedTools: [platform],
+            allowedSenderAccountIds: [acc.id],
+            allowedTargetIds: [channelTargetId],
+            active: acc.enabled !== false,
+          },
+        }
+      : null,
     resource: {
       companyId: config.defaultCompanyId,
-      resourceOwnerCompanyId: acc.company_id || config.defaultCompanyId,
+      resourceOwnerCompanyId: ownerCompanyId || undefined,
       taskId: post.source_task_id,
       senderAccountId: acc.id,
-      targetId: acc.platform_account_id || acc.id,
+      targetId: channelTargetId,
       serverAutonomy: 'red',
     },
     approval: {
       requiresApproval: acc.require_approval !== false,
       approvalStatus: post.status === 'scheduled' || post.status === 'publishing' ? 'approved' : 'none',
     },
-    emergencyStopActive: emergencyActive,
+    emergencyStopState: emergencyRes.state,
   });
   if (policy.decision !== 'ALLOW') {
     throw new SocialApiError(`Chặn đăng ${platform} theo chính sách Backend (${policy.reason_code}): ${policy.message}`);

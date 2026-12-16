@@ -104,6 +104,7 @@ export type PolicyReasonCode =
   | 'TOOL_NOT_ALLOWED'
   | 'PERMISSION_REVOKED'
   | 'EMERGENCY_STOP_ACTIVE'
+  | 'EMERGENCY_STATE_UNVERIFIED'
   | 'EXECUTOR_GUARD_REQUIRED';
 
 interface ActionDefinition {
@@ -452,6 +453,8 @@ export interface PolicyEvaluationInput {
   resource?: PolicyResourceContext;
   approval?: PolicyApprovalContext;
   emergencyStopActive?: boolean;
+  /** Tri-state emergency stop ('active' | 'inactive' | 'unverified'). 'unverified' fails CLOSED for external actions. */
+  emergencyStopState?: 'active' | 'inactive' | 'unverified';
   untrustedClaims?: UntrustedClientClaims;
   traceId?: string;
   policyOverride?: EnvironmentPolicy;
@@ -738,8 +741,16 @@ export function evaluateExecutionPolicy(
     return finalize('DENY', 'TARGET_OUT_OF_SCOPE', 'Đích nhận nằm ngoài danh sách đích được phép.', { spoofDetected });
   }
 
-  // Stage 4: Emergency Stop + Business/Tool Permissions
-  if (def.subjectToEmergencyStop && liveEmergency) {
+  // Stage 4: Emergency Stop (tri-state: active / inactive / unverified) + Business/Tool Permissions
+  if (def.subjectToEmergencyStop && input.emergencyStopState === 'unverified') {
+    return finalize(
+      'DENY',
+      'EMERGENCY_STATE_UNVERIFIED',
+      'Không xác minh được trạng thái Dừng khẩn cấp từ cơ sở dữ liệu — chặn tác động ngoài theo nguyên tắc fail-closed.',
+      { spoofDetected },
+    );
+  }
+  if (def.subjectToEmergencyStop && (liveEmergency || input.emergencyStopState === 'active')) {
     return finalize(
       'DENY',
       'EMERGENCY_STOP_ACTIVE',

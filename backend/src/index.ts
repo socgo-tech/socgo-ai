@@ -193,7 +193,8 @@ app.use('/api/recurring-tasks', requireAuth, recurringRouter);
 app.use('/api/templates', requireAuth, templateRouter);
 app.use('/api/assets', requireAuth, assetRouter);
 app.use('/api/emergency', requireAuth, emergencyRouter);
-// Step 06/48: Read-only Backend Policy Engine status & audit logs (authenticated + role & tenant scoped)
+// Step 06/48: Read-only Backend Policy Engine status & audit logs
+// Single-company instance: binds req.user.companyId at verifyJwt() and verifies director role + companyId match.
 app.get('/api/policy/status', requireAuth, (req, res) => {
   if (!req.user || req.user.role !== 'director') {
     res.status(403).json({
@@ -201,7 +202,13 @@ app.get('/api/policy/status', requireAuth, (req, res) => {
     });
     return;
   }
-  const scopedCompanyId = config.defaultCompanyId;
+  const scopedCompanyId = req.user.companyId || '';
+  if (!scopedCompanyId || scopedCompanyId !== config.defaultCompanyId) {
+    res.status(403).json({
+      error: { code: 'TENANT_OUT_OF_SCOPE', message: 'Phiên đăng nhập không khớp doanh nghiệp hiện tại.' },
+    });
+    return;
+  }
   res.json({
     data: {
       policy_version: POLICY_VERSION,
@@ -218,7 +225,13 @@ app.get('/api/policy/audit-logs', requireAuth, (req, res) => {
     });
     return;
   }
-  const scopedCompanyId = config.defaultCompanyId;
+  const scopedCompanyId = req.user.companyId || '';
+  if (!scopedCompanyId || scopedCompanyId !== config.defaultCompanyId) {
+    res.status(403).json({
+      error: { code: 'TENANT_OUT_OF_SCOPE', message: 'Phiên đăng nhập không khớp doanh nghiệp hiện tại.' },
+    });
+    return;
+  }
   const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 500);
   res.json({ data: policyAuditStore.list(limit, scopedCompanyId) });
 });

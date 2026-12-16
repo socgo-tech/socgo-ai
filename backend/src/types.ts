@@ -347,4 +347,5 @@ export interface AuthUser {
   email: string;
   role: 'director';
   name: string;
+  companyId?: string;
 }

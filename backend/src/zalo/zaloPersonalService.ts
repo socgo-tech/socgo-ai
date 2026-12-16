@@ -6,7 +6,7 @@ import { decryptSessionData, encryptSessionData } from './crypto.js';
 import { buildAiCskhDraftReply, personalizeZaloMessage } from './personalize.js';
 import { zaloRepo } from './zaloRepo.js';
 import { config } from '../config.js';
-import { isEmergencyStopActive } from '../emergency/emergencyService.js';
+import { readEmergencyStopState, type EmergencyStopState } from '../emergency/emergencyService.js';
 import {
   evaluateExecutionPolicy,
   type PolicyEntryPoint,
@@ -1441,7 +1441,8 @@ class ZaloPersonalService {
 
   /**
    * Step 06/48: Final Backend Policy Engine + Step 05 Sandbox guard BEFORE any zca-js SDK call.
-   * Resolves account ownership & active status from server-side zaloRepo (never trusts client claims).
+   * Resolves account ownership & active status strictly from server-side zaloRepo
+   * (no fabricated director/'*' fallback; unverified account or unverified emergency stop fails CLOSED).
    */
   private async enforceZaloSdkPolicy(params: {
     action: 'zalo.direct_message' | 'zalo.group_message' | 'zalo.friend_request' | 'zalo.campaign_send';
@@ -1451,39 +1452,51 @@ class ZaloPersonalService {
     subject?: ServerVerifiedSubject;
     approvalStatus?: 'none' | 'pending' | 'approved' | 'rejected' | 'changes_requested';
     requiresApproval?: boolean;
-    emergencyStopOverride?: boolean;
+    emergencyStopStateOverride?: EmergencyStopState;
+    /** Optional server-verified account fixture for isolated tests (never populated from client body) */
+    verifiedAccountOverride?: { id: string; company_id: string; status: string } | null;
     policyOverride?: EnvironmentPolicy;
     livePermissionLookup?: () => { revoked?: boolean; allowedTools?: string[]; emergencyStopActive?: boolean };
   }): Promise<{ simulated: boolean; traceId: string }> {
-    const [acc, emergencyDb] = await Promise.all([
-      zaloRepo.getAccount(params.accountId).catch(() => null),
-      typeof params.emergencyStopOverride === 'boolean'
-        ? Promise.resolve(params.emergencyStopOverride)
-        : isEmergencyStopActive().catch(() => false),
+    const [acc, emergencyRes] = await Promise.all([
+      params.verifiedAccountOverride !== undefined
+        ? Promise.resolve(params.verifiedAccountOverride)
+        : zaloRepo.getAccount(params.accountId).catch(() => null),
+      params.emergencyStopStateOverride !== undefined
+        ? Promise.resolve({ state: params.emergencyStopStateOverride })
+        : readEmergencyStopState(),
     ]);
 
+    const emergencyState: EmergencyStopState = emergencyRes.state;
+    const ownerCompanyId = String((acc as { company_id?: string } | null)?.company_id || '').trim();
     const accStatus = String(acc?.status || '').toLowerCase();
-    const accountActive = acc
-      ? !['paused', 'locked', 'expired', 'disabled', 'banned'].includes(accStatus)
-      : true;
-    const ownerCompanyId = (acc as { company_id?: string } | null)?.company_id || config.defaultCompanyId;
+    const accountVerified = Boolean(acc && acc.id && ownerCompanyId);
+    const accountActive =
+      accountVerified && !['paused', 'locked', 'expired', 'disabled', 'banned'].includes(accStatus);
 
-    const subject: ServerVerifiedSubject = params.subject ?? {
-      actorType: 'scheduler',
-      actorId: 'zalo_personal_service',
-      companyId: config.defaultCompanyId,
-      verifiedRole: 'scheduler',
-      allowedTools: ['zalo'],
-      active: accountActive,
-      originSubject: {
-        actorType: 'director',
-        actorId: 'company_director',
-        companyId: config.defaultCompanyId,
-        verifiedRole: 'director',
-        allowedTools: ['*'],
-        active: accountActive,
-      },
-    };
+    // Narrow server-verified service delegation — NO fabricated director/'*' fallback!
+    const subject: ServerVerifiedSubject | null = params.subject ?? (
+      accountVerified
+        ? {
+            actorType: 'scheduler',
+            actorId: 'zalo_personal_service',
+            companyId: config.defaultCompanyId,
+            verifiedRole: 'zalo_service',
+            allowedTools: ['zalo'],
+            allowedSenderAccountIds: [acc!.id],
+            active: accountActive,
+            originSubject: {
+              actorType: 'scheduler',
+              actorId: `zalo_account_owner:${acc!.id}`,
+              companyId: ownerCompanyId,
+              verifiedRole: 'zalo_sender_delegated',
+              allowedTools: ['zalo'],
+              allowedSenderAccountIds: [acc!.id],
+              active: accountActive,
+            },
+          }
+        : null
+    );
 
     const policy = evaluateExecutionPolicy({
       entryPoint: params.entryPoint ?? 'scheduler',
@@ -1491,7 +1504,7 @@ class ZaloPersonalService {
       subject,
       resource: {
         companyId: config.defaultCompanyId,
-        resourceOwnerCompanyId: ownerCompanyId,
+        resourceOwnerCompanyId: ownerCompanyId || undefined,
         senderAccountId: params.accountId,
         targetId: params.targetId,
         serverAutonomy: 'red',
@@ -1500,7 +1513,7 @@ class ZaloPersonalService {
         requiresApproval: params.requiresApproval ?? false,
         approvalStatus: params.approvalStatus ?? 'approved',
       },
-      emergencyStopActive: emergencyDb,
+      emergencyStopState: emergencyState,
       policyOverride: params.policyOverride,
       livePermissionLookup: params.livePermissionLookup,
     });
@@ -1517,7 +1530,7 @@ class ZaloPersonalService {
       action: params.action,
       targetId: params.targetId,
       traceId: policy.trace_id,
-      emergencyStop: emergencyDb,
+      emergencyStop: emergencyState !== 'inactive',
       hasPermission: true,
       hasSimulatedAdapter: true,
       policyOverride: params.policyOverride,
@@ -1541,7 +1554,8 @@ class ZaloPersonalService {
         subject?: ServerVerifiedSubject;
         approvalStatus?: 'none' | 'pending' | 'approved' | 'rejected' | 'changes_requested';
         requiresApproval?: boolean;
-        emergencyStopOverride?: boolean;
+        emergencyStopStateOverride?: EmergencyStopState;
+        verifiedAccountOverride?: { id: string; company_id: string; status: string } | null;
         policyOverride?: EnvironmentPolicy;
         livePermissionLookup?: () => { revoked?: boolean; allowedTools?: string[]; emergencyStopActive?: boolean };
       };
@@ -1618,7 +1632,8 @@ class ZaloPersonalService {
         subject?: ServerVerifiedSubject;
         approvalStatus?: 'none' | 'pending' | 'approved' | 'rejected' | 'changes_requested';
         requiresApproval?: boolean;
-        emergencyStopOverride?: boolean;
+        emergencyStopStateOverride?: EmergencyStopState;
+        verifiedAccountOverride?: { id: string; company_id: string; status: string } | null;
         policyOverride?: EnvironmentPolicy;
         livePermissionLookup?: () => { revoked?: boolean; allowedTools?: string[]; emergencyStopActive?: boolean };
       };
@@ -1699,7 +1714,8 @@ class ZaloPersonalService {
         subject?: ServerVerifiedSubject;
         approvalStatus?: 'none' | 'pending' | 'approved' | 'rejected' | 'changes_requested';
         requiresApproval?: boolean;
-        emergencyStopOverride?: boolean;
+        emergencyStopStateOverride?: EmergencyStopState;
+        verifiedAccountOverride?: { id: string; company_id: string; status: string } | null;
         policyOverride?: EnvironmentPolicy;
         livePermissionLookup?: () => { revoked?: boolean; allowedTools?: string[]; emergencyStopActive?: boolean };
       };

@@ -93,6 +93,7 @@ export function verifyJwt(token: string): AuthUser | null {
       email: decoded.email,
       role: 'director',
       name: decoded.name || 'Giám đốc',
+      companyId: config.defaultCompanyId,
     };
   } catch {
     return null;
