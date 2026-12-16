@@ -478,6 +478,7 @@ export interface PolicyAuditEntry {
   trace_id: string;
   policy_version: string;
   env: SocgoEnv;
+  company_id: string;
   entry_point: PolicyEntryPoint;
   actor_type: string;
   actor_id: string;
@@ -521,8 +522,11 @@ export class PolicyAuditStore {
     }
   }
 
-  list(limit = 200): PolicyAuditEntry[] {
-    return this.entries.slice(-Math.min(Math.max(limit, 1), 2000)).reverse();
+  list(limit = 200, companyId?: string): PolicyAuditEntry[] {
+    const filtered = companyId
+      ? this.entries.filter((e) => e.company_id === companyId)
+      : this.entries;
+    return filtered.slice(-Math.min(Math.max(limit, 1), 2000)).reverse();
   }
 
   clear(): void {
@@ -600,6 +604,7 @@ export function evaluateExecutionPolicy(
       trace_id: traceId,
       policy_version: POLICY_VERSION,
       env: envPolicy.env,
+      company_id: String(input.subject?.companyId || input.resource?.companyId || ''),
       entry_point: input.entryPoint,
       actor_type: input.subject?.actorType || 'unverified',
       actor_id: input.subject?.actorId || 'unknown',

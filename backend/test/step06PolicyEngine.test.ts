@@ -4,17 +4,26 @@
  * Uses strictly synthetic data, fake adapters, and explicit call counters.
  * Zero real network/AI/Zalo/Email/Meta/TikTok/YouTube calls, zero real DB/secrets.
  */
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import request from 'supertest';
 import {
   evaluateExecutionPolicy,
   executeWithPolicyAndSandbox,
   PolicyAuditStore,
+  policyAuditStore,
   POLICY_VERSION,
   type PolicyEntryPoint,
   type ServerVerifiedSubject,
 } from '../src/policy/policyEngine.js';
 import { resolveEnvironmentPolicy } from '../src/sandbox/envPolicy.js';
 import { SandboxAuditStore } from '../src/sandbox/executionGuard.js';
+import { app } from '../src/index.js';
+import { signJwt } from '../src/middleware/auth.js';
+import { config } from '../src/config.js';
+import { zaloPersonalService } from '../src/zalo/zaloPersonalService.js';
+import { publishToPage } from '../src/social/facebookPublisher.js';
+import type { SocialAccount, SocialPost } from '../src/social/types.js';
+import type { FacebookGraphClient } from '../src/social/facebookGraphClient.js';
 
 const SANDBOX_ENV = resolveEnvironmentPolicy({ SOCGO_ENV: 'sandbox', DRY_RUN: '1', NODE_ENV: 'test' });
 const PROD_REAL_ENV = resolveEnvironmentPolicy({ SOCGO_ENV: 'production', DRY_RUN: '0', NODE_ENV: 'production' });
@@ -814,5 +823,269 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
     expect(serialized).not.toContain('real.customer@company.vn');
     expect(logs[0].target_id).toMatch(/^sim_email_/);
     expect(logs[0].policy_version).toBe(POLICY_VERSION);
+  });
+
+  // ---- Review bổ sung Bước 06: Service & Route Integration Tests ----
+
+  it('INT-ZALO — Truy vết Zalo gửi trực tiếp, gửi nhóm & kết bạn qua zaloPersonalService → 0 lời gọi zca-js SDK thật', async () => {
+    const sdkSendMessage = vi.fn();
+    const sdkSendFriendRequest = vi.fn();
+    const getSessionSpy = vi.spyOn(zaloPersonalService, 'getSession').mockReturnValue({
+      sendMessage: sdkSendMessage,
+      sendFriendRequest: sdkSendFriendRequest,
+    });
+
+    try {
+      // 1. Direct message in Sandbox -> simulated, 0 SDK calls
+      const directRes = await zaloPersonalService.sendMessage('zalo_acc_01', 'sim_peer_01', {
+        content: 'Xin chào mô phỏng',
+        policyContext: {
+          entryPoint: 'manual_api',
+          policyOverride: SANDBOX_ENV,
+          emergencyStopOverride: false,
+        },
+      });
+      expect(directRes.ok).toBe(true);
+      expect((directRes as { simulated?: boolean }).simulated).toBe(true);
+
+      // 2. Friend request in Sandbox -> simulated, 0 SDK calls
+      const friendRes = await zaloPersonalService.sendFriendRequest('zalo_acc_01', {
+        userId: 'sim_uid_123',
+        message: 'Kết bạn mô phỏng',
+        policyContext: {
+          entryPoint: 'scheduler',
+          policyOverride: SANDBOX_ENV,
+          emergencyStopOverride: false,
+        },
+      });
+      expect(friendRes.ok).toBe(true);
+      expect((friendRes as { simulated?: boolean }).simulated).toBe(true);
+
+      // 3. Permission revoked before SDK call -> throws PERMISSION_REVOKED, 0 SDK calls
+      await expect(
+        zaloPersonalService.sendMessage('zalo_acc_01', 'sim_peer_01', {
+          content: 'Sẽ bị chặn',
+          policyContext: {
+            entryPoint: 'scheduler',
+            policyOverride: SANDBOX_ENV,
+            emergencyStopOverride: false,
+            livePermissionLookup: () => ({ revoked: true }),
+          },
+        }),
+      ).rejects.toThrow(/PERMISSION_REVOKED/);
+
+      // 4. Emergency stop active -> throws EMERGENCY_STOP_ACTIVE, 0 SDK calls
+      await expect(
+        zaloPersonalService.sendFriendRequest('zalo_acc_01', {
+          userId: 'sim_uid_123',
+          message: 'Sẽ bị chặn',
+          policyContext: {
+            entryPoint: 'scheduler',
+            policyOverride: SANDBOX_ENV,
+            emergencyStopOverride: true,
+          },
+        }),
+      ).rejects.toThrow(/EMERGENCY_STOP_ACTIVE/);
+
+      expect(sdkSendMessage).toHaveBeenCalledTimes(0);
+      expect(sdkSendFriendRequest).toHaveBeenCalledTimes(0);
+    } finally {
+      getSessionSpy.mockRestore();
+    }
+  });
+
+  it('INT-BROWSER — Browser Worker đã claim job rồi quyền bị thu hồi trước thao tác đăng → 0 lời gọi adapter đăng', async () => {
+    let browserPostCalls = 0;
+    let permissionRevokedAfterClaim = false;
+
+    // Step 1: Claim time (still authorized)
+    const atClaim = evaluateExecutionPolicy(
+      {
+        entryPoint: 'browser_job',
+        action: 'facebook.browser_post',
+        subject: {
+          actorType: 'worker',
+          actorId: 'pc_browser_worker',
+          companyId: 'comp_socgo_test',
+          verifiedRole: 'pc_worker',
+          allowedTools: ['browser'],
+          active: true,
+        },
+        resource: {
+          companyId: 'comp_socgo_test',
+          senderAccountId: 'fb_personal_acc_01',
+          targetId: 'https://www.facebook.com/groups/sim_group_01',
+          serverAutonomy: 'red',
+        },
+        approval: { requiresApproval: true, approvalStatus: 'approved' },
+        livePermissionLookup: () => ({ revoked: permissionRevokedAfterClaim }),
+        policyOverride: PROD_REAL_ENV,
+      },
+      policyStore,
+    );
+    expect(atClaim.decision).toBe('ALLOW');
+
+    // Step 2: Permission revoked AFTER claim, right before Playwright post click!
+    permissionRevokedAfterClaim = true;
+
+    const prePostGate = await executeWithPolicyAndSandbox({
+      policyInput: {
+        entryPoint: 'browser_job',
+        action: 'facebook.browser_post',
+        subject: {
+          actorType: 'worker',
+          actorId: 'pc_browser_worker',
+          companyId: 'comp_socgo_test',
+          verifiedRole: 'pc_worker',
+          allowedTools: ['browser'],
+          active: true,
+        },
+        resource: {
+          companyId: 'comp_socgo_test',
+          senderAccountId: 'fb_personal_acc_01',
+          targetId: 'https://www.facebook.com/groups/sim_group_01',
+          serverAutonomy: 'red',
+        },
+        approval: { requiresApproval: true, approvalStatus: 'approved' },
+        livePermissionLookup: () => ({ revoked: permissionRevokedAfterClaim }),
+        policyOverride: PROD_REAL_ENV,
+      },
+      realAdapter: () => {
+        browserPostCalls += 1;
+        return { posted: true };
+      },
+      policyStore,
+      sandboxStore,
+    });
+
+    expect(prePostGate.policy.decision).toBe('DENY');
+    expect(prePostGate.policy.reason_code).toBe('PERMISSION_REVOKED');
+    expect(prePostGate.executed).toBe(false);
+    expect(browserPostCalls).toBe(0);
+  });
+
+  it('INT-FACEBOOK — publishToPage kiểm tra quyền & duyệt trước Meta Graph Client → 0 lời gọi Meta API thật', async () => {
+    const spyClient = {
+      publishText: vi.fn(),
+      publishSinglePhoto: vi.fn(),
+      publishMultiPhoto: vi.fn(),
+      publishVideo: vi.fn(),
+    } as unknown as FacebookGraphClient;
+
+    const fakeAcc = {
+      id: 'acc_fb_01',
+      company_id: config.defaultCompanyId,
+      platform: 'facebook',
+      name: 'SocGO Official (Sim)',
+      platform_account_id: 'sim_page_103234',
+      require_approval: true,
+      enabled: true,
+      encrypted_credentials: '',
+      graph_api_version: 'v27.0',
+    } as unknown as SocialAccount;
+
+    const draftPost = {
+      id: 'post_draft_01',
+      status: 'draft',
+      title: 'Bài nháp chưa duyệt',
+      caption: 'Nội dung thử',
+      media_urls: [],
+      source_task_id: 'task_01',
+    } as unknown as SocialPost;
+
+    const prevSocgoEnv = process.env.SOCGO_ENV;
+    process.env.SOCGO_ENV = 'sandbox';
+    try {
+      // 1. Unapproved post -> blocked BEFORE Meta Graph Client
+      await expect(publishToPage(fakeAcc, draftPost, spyClient)).rejects.toThrow(/APPROVAL_REQUIRED/);
+
+      // 2. Approved post in Sandbox env -> simulated, permalink_url='', 0 Meta calls
+      const approvedPost = { ...draftPost, status: 'scheduled' } as unknown as SocialPost;
+      const simRes = await publishToPage(fakeAcc, approvedPost, spyClient);
+      expect(simRes.id).toMatch(/^sim_fb_post_/);
+      expect(simRes.permalink_url).toBe('');
+      expect(simRes.visibility_verified).toBe(false);
+      expect(spyClient.publishText).toHaveBeenCalledTimes(0);
+    } finally {
+      if (prevSocgoEnv === undefined) delete process.env.SOCGO_ENV;
+      else process.env.SOCGO_ENV = prevSocgoEnv;
+    }
+  });
+
+  it('INT-ROUTES — /api/policy/status, /api/policy/audit-logs & /api/worker/social/browser/jobs/:id/authorize kiểm tra xác thực và phạm vi tenant', async () => {
+    // 1. Unauthenticated requests -> 401 (or 503 when WORKER_TOKEN not configured in isolated test)
+    const unauthStatus = await request(app).get('/api/policy/status');
+    expect(unauthStatus.status).toBe(401);
+
+    const unauthLogs = await request(app).get('/api/policy/audit-logs');
+    expect(unauthLogs.status).toBe(401);
+
+    const unauthBrowserAuth = await request(app)
+      .post('/api/worker/social/browser/jobs/job_123/authorize')
+      .send({ workerName: 'FakeWorker' });
+    expect([401, 503]).toContain(unauthBrowserAuth.status);
+
+    // 2. Seed audit entries from BOTH current company and another company -> API must ONLY return current company
+    policyAuditStore.clear();
+    policyAuditStore.record({
+      trace_id: 'pol_own_company',
+      policy_version: POLICY_VERSION,
+      env: 'sandbox',
+      company_id: config.defaultCompanyId,
+      entry_point: 'manual_api',
+      actor_type: 'director',
+      actor_id: 'dir_1',
+      action: 'internal.draft_content',
+      resource_id: 'task_own',
+      target_id: 'sim_ai_target',
+      decision: 'ALLOW',
+      reason_code: 'ALLOWED_SIMULATED',
+      execution_mode: 'simulated',
+      timestamp: new Date().toISOString(),
+    });
+    policyAuditStore.record({
+      trace_id: 'pol_foreign_company',
+      policy_version: POLICY_VERSION,
+      env: 'sandbox',
+      company_id: 'comp_other_tenant_999',
+      entry_point: 'manual_api',
+      actor_type: 'director',
+      actor_id: 'dir_other',
+      action: 'internal.draft_content',
+      resource_id: 'task_foreign',
+      target_id: 'sim_ai_target',
+      decision: 'DENY',
+      reason_code: 'TENANT_OUT_OF_SCOPE',
+      execution_mode: 'blocked',
+      timestamp: new Date().toISOString(),
+    });
+
+    const prevJwt = config.jwtSecret;
+    (config as { jwtSecret: string }).jwtSecret = prevJwt || 'synthetic-test-jwt-secret-step06';
+    try {
+      const token = signJwt({
+        id: 'dir_test_01',
+        email: 'director@sandbox.local',
+        role: 'director',
+        name: 'Giám đốc Test',
+      });
+
+      const authStatus = await request(app)
+        .get('/api/policy/status')
+        .set('Authorization', `Bearer ${token}`);
+      expect(authStatus.status).toBe(200);
+      expect(authStatus.body.data.company_id).toBe(config.defaultCompanyId);
+      expect(authStatus.body.data.recent_decisions).toBe(1);
+
+      const authLogs = await request(app)
+        .get('/api/policy/audit-logs')
+        .set('Authorization', `Bearer ${token}`);
+      expect(authLogs.status).toBe(200);
+      expect(authLogs.body.data).toHaveLength(1);
+      expect(authLogs.body.data[0].trace_id).toBe('pol_own_company');
+      expect(authLogs.body.data[0].company_id).toBe(config.defaultCompanyId);
+    } finally {
+      (config as { jwtSecret: string }).jwtSecret = prevJwt;
+    }
   });
 });

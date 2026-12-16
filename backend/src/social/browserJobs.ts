@@ -368,6 +368,84 @@ export async function browserStatus(): Promise<{
   };
 }
 
+/**
+ * Step 06/48: Pre-execute authorization re-check right BEFORE Browser Worker launches Playwright/Post.
+ * Re-reads live emergency stop, account status/ownership, and post approval state from DB.
+ * Even if the worker already claimed the job, a revoked account/post/permission or active emergency
+ * stop blocks execution immediately (0 browser post calls).
+ */
+export async function authorizeBrowserJob(
+  jobId: string,
+  workerName: string,
+  opts?: {
+    livePermissionLookup?: () => { revoked?: boolean; allowedTools?: string[]; emergencyStopActive?: boolean };
+  },
+): Promise<{
+  allowed: boolean;
+  decision: 'ALLOW' | 'REQUIRE_APPROVAL' | 'DENY';
+  reason_code: string;
+  message: string;
+  execution_mode: string;
+}> {
+  const emergencyActive = await isEmergencyStopActive().catch(() => false);
+  const { rows } = await getPool().query<BrowserJob>(
+    `SELECT * FROM social_browser_jobs WHERE id = $1 AND company_id = $2 LIMIT 1`,
+    [jobId, COMPANY],
+  );
+  const job = rows[0];
+  if (!job || (job.status !== 'running' && job.status !== 'queued')) {
+    return {
+      allowed: false,
+      decision: 'DENY',
+      reason_code: 'PERMISSION_REVOKED',
+      message: 'Công việc trình duyệt không còn ở trạng thái hợp lệ để đăng.',
+      execution_mode: 'blocked',
+    };
+  }
+  const [acc, post] = await Promise.all([
+    job.account_id ? socialRepo.getAccount(job.account_id).catch(() => null) : Promise.resolve(null),
+    socialRepo.getPost(job.post_id).catch(() => null),
+  ]);
+  const accountActive = Boolean(acc && acc.enabled && acc.status !== 'needs_auth');
+  const policy = evaluateExecutionPolicy({
+    entryPoint: 'browser_job',
+    action: 'facebook.browser_post',
+    subject: {
+      actorType: 'worker',
+      actorId: 'pc_browser_worker',
+      companyId: COMPANY,
+      verifiedRole: 'pc_worker',
+      allowedTools: ['browser'],
+      active: accountActive,
+    },
+    resource: {
+      companyId: COMPANY,
+      resourceOwnerCompanyId: acc?.company_id || COMPANY,
+      taskId: post?.source_task_id,
+      senderAccountId: job.account_id || '',
+      targetId: job.target_url || job.target_id || acc?.profile_url || '',
+      serverAutonomy: 'red',
+    },
+    approval: {
+      requiresApproval: true,
+      approvalStatus: post && (post.status === 'scheduled' || post.status === 'publishing') ? 'approved' : 'none',
+    },
+    emergencyStopActive: emergencyActive,
+    untrustedClaims: { workerName },
+    livePermissionLookup: opts?.livePermissionLookup,
+  });
+
+  // In Sandbox/DRY_RUN, never allow real Playwright browser posting
+  const allowed = policy.decision === 'ALLOW' && policy.execution_mode === 'real';
+  return {
+    allowed,
+    decision: policy.decision,
+    reason_code: policy.reason_code,
+    message: policy.message,
+    execution_mode: policy.execution_mode,
+  };
+}
+
 let ticking = false;
 export function startBrowserJobQueue(): void {
   const tick = async () => {

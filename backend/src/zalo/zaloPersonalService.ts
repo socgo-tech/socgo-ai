@@ -5,6 +5,15 @@ import { broadcastRealtime } from '../utils/realtime.js';
 import { decryptSessionData, encryptSessionData } from './crypto.js';
 import { buildAiCskhDraftReply, personalizeZaloMessage } from './personalize.js';
 import { zaloRepo } from './zaloRepo.js';
+import { config } from '../config.js';
+import { isEmergencyStopActive } from '../emergency/emergencyService.js';
+import {
+  evaluateExecutionPolicy,
+  type PolicyEntryPoint,
+  type ServerVerifiedSubject,
+} from '../policy/policyEngine.js';
+import { decideSideEffect } from '../sandbox/executionGuard.js';
+import type { EnvironmentPolicy } from '../sandbox/envPolicy.js';
 
 interface PendingQrState {
   status: 'QR_WAITING' | 'SCANNED' | 'ACTIVE' | 'EXPIRED';
@@ -1430,6 +1439,95 @@ class ZaloPersonalService {
     return members;
   }
 
+  /**
+   * Step 06/48: Final Backend Policy Engine + Step 05 Sandbox guard BEFORE any zca-js SDK call.
+   * Resolves account ownership & active status from server-side zaloRepo (never trusts client claims).
+   */
+  private async enforceZaloSdkPolicy(params: {
+    action: 'zalo.direct_message' | 'zalo.group_message' | 'zalo.friend_request' | 'zalo.campaign_send';
+    accountId: string;
+    targetId: string;
+    entryPoint?: PolicyEntryPoint;
+    subject?: ServerVerifiedSubject;
+    approvalStatus?: 'none' | 'pending' | 'approved' | 'rejected' | 'changes_requested';
+    requiresApproval?: boolean;
+    emergencyStopOverride?: boolean;
+    policyOverride?: EnvironmentPolicy;
+    livePermissionLookup?: () => { revoked?: boolean; allowedTools?: string[]; emergencyStopActive?: boolean };
+  }): Promise<{ simulated: boolean; traceId: string }> {
+    const [acc, emergencyDb] = await Promise.all([
+      zaloRepo.getAccount(params.accountId).catch(() => null),
+      typeof params.emergencyStopOverride === 'boolean'
+        ? Promise.resolve(params.emergencyStopOverride)
+        : isEmergencyStopActive().catch(() => false),
+    ]);
+
+    const accStatus = String(acc?.status || '').toLowerCase();
+    const accountActive = acc
+      ? !['paused', 'locked', 'expired', 'disabled', 'banned'].includes(accStatus)
+      : true;
+    const ownerCompanyId = (acc as { company_id?: string } | null)?.company_id || config.defaultCompanyId;
+
+    const subject: ServerVerifiedSubject = params.subject ?? {
+      actorType: 'scheduler',
+      actorId: 'zalo_personal_service',
+      companyId: config.defaultCompanyId,
+      verifiedRole: 'scheduler',
+      allowedTools: ['zalo'],
+      active: accountActive,
+      originSubject: {
+        actorType: 'director',
+        actorId: 'company_director',
+        companyId: config.defaultCompanyId,
+        verifiedRole: 'director',
+        allowedTools: ['*'],
+        active: accountActive,
+      },
+    };
+
+    const policy = evaluateExecutionPolicy({
+      entryPoint: params.entryPoint ?? 'scheduler',
+      action: params.action,
+      subject,
+      resource: {
+        companyId: config.defaultCompanyId,
+        resourceOwnerCompanyId: ownerCompanyId,
+        senderAccountId: params.accountId,
+        targetId: params.targetId,
+        serverAutonomy: 'red',
+      },
+      approval: {
+        requiresApproval: params.requiresApproval ?? false,
+        approvalStatus: params.approvalStatus ?? 'approved',
+      },
+      emergencyStopActive: emergencyDb,
+      policyOverride: params.policyOverride,
+      livePermissionLookup: params.livePermissionLookup,
+    });
+
+    if (policy.decision === 'DENY') {
+      throw new Error(`Chặn thao tác Zalo theo chính sách Backend (${policy.reason_code}): ${policy.message}`);
+    }
+    if (policy.decision === 'REQUIRE_APPROVAL') {
+      throw new Error(`Thao tác Zalo đang chờ phê duyệt (${policy.reason_code}): ${policy.message}`);
+    }
+
+    const guard = decideSideEffect({
+      channel: 'zalo',
+      action: params.action,
+      targetId: params.targetId,
+      traceId: policy.trace_id,
+      emergencyStop: emergencyDb,
+      hasPermission: true,
+      hasSimulatedAdapter: true,
+      policyOverride: params.policyOverride,
+    });
+    if (guard.decision === 'BLOCKED') {
+      throw new Error(`Chặn thao tác Zalo theo chính sách môi trường (${guard.reason}).`);
+    }
+    return { simulated: guard.decision === 'SIMULATED', traceId: guard.trace_id };
+  }
+
   async sendMessage(
     accountId: string,
     threadId: string,
@@ -1438,8 +1536,27 @@ class ZaloPersonalService {
       isGroup?: boolean;
       filePaths?: string[];
       mentions?: { pos: number; uid: string; len: number }[];
+      policyContext?: {
+        entryPoint?: PolicyEntryPoint;
+        subject?: ServerVerifiedSubject;
+        approvalStatus?: 'none' | 'pending' | 'approved' | 'rejected' | 'changes_requested';
+        requiresApproval?: boolean;
+        emergencyStopOverride?: boolean;
+        policyOverride?: EnvironmentPolicy;
+        livePermissionLookup?: () => { revoked?: boolean; allowedTools?: string[]; emergencyStopActive?: boolean };
+      };
     }
   ) {
+    const gate = await this.enforceZaloSdkPolicy({
+      action: opts.isGroup ? 'zalo.group_message' : 'zalo.direct_message',
+      accountId,
+      targetId: threadId,
+      ...opts.policyContext,
+    });
+    if (gate.simulated) {
+      return { ok: true, simulated: true, res: { msgId: `sim_zalo_msg_${gate.traceId}` } };
+    }
+
     let api = this.getSession(accountId);
     if (!api) {
       await this.restoreSession(accountId);
@@ -1496,8 +1613,27 @@ class ZaloPersonalService {
       duration?: number;
       width?: number;
       height?: number;
+      policyContext?: {
+        entryPoint?: PolicyEntryPoint;
+        subject?: ServerVerifiedSubject;
+        approvalStatus?: 'none' | 'pending' | 'approved' | 'rejected' | 'changes_requested';
+        requiresApproval?: boolean;
+        emergencyStopOverride?: boolean;
+        policyOverride?: EnvironmentPolicy;
+        livePermissionLookup?: () => { revoked?: boolean; allowedTools?: string[]; emergencyStopActive?: boolean };
+      };
     }
   ) {
+    const gate = await this.enforceZaloSdkPolicy({
+      action: opts.isGroup ? 'zalo.group_message' : 'zalo.direct_message',
+      accountId,
+      targetId: threadId,
+      ...opts.policyContext,
+    });
+    if (gate.simulated) {
+      return { ok: true, simulated: true, res: { msgId: `sim_zalo_vid_${gate.traceId}` } };
+    }
+
     let api = this.getSession(accountId);
     if (!api) {
       await this.restoreSession(accountId);
@@ -1553,8 +1689,40 @@ class ZaloPersonalService {
 
   async sendFriendRequest(
     accountId: string,
-    params: { phone?: string; userId?: string; message: string; displayName?: string }
+    params: {
+      phone?: string;
+      userId?: string;
+      message: string;
+      displayName?: string;
+      policyContext?: {
+        entryPoint?: PolicyEntryPoint;
+        subject?: ServerVerifiedSubject;
+        approvalStatus?: 'none' | 'pending' | 'approved' | 'rejected' | 'changes_requested';
+        requiresApproval?: boolean;
+        emergencyStopOverride?: boolean;
+        policyOverride?: EnvironmentPolicy;
+        livePermissionLookup?: () => { revoked?: boolean; allowedTools?: string[]; emergencyStopActive?: boolean };
+      };
+    }
   ) {
+    const gate = await this.enforceZaloSdkPolicy({
+      action: 'zalo.friend_request',
+      accountId,
+      targetId: params.userId || params.phone || '',
+      ...params.policyContext,
+    });
+    if (gate.simulated) {
+      return {
+        ok: true,
+        outcome: 'sent' as const,
+        alreadyFriends: false,
+        uid: params.userId || `sim_uid_${gate.traceId}`,
+        displayName: params.displayName || 'Simulated Contact',
+        simulated: true,
+        res: { traceId: gate.traceId },
+      };
+    }
+
     let api = this.getSession(accountId);
     if (!api) {
       await this.restoreSession(accountId);

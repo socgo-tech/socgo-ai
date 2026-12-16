@@ -16,6 +16,7 @@ import path from 'node:path';
 import { workerConfig } from './config.js';
 import { workerApi } from './api.js';
 import { detectInstalledTools, runCli } from './cliRunner.js';
+import { resolveEnvironmentPolicy } from './sandbox/envPolicy.js';
 
 const PROFILE_DIR = path.join(workerConfig.workspaceDir, 'fb-browser-profile');
 const JOBS_DIR = path.join(workerConfig.workspaceDir, 'fb-jobs');
@@ -32,7 +33,11 @@ function log(msg: string) {
 async function api<T>(endpoint: string, body: unknown): Promise<T> {
   const res = await fetch(`${workerConfig.apiUrl}${endpoint}`, {
     method: 'POST',
-    headers: { 'x-worker-token': workerConfig.workerToken, 'content-type': 'application/json' },
+    headers: {
+      'x-worker-token': workerConfig.workerToken,
+      'x-socgo-env': resolveEnvironmentPolicy().env,
+      'content-type': 'application/json',
+    },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(60_000),
   });
@@ -44,7 +49,10 @@ async function api<T>(endpoint: string, body: unknown): Promise<T> {
 async function download(ref: string, destDir: string): Promise<string> {
   if (!ref.startsWith('/uploads/') || ref.includes('..')) throw new Error(`Tệp không hợp lệ: ${ref}`);
   const res = await fetch(`${workerConfig.apiUrl}/worker${ref}`, {
-    headers: { 'x-worker-token': workerConfig.workerToken },
+    headers: {
+      'x-worker-token': workerConfig.workerToken,
+      'x-socgo-env': resolveEnvironmentPolicy().env,
+    },
     signal: AbortSignal.timeout(5 * 60_000),
   });
   if (!res.ok) throw new Error(`Tải tệp ${ref} lỗi HTTP ${res.status}`);
@@ -158,6 +166,34 @@ async function runJob(c: Claimed): Promise<void> {
     await api(`/worker/social/browser/jobs/${c.job.id}/result`, {
       ok: false,
       error: `Không tải được tệp đính kèm: ${err instanceof Error ? err.message : err}`,
+    });
+    return;
+  }
+
+  // Step 06/48: Re-verify Backend Policy Engine right BEFORE launching Playwright/Post!
+  // If permission/approval was revoked or Emergency Stop activated after claim, abort with 0 post calls.
+  try {
+    const auth = await api<{
+      allowed: boolean;
+      decision: string;
+      reason_code: string;
+      message: string;
+    }>(`/worker/social/browser/jobs/${c.job.id}/authorize`, { workerName: NAME });
+    if (!auth?.allowed) {
+      const reason = `Chặn trước khi đăng (${auth?.reason_code || 'DENY'}): ${auth?.message || 'Không đủ điều kiện thực thi.'}`;
+      log(reason);
+      await api(`/worker/social/browser/jobs/${c.job.id}/result`, {
+        ok: false,
+        error: reason,
+      });
+      return;
+    }
+  } catch (err) {
+    const reason = `Không xác minh được quyền thực thi trước khi đăng (fail-closed): ${err instanceof Error ? err.message : err}`;
+    log(reason);
+    await api(`/worker/social/browser/jobs/${c.job.id}/result`, {
+      ok: false,
+      error: reason,
     });
     return;
   }

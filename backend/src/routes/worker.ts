@@ -24,7 +24,7 @@ import { getBlockedExecutors } from '../utils/aiGateway.js';
 import { autoApproveIfFullMode, isFullAutoApproveEnabled } from '../utils/autoApprove.js';
 import { buildCeoMemoryContext } from '../memory/ceoMemoryService.js';
 import { decideApproval } from './approvals.js';
-import { claimBrowserJob, finishBrowserJob } from '../social/browserJobs.js';
+import { authorizeBrowserJob, claimBrowserJob, finishBrowserJob } from '../social/browserJobs.js';
 import { isFlowRunnerOnline, resolveGeminiApiKey, resolveOpenAiApiKey } from './settings.js';
 import { getAllAgentScores, invalidateAgentScoreCache } from '../utils/agentScoring.js';
 import { recurringRepo } from '../recurring/recurringRepo.js';
@@ -65,6 +65,16 @@ workerRouter.post('/social/browser/claim', async (req, res, next) => {
   try {
     const name = String(req.body?.workerName || 'May-Anh-Hai').slice(0, 80);
     res.json({ data: await claimBrowserJob(name) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Step 06/48: Pre-execute authorization re-check right before Browser Worker launches Playwright
+workerRouter.post('/social/browser/jobs/:id/authorize', async (req, res, next) => {
+  try {
+    const name = String(req.body?.workerName || 'May-Anh-Hai').slice(0, 80);
+    res.json({ data: await authorizeBrowserJob(req.params.id, name) });
   } catch (err) {
     next(err);
   }

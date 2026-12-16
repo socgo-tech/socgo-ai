@@ -193,19 +193,34 @@ app.use('/api/recurring-tasks', requireAuth, recurringRouter);
 app.use('/api/templates', requireAuth, templateRouter);
 app.use('/api/assets', requireAuth, assetRouter);
 app.use('/api/emergency', requireAuth, emergencyRouter);
-// Step 06/48: Read-only Backend Policy Engine status & audit logs (authenticated)
-app.get('/api/policy/status', requireAuth, (_req, res) => {
+// Step 06/48: Read-only Backend Policy Engine status & audit logs (authenticated + role & tenant scoped)
+app.get('/api/policy/status', requireAuth, (req, res) => {
+  if (!req.user || req.user.role !== 'director') {
+    res.status(403).json({
+      error: { code: 'FORBIDDEN', message: 'Chỉ Giám đốc mới có quyền xem trạng thái chính sách thực thi.' },
+    });
+    return;
+  }
+  const scopedCompanyId = config.defaultCompanyId;
   res.json({
     data: {
       policy_version: POLICY_VERSION,
+      company_id: scopedCompanyId,
       environment: getPublicEnvironmentIndicator(),
-      recent_decisions: policyAuditStore.list(20).length,
+      recent_decisions: policyAuditStore.list(20, scopedCompanyId).length,
     },
   });
 });
 app.get('/api/policy/audit-logs', requireAuth, (req, res) => {
+  if (!req.user || req.user.role !== 'director') {
+    res.status(403).json({
+      error: { code: 'FORBIDDEN', message: 'Chỉ Giám đốc mới có quyền xem nhật ký chính sách thực thi.' },
+    });
+    return;
+  }
+  const scopedCompanyId = config.defaultCompanyId;
   const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 500);
-  res.json({ data: policyAuditStore.list(limit) });
+  res.json({ data: policyAuditStore.list(limit, scopedCompanyId) });
 });
 app.get('/api/health/full', requireAuth, handleGetFullHealth);
 app.use('/api/system-tests', requireAuth, systemTestsRouter);
