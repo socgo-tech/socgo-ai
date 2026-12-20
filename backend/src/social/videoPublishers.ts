@@ -31,6 +31,10 @@ import {
   type StoredApprovalRecord,
 } from '../policy/approvalBinding.js';
 import { buildVideoPostExecutionSnapshot } from '../policy/executionSnapshotBuilders.js';
+import {
+  runControlledExternalExecution,
+  type ExecutionQuotaRules,
+} from '../execution/idempotencyEngine.js';
 import { decideSideEffect } from '../sandbox/executionGuard.js';
 
 export type VideoPlatform = 'youtube' | 'tiktok';
@@ -442,64 +446,109 @@ export async function publishYouTube(
     approvalStatus?: 'none' | 'approved';
     approvalId?: string | null;
     approvedRecordOverride?: StoredApprovalRecord | null;
+    executionControl?: {
+      businessRunKey?: string;
+      workerId?: string;
+      leaseTtlMs?: number;
+      quota?: ExecutionQuotaRules;
+      allowAuthorizedRetry?: boolean;
+      uploadOverride?: () => Promise<PublishResult>;
+    };
   },
 ): Promise<PublishResult> {
   const gate = await enforceVideoPublishPolicy('youtube', acc, post, policyContext);
-  if (gate.simulated) return gate.simulated;
+  const execCtrl = policyContext?.executionControl;
+  if (gate.simulated && !execCtrl?.uploadOverride) return gate.simulated;
   const executedDigest = gate.executedDigest;
-  const file = pickVideo(post);
-  const token = await ytAccessToken(acc);
-  const size = fs.statSync(file).size;
-  let description = buildMessage(post);
-  const isShort = post.content_type === 'short' || post.content_type === 'reel';
-  if (isShort && !/#shorts/i.test(description)) description += ' #Shorts';
-  const tags = (post.hashtags || []).map((h) => h.replace(/^#/, '').trim()).filter(Boolean).slice(0, 30);
-  const meta = {
-    snippet: {
-      title: (post.title || 'Video').slice(0, 100),
-      description: description.slice(0, 4900),
-      tags,
-      categoryId: '22',
+
+  return runControlledExternalExecution<PublishResult>({
+    companyId: acc.company_id || config.defaultCompanyId,
+    action: 'youtube.upload_video',
+    channel: 'youtube',
+    senderAccountId: acc.id,
+    targetId: String(acc.platform_account_id || acc.id),
+    taskId: post.source_task_id ?? null,
+    approvalId: policyContext?.approvalId ?? post.approval_id ?? null,
+    approvalDigest: executedDigest,
+    entityType: 'social_post',
+    entityId: post.id,
+    businessRunKey: execCtrl?.businessRunKey || `post:${post.id}`,
+    workerId: execCtrl?.workerId || 'youtube-publisher',
+    leaseTtlMs: execCtrl?.leaseTtlMs,
+    quota: execCtrl?.quota,
+    allowAuthorizedRetry: execCtrl?.allowAuthorizedRetry,
+    fromCachedResult: (cached, rec) => ({
+      done: cached.done !== false,
+      external_id: String(cached.external_id || rec.external_id || ''),
+      url: String(cached.url || rec.result_url || ''),
+      note: String(cached.note || ''),
+      executed_digest: String(cached.executed_digest || executedDigest),
+    }),
+    toSuccessMeta: (res) => ({
+      externalId: res.external_id,
+      resultUrl: res.url,
+      payload: res as unknown as Record<string, unknown>,
+    }),
+    execute: async () => {
+      if (execCtrl?.uploadOverride) {
+        const res = await execCtrl.uploadOverride();
+        return { ...res, executed_digest: res.executed_digest || executedDigest };
+      }
+      const file = pickVideo(post);
+      const token = await ytAccessToken(acc);
+      const size = fs.statSync(file).size;
+      let description = buildMessage(post);
+      const isShort = post.content_type === 'short' || post.content_type === 'reel';
+      if (isShort && !/#shorts/i.test(description)) description += ' #Shorts';
+      const tags = (post.hashtags || []).map((h) => h.replace(/^#/, '').trim()).filter(Boolean).slice(0, 30);
+      const meta = {
+        snippet: {
+          title: (post.title || 'Video').slice(0, 100),
+          description: description.slice(0, 4900),
+          tags,
+          categoryId: '22',
+        },
+        status: {
+          privacyStatus: post.privacy || 'public',
+          selfDeclaredMadeForKids: false,
+        },
+      };
+      const init = await httpJson<any>(`${YT_UPLOAD}?uploadType=resumable&part=snippet,status`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json; charset=UTF-8',
+          'x-upload-content-length': String(size),
+          'x-upload-content-type': 'video/*',
+        },
+        body: JSON.stringify(meta),
+      });
+      if (init.status >= 400) throw ytError(init.status, init.json);
+      const location = init.headers.get('location');
+      if (!location) throw new SocialApiError('YouTube không trả địa chỉ tải lên.');
+      const up = await httpJson<any>(location, {
+        method: 'PUT',
+        headers: { 'content-type': 'video/*', 'content-length': String(size) },
+        body: fileStream(file),
+        // @ts-expect-error Node fetch cần duplex khi gửi stream
+        duplex: 'half',
+        timeoutMs: 60 * 60_000,
+      });
+      if (up.status >= 400) throw ytError(up.status, up.json);
+      const id = up.json.id as string;
+      const privacy = up.json.status?.privacyStatus;
+      return {
+        done: true,
+        external_id: id,
+        url: isShort ? `https://www.youtube.com/shorts/${id}` : `https://www.youtube.com/watch?v=${id}`,
+        executed_digest: executedDigest,
+        note:
+          privacy === 'private' && post.privacy !== 'private'
+            ? 'YouTube để video ở chế độ Riêng tư vì ứng dụng chưa được Google kiểm duyệt. Vào YouTube Studio đổi sang Công khai, hoặc gửi đơn kiểm duyệt ứng dụng.'
+            : '',
+      };
     },
-    status: {
-      privacyStatus: post.privacy || 'public',
-      selfDeclaredMadeForKids: false,
-    },
-  };
-  const init = await httpJson<any>(`${YT_UPLOAD}?uploadType=resumable&part=snippet,status`, {
-    method: 'POST',
-    headers: {
-      authorization: `Bearer ${token}`,
-      'content-type': 'application/json; charset=UTF-8',
-      'x-upload-content-length': String(size),
-      'x-upload-content-type': 'video/*',
-    },
-    body: JSON.stringify(meta),
   });
-  if (init.status >= 400) throw ytError(init.status, init.json);
-  const location = init.headers.get('location');
-  if (!location) throw new SocialApiError('YouTube không trả địa chỉ tải lên.');
-  const up = await httpJson<any>(location, {
-    method: 'PUT',
-    headers: { 'content-type': 'video/*', 'content-length': String(size) },
-    body: fileStream(file),
-    // @ts-expect-error Node fetch cần duplex khi gửi stream
-    duplex: 'half',
-    timeoutMs: 60 * 60_000,
-  });
-  if (up.status >= 400) throw ytError(up.status, up.json);
-  const id = up.json.id as string;
-  const privacy = up.json.status?.privacyStatus;
-  return {
-    done: true,
-    external_id: id,
-    url: isShort ? `https://www.youtube.com/shorts/${id}` : `https://www.youtube.com/watch?v=${id}`,
-    executed_digest: executedDigest,
-    note:
-      privacy === 'private' && post.privacy !== 'private'
-        ? 'YouTube để video ở chế độ Riêng tư vì ứng dụng chưa được Google kiểm duyệt. Vào YouTube Studio đổi sang Công khai, hoặc gửi đơn kiểm duyệt ứng dụng.'
-        : '',
-  };
 }
 
 async function refreshYouTubeStats(acc: SocialAccount, posts: SocialPost[]): Promise<void> {
@@ -631,69 +680,114 @@ export async function publishTikTok(
     approvalStatus?: 'none' | 'approved';
     approvalId?: string | null;
     approvedRecordOverride?: StoredApprovalRecord | null;
+    executionControl?: {
+      businessRunKey?: string;
+      workerId?: string;
+      leaseTtlMs?: number;
+      quota?: ExecutionQuotaRules;
+      allowAuthorizedRetry?: boolean;
+      uploadOverride?: () => Promise<PublishResult>;
+    };
   },
 ): Promise<PublishResult> {
   const gate = await enforceVideoPublishPolicy('tiktok', acc, post, policyContext);
-  if (gate.simulated) return gate.simulated;
+  const execCtrl = policyContext?.executionControl;
+  if (gate.simulated && !execCtrl?.uploadOverride) return gate.simulated;
   const executedDigest = gate.executedDigest;
-  const file = pickVideo(post);
-  const token = await ttAccessToken(acc);
-  const creator = await ttApi(token, `${TT}/post/publish/creator_info/query/`, {});
-  const options: string[] = creator.privacy_level_options || [];
-  const want =
-    post.privacy === 'private' ? 'SELF_ONLY' : post.privacy === 'unlisted' ? 'MUTUAL_FOLLOW_FRIENDS' : 'PUBLIC_TO_EVERYONE';
-  const privacy = options.includes(want) ? want : options.includes('SELF_ONLY') ? 'SELF_ONLY' : options[0] || 'SELF_ONLY';
 
-  const size = fs.statSync(file).size;
-  const MB = 1024 * 1024;
-  let chunk = size;
-  let count = 1;
-  if (size > 64 * MB) {
-    chunk = 10 * MB;
-    count = Math.floor(size / chunk); // phần dư gộp vào khúc cuối (TikTok cho phép khúc cuối lớn hơn)
-  }
-  const init = await ttApi(token, `${TT}/post/publish/video/init/`, {
-    post_info: {
-      title: buildMessage(post).slice(0, 2200),
-      privacy_level: privacy,
-      disable_comment: Boolean(creator.comment_disabled),
-      disable_duet: Boolean(creator.duet_disabled),
-      disable_stitch: Boolean(creator.stitch_disabled),
+  return runControlledExternalExecution<PublishResult>({
+    companyId: acc.company_id || config.defaultCompanyId,
+    action: 'tiktok.upload_video',
+    channel: 'tiktok',
+    senderAccountId: acc.id,
+    targetId: String(acc.platform_account_id || acc.id),
+    taskId: post.source_task_id ?? null,
+    approvalId: policyContext?.approvalId ?? post.approval_id ?? null,
+    approvalDigest: executedDigest,
+    entityType: 'social_post',
+    entityId: post.id,
+    businessRunKey: execCtrl?.businessRunKey || `post:${post.id}`,
+    workerId: execCtrl?.workerId || 'tiktok-publisher',
+    leaseTtlMs: execCtrl?.leaseTtlMs,
+    quota: execCtrl?.quota,
+    allowAuthorizedRetry: execCtrl?.allowAuthorizedRetry,
+    fromCachedResult: (cached, rec) => ({
+      done: Boolean(cached.done),
+      external_id: String(cached.external_id || rec.external_id || ''),
+      url: String(cached.url || rec.result_url || ''),
+      note: String(cached.note || ''),
+      executed_digest: String(cached.executed_digest || executedDigest),
+    }),
+    toSuccessMeta: (res) => ({
+      externalId: res.external_id,
+      resultUrl: res.url,
+      payload: res as unknown as Record<string, unknown>,
+    }),
+    execute: async () => {
+      if (execCtrl?.uploadOverride) {
+        const res = await execCtrl.uploadOverride();
+        return { ...res, executed_digest: res.executed_digest || executedDigest };
+      }
+      const file = pickVideo(post);
+      const token = await ttAccessToken(acc);
+      const creator = await ttApi(token, `${TT}/post/publish/creator_info/query/`, {});
+      const options: string[] = creator.privacy_level_options || [];
+      const want =
+        post.privacy === 'private' ? 'SELF_ONLY' : post.privacy === 'unlisted' ? 'MUTUAL_FOLLOW_FRIENDS' : 'PUBLIC_TO_EVERYONE';
+      const privacy = options.includes(want) ? want : options.includes('SELF_ONLY') ? 'SELF_ONLY' : options[0] || 'SELF_ONLY';
+
+      const size = fs.statSync(file).size;
+      const MB = 1024 * 1024;
+      let chunk = size;
+      let count = 1;
+      if (size > 64 * MB) {
+        chunk = 10 * MB;
+        count = Math.floor(size / chunk);
+      }
+      const init = await ttApi(token, `${TT}/post/publish/video/init/`, {
+        post_info: {
+          title: buildMessage(post).slice(0, 2200),
+          privacy_level: privacy,
+          disable_comment: Boolean(creator.comment_disabled),
+          disable_duet: Boolean(creator.duet_disabled),
+          disable_stitch: Boolean(creator.stitch_disabled),
+        },
+        source_info: { source: 'FILE_UPLOAD', video_size: size, chunk_size: chunk, total_chunk_count: count },
+      });
+      const uploadUrl: string = init.upload_url;
+      const publishId: string = init.publish_id;
+      if (!uploadUrl || !publishId) throw new SocialApiError('TikTok không trả địa chỉ tải lên.');
+      const ext = path.extname(file).toLowerCase();
+      const mime = ext === '.mov' ? 'video/quicktime' : ext === '.webm' ? 'video/webm' : 'video/mp4';
+      for (let i = 0; i < count; i++) {
+        const start = i * chunk;
+        const end = i === count - 1 ? size - 1 : start + chunk - 1;
+        const r = await httpJson<any>(uploadUrl, {
+          method: 'PUT',
+          headers: {
+            'content-type': mime,
+            'content-length': String(end - start + 1),
+            'content-range': `bytes ${start}-${end}/${size}`,
+          },
+          body: fileStream(file, start, end),
+          // @ts-expect-error Node fetch cần duplex khi gửi stream
+          duplex: 'half',
+          timeoutMs: 30 * 60_000,
+        });
+        if (r.status >= 400) throw new SocialApiError(`TikTok từ chối tệp video (HTTP ${r.status}).`);
+      }
+      return {
+        done: false,
+        external_id: `tt:${publishId}`,
+        url: '',
+        executed_digest: executedDigest,
+        note:
+          privacy !== want
+            ? 'Ứng dụng TikTok chưa được kiểm duyệt nên bài đăng ở chế độ Chỉ mình tôi. Vào TikTok đổi sang Công khai, hoặc gửi kiểm duyệt ứng dụng.'
+            : '',
+      };
     },
-    source_info: { source: 'FILE_UPLOAD', video_size: size, chunk_size: chunk, total_chunk_count: count },
   });
-  const uploadUrl: string = init.upload_url;
-  const publishId: string = init.publish_id;
-  if (!uploadUrl || !publishId) throw new SocialApiError('TikTok không trả địa chỉ tải lên.');
-  const ext = path.extname(file).toLowerCase();
-  const mime = ext === '.mov' ? 'video/quicktime' : ext === '.webm' ? 'video/webm' : 'video/mp4';
-  for (let i = 0; i < count; i++) {
-    const start = i * chunk;
-    const end = i === count - 1 ? size - 1 : start + chunk - 1;
-    const r = await httpJson<any>(uploadUrl, {
-      method: 'PUT',
-      headers: {
-        'content-type': mime,
-        'content-length': String(end - start + 1),
-        'content-range': `bytes ${start}-${end}/${size}`,
-      },
-      body: fileStream(file, start, end),
-      // @ts-expect-error Node fetch cần duplex khi gửi stream
-      duplex: 'half',
-      timeoutMs: 30 * 60_000,
-    });
-    if (r.status >= 400) throw new SocialApiError(`TikTok từ chối tệp video (HTTP ${r.status}).`);
-  }
-  return {
-    done: false,
-    external_id: `tt:${publishId}`,
-    url: '',
-    executed_digest: executedDigest,
-    note:
-      privacy !== want
-        ? 'Ứng dụng TikTok chưa được kiểm duyệt nên bài đăng ở chế độ Chỉ mình tôi. Vào TikTok đổi sang Công khai, hoặc gửi kiểm duyệt ứng dụng.'
-        : '',
-  };
 }
 
 /** Kiểm tra bài TikTok đang xử lý. */
@@ -807,6 +901,13 @@ export async function publishDue(platform: VideoPlatform): Promise<void> {
         // F01: Never infer approved from post.status; rely strictly on stored version-bound approval snapshot
         approvalStatus: 'none' as const,
         approvalId: post.approval_id ?? null,
+        executionControl: {
+          businessRunKey: `video_post:${platform}:${post.id}`,
+          workerId: `${platform}-scheduler`,
+          quota: {
+            accountDailyLimit: acc.daily_post_limit || 5,
+          },
+        },
       };
       const out =
         platform === 'youtube'

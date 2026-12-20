@@ -14,11 +14,16 @@ import {
 } from '../policy/policyEngine.js';
 import {
   buildExecutionSnapshot,
+  computeExecutionSnapshotDigest,
   detectInternalInstructionsInSnapshot,
   resolveStoredApprovalRecord,
   verifyLocalFilesMatchSnapshot,
   type StoredApprovalRecord,
 } from '../policy/approvalBinding.js';
+import {
+  runControlledExternalExecution,
+  type ExecutionQuotaRules,
+} from '../execution/idempotencyEngine.js';
 import { decideSideEffect } from '../sandbox/executionGuard.js';
 import type { EnvironmentPolicy } from '../sandbox/envPolicy.js';
 
@@ -1609,65 +1614,116 @@ class ZaloPersonalService {
         verifiedAccountOverride?: { id: string; company_id: string; status: string } | null;
         policyOverride?: EnvironmentPolicy;
         livePermissionLookup?: () => { revoked?: boolean; allowedTools?: string[]; emergencyStopActive?: boolean };
+        executionControl?: {
+          businessRunKey?: string;
+          workerId?: string;
+          leaseTtlMs?: number;
+          taskId?: string | null;
+          quota?: ExecutionQuotaRules;
+          allowAuthorizedRetry?: boolean;
+          adapterOverride?: () => Promise<unknown>;
+        };
       };
     }
   ) {
+    const action = opts.isGroup ? 'zalo.group_message' : 'zalo.direct_message';
     const gate = await this.enforceZaloSdkPolicy({
-      action: opts.isGroup ? 'zalo.group_message' : 'zalo.direct_message',
+      action,
       accountId,
       targetId: threadId,
       contentText: opts.content || '',
       mediaRefs: opts.filePaths || [],
       ...opts.policyContext,
     });
-    if (gate.simulated) {
+    const execCtrl = opts.policyContext?.executionControl;
+    if (gate.simulated && !execCtrl?.adapterOverride) {
       return { ok: true, simulated: true, res: { msgId: `sim_zalo_msg_${gate.traceId}` } };
     }
 
-    let api = this.getSession(accountId);
-    if (!api) {
-      await this.restoreSession(accountId);
-      api = this.getSession(accountId);
-    }
-    if (!api) throw new Error('Tài khoản Zalo chưa kết nối hoặc phiên đã hết hạn.');
+    const approvalDigest = computeExecutionSnapshotDigest(gate.snapshot);
+    const companyId = opts.policyContext?.verifiedAccountOverride?.company_id || config.defaultCompanyId;
+    const businessRunKey =
+      execCtrl?.businessRunKey ||
+      (opts.policyContext?.entityId
+        ? `${opts.policyContext.entityType || 'zalo'}:${opts.policyContext.entityId}:to:${threadId}`
+        : `zalo_msg:${accountId}:${threadId}:${approvalDigest.slice(0, 16)}`);
 
-    const cleanThreadId = String(threadId).replace(/^(group_|friend_|peer_)/, '').trim();
-    const tType = opts.isGroup ? ThreadType.Group : ThreadType.User;
-    const payload: {
-      msg: string;
-      attachments?: string[];
-      mentions?: { pos: number; uid: string; len: number }[];
-    } = {
-      msg: opts.content || '',
-    };
-    const validFiles = (opts.filePaths || []).filter((fp) => fp && fs.existsSync(fp));
-    if (validFiles.length > 0) {
-      // R05: Verify exact file bytes right before passing attachments to Zalo SDK
-      const fileCheck = verifyLocalFilesMatchSnapshot(gate.snapshot, validFiles);
-      if (!fileCheck.ok) {
-        throw new Error(`Chặn gửi tệp Zalo (APPROVAL_VERSION_MISMATCH): ${fileCheck.reason}`);
-      }
-      payload.attachments = validFiles;
-    }
-    if (opts.isGroup && Array.isArray(opts.mentions) && opts.mentions.length > 0 && payload.msg.length > 0) {
-      const validMentions = opts.mentions.filter(
-        (m) => m.uid && m.pos >= 0 && m.len > 0 && m.pos + m.len <= payload.msg.length
-      );
-      if (validMentions.length > 0) {
-        payload.mentions = validMentions;
-      }
-    }
+    return runControlledExternalExecution<{ ok: true; res: unknown }>({
+      companyId,
+      action,
+      channel: 'zalo',
+      senderAccountId: accountId,
+      targetId: threadId,
+      taskId: execCtrl?.taskId ?? null,
+      approvalId: opts.policyContext?.approvalId ?? null,
+      approvalDigest,
+      entityType: opts.policyContext?.entityType || 'zalo_message',
+      entityId: opts.policyContext?.entityId || '',
+      businessRunKey,
+      workerId: execCtrl?.workerId || 'zalo-service',
+      leaseTtlMs: execCtrl?.leaseTtlMs,
+      quota: execCtrl?.quota,
+      allowAuthorizedRetry: execCtrl?.allowAuthorizedRetry,
+      emergencyStopStateOverride: opts.policyContext?.emergencyStopStateOverride,
+      fromCachedResult: (cached) => ({ ok: true as const, res: cached.res ?? cached }),
+      toSuccessMeta: (out) => {
+        const msgId =
+          out.res && typeof out.res === 'object' && 'msgId' in out.res
+            ? String((out.res as { msgId?: unknown }).msgId || '')
+            : '';
+        return { externalId: msgId, payload: { ok: true, res: out.res ?? {} } };
+      },
+      execute: async () => {
+        if (execCtrl?.adapterOverride) {
+          const res = await execCtrl.adapterOverride();
+          return { ok: true as const, res };
+        }
+        let api = this.getSession(accountId);
+        if (!api) {
+          await this.restoreSession(accountId);
+          api = this.getSession(accountId);
+        }
+        if (!api) throw new Error('Tài khoản Zalo chưa kết nối hoặc phiên đã hết hạn.');
 
-    try {
-      const res = await Promise.race([
-        api.sendMessage(payload, cleanThreadId, tType),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('Quá thời gian gửi tin Zalo (35s)')), 35_000)),
-      ]);
-      return { ok: true, res };
-    } catch (err) {
-      await this.handlePossibleRestriction(accountId, err);
-      throw err;
-    }
+        const cleanThreadId = String(threadId).replace(/^(group_|friend_|peer_)/, '').trim();
+        const tType = opts.isGroup ? ThreadType.Group : ThreadType.User;
+        const payload: {
+          msg: string;
+          attachments?: string[];
+          mentions?: { pos: number; uid: string; len: number }[];
+        } = {
+          msg: opts.content || '',
+        };
+        const validFiles = (opts.filePaths || []).filter((fp) => fp && fs.existsSync(fp));
+        if (validFiles.length > 0) {
+          // R05: Verify exact file bytes right before passing attachments to Zalo SDK
+          const fileCheck = verifyLocalFilesMatchSnapshot(gate.snapshot, validFiles);
+          if (!fileCheck.ok) {
+            throw new Error(`Chặn gửi tệp Zalo (APPROVAL_VERSION_MISMATCH): ${fileCheck.reason}`);
+          }
+          payload.attachments = validFiles;
+        }
+        if (opts.isGroup && Array.isArray(opts.mentions) && opts.mentions.length > 0 && payload.msg.length > 0) {
+          const validMentions = opts.mentions.filter(
+            (m) => m.uid && m.pos >= 0 && m.len > 0 && m.pos + m.len <= payload.msg.length
+          );
+          if (validMentions.length > 0) {
+            payload.mentions = validMentions;
+          }
+        }
+
+        try {
+          const res = await Promise.race([
+            api.sendMessage(payload, cleanThreadId, tType),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('Quá thời gian gửi tin Zalo (35s)')), 35_000)),
+          ]);
+          return { ok: true as const, res };
+        } catch (err) {
+          await this.handlePossibleRestriction(accountId, err);
+          throw err;
+        }
+      },
+    });
   }
 
   /**
@@ -1700,18 +1756,29 @@ class ZaloPersonalService {
         verifiedAccountOverride?: { id: string; company_id: string; status: string } | null;
         policyOverride?: EnvironmentPolicy;
         livePermissionLookup?: () => { revoked?: boolean; allowedTools?: string[]; emergencyStopActive?: boolean };
+        executionControl?: {
+          businessRunKey?: string;
+          workerId?: string;
+          leaseTtlMs?: number;
+          taskId?: string | null;
+          quota?: ExecutionQuotaRules;
+          allowAuthorizedRetry?: boolean;
+          adapterOverride?: () => Promise<unknown>;
+        };
       };
     }
   ) {
+    const action = opts.isGroup ? 'zalo.group_message' : 'zalo.direct_message';
     const gate = await this.enforceZaloSdkPolicy({
-      action: opts.isGroup ? 'zalo.group_message' : 'zalo.direct_message',
+      action,
       accountId,
       targetId: threadId,
       contentText: opts.msg || '',
       mediaRefs: [opts.videoPath, ...(opts.thumbPath ? [opts.thumbPath] : [])],
       ...opts.policyContext,
     });
-    if (gate.simulated) {
+    const execCtrl = opts.policyContext?.executionControl;
+    if (gate.simulated && !execCtrl?.adapterOverride) {
       return { ok: true, simulated: true, res: { msgId: `sim_zalo_vid_${gate.traceId}` } };
     }
     const vidFileCheck = verifyLocalFilesMatchSnapshot(
@@ -1722,57 +1789,91 @@ class ZaloPersonalService {
       throw new Error(`Chặn gửi video Zalo (APPROVAL_VERSION_MISMATCH): ${vidFileCheck.reason}`);
     }
 
-    let api = this.getSession(accountId);
-    if (!api) {
-      await this.restoreSession(accountId);
-      api = this.getSession(accountId);
-    }
-    if (!api) throw new Error('Tài khoản Zalo chưa kết nối hoặc phiên đã hết hạn.');
-    if (typeof api.uploadAttachment !== 'function' || typeof api.sendVideo !== 'function') {
-      throw new Error('Phiên bản Zalo hiện tại chưa hỗ trợ gửi video.');
-    }
-    const cleanThreadId = String(threadId).replace(/^(group_|friend_|peer_)/, '').trim();
-    const tType = opts.isGroup ? ThreadType.Group : ThreadType.User;
+    const approvalDigest = computeExecutionSnapshotDigest(gate.snapshot);
+    const companyId = opts.policyContext?.verifiedAccountOverride?.company_id || config.defaultCompanyId;
+    const businessRunKey =
+      execCtrl?.businessRunKey ||
+      (opts.policyContext?.entityId
+        ? `${opts.policyContext.entityType || 'zalo_vid'}:${opts.policyContext.entityId}:to:${threadId}`
+        : `zalo_vid:${accountId}:${threadId}:${approvalDigest.slice(0, 16)}`);
 
-    const cacheKey = `${accountId}|${opts.videoPath}`;
-    let cached = this.videoUploadCache.get(cacheKey);
-    if (!cached) {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const up: any[] = await api.uploadAttachment([opts.videoPath], cleanThreadId, tType);
-      const videoUrl = up?.find((u) => u?.fileType === 'video')?.fileUrl || up?.[0]?.fileUrl;
-      if (!videoUrl) throw new Error('Tải video lên Zalo thất bại.');
-      let thumbnailUrl = '';
-      if (opts.thumbPath && fs.existsSync(opts.thumbPath)) {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const th: any[] = await api.uploadAttachment([opts.thumbPath], cleanThreadId, tType);
-        thumbnailUrl = th?.[0]?.hdUrl || th?.[0]?.normalUrl || th?.[0]?.thumbUrl || '';
-      }
-      cached = { videoUrl, thumbnailUrl: thumbnailUrl || videoUrl };
-      this.videoUploadCache.set(cacheKey, cached);
-    }
+    return runControlledExternalExecution<{ ok: true; res: unknown }>({
+      companyId,
+      action,
+      channel: 'zalo',
+      senderAccountId: accountId,
+      targetId: threadId,
+      taskId: execCtrl?.taskId ?? null,
+      approvalId: opts.policyContext?.approvalId ?? null,
+      approvalDigest,
+      entityType: opts.policyContext?.entityType || 'zalo_video',
+      entityId: opts.policyContext?.entityId || '',
+      businessRunKey,
+      workerId: execCtrl?.workerId || 'zalo-service',
+      leaseTtlMs: execCtrl?.leaseTtlMs,
+      quota: execCtrl?.quota,
+      allowAuthorizedRetry: execCtrl?.allowAuthorizedRetry,
+      emergencyStopStateOverride: opts.policyContext?.emergencyStopStateOverride,
+      fromCachedResult: (cached) => ({ ok: true as const, res: cached.res ?? cached }),
+      toSuccessMeta: (out) => ({ payload: { ok: true, res: out.res ?? {} } }),
+      execute: async () => {
+        if (execCtrl?.adapterOverride) {
+          const res = await execCtrl.adapterOverride();
+          return { ok: true as const, res };
+        }
+        let api = this.getSession(accountId);
+        if (!api) {
+          await this.restoreSession(accountId);
+          api = this.getSession(accountId);
+        }
+        if (!api) throw new Error('Tài khoản Zalo chưa kết nối hoặc phiên đã hết hạn.');
+        if (typeof api.uploadAttachment !== 'function' || typeof api.sendVideo !== 'function') {
+          throw new Error('Phiên bản Zalo hiện tại chưa hỗ trợ gửi video.');
+        }
+        const cleanThreadId = String(threadId).replace(/^(group_|friend_|peer_)/, '').trim();
+        const tType = opts.isGroup ? ThreadType.Group : ThreadType.User;
 
-    try {
-      const res = await Promise.race([
-        api.sendVideo(
-          {
-            msg: opts.msg || undefined,
-            videoUrl: cached.videoUrl,
-            thumbnailUrl: cached.thumbnailUrl,
-            duration: opts.duration || undefined,
-            width: opts.width || undefined,
-            height: opts.height || undefined,
-          },
-          cleanThreadId,
-          tType
-        ),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('Quá thời gian gửi video Zalo (60s)')), 60_000)),
-      ]);
-      return { ok: true, res };
-    } catch (err) {
-      this.videoUploadCache.delete(cacheKey);
-      await this.handlePossibleRestriction(accountId, err);
-      throw err;
-    }
+        const cacheKey = `${accountId}|${opts.videoPath}`;
+        let cached = this.videoUploadCache.get(cacheKey);
+        if (!cached) {
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const up: any[] = await api.uploadAttachment([opts.videoPath], cleanThreadId, tType);
+          const videoUrl = up?.find((u) => u?.fileType === 'video')?.fileUrl || up?.[0]?.fileUrl;
+          if (!videoUrl) throw new Error('Tải video lên Zalo thất bại.');
+          let thumbnailUrl = '';
+          if (opts.thumbPath && fs.existsSync(opts.thumbPath)) {
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            const th: any[] = await api.uploadAttachment([opts.thumbPath], cleanThreadId, tType);
+            thumbnailUrl = th?.[0]?.hdUrl || th?.[0]?.normalUrl || th?.[0]?.thumbUrl || '';
+          }
+          cached = { videoUrl, thumbnailUrl: thumbnailUrl || videoUrl };
+          this.videoUploadCache.set(cacheKey, cached);
+        }
+
+        try {
+          const res = await Promise.race([
+            api.sendVideo(
+              {
+                msg: opts.msg || undefined,
+                videoUrl: cached.videoUrl,
+                thumbnailUrl: cached.thumbnailUrl,
+                duration: opts.duration || undefined,
+                width: opts.width || undefined,
+                height: opts.height || undefined,
+              },
+              cleanThreadId,
+              tType
+            ),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('Quá thời gian gửi video Zalo (60s)')), 60_000)),
+          ]);
+          return { ok: true as const, res };
+        } catch (err) {
+          this.videoUploadCache.delete(cacheKey);
+          await this.handlePossibleRestriction(accountId, err);
+          throw err;
+        }
+      },
+    });
   }
 
   async sendFriendRequest(
@@ -1797,18 +1898,29 @@ class ZaloPersonalService {
         verifiedAccountOverride?: { id: string; company_id: string; status: string } | null;
         policyOverride?: EnvironmentPolicy;
         livePermissionLookup?: () => { revoked?: boolean; allowedTools?: string[]; emergencyStopActive?: boolean };
+        executionControl?: {
+          businessRunKey?: string;
+          workerId?: string;
+          leaseTtlMs?: number;
+          taskId?: string | null;
+          quota?: ExecutionQuotaRules;
+          allowAuthorizedRetry?: boolean;
+          adapterOverride?: () => Promise<unknown>;
+        };
       };
     }
   ) {
+    const targetId = params.userId || params.phone || '';
     const gate = await this.enforceZaloSdkPolicy({
       action: 'zalo.friend_request',
       accountId,
-      targetId: params.userId || params.phone || '',
+      targetId,
       contentText: params.message || '',
       mediaRefs: [],
       ...params.policyContext,
     });
-    if (gate.simulated) {
+    const execCtrl = params.policyContext?.executionControl;
+    if (gate.simulated && !execCtrl?.adapterOverride) {
       return {
         ok: true,
         outcome: 'sent' as const,
@@ -1820,55 +1932,112 @@ class ZaloPersonalService {
       };
     }
 
-    let api = this.getSession(accountId);
-    if (!api) {
-      await this.restoreSession(accountId);
-      api = this.getSession(accountId);
-    }
-    if (!api) throw new Error('Tài khoản Zalo chưa kết nối hoặc phiên đã hết hạn.');
+    const approvalDigest = computeExecutionSnapshotDigest(gate.snapshot);
+    const companyId = params.policyContext?.verifiedAccountOverride?.company_id || config.defaultCompanyId;
+    const businessRunKey =
+      execCtrl?.businessRunKey ||
+      (params.policyContext?.entityId
+        ? `${params.policyContext.entityType || 'zalo_fr'}:${params.policyContext.entityId}:to:${targetId}`
+        : `zalo_fr:${accountId}:${targetId}`);
 
-    let uid = params.userId || '';
-    let resolvedName = params.displayName || '';
-    if (!uid && params.phone) {
-      const found = await this.findUserByPhone(accountId, params.phone);
-      uid = found.uid;
-      resolvedName = resolvedName || found.displayName;
-    }
-    if (!uid) throw new Error('Không xác định được UID Zalo người nhận.');
-
-    const msg = personalizeZaloMessage(params.message || 'Chào {ten}, mình kết nối Zalo nhé!', resolvedName).slice(
-      0,
-      150
-    );
-
-    // Mã lỗi Zalo (theo zca-js): 225 = đã là bạn; 222 = người kia đã gửi lời mời trước -> Zalo coi như
-    // đồng ý, hai bên thành bạn; 215 = người nhận có thể đã chặn. Trước đây 215/216/221 bị ghi "thành công"
-    // dù không có gì được gửi -> nay báo lỗi rõ ràng.
     type Outcome = 'sent' | 'already_friends' | 'accepted';
-    const out = (outcome: Outcome, res?: unknown) => ({
-      ok: true,
-      outcome,
-      alreadyFriends: outcome !== 'sent',
-      uid,
-      displayName: resolvedName,
-      res,
+    type FriendReqOut = {
+      ok: boolean;
+      outcome: Outcome;
+      alreadyFriends: boolean;
+      uid: string;
+      displayName: string;
+      res?: unknown;
+    };
+
+    return runControlledExternalExecution<FriendReqOut>({
+      companyId,
+      action: 'zalo.friend_request',
+      channel: 'zalo',
+      senderAccountId: accountId,
+      targetId,
+      taskId: execCtrl?.taskId ?? null,
+      approvalId: params.policyContext?.approvalId ?? null,
+      approvalDigest,
+      entityType: params.policyContext?.entityType || 'zalo_friend_request',
+      entityId: params.policyContext?.entityId || '',
+      businessRunKey,
+      workerId: execCtrl?.workerId || 'zalo-service',
+      leaseTtlMs: execCtrl?.leaseTtlMs,
+      quota: execCtrl?.quota,
+      allowAuthorizedRetry: execCtrl?.allowAuthorizedRetry,
+      emergencyStopStateOverride: params.policyContext?.emergencyStopStateOverride,
+      fromCachedResult: (cached) => ({
+        ok: true,
+        outcome: (cached.outcome as Outcome) || 'sent',
+        alreadyFriends: Boolean(cached.alreadyFriends),
+        uid: String(cached.uid || targetId),
+        displayName: String(cached.displayName || params.displayName || ''),
+        res: cached.res,
+      }),
+      toSuccessMeta: (o) => ({
+        externalId: o.uid,
+        payload: o as unknown as Record<string, unknown>,
+      }),
+      execute: async () => {
+        if (execCtrl?.adapterOverride) {
+          const res = await execCtrl.adapterOverride();
+          return {
+            ok: true,
+            outcome: 'sent' as const,
+            alreadyFriends: false,
+            uid: params.userId || targetId,
+            displayName: params.displayName || '',
+            res,
+          };
+        }
+        let api = this.getSession(accountId);
+        if (!api) {
+          await this.restoreSession(accountId);
+          api = this.getSession(accountId);
+        }
+        if (!api) throw new Error('Tài khoản Zalo chưa kết nối hoặc phiên đã hết hạn.');
+
+        let uid = params.userId || '';
+        let resolvedName = params.displayName || '';
+        if (!uid && params.phone) {
+          const found = await this.findUserByPhone(accountId, params.phone);
+          uid = found.uid;
+          resolvedName = resolvedName || found.displayName;
+        }
+        if (!uid) throw new Error('Không xác định được UID Zalo người nhận.');
+
+        const msg = personalizeZaloMessage(params.message || 'Chào {ten}, mình kết nối Zalo nhé!', resolvedName).slice(
+          0,
+          150
+        );
+
+        const out = (outcome: Outcome, res?: unknown): FriendReqOut => ({
+          ok: true,
+          outcome,
+          alreadyFriends: outcome !== 'sent',
+          uid,
+          displayName: resolvedName,
+          res,
+        });
+        try {
+          const res = await api.sendFriendRequest(msg, String(uid));
+          return out('sent', res);
+        } catch (err: unknown) {
+          const e = err as { code?: number; message?: string };
+          if (e?.code === 225) return out('already_friends');
+          if (e?.code === 222) return out('accepted');
+          if (e?.code === 215) {
+            throw new Error('Người nhận đã chặn hoặc không nhận lời mời kết bạn (Zalo mã 215).');
+          }
+          await this.handlePossibleRestriction(accountId, err);
+          if (e?.code) {
+            throw new Error(`Zalo từ chối lời mời kết bạn (mã ${e.code}): ${e.message || 'không rõ lý do'}`);
+          }
+          throw err;
+        }
+      },
     });
-    try {
-      const res = await api.sendFriendRequest(msg, String(uid));
-      return out('sent', res);
-    } catch (err: unknown) {
-      const e = err as { code?: number; message?: string };
-      if (e?.code === 225) return out('already_friends');
-      if (e?.code === 222) return out('accepted');
-      if (e?.code === 215) {
-        throw new Error('Người nhận đã chặn hoặc không nhận lời mời kết bạn (Zalo mã 215).');
-      }
-      await this.handlePossibleRestriction(accountId, err);
-      if (e?.code) {
-        throw new Error(`Zalo từ chối lời mời kết bạn (mã ${e.code}): ${e.message || 'không rõ lý do'}`);
-      }
-      throw err;
-    }
   }
 
   private static runWithTimeout<T>(promise: Promise<T>, ms: number, label = 'Zalo API'): Promise<T> {

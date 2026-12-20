@@ -12,10 +12,15 @@ import {
 } from '../policy/policyEngine.js';
 import {
   buildExecutionSnapshot,
+  computeExecutionSnapshotDigest,
   detectInternalInstructionsInSnapshot,
   resolveStoredApprovalRecord,
   type StoredApprovalRecord,
 } from '../policy/approvalBinding.js';
+import {
+  runControlledExternalExecution,
+  type ExecutionQuotaRules,
+} from '../execution/idempotencyEngine.js';
 import { readEmergencyStopState, type EmergencyStopState } from '../emergency/emergencyService.js';
 import type { EnvironmentPolicy } from '../sandbox/envPolicy.js';
 import { logInfo, logWarn } from '../utils/logger.js';
@@ -232,6 +237,16 @@ export async function sendAccountEmail(params: {
     enforceVersionBinding?: boolean;
     emergencyStopStateOverride?: EmergencyStopState;
     policyOverride?: EnvironmentPolicy;
+    /** Step 08/48: Idempotency, quota/cooldown/budget & incident control */
+    executionControl?: {
+      businessRunKey?: string;
+      workerId?: string;
+      leaseTtlMs?: number;
+      taskId?: string | null;
+      quota?: ExecutionQuotaRules;
+      allowAuthorizedRetry?: boolean;
+      transportOverride?: (mail: Record<string, unknown>) => Promise<{ messageId?: string }>;
+    };
   };
 }): Promise<{ messageId: string }> {
   // Step 06 & 07.1/48: Backend Policy Engine + MANDATORY Version-Bound Approval + Leak Check BEFORE SMTP
@@ -359,54 +374,99 @@ export async function sendAccountEmail(params: {
       'SANDBOX_BLOCKED'
     );
   }
-  if (guard.decision === 'SIMULATED') {
+  const approvalDigest = computeExecutionSnapshotDigest(currentSnapshot);
+  const execCtrl = params.policyContext?.executionControl;
+  if (guard.decision === 'SIMULATED' && !execCtrl?.transportOverride) {
     return {
       messageId: `<sim_email_${guard.trace_id}@sandbox.local>`,
     };
   }
 
-  const creds = emailRepo.getDecryptedCredentials(params.account);
-  if (!creds?.password) {
-    throw new AppError(
-      `Tài khoản ${params.account.email} chưa có mật khẩu ứng dụng (App Password).`,
-      400,
-      'EMAIL_CREDENTIALS_MISSING'
-    );
-  }
+  const businessRunKey =
+    execCtrl?.businessRunKey ||
+    (params.policyContext?.entityId
+      ? `${params.policyContext.entityType || 'email'}:${params.policyContext.entityId}:to:${params.to.toLowerCase()}`
+      : `direct:${params.account.id}:${params.to.toLowerCase()}:${approvalDigest.slice(0, 16)}`);
 
-  const transporter = nodemailer.createTransport({
-    host: params.account.smtp_host,
-    port: params.account.smtp_port,
-    secure: params.account.smtp_secure,
-    auth: {
-      user: creds.email,
-      pass: creds.password,
+  return runControlledExternalExecution<{ messageId: string }>({
+    companyId: accountCompanyId,
+    action,
+    channel: 'email',
+    senderAccountId: params.account.id,
+    targetId: params.to.toLowerCase(),
+    taskId: execCtrl?.taskId ?? null,
+    approvalId: params.policyContext?.approvalId ?? null,
+    approvalDigest,
+    entityType: params.policyContext?.entityType || 'email_send',
+    entityId: params.policyContext?.entityId || '',
+    businessRunKey,
+    workerId: execCtrl?.workerId || 'email-service',
+    leaseTtlMs: execCtrl?.leaseTtlMs,
+    quota: execCtrl?.quota,
+    allowAuthorizedRetry: execCtrl?.allowAuthorizedRetry,
+    emergencyStopStateOverride: params.policyContext?.emergencyStopStateOverride,
+    fromCachedResult: (cached, rec) => ({
+      messageId: String(cached.messageId || rec.external_id || ''),
+    }),
+    toSuccessMeta: (res) => ({
+      externalId: res.messageId,
+      payload: { messageId: res.messageId },
+    }),
+    execute: async () => {
+      if (execCtrl?.transportOverride) {
+        const out = await execCtrl.transportOverride({
+          from: params.account.email,
+          to: params.to,
+          subject: params.subject,
+          html: params.html,
+        });
+        return { messageId: out?.messageId || params.messageId || `<sim_ctrl_${Date.now()}@sandbox.local>` };
+      }
+
+      const creds = emailRepo.getDecryptedCredentials(params.account);
+      if (!creds?.password) {
+        throw new AppError(
+          `Tài khoản ${params.account.email} chưa có mật khẩu ứng dụng (App Password).`,
+          400,
+          'EMAIL_CREDENTIALS_MISSING'
+        );
+      }
+
+      const transporter = nodemailer.createTransport({
+        host: params.account.smtp_host,
+        port: params.account.smtp_port,
+        secure: params.account.smtp_secure,
+        auth: {
+          user: creds.email,
+          pass: creds.password,
+        },
+        connectionTimeout: 15000,
+        socketTimeout: 20000,
+      });
+
+      const domain = creds.email.split('@')[1] || 'socgo.vn';
+      const msgId =
+        params.messageId ||
+        `<socgo.${Date.now()}.${crypto.randomBytes(5).toString('hex')}@${domain}>`;
+
+      const info = await transporter.sendMail({
+        from: `"${params.account.display_name || 'SocGO AI'}" <${creds.email}>`,
+        to: params.to,
+        subject: params.subject,
+        html: params.html,
+        text: params.text || stripHtmlToText(params.html),
+        messageId: msgId,
+        ...(params.inReplyTo ? { inReplyTo: params.inReplyTo } : {}),
+        ...(params.references && params.references.length > 0
+          ? { references: params.references }
+          : params.inReplyTo
+          ? { references: [params.inReplyTo] }
+          : {}),
+      });
+
+      return { messageId: info.messageId || msgId };
     },
-    connectionTimeout: 15000,
-    socketTimeout: 20000,
   });
-
-  const domain = creds.email.split('@')[1] || 'socgo.vn';
-  const msgId =
-    params.messageId ||
-    `<socgo.${Date.now()}.${crypto.randomBytes(5).toString('hex')}@${domain}>`;
-
-  const info = await transporter.sendMail({
-    from: `"${params.account.display_name || 'SocGO AI'}" <${creds.email}>`,
-    to: params.to,
-    subject: params.subject,
-    html: params.html,
-    text: params.text || stripHtmlToText(params.html),
-    messageId: msgId,
-    ...(params.inReplyTo ? { inReplyTo: params.inReplyTo } : {}),
-    ...(params.references && params.references.length > 0
-      ? { references: params.references }
-      : params.inReplyTo
-      ? { references: [params.inReplyTo] }
-      : {}),
-  });
-
-  return { messageId: info.messageId || msgId };
 }
 
 export interface SyncedInboundItem {

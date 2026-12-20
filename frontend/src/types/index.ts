@@ -1647,3 +1647,119 @@ export interface CeoMemorySummary {
   last_message_at: string | null;
   updated_at: string;
 }
+
+// ---- Step 08/48: Idempotency, Execution Control & Incident Reconciliation ----
+export type ExecutionChannel = 'email' | 'zalo' | 'facebook' | 'youtube' | 'tiktok' | 'browser';
+
+export type ExecutionLifecycleState =
+  | 'not_executed'
+  | 'executing'
+  | 'succeeded'
+  | 'failed_no_side_effect'
+  | 'unknown_result'
+  | 'pending_reconciliation';
+
+export type ExecutionIncidentStatus =
+  | 'open'
+  | 'reconciled_sent'
+  | 'reconciled_not_sent'
+  | 'retry_approved'
+  | 'resolved'
+  | 'cancelled';
+
+export interface ExecutionIdempotencyRecord {
+  id: string;
+  company_id: string;
+  idempotency_key: string;
+  action: string;
+  channel: ExecutionChannel;
+  sender_account_id: string;
+  target_id: string;
+  approval_id: string | null;
+  approval_digest: string;
+  business_run_key: string;
+  task_id: string | null;
+  entity_type: string;
+  entity_id: string;
+  status: ExecutionLifecycleState;
+  attempt_no: number;
+  worker_id: string;
+  lease_expires_at: string | null;
+  external_id: string;
+  result_url: string;
+  result_payload: Record<string, unknown>;
+  error_code: string;
+  error_message: string;
+  quota_charged: boolean;
+  reconciled_status: string;
+  reconciled_by_id: string;
+  reconciled_by_name: string;
+  reconciled_at: string | null;
+  reconciled_note: string;
+  retry_authorized_by_id: string;
+  retry_authorized_by_name: string;
+  retry_authorized_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ExecutionIncidentRecord {
+  id: string;
+  company_id: string;
+  idempotency_id: string | null;
+  idempotency_key: string;
+  channel: ExecutionChannel;
+  action: string;
+  task_id: string | null;
+  approval_id: string | null;
+  entity_type: string;
+  entity_id: string;
+  sender_account_id: string;
+  target_id: string;
+  attempt_no: number;
+  execution_state: ExecutionLifecycleState;
+  incident_status: ExecutionIncidentStatus;
+  severity: 'low' | 'medium' | 'high' | 'critical';
+  reason_code: string;
+  summary: string;
+  evidence_json: Record<string, unknown>;
+  reconciled_by_id: string;
+  reconciled_by_name: string;
+  reconciled_at: string | null;
+  reconciled_note: string;
+  retry_authorized_by_id: string;
+  retry_authorized_by_name: string;
+  retry_authorized_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ExecutionIncidentAuditRecord {
+  id: string;
+  company_id: string;
+  incident_id: string;
+  actor_id: string;
+  actor_name: string;
+  actor_role: string;
+  action: string;
+  previous_status: string;
+  next_status: string;
+  note: string;
+  metadata: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface ExecutionIncidentSummary {
+  total: number;
+  open: number;
+  reconciled_not_sent: number;
+  retry_approved: number;
+  reconciled_sent: number;
+  cancelled: number;
+}
+
+export interface ExecutionIncidentDetail {
+  incident: ExecutionIncidentRecord;
+  idempotency_record: ExecutionIdempotencyRecord | null;
+  audit_logs: ExecutionIncidentAuditRecord[];
+}

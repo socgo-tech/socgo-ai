@@ -24,7 +24,10 @@ import {
 } from '../policy/approvalBinding.js';
 import { buildBrowserJobExecutionSnapshot } from '../policy/executionSnapshotBuilders.js';
 import { doesFacebookPermalinkMatchTarget } from '../policy/taskVerification.js';
+import { buildServerIdempotencyKey } from '../execution/idempotencyEngine.js';
+import { recordExecutionIncident } from '../execution/incidentService.js';
 import type { VerifiedWorkerScope } from '../middleware/workerAuth.js';
+import type { EnvironmentPolicy } from '../sandbox/envPolicy.js';
 
 const COMPANY = config.defaultCompanyId;
 const MIN_GAP_MS = 4 * 60_000;
@@ -49,9 +52,27 @@ export interface BrowserJob {
   claimed_digest?: string;
   authorized_digest?: string;
   approval_id?: string | null;
+  claim_token_hash?: string;
+  lease_owner_scope?: string;
+  lease_company_id?: string | null;
+  lease_attempt?: number;
+  lease_state?: string;
+  lease_expires_at?: string | Date | null;
+  lease_denied_reason?: string;
+  idempotency_key?: string;
   started_at: string | null;
   finished_at: string | null;
   created_at: string;
+}
+
+export function hashBrowserClaimToken(token: string): string {
+  return crypto.createHash('sha256').update(String(token || ''), 'utf8').digest('hex');
+}
+
+function timingSafeHexEqual(aHex: string, bHex: string): boolean {
+  const a = Buffer.from(aHex);
+  const b = Buffer.from(bHex);
+  return a.length > 0 && a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
 // Trạng thái máy anh (giữ trong bộ nhớ)
@@ -116,6 +137,11 @@ export function getBrowserJobLeaseState(jobId: string): BrowserJobLeaseState | n
     lease.state = 'EXPIRED';
   }
   return lease.state;
+}
+
+/** Test helper to simulate server restart or another Backend instance with empty RAM. */
+export function clearInMemoryBrowserLeasesForTest(): void {
+  activeJobLeases.clear();
 }
 
 export function expireBrowserJobLeaseForTest(jobId: string): void {
@@ -321,6 +347,7 @@ async function refreshPostFromJobs(postId: string): Promise<void> {
 export async function claimBrowserJob(
   workerName: string,
   workerScope?: VerifiedWorkerScope,
+  opts?: { envPolicyOverride?: EnvironmentPolicy },
 ): Promise<{
   claim_token: string;
   payload_digest: string;
@@ -344,14 +371,33 @@ export async function claimBrowserJob(
     return { wait_reason: 'Đang bật Chế độ dừng khẩn cấp.' };
   }
   const pool = getPool();
-  // D02-6: việc chạy quá lâu (máy tắt hoặc trình duyệt đóng giữa chừng) -> chuyển pending_review để đối soát, CẤM tự đăng lại!
+  // D02-6 & B08.3: việc chạy quá lâu (máy tắt hoặc trình duyệt đóng giữa chừng) -> chuyển pending_review + tạo sự cố đối soát, CẤM tự đăng lại!
   const stale = await pool.query<BrowserJob>(
-    `UPDATE social_browser_jobs SET status='pending_review', finished_at=now(), updated_at=now(),
+    `UPDATE social_browser_jobs SET status='pending_review', lease_state='EXPIRED', finished_at=now(), updated_at=now(),
        error_msg='Quá thời gian không thấy kết quả (máy tắt hoặc trình duyệt bị đóng). Chuyển chờ đối soát thủ công, không tự đăng lại.'
      WHERE company_id=$1 AND status='running' AND started_at < now() - ($2 || ' milliseconds')::interval RETURNING *`,
     [COMPANY, String(RUNNING_TIMEOUT_MS)]
   );
-  for (const j of stale.rows) await refreshPostFromJobs(j.post_id);
+  for (const j of stale.rows) {
+    await refreshPostFromJobs(j.post_id).catch(() => undefined);
+    await recordExecutionIncident({
+      companyId: COMPANY,
+      idempotencyKey: j.idempotency_key || `browser_job:${j.id}`,
+      channel: 'browser',
+      action: 'facebook.browser_post',
+      approvalId: j.approval_id ?? null,
+      entityType: 'social_browser_job',
+      entityId: j.id,
+      senderAccountId: j.account_id || '',
+      targetId: j.target_url || j.target_id || '',
+      attemptNo: j.attempts || 1,
+      executionState: 'pending_reconciliation',
+      severity: 'high',
+      reasonCode: 'BROWSER_JOB_STALE_TIMEOUT',
+      summary: j.error_msg || 'Job trình duyệt quá thời gian không thấy kết quả — chuyển đối soát.',
+      evidence: { post_id: j.post_id, claimed_digest: j.claimed_digest || '', authorized_digest: j.authorized_digest || '' },
+    }).catch(() => undefined);
+  }
 
   const running = await pool.query(`SELECT 1 FROM social_browser_jobs WHERE company_id=$1 AND status='running' LIMIT 1`, [COMPANY]);
   if (running.rowCount) return { wait_reason: 'Đang có 1 việc chạy.' };
@@ -426,6 +472,7 @@ export async function claimBrowserJob(
       },
       emergencyStopState: emergencyRes.state,
       untrustedClaims: { workerName },
+      policyOverride: opts?.envPolicyOverride,
     });
     if (browserPolicy.decision !== 'ALLOW') {
       return { wait_reason: `Chặn bởi chính sách Backend (${browserPolicy.reason_code}): ${browserPolicy.message}` };
@@ -433,16 +480,52 @@ export async function claimBrowserJob(
     if (browserPolicy.execution_mode === 'simulated') {
       return { wait_reason: `MÔ PHỎNG (${browserPolicy.trace_id}) — Không mở trình duyệt thật trong Sandbox/DRY_RUN.` };
     }
-    const leaseExpiresIso = new Date(Date.now() + RUNNING_TIMEOUT_MS).toISOString();
+    const claimToken = `lease_${crypto.randomBytes(24).toString('hex')}`;
+    const claimTokenHash = hashBrowserClaimToken(claimToken);
+    const idempotencyKey = buildServerIdempotencyKey({
+      companyId: COMPANY,
+      action: 'facebook.browser_post',
+      channel: 'browser',
+      senderAccountId: acc.id,
+      targetId: targetUrl,
+      approvalId: post.approval_id ?? null,
+      approvalDigest: claimedDigest,
+      businessRunKey: `browser_job:${job.id}`,
+    });
     const upd = await pool.query<BrowserJob>(
       `UPDATE social_browser_jobs
          SET status='running', started_at=now(), attempts=attempts+1, claimed_by=$2,
-             claimed_digest=$3, approval_id=$4, lease_state='CLAIMED', lease_expires_at=$5, updated_at=now()
+             claimed_digest=$3, approval_id=$4, lease_state='CLAIMED',
+             lease_expires_at=now() + ($5 || ' milliseconds')::interval,
+             claim_token_hash=$6, lease_owner_scope=$7, lease_company_id=$8,
+             lease_attempt=attempts+1, lease_denied_reason='', idempotency_key=$9, updated_at=now()
        WHERE id=$1 AND status='queued' RETURNING *`,
-      [job.id, workerName, claimedDigest, post.approval_id ?? null, leaseExpiresIso]
+      [
+        job.id,
+        workerName,
+        claimedDigest,
+        post.approval_id ?? null,
+        String(RUNNING_TIMEOUT_MS),
+        claimTokenHash,
+        workerScope.serviceScope,
+        workerScope.companyId,
+        idempotencyKey,
+      ]
     );
     if (!upd.rowCount) continue;
-    const claimToken = issueBrowserJobLease(job.id, workerScope, claimedDigest, RUNNING_TIMEOUT_MS, upd.rows[0].attempts);
+    // Also mirror in RAM when running single-process without DB persistence
+    if (!config.databaseUrl) {
+      activeJobLeases.set(job.id, {
+        claimToken,
+        serviceScope: workerScope.serviceScope,
+        companyId: workerScope.companyId,
+        claimedAt: Date.now(),
+        expiresAt: Date.now() + RUNNING_TIMEOUT_MS,
+        attempt: upd.rows[0].attempts,
+        state: 'CLAIMED',
+        claimedDigest,
+      });
+    }
     broadcastRealtime('social_browser_jobs', 'UPDATE', job.id);
     return {
       claim_token: claimToken,
@@ -521,23 +604,84 @@ export async function finishBrowserJob(
     };
   }
 
-  const leaseCheck = verifyBrowserJobLease(id, workerScope, authOpts?.claimToken);
-  if (!leaseCheck.ok) {
-    if (leaseCheck.consumed) {
+  const useDbLease = Boolean(config.databaseUrl && job.claim_token_hash);
+  let wasAuthorized = false;
+  let dbClaimTokenHash = '';
+
+  if (useDbLease) {
+    const token = String(authOpts?.claimToken || '').trim();
+    if (!token) {
+      return {
+        accepted: false,
+        reason_code: 'JOB_LEASE_MISMATCH',
+        message: 'Thiếu mã lượt giao việc (claim_token) do máy chủ cấp khi claim.',
+        http_status: 403,
+      };
+    }
+    dbClaimTokenHash = hashBrowserClaimToken(token);
+    if (
+      String(job.lease_company_id || COMPANY) !== workerScope.companyId ||
+      String(job.lease_owner_scope || '') !== workerScope.serviceScope ||
+      !timingSafeHexEqual(dbClaimTokenHash, String(job.claim_token_hash || ''))
+    ) {
+      return {
+        accepted: false,
+        reason_code: 'JOB_LEASE_MISMATCH',
+        message: 'Lượt giao việc bền vững trên DB không khớp — chỉ Worker đang giữ job mới được phép báo kết quả.',
+        http_status: 403,
+      };
+    }
+    if (job.lease_attempt && job.attempts && Number(job.lease_attempt) !== Number(job.attempts)) {
+      return {
+        accepted: false,
+        reason_code: 'JOB_LEASE_MISMATCH',
+        message: `Lượt thử không khớp trên DB (lease_attempt=${job.lease_attempt}, attempts=${job.attempts}) — chặn Worker cũ ghi đè.`,
+        http_status: 403,
+      };
+    }
+    if (job.lease_state === 'CONSUMED') {
       return {
         accepted: false,
         reason_code: 'JOB_RESULT_REJECTED',
-        message: leaseCheck.reason || 'Lượt thực thi đã kết thúc trước đó.',
+        message: 'Lượt thực thi đã được đóng trước đó trên cơ sở dữ liệu.',
         http_status: 409,
       };
     }
-    if (leaseCheck.expired) {
-      const expMsg = 'Lượt giao việc (lease) đã quá hạn — chuyển đối soát (RECONCILIATION_REQUIRED), không tự đăng lại.';
+    let dbLeaseExpired = false;
+    if (job.lease_expires_at) {
+      const expCheck = await pool
+        .query<{ expired: boolean }>(
+          `SELECT (lease_expires_at IS NOT NULL AND lease_expires_at <= now()) AS expired FROM social_browser_jobs WHERE id=$1`,
+          [id],
+        )
+        .catch(() => ({ rows: [] as Array<{ expired: boolean }> }));
+      if (expCheck.rows[0]) {
+        dbLeaseExpired = Boolean(expCheck.rows[0].expired);
+      }
+    }
+    if (job.lease_state === 'EXPIRED' || dbLeaseExpired) {
+      const expMsg = 'Lượt giao việc (DB lease) đã quá hạn — chuyển đối soát (RECONCILIATION_REQUIRED), không tự đăng lại.';
       await pool.query(
-        `UPDATE social_browser_jobs SET status='pending_review', error_msg=$2, updated_at=now() WHERE id=$1 AND status='running'`,
+        `UPDATE social_browser_jobs SET status='pending_review', lease_state='EXPIRED', error_msg=$2, updated_at=now() WHERE id=$1 AND status='running'`,
         [id, expMsg],
       );
       await refreshPostFromJobs(job.post_id).catch(() => undefined);
+      await recordExecutionIncident({
+        companyId: COMPANY,
+        idempotencyKey: job.idempotency_key || `browser_job:${job.id}`,
+        channel: 'browser',
+        action: 'facebook.browser_post',
+        approvalId: job.approval_id ?? null,
+        entityType: 'social_browser_job',
+        entityId: job.id,
+        senderAccountId: job.account_id || '',
+        targetId: job.target_url || job.target_id || '',
+        attemptNo: job.attempts || 1,
+        executionState: 'pending_reconciliation',
+        reasonCode: 'BROWSER_LEASE_EXPIRED',
+        summary: expMsg,
+        evidence: { post_id: job.post_id, result_url: result.url || '' },
+      }).catch(() => undefined);
       broadcastRealtime('social_browser_jobs', 'UPDATE', id);
       return {
         accepted: false,
@@ -547,104 +691,145 @@ export async function finishBrowserJob(
         http_status: 409,
       };
     }
-    // If server restarted and in-memory lease cannot be verified -> mark reconciliation required, NEVER mark done!
-    if (leaseCheck.leaseMissing) {
-      const reconMsg = 'Cần đối soát sau khi máy chủ khởi động lại — không thể xác minh lượt nhận job.';
+    if (result.ok) {
+      if (job.lease_state !== 'AUTHORIZED') {
+        return {
+          accepted: false,
+          reason_code: 'JOB_RESULT_REJECTED',
+          message: `Công việc chưa được cấp quyền thực thi thật qua /authorize trên DB (lease_state=${job.lease_state}) — từ chối ghi nhận thành công.`,
+          http_status: 403,
+        };
+      }
+      const reportedDigest = String(authOpts?.payloadDigest || '').trim();
+      if (!reportedDigest || !job.authorized_digest || reportedDigest !== job.authorized_digest) {
+        return {
+          accepted: false,
+          reason_code: 'APPROVAL_VERSION_MISMATCH',
+          message: 'payload_digest báo kết quả không khớp authorized_digest đã lưu trên DB — từ chối ghi nhận thành công.',
+          http_status: 403,
+        };
+      }
+    }
+    wasAuthorized = job.lease_state === 'AUTHORIZED';
+  } else {
+    const leaseCheck = verifyBrowserJobLease(id, workerScope, authOpts?.claimToken);
+    if (!leaseCheck.ok) {
+      if (leaseCheck.consumed) {
+        return {
+          accepted: false,
+          reason_code: 'JOB_RESULT_REJECTED',
+          message: leaseCheck.reason || 'Lượt thực thi đã kết thúc trước đó.',
+          http_status: 409,
+        };
+      }
+      if (leaseCheck.expired) {
+        const expMsg = 'Lượt giao việc (lease) đã quá hạn — chuyển đối soát (RECONCILIATION_REQUIRED), không tự đăng lại.';
+        await pool.query(
+          `UPDATE social_browser_jobs SET status='pending_review', error_msg=$2, updated_at=now() WHERE id=$1 AND status='running'`,
+          [id, expMsg],
+        );
+        await refreshPostFromJobs(job.post_id).catch(() => undefined);
+        broadcastRealtime('social_browser_jobs', 'UPDATE', id);
+        return {
+          accepted: false,
+          needs_reconciliation: true,
+          reason_code: 'RECONCILIATION_REQUIRED',
+          message: expMsg,
+          http_status: 409,
+        };
+      }
+      if (leaseCheck.leaseMissing) {
+        const reconMsg = 'Cần đối soát sau khi máy chủ khởi động lại — không thể xác minh lượt nhận job.';
+        await pool.query(
+          `UPDATE social_browser_jobs SET status='pending_review', error_msg=$2, updated_at=now() WHERE id=$1 AND status='running'`,
+          [id, reconMsg],
+        );
+        await refreshPostFromJobs(job.post_id).catch(() => undefined);
+        broadcastRealtime('social_browser_jobs', 'UPDATE', id);
+        logWarn('Browser job result cần đối soát do thiếu lease sau khởi động lại', { job: id });
+        return {
+          accepted: false,
+          needs_reconciliation: true,
+          reason_code: 'RECONCILIATION_REQUIRED',
+          message: reconMsg,
+          http_status: 409,
+        };
+      }
+      return {
+        accepted: false,
+        reason_code: 'JOB_LEASE_MISMATCH',
+        message: leaseCheck.reason || 'Từ chối kết quả vì không khớp lượt nhận job hợp lệ.',
+        http_status: 403,
+      };
+    }
+
+    const lease = leaseCheck.lease!;
+
+    if (lease.attempt !== undefined && job.attempts !== undefined && job.attempts !== lease.attempt) {
+      return {
+        accepted: false,
+        reason_code: 'JOB_LEASE_MISMATCH',
+        message: `Lượt thử không khớp (lease attempt=${lease.attempt}, job attempts=${job.attempts}) — từ chối cập nhật.`,
+        http_status: 403,
+      };
+    }
+
+    if (activeJobLeases.get(id) !== lease) {
+      return {
+        accepted: false,
+        reason_code: 'JOB_LEASE_MISMATCH',
+        message: 'Lease đã bị thay thế hoặc thu hồi trong quá trình kiểm tra.',
+        http_status: 403,
+      };
+    }
+    if (Date.now() > lease.expiresAt || lease.state === 'EXPIRED') {
+      lease.state = 'EXPIRED';
+      const expMsg = 'Lượt giao việc (lease) đã quá hạn ngay trước khi ghi kết quả — chuyển đối soát (RECONCILIATION_REQUIRED).';
       await pool.query(
         `UPDATE social_browser_jobs SET status='pending_review', error_msg=$2, updated_at=now() WHERE id=$1 AND status='running'`,
-        [id, reconMsg],
+        [id, expMsg],
       );
       await refreshPostFromJobs(job.post_id).catch(() => undefined);
-      broadcastRealtime('social_browser_jobs', 'UPDATE', id);
-      logWarn('Browser job result cần đối soát do thiếu lease sau khởi động lại', { job: id });
       return {
         accepted: false,
         needs_reconciliation: true,
         reason_code: 'RECONCILIATION_REQUIRED',
-        message: reconMsg,
+        message: expMsg,
         http_status: 409,
       };
     }
-    // Wrong worker / stale token -> reject WITHOUT revoking valid holder's lease or mutating DB!
-    return {
-      accepted: false,
-      reason_code: 'JOB_LEASE_MISMATCH',
-      message: leaseCheck.reason || 'Từ chối kết quả vì không khớp lượt nhận job hợp lệ.',
-      http_status: 403,
-    };
-  }
 
-  const lease = leaseCheck.lease!;
+    if (result.ok) {
+      if (lease.state !== 'AUTHORIZED') {
+        return {
+          accepted: false,
+          reason_code: 'JOB_RESULT_REJECTED',
+          message: `Công việc chưa được cấp quyền thực thi thật qua /authorize (trạng thái lượt: ${lease.state}${lease.deniedReason ? ` · ${lease.deniedReason}` : ''}) — từ chối ghi nhận đăng thành công.`,
+          http_status: 403,
+        };
+      }
+      const reportedDigest = String(authOpts?.payloadDigest || '').trim();
+      if (!reportedDigest || !lease.authorizedDigest || reportedDigest !== lease.authorizedDigest) {
+        return {
+          accepted: false,
+          reason_code: 'APPROVAL_VERSION_MISMATCH',
+          message: 'payload_digest báo kết quả thiếu hoặc không khớp phiên bản đã được /authorize cấp phép — từ chối ghi nhận thành công.',
+          http_status: 403,
+        };
+      }
+    }
 
-  // R06: Verify exact job attempt binding (prevent stale attempt token mutating a newer attempt!)
-  if (lease.attempt !== undefined && job.attempts !== undefined && job.attempts !== lease.attempt) {
-    return {
-      accepted: false,
-      reason_code: 'JOB_LEASE_MISMATCH',
-      message: `Lượt thử không khớp (lease attempt=${lease.attempt}, job attempts=${job.attempts}) — từ chối cập nhật.`,
-      http_status: 403,
-    };
-  }
-
-  // R06: Post-await re-verification right before state transition (prevents race with concurrent /authorize or expire)
-  if (activeJobLeases.get(id) !== lease) {
-    return {
-      accepted: false,
-      reason_code: 'JOB_LEASE_MISMATCH',
-      message: 'Lease đã bị thay thế hoặc thu hồi trong quá trình kiểm tra.',
-      http_status: 403,
-    };
-  }
-  if (Date.now() > lease.expiresAt || lease.state === 'EXPIRED') {
-    lease.state = 'EXPIRED';
-    const expMsg = 'Lượt giao việc (lease) đã quá hạn ngay trước khi ghi kết quả — chuyển đối soát (RECONCILIATION_REQUIRED).';
-    await pool.query(
-      `UPDATE social_browser_jobs SET status='pending_review', error_msg=$2, updated_at=now() WHERE id=$1 AND status='running'`,
-      [id, expMsg],
-    );
-    await refreshPostFromJobs(job.post_id).catch(() => undefined);
-    return {
-      accepted: false,
-      needs_reconciliation: true,
-      reason_code: 'RECONCILIATION_REQUIRED',
-      message: expMsg,
-      http_status: 409,
-    };
-  }
-
-  // F02 & R06: Worker can ONLY report ok=true when lease is explicitly AUTHORIZED (execution_mode='real')
-  // AND the reported payload_digest matches the authorized digest!
-  if (result.ok) {
-    if (lease.state !== 'AUTHORIZED') {
+    if (lease.state === 'CONSUMED') {
       return {
         accepted: false,
         reason_code: 'JOB_RESULT_REJECTED',
-        message: `Công việc chưa được cấp quyền thực thi thật qua /authorize (trạng thái lượt: ${lease.state}${lease.deniedReason ? ` · ${lease.deniedReason}` : ''}) — từ chối ghi nhận đăng thành công.`,
-        http_status: 403,
+        message: 'Lượt thực thi đã được đóng bởi yêu cầu trước đó.',
+        http_status: 409,
       };
     }
-    const reportedDigest = String(authOpts?.payloadDigest || '').trim();
-    if (!reportedDigest || !lease.authorizedDigest || reportedDigest !== lease.authorizedDigest) {
-      return {
-        accepted: false,
-        reason_code: 'APPROVAL_VERSION_MISMATCH',
-        message: 'payload_digest báo kết quả thiếu hoặc không khớp phiên bản đã được /authorize cấp phép — từ chối ghi nhận thành công.',
-        http_status: 403,
-      };
-    }
+    wasAuthorized = lease.state === 'AUTHORIZED';
+    lease.state = 'CONSUMED';
   }
-
-  // F02 & R06: Atomic synchronous state transition BEFORE any await so concurrent /result calls CANNOT both succeed!
-  if (lease.state === 'CONSUMED') {
-    return {
-      accepted: false,
-      reason_code: 'JOB_RESULT_REJECTED',
-      message: 'Lượt thực thi đã được đóng bởi yêu cầu trước đó.',
-      http_status: 409,
-    };
-  }
-  const wasAuthorized = lease.state === 'AUTHORIZED';
-  lease.state = 'CONSUMED';
   lastSeen = Date.now();
 
   // F02 item 8: Uncertain side effect after authorization -> mark reconciliation (pending_review), NEVER auto-requeue!
@@ -653,11 +838,17 @@ export async function finishBrowserJob(
     const reconMsg =
       result.error ||
       'Kết quả đăng không chắc chắn sau khi đã cấp quyền chạy trình duyệt — chuyển đối soát (RECONCILIATION_REQUIRED), không tự xếp hàng đăng lại.';
-    const upd = await pool.query(
-      `UPDATE social_browser_jobs SET status='pending_review', error_msg=$2, screenshot_url=$3, finished_at=now(), updated_at=now()
-       WHERE id=$1 AND status='running' RETURNING *`,
-      [id, reconMsg.slice(0, 1000), result.screenshot_url || ''],
-    );
+    const upd = useDbLease
+      ? await pool.query(
+          `UPDATE social_browser_jobs SET status='pending_review', lease_state='CONSUMED', error_msg=$2, screenshot_url=$3, finished_at=now(), updated_at=now()
+           WHERE id=$1 AND status='running' AND claim_token_hash=$4 AND lease_state='AUTHORIZED' RETURNING *`,
+          [id, reconMsg.slice(0, 1000), result.screenshot_url || '', dbClaimTokenHash],
+        )
+      : await pool.query(
+          `UPDATE social_browser_jobs SET status='pending_review', error_msg=$2, screenshot_url=$3, finished_at=now(), updated_at=now()
+           WHERE id=$1 AND status='running' RETURNING *`,
+          [id, reconMsg.slice(0, 1000), result.screenshot_url || ''],
+        );
     if (!upd.rowCount) {
       return {
         accepted: false,
@@ -671,6 +862,22 @@ export async function finishBrowserJob(
       lastNeedLogin = new Date().toISOString();
     }
     await refreshPostFromJobs(job.post_id).catch(() => undefined);
+    await recordExecutionIncident({
+      companyId: COMPANY,
+      idempotencyKey: job.idempotency_key || `browser_job:${job.id}`,
+      channel: 'browser',
+      action: 'facebook.browser_post',
+      approvalId: job.approval_id ?? null,
+      entityType: 'social_browser_job',
+      entityId: job.id,
+      senderAccountId: job.account_id || '',
+      targetId: job.target_url || job.target_id || '',
+      attemptNo: job.attempts || 1,
+      executionState: 'unknown_result',
+      reasonCode: 'BROWSER_UNCERTAIN_SIDE_EFFECT',
+      summary: reconMsg,
+      evidence: { post_id: job.post_id, screenshot_url: result.screenshot_url || '', error: result.error || '' },
+    }).catch(() => undefined);
     broadcastRealtime('social_browser_jobs', 'UPDATE', id);
     return {
       accepted: true,
@@ -724,12 +931,29 @@ export async function finishBrowserJob(
     : result.ok
       ? ''
       : (result.error || 'Không rõ lỗi').slice(0, 1000);
-  const upd = await pool.query(
-    `UPDATE social_browser_jobs
-        SET status=$2, result_url=$3, error_msg=$4, screenshot_url=$5, lease_state='CONSUMED', finished_at=now(), updated_at=now()
-      WHERE id=$1 AND status='running' RETURNING *`,
-    [id, status, (result.url || '').slice(0, 500), errorToStore, result.screenshot_url || '']
-  );
+  const upd = useDbLease
+    ? await pool.query(
+        `UPDATE social_browser_jobs
+            SET status=$2, result_url=$3, error_msg=$4, screenshot_url=$5, lease_state='CONSUMED', finished_at=now(), updated_at=now()
+          WHERE id=$1 AND status='running' AND claim_token_hash=$6 AND lease_state <> 'CONSUMED'
+            AND ($7::boolean = FALSE OR lease_state='AUTHORIZED')
+          RETURNING *`,
+        [
+          id,
+          status,
+          (result.url || '').slice(0, 500),
+          errorToStore,
+          result.screenshot_url || '',
+          dbClaimTokenHash,
+          Boolean(result.ok),
+        ],
+      )
+    : await pool.query(
+        `UPDATE social_browser_jobs
+            SET status=$2, result_url=$3, error_msg=$4, screenshot_url=$5, lease_state='CONSUMED', finished_at=now(), updated_at=now()
+          WHERE id=$1 AND status='running' RETURNING *`,
+        [id, status, (result.url || '').slice(0, 500), errorToStore, result.screenshot_url || ''],
+      );
   if (!upd.rowCount) {
     return {
       accepted: false,
@@ -740,6 +964,22 @@ export async function finishBrowserJob(
   }
   if (targetMismatchReason) {
     await refreshPostFromJobs(job.post_id).catch(() => undefined);
+    await recordExecutionIncident({
+      companyId: COMPANY,
+      idempotencyKey: job.idempotency_key || `browser_job:${job.id}`,
+      channel: 'browser',
+      action: 'facebook.browser_post',
+      approvalId: job.approval_id ?? null,
+      entityType: 'social_browser_job',
+      entityId: job.id,
+      senderAccountId: job.account_id || '',
+      targetId: job.target_url || job.target_id || '',
+      attemptNo: job.attempts || 1,
+      executionState: 'pending_reconciliation',
+      reasonCode: 'BROWSER_TARGET_MISMATCH',
+      summary: targetMismatchReason,
+      evidence: { post_id: job.post_id, result_url: result.url || '', expected_target: job.target_url || job.target_id || '' },
+    }).catch(() => undefined);
     broadcastRealtime('social_browser_jobs', 'UPDATE', id);
     return {
       accepted: true,
@@ -840,6 +1080,7 @@ export async function authorizeBrowserJob(
     workerNameHint?: string;
     approvedRecordOverride?: StoredApprovalRecord | null;
     enforceVersionBinding?: boolean;
+    envPolicyOverride?: EnvironmentPolicy;
     livePermissionLookup?: () => { revoked?: boolean; allowedTools?: string[]; emergencyStopActive?: boolean };
   },
 ): Promise<{
@@ -951,52 +1192,148 @@ export async function authorizeBrowserJob(
     };
   }
 
-  // Step 06 & 07.2 (F02 & R06): Re-verify lease, scope, token, TTL & attempt AFTER awaiting DB!
-  const leaseCheck = verifyBrowserJobLease(jobId, workerScope, opts?.claimToken);
-  if (!leaseCheck.ok) {
-    releaseAuthLockOnError(leaseCheck.expired ? 'JOB_LEASE_EXPIRED' : 'JOB_LEASE_MISMATCH');
-    return {
-      allowed: false,
-      decision: 'DENY',
-      reason_code: leaseCheck.consumed ? 'JOB_RESULT_REJECTED' : 'JOB_LEASE_MISMATCH',
-      message: leaseCheck.reason || 'Không xác minh được Worker đang giữ lượt giao job này.',
-      execution_mode: 'blocked',
-    };
-  }
-  const lease = leaseCheck.lease!;
-  if (lockedLease && lease !== lockedLease) {
-    return {
-      allowed: false,
-      decision: 'DENY',
-      reason_code: 'JOB_LEASE_MISMATCH',
-      message: 'Lease đã bị thay thế trong quá trình xác thực.',
-      execution_mode: 'blocked',
-    };
-  }
-  if (lease.attempt !== undefined && job.attempts !== undefined && job.attempts !== lease.attempt) {
-    markBrowserJobLeaseDenied(jobId, 'JOB_LEASE_MISMATCH');
-    return {
-      allowed: false,
-      decision: 'DENY',
-      reason_code: 'JOB_LEASE_MISMATCH',
-      message: `Lượt thử công việc không khớp (lease attempt=${lease.attempt}, job attempts=${job.attempts}).`,
-      execution_mode: 'blocked',
-    };
-  }
-  if (lease.state === 'DENIED') {
-    return {
-      allowed: false,
-      decision: 'DENY',
-      reason_code: 'PERMISSION_REVOKED',
-      message: `Lượt giao việc đã bị từ chối quyền thực thi trước đó (${lease.deniedReason || 'DENY'}).`,
-      execution_mode: 'blocked',
-    };
+  // Step 06, 07.2 & 08.3: Durable DB Lease (multi-Backend & restart-safe) when config.databaseUrl & claim_token_hash exist;
+  // in-memory fallback ONLY when !config.databaseUrl!
+  const useDbLease = Boolean(config.databaseUrl && job.claim_token_hash);
+  let lease: BrowserJobLease | null = null;
+  let dbTokenHash = '';
+  let claimedDigestFromLease = '';
+
+  const denyLease = async (reason: string) => {
+    if (useDbLease) {
+      await getPool()
+        .query(
+          `UPDATE social_browser_jobs SET lease_state='DENIED', lease_denied_reason=$2, updated_at=now()
+            WHERE id=$1 AND status='running' AND claim_token_hash=$3 AND lease_state <> 'CONSUMED'`,
+          [jobId, reason.slice(0, 200), dbTokenHash],
+        )
+        .catch(() => undefined);
+    } else {
+      markBrowserJobLeaseDenied(jobId, reason);
+    }
+  };
+
+  if (useDbLease) {
+    const rawTok = String(opts?.claimToken || '').trim();
+    if (!rawTok) {
+      return {
+        allowed: false,
+        decision: 'DENY',
+        reason_code: 'JOB_LEASE_MISMATCH',
+        message: 'Thiếu mã lượt giao việc (claim_token) do máy chủ cấp khi claim.',
+        execution_mode: 'blocked',
+      };
+    }
+    dbTokenHash = hashBrowserClaimToken(rawTok);
+    if (
+      String(job.lease_company_id || COMPANY) !== workerScope.companyId ||
+      String(job.lease_owner_scope || '') !== workerScope.serviceScope ||
+      !timingSafeHexEqual(dbTokenHash, String(job.claim_token_hash || ''))
+    ) {
+      return {
+        allowed: false,
+        decision: 'DENY',
+        reason_code: 'JOB_LEASE_MISMATCH',
+        message: 'Lượt giao việc bền vững trên DB không khớp — chỉ Worker đang giữ job mới được phép xác thực.',
+        execution_mode: 'blocked',
+      };
+    }
+    if (job.lease_attempt && job.attempts && Number(job.lease_attempt) !== Number(job.attempts)) {
+      await denyLease('JOB_LEASE_MISMATCH');
+      return {
+        allowed: false,
+        decision: 'DENY',
+        reason_code: 'JOB_LEASE_MISMATCH',
+        message: `Lượt thử công việc không khớp trên DB (lease_attempt=${job.lease_attempt}, attempts=${job.attempts}).`,
+        execution_mode: 'blocked',
+      };
+    }
+    if (job.lease_state === 'DENIED') {
+      return {
+        allowed: false,
+        decision: 'DENY',
+        reason_code: 'PERMISSION_REVOKED',
+        message: `Lượt giao việc đã bị từ chối trước đó trên DB (${job.lease_denied_reason || 'DENY'}) — không hồi sinh lease.`,
+        execution_mode: 'blocked',
+      };
+    }
+    if (job.lease_state === 'AUTHORIZED' || job.lease_state === 'AUTHORIZING' || job.lease_state === 'CONSUMED') {
+      return {
+        allowed: false,
+        decision: 'DENY',
+        reason_code: 'JOB_RESULT_REJECTED',
+        message: `Lượt giao việc đã ở trạng thái "${job.lease_state}" trên DB — cấm cấp quyền hai lần.`,
+        execution_mode: 'blocked',
+      };
+    }
+    // Atomic DB lock transition CLAIMED -> AUTHORIZING (fences concurrent /authorize across multiple Backends!)
+    const lockRes = await getPool().query<{ id: string }>(
+      `UPDATE social_browser_jobs
+          SET lease_state='AUTHORIZING', updated_at=now()
+        WHERE id=$1 AND status='running' AND lease_state='CLAIMED'
+          AND claim_token_hash=$2 AND lease_owner_scope=$3 AND lease_attempt=attempts
+          AND (lease_expires_at IS NULL OR lease_expires_at > now())
+        RETURNING id`,
+      [jobId, dbTokenHash, workerScope.serviceScope],
+    );
+    if (!lockRes.rowCount) {
+      return {
+        allowed: false,
+        decision: 'DENY',
+        reason_code: 'JOB_RESULT_REJECTED',
+        message: 'Không chiếm được khóa xác thực trên DB (đã bị xác thực song song hoặc hết hạn lease).',
+        execution_mode: 'blocked',
+      };
+    }
+    claimedDigestFromLease = String(job.claimed_digest || '').trim();
+  } else {
+    const leaseCheck = verifyBrowserJobLease(jobId, workerScope, opts?.claimToken);
+    if (!leaseCheck.ok) {
+      releaseAuthLockOnError(leaseCheck.expired ? 'JOB_LEASE_EXPIRED' : 'JOB_LEASE_MISMATCH');
+      return {
+        allowed: false,
+        decision: 'DENY',
+        reason_code: leaseCheck.consumed ? 'JOB_RESULT_REJECTED' : 'JOB_LEASE_MISMATCH',
+        message: leaseCheck.reason || 'Không xác minh được Worker đang giữ lượt giao job này.',
+        execution_mode: 'blocked',
+      };
+    }
+    lease = leaseCheck.lease!;
+    if (lockedLease && lease !== lockedLease) {
+      return {
+        allowed: false,
+        decision: 'DENY',
+        reason_code: 'JOB_LEASE_MISMATCH',
+        message: 'Lease đã bị thay thế trong quá trình xác thực.',
+        execution_mode: 'blocked',
+      };
+    }
+    if (lease.attempt !== undefined && job.attempts !== undefined && job.attempts !== lease.attempt) {
+      markBrowserJobLeaseDenied(jobId, 'JOB_LEASE_MISMATCH');
+      return {
+        allowed: false,
+        decision: 'DENY',
+        reason_code: 'JOB_LEASE_MISMATCH',
+        message: `Lượt thử công việc không khớp (lease attempt=${lease.attempt}, job attempts=${job.attempts}).`,
+        execution_mode: 'blocked',
+      };
+    }
+    if (lease.state === 'DENIED') {
+      return {
+        allowed: false,
+        decision: 'DENY',
+        reason_code: 'PERMISSION_REVOKED',
+        message: `Lượt giao việc đã bị từ chối quyền thực thi trước đó (${lease.deniedReason || 'DENY'}).`,
+        execution_mode: 'blocked',
+      };
+    }
+    claimedDigestFromLease = String(lease.claimedDigest || '').trim();
   }
 
   // F02 item 5: payload_digest is MANDATORY (NEVER skipped when missing!)
   const providedDigest = String(opts?.payloadDigest || '').trim();
   if (!providedDigest) {
-    markBrowserJobLeaseDenied(jobId, 'MISSING_CONTEXT');
+    await denyLease('MISSING_CONTEXT');
     return {
       allowed: false,
       decision: 'DENY',
@@ -1029,7 +1366,7 @@ export async function authorizeBrowserJob(
       },
     });
   } catch (mediaErr) {
-    markBrowserJobLeaseDenied(jobId, 'MEDIA_FILE_UNVERIFIABLE');
+    await denyLease('MEDIA_FILE_UNVERIFIABLE');
     return {
       allowed: false,
       decision: 'DENY',
@@ -1043,7 +1380,7 @@ export async function authorizeBrowserJob(
   // Step 07.1 (F01 item 8): Check leaked internal instructions before posting via browser
   const leakCheck = detectInternalInstructionsInSnapshot(liveSnapshot);
   if (!leakCheck.clean) {
-    markBrowserJobLeaseDenied(jobId, 'INTERNAL_INSTRUCTIONS_LEAKED');
+    await denyLease('INTERNAL_INSTRUCTIONS_LEAKED');
     return {
       allowed: false,
       decision: 'DENY',
@@ -1054,8 +1391,8 @@ export async function authorizeBrowserJob(
   }
 
   // Step 07.1 (F02): Verify the exact payload handed to Worker at claim time AND computed by Worker matches live server data!
-  if (lease.claimedDigest && lease.claimedDigest !== liveDigest) {
-    markBrowserJobLeaseDenied(jobId, 'APPROVAL_VERSION_MISMATCH');
+  if (claimedDigestFromLease && claimedDigestFromLease !== liveDigest) {
+    await denyLease('APPROVAL_VERSION_MISMATCH');
     return {
       allowed: false,
       decision: 'REQUIRE_APPROVAL',
@@ -1065,7 +1402,7 @@ export async function authorizeBrowserJob(
     };
   }
   if (providedDigest !== liveDigest) {
-    markBrowserJobLeaseDenied(jobId, 'APPROVAL_VERSION_MISMATCH');
+    await denyLease('APPROVAL_VERSION_MISMATCH');
     return {
       allowed: false,
       decision: 'REQUIRE_APPROVAL',
@@ -1083,7 +1420,7 @@ export async function authorizeBrowserJob(
       opts?.approvedRecordOverride,
     );
   } catch {
-    markBrowserJobLeaseDenied(jobId, 'POLICY_LOOKUP_ERROR');
+    await denyLease('POLICY_LOOKUP_ERROR');
     return {
       allowed: false,
       decision: 'DENY',
@@ -1124,44 +1461,61 @@ export async function authorizeBrowserJob(
     emergencyStopState: emergencyRes.state,
     untrustedClaims: { workerName: opts?.workerNameHint },
     livePermissionLookup: opts?.livePermissionLookup,
+    policyOverride: opts?.envPolicyOverride,
   });
 
-  // R06: FINAL post-await synchronous re-verification BEFORE transitioning to AUTHORIZED!
-  if (
-    activeJobLeases.get(jobId) !== lease ||
-    lease.state !== 'AUTHORIZING' ||
-    Date.now() > lease.expiresAt
-  ) {
-    if (Date.now() > lease.expiresAt && lease.state !== 'CONSUMED') {
-      lease.state = 'EXPIRED';
+  if (!useDbLease && lease) {
+    // R06: FINAL post-await synchronous re-verification BEFORE transitioning to AUTHORIZED!
+    if (
+      activeJobLeases.get(jobId) !== lease ||
+      lease.state !== 'AUTHORIZING' ||
+      Date.now() > lease.expiresAt
+    ) {
+      if (Date.now() > lease.expiresAt && lease.state !== 'CONSUMED') {
+        lease.state = 'EXPIRED';
+      }
+      return {
+        allowed: false,
+        decision: 'DENY',
+        reason_code: 'JOB_LEASE_MISMATCH',
+        message: 'Lease đã hết hạn hoặc bị thay đổi trong lúc chờ truy vấn cơ sở dữ liệu — chặn cấp quyền.',
+        execution_mode: 'blocked',
+      };
     }
-    return {
-      allowed: false,
-      decision: 'DENY',
-      reason_code: 'JOB_LEASE_MISMATCH',
-      message: 'Lease đã hết hạn hoặc bị thay đổi trong lúc chờ truy vấn cơ sở dữ liệu — chặn cấp quyền.',
-      execution_mode: 'blocked',
-    };
   }
 
-  // F02 item 3 + D02-3: ONLY execution_mode === 'real' with decision === 'ALLOW' AND durable DB persistence of authorized_digest grants execution!
+  // F02 item 3 + D02-3 + B08.3: ONLY execution_mode === 'real' with decision === 'ALLOW' AND durable DB persistence grants execution!
   const allowed = policy.decision === 'ALLOW' && policy.execution_mode === 'real';
   if (allowed) {
     try {
-      const upd = await getPool().query(
-        `UPDATE social_browser_jobs
-            SET authorized_digest=$2,
-                claimed_digest=COALESCE(NULLIF(claimed_digest, ''), $2),
-                approval_id=COALESCE(approval_id, $3),
-                authorized_at=now(),
-                lease_state='AUTHORIZED',
-                updated_at=now()
-          WHERE id=$1 AND status='running'
-          RETURNING id`,
-        [jobId, liveDigest, post?.approval_id ?? null],
-      );
+      const upd = useDbLease
+        ? await getPool().query(
+            `UPDATE social_browser_jobs
+                SET authorized_digest=$2,
+                    claimed_digest=COALESCE(NULLIF(claimed_digest, ''), $2),
+                    approval_id=COALESCE(approval_id, $3),
+                    authorized_at=now(),
+                    lease_state='AUTHORIZED',
+                    updated_at=now()
+              WHERE id=$1 AND status='running' AND lease_state='AUTHORIZING'
+                AND claim_token_hash=$4 AND (lease_expires_at IS NULL OR lease_expires_at > now())
+              RETURNING id`,
+            [jobId, liveDigest, post?.approval_id ?? null, dbTokenHash],
+          )
+        : await getPool().query(
+            `UPDATE social_browser_jobs
+                SET authorized_digest=$2,
+                    claimed_digest=COALESCE(NULLIF(claimed_digest, ''), $2),
+                    approval_id=COALESCE(approval_id, $3),
+                    authorized_at=now(),
+                    lease_state='AUTHORIZED',
+                    updated_at=now()
+              WHERE id=$1 AND status='running'
+              RETURNING id`,
+            [jobId, liveDigest, post?.approval_id ?? null],
+          );
       if (!upd || (typeof upd.rowCount === 'number' && upd.rowCount === 0)) {
-        markBrowserJobLeaseDenied(jobId, 'AUTHORIZATION_PERSIST_FAILED');
+        await denyLease('AUTHORIZATION_PERSIST_FAILED');
         return {
           allowed: false,
           decision: 'DENY',
@@ -1171,7 +1525,7 @@ export async function authorizeBrowserJob(
         };
       }
     } catch {
-      markBrowserJobLeaseDenied(jobId, 'AUTHORIZATION_PERSIST_FAILED');
+      await denyLease('AUTHORIZATION_PERSIST_FAILED');
       return {
         allowed: false,
         decision: 'DENY',
@@ -1180,12 +1534,13 @@ export async function authorizeBrowserJob(
         execution_mode: 'blocked',
       };
     }
-    lease.state = 'AUTHORIZED';
-    lease.authorizedDigest = liveDigest;
-    lease.authorizedAt = Date.now();
+    if (!useDbLease && lease) {
+      lease.state = 'AUTHORIZED';
+      lease.authorizedDigest = liveDigest;
+      lease.authorizedAt = Date.now();
+    }
   } else {
-    markBrowserJobLeaseDenied(
-      jobId,
+    await denyLease(
       policy.decision === 'ALLOW' ? 'SANDBOX_SIMULATED_NO_REAL_EXECUTION' : policy.reason_code,
     );
   }

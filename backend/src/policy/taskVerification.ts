@@ -1487,19 +1487,22 @@ export function verifyTaskCompletionEvidence(
     }
   }
 
-  // 2. R03, C01, D01 & H02 — Structured Publish Mode Verification (draft_only vs schedule_only vs publish_real)
+  // 2. B08.0 — Unconditional fail-closed when manifest / evidence DB lookup failed, EVEN on draft_only!
+  // Clean DB query with 0 manifests keeps `evidenceLookupError: false` so legitimate drafts pass unaffected.
+  if (opts?.evidenceLookupError) {
+    return {
+      passed: false,
+      reason_code: 'EVIDENCE_LOOKUP_ERROR',
+      recommended_status: 'BLOCKED',
+      needs_reconciliation: true,
+      message: 'Lỗi truy vấn manifest/bằng chứng từ cơ sở dữ liệu — chặn nghiệm thu (BLOCKED) ở mọi chế độ, không được mặc định PASS.',
+    };
+  }
+
+  // R03, C01, D01 & H02 — Structured Publish Mode Verification (draft_only vs schedule_only vs publish_real)
   // H02: Approved manifest's output_mode can NEVER be downgraded by a weaker task.output_mode!
   const mode = stricterOutputMode(resolveTaskOutputMode(task, opts?.outputMode), opts?.manifestOutputMode);
   if (mode === 'publish_real') {
-    if (opts?.evidenceLookupError) {
-      return {
-        passed: false,
-        reason_code: 'EVIDENCE_LOOKUP_ERROR',
-        recommended_status: 'BLOCKED',
-        needs_reconciliation: true,
-        message: 'Lỗi truy vấn bằng chứng xuất bản từ cơ sở dữ liệu — chặn đóng phiếu (chờ đối soát, không tự đăng lại).',
-      };
-    }
     if (opts?.missingApprovalManifest) {
       return {
         passed: false,

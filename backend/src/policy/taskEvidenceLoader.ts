@@ -411,6 +411,7 @@ export interface LoadedTaskChannelEvidence {
   expectedTargets: ExpectedPublishTarget[];
   expectedTargetCount: number;
   lookupError: boolean;
+  manifestLookupState: 'verified_none' | 'verified_present' | 'db_error';
   missingApprovalManifest: boolean;
   manifestOutputMode: TaskOutputMode | null;
 }
@@ -430,6 +431,7 @@ export async function loadServerTaskChannelEvidences(taskId: string): Promise<Lo
         expectedTargets: [],
         expectedTargetCount: 0,
         lookupError: false,
+        manifestLookupState: 'verified_none',
         missingApprovalManifest: false,
         manifestOutputMode: null,
       };
@@ -672,6 +674,7 @@ export async function loadServerTaskChannelEvidences(taskId: string): Promise<Lo
       expectedTargets,
       expectedTargetCount: expectedTargets.length,
       lookupError: false,
+      manifestLookupState: persistedManifests.length > 0 ? 'verified_present' : 'verified_none',
       missingApprovalManifest,
       manifestOutputMode,
     };
@@ -681,6 +684,7 @@ export async function loadServerTaskChannelEvidences(taskId: string): Promise<Lo
       expectedTargets: [],
       expectedTargetCount: 0,
       lookupError: true,
+      manifestLookupState: 'db_error',
       missingApprovalManifest: true,
       manifestOutputMode: null,
     };
@@ -688,8 +692,10 @@ export async function loadServerTaskChannelEvidences(taskId: string): Promise<Lo
 }
 
 /**
- * Hotfix B07.4a (H02): Shared fail-closed channel evidence loader helper used by ALL review & asset gates.
- * Always checks `loadTaskExecutionManifests(taskId)` even when `task.output_mode` was tampered to `'draft_only'`.
+ * Hotfix B07.4a (H02) & Step 08 (B08.0): Shared fail-closed channel evidence loader helper used by ALL review & asset gates.
+ * Always queries `loadTaskExecutionManifests(taskId)` even when `task.output_mode === 'draft_only'`:
+ * - Clean DB query with 0 manifests -> `lookupError: false, manifestLookupState: 'verified_none'` (valid draft passes!)
+ * - DB error reading manifests -> `lookupError: true, manifestLookupState: 'db_error'` (MUST BLOCKED across all gates!)
  */
 export async function loadTaskChannelEvidencesForGate(
   taskId: string,
@@ -707,6 +713,7 @@ export async function loadTaskChannelEvidencesForGate(
       expectedTargets: [],
       expectedTargetCount: 0,
       lookupError: true,
+      manifestLookupState: 'db_error',
       missingApprovalManifest: true,
       manifestOutputMode: null,
     };
@@ -719,6 +726,7 @@ export async function loadTaskChannelEvidencesForGate(
     expectedTargets: [],
     expectedTargetCount: 0,
     lookupError: false,
+    manifestLookupState: 'verified_none',
     missingApprovalManifest: false,
     manifestOutputMode: null,
   };

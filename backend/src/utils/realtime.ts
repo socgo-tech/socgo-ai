@@ -25,7 +25,8 @@ export type RealtimeChannel =
   | 'crm_customers'
   | 'ceo_monitor_logs'
   | 'process_upgrades'
-  | 'assets';
+  | 'assets'
+  | 'incidents';
 
 export interface RealtimeEvent {
   channel: RealtimeChannel;

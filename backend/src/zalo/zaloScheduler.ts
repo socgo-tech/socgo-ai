@@ -115,6 +115,8 @@ async function sendCampaignContent(
     entityType?: string;
     entityId?: string;
     skipShortMessageDelay?: boolean;
+    slotIndex?: number;
+    accountDailyLimit?: number;
   },
 ): Promise<{ firstMsgId: string | null; sentParts: Array<{ text: string; msgId: string | null }> }> {
   const emergencyRes = await readEmergencyStopState();
@@ -157,7 +159,14 @@ async function sendCampaignContent(
   const sentParts: Array<{ text: string; msgId: string | null }> = [];
   let firstMsgId: string | null = null;
 
-  const policyContext = {
+  const baseRunKey = campaignAuth?.entityId
+    ? `zalo_camp:${campaignAuth.entityId}:slot:${campaignAuth.slotIndex ?? 0}:to:${threadId}`
+    : `zalo_send:${accountId}:to:${threadId}`;
+  const quotaCfg = campaignAuth?.accountDailyLimit
+    ? { accountDailyLimit: campaignAuth.accountDailyLimit }
+    : undefined;
+
+  const basePolicyContext = {
     entryPoint: 'scheduler' as const,
     subject: campaignAuth?.subject ?? null,
     approvalStatus: campaignAuth?.approvalStatus ?? ('none' as const),
@@ -176,7 +185,14 @@ async function sendCampaignContent(
       content: partText,
       isGroup,
       filePaths: [],
-      policyContext,
+      policyContext: {
+        ...basePolicyContext,
+        executionControl: {
+          businessRunKey: `${baseRunKey}:part:${i}`,
+          workerId: 'zalo-campaign-scheduler',
+          quota: i === 0 ? quotaCfg : undefined,
+        },
+      },
     });
     const partMsgId = extractSentMsgId(sent?.res);
     if (!firstMsgId) firstMsgId = partMsgId;
@@ -195,13 +211,21 @@ async function sendCampaignContent(
       content: lastText,
       isGroup,
       filePaths: others,
-      policyContext,
+      policyContext: {
+        ...basePolicyContext,
+        executionControl: {
+          businessRunKey: `${baseRunKey}:part:${messageParts.length - 1}`,
+          workerId: 'zalo-campaign-scheduler',
+          quota: messageParts.length === 1 ? quotaCfg : undefined,
+        },
+      },
     });
     lastMsgId = extractSentMsgId(sent?.res);
     if (!firstMsgId) firstMsgId = lastMsgId;
     textSent = true;
   }
-  for (const v of videos) {
+  for (let vi = 0; vi < videos.length; vi++) {
+    const v = videos[vi];
     const meta = readMediaMeta(v);
     const thumbPath = meta.thumb ? resolveMediaRef(`zalo/${meta.thumb}`) : null;
     const sent = await zaloPersonalService.sendVideoFile(accountId, threadId, {
@@ -212,7 +236,14 @@ async function sendCampaignContent(
       duration: meta.duration,
       width: meta.width,
       height: meta.height,
-      policyContext,
+      policyContext: {
+        ...basePolicyContext,
+        executionControl: {
+          businessRunKey: `${baseRunKey}:video:${vi}`,
+          workerId: 'zalo-campaign-scheduler',
+          quota: !textSent && vi === 0 ? quotaCfg : undefined,
+        },
+      },
     });
     const vMsgId = extractSentMsgId(sent?.res);
     if (!lastMsgId) lastMsgId = vMsgId;
@@ -572,6 +603,13 @@ async function processCampaign(
         policyContext: {
           entryPoint: 'scheduler',
           ...campAuth,
+          executionControl: {
+            businessRunKey: `zalo_camp:${camp.id}:slot:${slotIndex}:fr:${friendTargetId}`,
+            workerId: 'zalo-campaign-scheduler',
+            quota: {
+              accountDailyLimit: chosenAcc.daily_friend_limit || camp.daily_limit || 20,
+            },
+          },
         },
       });
       resolvedUid = res.uid || resolvedUid;
@@ -581,6 +619,8 @@ async function processCampaign(
         // thành tin nhắn chat thật (hỗ trợ tách 2-3 tin ngắn). Chỉ ghi "thành công" khi Zalo xác nhận đã gửi tin.
         const { sentParts } = await sendCampaignContent(chosenAcc.id, resolvedUid, false, finalMsg, camp.attachments, {
           ...campAuth,
+          slotIndex,
+          accountDailyLimit: camp.daily_limit || chosenAcc.daily_stranger_limit || 30,
           skipShortMessageDelay: opts?.skipShortMessageDelay,
           subject: buildScheduledDelegationSubject({
             serviceId: 'zalo_campaign_scheduler',
@@ -621,6 +661,8 @@ async function processCampaign(
         approvalId: camp.approval_id || null,
         entityType: 'zalo_campaign',
         entityId: camp.id,
+        slotIndex,
+        accountDailyLimit: camp.daily_limit || chosenAcc.daily_group_post_limit || 30,
         skipShortMessageDelay: opts?.skipShortMessageDelay,
       });
       sendOk = true;
@@ -648,6 +690,8 @@ async function processCampaign(
         approvalId: camp.approval_id || null,
         entityType: 'zalo_campaign',
         entityId: camp.id,
+        slotIndex,
+        accountDailyLimit: camp.daily_limit || chosenAcc.daily_stranger_limit || 30,
         skipShortMessageDelay: opts?.skipShortMessageDelay,
       });
       sendOk = true;

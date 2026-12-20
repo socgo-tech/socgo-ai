@@ -37,6 +37,8 @@ import { startRecurringTaskScheduler } from './recurring/recurringScheduler.js';
 import { templateRouter } from './templates/templateRouter.js';
 import { assetRouter } from './assets/assetRouter.js';
 import { emergencyRouter } from './emergency/emergencyRouter.js';
+import { incidentRouter } from './execution/incidentRouter.js';
+import { recoverStaleExecutingSlots } from './execution/idempotencyEngine.js';
 import { handleGetFullHealth, systemTestsRouter } from './health/healthRouter.js';
 import { startDailySelfTestScheduler } from './health/healthService.js';
 import { startCeoMemoryScheduler } from './memory/ceoMemoryService.js';
@@ -193,6 +195,7 @@ app.use('/api/recurring-tasks', requireAuth, recurringRouter);
 app.use('/api/templates', requireAuth, templateRouter);
 app.use('/api/assets', requireAuth, assetRouter);
 app.use('/api/emergency', requireAuth, emergencyRouter);
+app.use('/api/incidents', requireAuth, incidentRouter);
 // Step 06/48: Read-only Backend Policy Engine status & audit logs
 // Single-company instance: binds req.user.companyId at verifyJwt() and verifies director role + companyId match.
 app.get('/api/policy/status', requireAuth, (req, res) => {
@@ -272,6 +275,11 @@ async function bootstrap() {
 
   warnInsecureConfig(logWarn);
   await runMigrations();
+  await recoverStaleExecutingSlots(config.defaultCompanyId).catch((err) => {
+    logWarn('Khôi phục phiên thực thi đang dở khi khởi động gặp lỗi', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  });
 
   const server = app.listen(config.port, () => {
     logInfo(`SocGO AI Backend đang chạy tại http://localhost:${config.port}/api`, {

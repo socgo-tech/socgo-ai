@@ -39,6 +39,10 @@ import {
   verifyLocalFilesMatchSnapshot,
   type StoredApprovalRecord,
 } from '../policy/approvalBinding.js';
+import {
+  runControlledExternalExecution,
+  type ExecutionQuotaRules,
+} from '../execution/idempotencyEngine.js';
 import { buildFacebookPostExecutionSnapshot } from '../policy/executionSnapshotBuilders.js';
 import type { AuthUser } from '../types.js';
 
@@ -252,6 +256,14 @@ export async function publishToPage(
     approvalId?: string | null;
     approvedRecordOverride?: StoredApprovalRecord | null;
     enforceVersionBinding?: boolean;
+    executionControl?: {
+      businessRunKey?: string;
+      workerId?: string;
+      leaseTtlMs?: number;
+      quota?: ExecutionQuotaRules;
+      allowAuthorizedRetry?: boolean;
+      runMockAdapter?: boolean;
+    };
   },
 ): Promise<{
   id: string;
@@ -344,7 +356,8 @@ export async function publishToPage(
     throw new FacebookApiError(`Chặn đăng Facebook theo chính sách môi trường (${guard.reason}).`);
   }
   const executedDigest = computeExecutionSnapshotDigest(currentSnapshot);
-  if (guard.decision === 'SIMULATED') {
+  const execCtrl = policyContext?.executionControl;
+  if (guard.decision === 'SIMULATED' && !execCtrl?.runMockAdapter) {
     return {
       id: `sim_fb_post_${guard.trace_id}`,
       url: '',
@@ -354,102 +367,134 @@ export async function publishToPage(
     };
   }
 
-  const token = getDecryptedPageToken(acc);
-  const pageId = String(acc.platform_account_id || '').trim();
-  if (!pageId) {
-    throw new FacebookApiError('Page chưa có Page ID. Hãy cấu hình kết nối Facebook API.');
-  }
+  return runControlledExternalExecution({
+    companyId: ownerCompanyId,
+    action: 'facebook.publish_page',
+    channel: 'facebook',
+    senderAccountId: acc.id,
+    targetId: pageTargetId,
+    taskId: post.source_task_id ?? null,
+    approvalId: policyContext?.approvalId ?? post.approval_id ?? null,
+    approvalDigest: executedDigest,
+    entityType: 'social_post',
+    entityId: post.id,
+    businessRunKey: execCtrl?.businessRunKey || `post:${post.id}`,
+    workerId: execCtrl?.workerId || 'facebook-publisher',
+    leaseTtlMs: execCtrl?.leaseTtlMs,
+    quota: execCtrl?.quota,
+    allowAuthorizedRetry: execCtrl?.allowAuthorizedRetry,
+    emergencyStopStateOverride: emergencyRes.state,
+    fromCachedResult: (cached, rec) => ({
+      id: String(cached.id || rec.external_id || ''),
+      url: String(cached.url || cached.permalink_url || rec.result_url || ''),
+      permalink_url: String(cached.permalink_url || cached.url || rec.result_url || ''),
+      visibility_verified: Boolean(cached.visibility_verified),
+      executed_digest: String(cached.executed_digest || executedDigest),
+    }),
+    toSuccessMeta: (res) => ({
+      externalId: res.id,
+      resultUrl: res.permalink_url || res.url,
+      payload: res as unknown as Record<string, unknown>,
+    }),
+    execute: async () => {
+      const token = clientOverride ? 'override_token' : getDecryptedPageToken(acc);
+      const pageId = String(acc.platform_account_id || '').trim();
+      if (!pageId) {
+        throw new FacebookApiError('Page chưa có Page ID. Hãy cấu hình kết nối Facebook API.');
+      }
 
-  const version = normalizeGraphApiVersion(acc.graph_api_version);
-  const client = clientOverride ?? new FacebookGraphClient({ graphApiVersion: version });
-  const message = buildMessage(post);
-  const localUploadDir = path.resolve(config.uploadsDir);
+      const version = normalizeGraphApiVersion(acc.graph_api_version);
+      const client = clientOverride ?? new FacebookGraphClient({ graphApiVersion: version });
+      const message = buildMessage(post);
+      const localUploadDir = path.resolve(config.uploadsDir);
 
-  const media = (post.media_urls || []).map((m) => ({ ref: m, ...resolveMedia(m) }));
-  const missing = media.filter((m) => !m.file && !m.url);
-  if (missing.length > 0) {
-    throw new FacebookApiError(
-      `Không tìm thấy tệp đính kèm: ${missing.map((m) => m.ref).join(', ')}`,
-    );
-  }
-  // R05: Verify exact local files opened for upload match the approved snapshot SHA-256
-  const localMediaFiles = media.map((m) => m.file).filter((f): f is string => Boolean(f));
-  if (localMediaFiles.length > 0 && localMediaFiles.length === media.length) {
-    const fileMatch = verifyLocalFilesMatchSnapshot(currentSnapshot, localMediaFiles);
-    if (!fileMatch.ok) {
-      throw new FacebookApiError(`Chặn đăng Facebook (APPROVAL_VERSION_MISMATCH): ${fileMatch.reason}`);
-    }
-  }
+      const media = (post.media_urls || []).map((m) => ({ ref: m, ...resolveMedia(m) }));
+      const missing = media.filter((m) => !m.file && !m.url);
+      if (missing.length > 0) {
+        throw new FacebookApiError(
+          `Không tìm thấy tệp đính kèm: ${missing.map((m) => m.ref).join(', ')}`,
+        );
+      }
+      // R05: Verify exact local files opened for upload match the approved snapshot SHA-256
+      const localMediaFiles = media.map((m) => m.file).filter((f): f is string => Boolean(f));
+      if (localMediaFiles.length > 0 && localMediaFiles.length === media.length) {
+        const fileMatch = verifyLocalFilesMatchSnapshot(currentSnapshot, localMediaFiles);
+        if (!fileMatch.ok) {
+          throw new FacebookApiError(`Chặn đăng Facebook (APPROVAL_VERSION_MISMATCH): ${fileMatch.reason}`);
+        }
+      }
 
-  const isVideo = (m: { ref: string }) =>
-    VIDEO_EXT.has(path.extname(m.ref.split('?')[0]).toLowerCase());
-  const videos = media.filter(isVideo);
-  const images = media.filter((m) => !isVideo(m));
+      const isVideo = (m: { ref: string }) =>
+        VIDEO_EXT.has(path.extname(m.ref.split('?')[0]).toLowerCase());
+      const videos = media.filter(isVideo);
+      const images = media.filter((m) => !isVideo(m));
 
-  const toClientMediaRef = (m: { ref: string; file?: string; url?: string }) => {
-    if (m.url) return m.url;
-    if (m.file) return m.file;
-    return m.ref;
-  };
+      const toClientMediaRef = (m: { ref: string; file?: string; url?: string }) => {
+        if (m.url) return m.url;
+        if (m.file) return m.file;
+        return m.ref;
+      };
 
-  try {
-    let result;
-    if (videos.length > 0) {
-      result = await client.publishVideo({
-        pageId,
-        accessToken: token,
-        title: post.title?.slice(0, 250),
-        description: message,
-        mediaUrl: toClientMediaRef(videos[0]),
-        localUploadDir,
-        graphApiVersion: version,
-      });
-    } else if (images.length === 1) {
-      result = await client.publishSinglePhoto({
-        pageId,
-        accessToken: token,
-        message,
-        mediaUrl: toClientMediaRef(images[0]),
-        localUploadDir,
-        graphApiVersion: version,
-      });
-    } else if (images.length > 1) {
-      result = await client.publishMultiPhoto({
-        pageId,
-        accessToken: token,
-        message,
-        mediaUrls: images.map(toClientMediaRef),
-        localUploadDir,
-        graphApiVersion: version,
-      });
-    } else {
-      result = await client.publishText({
-        pageId,
-        accessToken: token,
-        message,
-        graphApiVersion: version,
-      });
-    }
+      try {
+        let result;
+        if (videos.length > 0) {
+          result = await client.publishVideo({
+            pageId,
+            accessToken: token,
+            title: post.title?.slice(0, 250),
+            description: message,
+            mediaUrl: toClientMediaRef(videos[0]),
+            localUploadDir,
+            graphApiVersion: version,
+          });
+        } else if (images.length === 1) {
+          result = await client.publishSinglePhoto({
+            pageId,
+            accessToken: token,
+            message,
+            mediaUrl: toClientMediaRef(images[0]),
+            localUploadDir,
+            graphApiVersion: version,
+          });
+        } else if (images.length > 1) {
+          result = await client.publishMultiPhoto({
+            pageId,
+            accessToken: token,
+            message,
+            mediaUrls: images.map(toClientMediaRef),
+            localUploadDir,
+            graphApiVersion: version,
+          });
+        } else {
+          result = await client.publishText({
+            pageId,
+            accessToken: token,
+            message,
+            graphApiVersion: version,
+          });
+        }
 
-    return {
-      id: result.external_id,
-      url: result.permalink_url,
-      permalink_url: result.permalink_url,
-      visibility_verified: result.visibility_verified,
-      executed_digest: executedDigest,
-    };
-  } catch (err) {
-    if (err instanceof FacebookGraphError) {
-      throw new FacebookApiError(err.message, {
-        code: err.code,
-        subcode: err.subcode,
-        fbtraceId: err.fbtraceId,
-        isTimeout: err.isTimeout,
-        isRateLimit: err.isRateLimit,
-      });
-    }
-    throw err;
-  }
+        return {
+          id: result.external_id,
+          url: result.permalink_url,
+          permalink_url: result.permalink_url,
+          visibility_verified: result.visibility_verified,
+          executed_digest: executedDigest,
+        };
+      } catch (err) {
+        if (err instanceof FacebookGraphError) {
+          throw new FacebookApiError(err.message, {
+            code: err.code,
+            subcode: err.subcode,
+            fbtraceId: err.fbtraceId,
+            isTimeout: err.isTimeout,
+            isRateLimit: err.isRateLimit,
+          });
+        }
+        throw err;
+      }
+    },
+  });
 }
 
 export function isFacebookAccountEligibleForAutoPublish(acc: SocialAccount | undefined): acc is SocialAccount {
@@ -556,6 +601,13 @@ export async function executeLockedFacebookPublish(params: {
       // F01: NEVER infer approved from post.status; rely strictly on stored version-bound approval snapshot
       approvalStatus: 'none',
       approvalId: post.approval_id ?? null,
+      executionControl: {
+        businessRunKey: `fb_post:${post.id}`,
+        workerId: params.actorName ? `director:${params.actorName}` : 'facebook-scheduler',
+        quota: {
+          accountDailyLimit: dailyLimit,
+        },
+      },
     });
     const durationMs = Date.now() - startedAt;
 

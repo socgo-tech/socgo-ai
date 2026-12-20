@@ -56,6 +56,10 @@ import type {
   EmailThread,
   EmergencyPausedItem,
   EmergencyStatus,
+  ExecutionIncidentAuditRecord,
+  ExecutionIncidentDetail,
+  ExecutionIncidentRecord,
+  ExecutionIncidentSummary,
   SocialAccount,
   SocialAiAsset,
   SocialPlatform,
@@ -1979,6 +1983,51 @@ export const api = {
   async runSystemTest() {
     const res = await request<{ data: TestRunRecord }>('/system-tests/run', {
       method: 'POST',
+    });
+    return res.data;
+  },
+
+  // ---- Step 08/48: Quản lý sự cố thực thi & Đối soát Giám đốc ----
+  async listExecutionIncidents(params?: { status?: string; channel?: string; limit?: number }) {
+    const qs = new URLSearchParams();
+    if (params?.status) qs.set('status', params.status);
+    if (params?.channel) qs.set('channel', params.channel);
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const q = qs.toString() ? `?${qs.toString()}` : '';
+    const res = await request<{ data: ExecutionIncidentRecord[]; summary: ExecutionIncidentSummary }>(
+      `/incidents${q}`
+    );
+    return { incidents: res.data, summary: res.summary };
+  },
+  async getExecutionIncidentDetail(id: string) {
+    const res = await request<{ data: ExecutionIncidentDetail }>(
+      `/incidents/${encodeURIComponent(id)}`
+    );
+    return res.data;
+  },
+  async reconcileExecutionIncident(
+    id: string,
+    payload: {
+      decision: 'confirmed_sent' | 'confirmed_not_sent' | 'cancel';
+      note: string;
+      external_id?: string;
+      result_url?: string;
+    }
+  ) {
+    const res = await request<{
+      data: { incident: ExecutionIncidentRecord; audit_log: ExecutionIncidentAuditRecord };
+    }>(`/incidents/${encodeURIComponent(id)}/reconcile`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return res.data;
+  },
+  async authorizeExecutionIncidentRetry(id: string, note?: string) {
+    const res = await request<{
+      data: { incident: ExecutionIncidentRecord; audit_log: ExecutionIncidentAuditRecord };
+    }>(`/incidents/${encodeURIComponent(id)}/authorize-retry`, {
+      method: 'POST',
+      body: JSON.stringify({ note }),
     });
     return res.data;
   },

@@ -157,6 +157,13 @@ export async function handleAutoReplyForInbound(
             allowedTargetIds: [inbound.fromEmail],
             active: true,
           }) ?? undefined,
+        executionControl: {
+          businessRunKey: `email_auto_reply:${thread.id}:msg:${inbound.messageId || inbound.fromEmail}`,
+          workerId: 'email-auto-reply',
+          quota: {
+            accountDailyLimit: account.daily_limit || 50,
+          },
+        },
       },
     });
 
@@ -469,6 +476,14 @@ async function processRunningCampaign(
           // F01/R01: Never infer approved solely from camp.status === 'running'; rely strictly on stored version-bound approval snapshot
           approvalStatus: 'none',
           approvalId: camp.approval_id || null,
+          executionControl: {
+            businessRunKey: `email_camp:${camp.id}:step:${step.step_order}:to:${enr.contact_email.toLowerCase()}`,
+            workerId: 'email-campaign-scheduler',
+            quota: {
+              accountDailyLimit: chosenAcc.daily_limit || 50,
+              channelDailyLimit: camp.daily_limit || undefined,
+            },
+          },
         },
       });
 

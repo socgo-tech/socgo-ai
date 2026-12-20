@@ -14,6 +14,7 @@ import {
 import { api } from '@/lib/api';
 import { useToast } from '@/context/ToastContext';
 import type { FullHealthReport, TestRunRecord } from '@/types';
+import { ExecutionIncidentsPanel } from './ExecutionIncidentsPanel';
 
 function fmtTime(iso: string | null | undefined): string {
   if (!iso) return 'Chưa có';
@@ -206,7 +207,10 @@ export function SystemHealthPanel() {
         </div>
       </section>
 
-      {/* Panel 2: Lịch sử các lần tự kiểm tra */}
+      {/* Panel 2: Quản lý sự cố thực thi & Đối soát Giám đốc (Step 08/48) */}
+      <ExecutionIncidentsPanel />
+
+      {/* Panel 3: Lịch sử các lần tự kiểm tra */}
       <section className="st-panel">
         <header className="st-panel-head">
           <div>
