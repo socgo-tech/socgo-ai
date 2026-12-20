@@ -10,6 +10,10 @@ import {
   type PolicyEntryPoint,
   type ServerVerifiedSubject,
 } from '../policy/policyEngine.js';
+import {
+  buildExecutionSnapshot,
+  type StoredApprovalRecord,
+} from '../policy/approvalBinding.js';
 import { readEmergencyStopState, type EmergencyStopState } from '../emergency/emergencyService.js';
 import type { EnvironmentPolicy } from '../sandbox/envPolicy.js';
 import { logInfo, logWarn } from '../utils/logger.js';
@@ -215,6 +219,10 @@ export async function sendAccountEmail(params: {
     approvalStatus?: 'none' | 'pending' | 'approved' | 'rejected' | 'changes_requested';
     approvalId?: string | null;
     requiresApproval?: boolean;
+    /** Step 07/48: Optional schedule timestamp & server approval record for strict version-binding */
+    scheduledAt?: string | null;
+    approvedRecordOverride?: StoredApprovalRecord | null;
+    enforceVersionBinding?: boolean;
     emergencyStopStateOverride?: EmergencyStopState;
     policyOverride?: EnvironmentPolicy;
   };
@@ -251,6 +259,19 @@ export async function sendAccountEmail(params: {
 
   const subject: ServerVerifiedSubject | null = params.policyContext?.subject ?? null;
   const action = params.policyContext?.action ?? 'email.campaign_send';
+  const currentSnapshot =
+    params.policyContext?.enforceVersionBinding || params.policyContext?.approvedRecordOverride !== undefined
+      ? buildExecutionSnapshot({
+          action,
+          channel: 'email',
+          senderAccountId: params.account.id,
+          targetIds: [params.to],
+          contentText: `${params.subject}\n${params.text || params.html}`,
+          mediaRefs: [],
+          scheduledAt: params.policyContext?.scheduledAt ?? null,
+        })
+      : undefined;
+
   const policyCheck = evaluateExecutionPolicy({
     entryPoint: params.policyContext?.entryPoint ?? 'scheduler',
     action,
@@ -266,6 +287,8 @@ export async function sendAccountEmail(params: {
       requiresApproval: params.policyContext?.requiresApproval,
       approvalStatus: params.policyContext?.approvalStatus ?? 'none',
       approvalId: params.policyContext?.approvalId ?? null,
+      currentSnapshot,
+      approvedRecordOverride: params.policyContext?.approvedRecordOverride,
     },
     emergencyStopState: emergencyState,
     policyOverride: params.policyContext?.policyOverride,

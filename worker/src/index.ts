@@ -983,15 +983,27 @@ async function handleCeoBatchReview(): Promise<void> {
       : null;
 
     const decisionMap = new Map((parsed?.decisions || []).map((d) => [d.task_id, d]));
+    // Step 07/48: NEVER default missing/malformed AI CEO verdict or exhausted rework to 'approve'!
     const normalizedDecisions = batch.tasks.map((t) => {
       const d = decisionMap.get(t.id);
-      const canRework = (t.ceo_rework_count ?? 0) < 1;
-      const decision: 'approve' | 'rework' =
-        d?.decision === 'rework' && canRework ? 'rework' : 'approve';
+      const validDecision = d?.decision === 'approve' || d?.decision === 'rework';
+      if (!parsed || !validDecision) {
+        return {
+          task_id: t.id,
+          decision: 'rework' as const,
+          reason:
+            d?.reason ||
+            'AI CEO không trả về kết luận nghiệm thu hợp lệ (thiếu quyết định hoặc sai cấu trúc JSON) — giữ phiếu chưa đạt.',
+        };
+      }
       return {
         task_id: t.id,
-        decision,
-        reason: d?.reason || 'AI CEO đã kiểm tra và nghiệm thu tổng thể.',
+        decision: d.decision,
+        reason:
+          d.reason ||
+          (d.decision === 'approve'
+            ? 'AI CEO đã kiểm tra và nghiệm thu đạt.'
+            : 'AI CEO yêu cầu chỉnh sửa lại theo tiêu chí.'),
       };
     });
 
@@ -2828,13 +2840,17 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
           lesson?: { title?: string; content?: string; tags?: string[]; kind?: string };
         }>(revRes.stdout);
 
-        const pass = typeof parsedRev?.pass === 'boolean' ? parsedRev.pass : revRes.ok;
+        // Step 07/48: NEVER default Reviewer pass to revRes.ok when parsed JSON/boolean verdict is missing!
+        const hasValidVerdict = typeof parsedRev?.pass === 'boolean';
+        const pass = hasValidVerdict ? Boolean(parsedRev?.pass) : false;
         const note =
           parsedRev?.note ||
           (pass
             ? `${revActorLabel} xác nhận đạt tiêu chí.`
             : revRes.timedOut
             ? 'AI Reviewer quá thời gian kiểm tra (3 phút).'
+            : !hasValidVerdict
+            ? `${revActorLabel} không trả về kết luận hợp lệ (thiếu boolean pass hoặc sai cấu trúc JSON) — giữ phiếu chưa đạt.`
             : revRes.stdout.slice(0, 400));
 
         await workerApi.reviewTask(task.id, {

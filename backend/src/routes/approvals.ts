@@ -16,6 +16,13 @@ import { resolveUploadRefs } from '../utils/uploadRefs.js';
 import { classifyTaskRouting, writeAntigravityTaskFile, writeChatgptTaskFile } from '../utils/orchestration.js';
 import { findDuplicateProject, findProjectByCode, findSimilarTask, planDueDate } from '../utils/projectMerge.js';
 import { buildScheduledDelegationSubject } from '../policy/policyEngine.js';
+import {
+  approvalSnapshotStore,
+  buildExecutionSnapshot,
+  detectInternalInstructionsInContent,
+  formatApprovalExecutionPreview,
+} from '../policy/approvalBinding.js';
+import type { SideEffectChannel } from '../sandbox/executionGuard.js';
 
 function normalizeVi(text: string): string {
   return text
@@ -27,6 +34,16 @@ function normalizeVi(text: string): string {
 
 export const approvalsRouter = Router();
 
+const executionSnapshotSchema = z.object({
+  action: z.string().min(1),
+  channel: z.enum(['zalo', 'email', 'facebook', 'tiktok', 'youtube', 'browser', 'ai']),
+  sender_account_id: z.string().min(1),
+  target_ids: z.array(z.string()).default([]),
+  content_text: z.string().default(''),
+  media_refs: z.array(z.string()).optional().default([]),
+  scheduled_at: z.string().nullable().optional().default(null),
+});
+
 const createApprovalSchema = z.object({
   title: z.string().trim().min(1, 'Tiêu đề yêu cầu phê duyệt không được để trống.'),
   content: z.string().optional().default(''),
@@ -36,6 +53,7 @@ const createApprovalSchema = z.object({
   projectId: z.string().uuid().nullable().optional(),
   task_id: z.string().uuid().nullable().optional(),
   taskId: z.string().uuid().nullable().optional(),
+  execution_snapshot: executionSnapshotSchema.optional(),
 });
 
 const decideSchema = z.object({
@@ -122,14 +140,49 @@ approvalsRouter.post('/', async (req, res, next) => {
   try {
     const body = createApprovalSchema.parse(req.body);
     const taskId = body.task_id ?? body.taskId ?? null;
+
+    let finalContent = body.content;
+    let builtSnapshot = null;
+    if (body.execution_snapshot) {
+      const leak = detectInternalInstructionsInContent(body.execution_snapshot.content_text);
+      if (!leak.clean) {
+        throw new AppError(
+          `Không thể trình duyệt nội dung có lẫn chỉ dẫn làm việc nội bộ (${leak.matchedSignals.join(', ')}).`,
+          400,
+          'INTERNAL_INSTRUCTIONS_LEAKED',
+        );
+      }
+      builtSnapshot = buildExecutionSnapshot({
+        action: body.execution_snapshot.action,
+        channel: body.execution_snapshot.channel as SideEffectChannel,
+        senderAccountId: body.execution_snapshot.sender_account_id,
+        targetIds: body.execution_snapshot.target_ids,
+        contentText: body.execution_snapshot.content_text,
+        mediaRefs: body.execution_snapshot.media_refs,
+        scheduledAt: body.execution_snapshot.scheduled_at,
+      });
+      const preview = formatApprovalExecutionPreview(builtSnapshot);
+      finalContent = body.content ? `${body.content}\n\n${preview}` : preview;
+    }
+
     const approval = await repo.createApproval({
       project_id: body.project_id ?? body.projectId ?? null,
       task_id: taskId,
       title: body.title,
-      content: body.content,
+      content: finalContent,
       plan_version: body.plan_version,
       level: body.level,
     });
+
+    if (builtSnapshot) {
+      approvalSnapshotStore.save({
+        approval_id: approval.id,
+        company_id: config.defaultCompanyId,
+        kind: 'execution',
+        status: 'pending',
+        snapshot: builtSnapshot,
+      });
+    }
 
     if (taskId) {
       await repo.addTaskLog({
@@ -177,6 +230,19 @@ export async function decideApproval(
     director_note: note,
     decided_at: new Date().toISOString(),
   });
+
+  // Step 07/48: Keep server-side approval snapshot store synchronized with Director decision
+  const existingSnap = approvalSnapshotStore.get(existing.id);
+  if (existingSnap) {
+    if (body.status === 'approved') {
+      approvalSnapshotStore.approve(existing.id, 'director');
+    } else {
+      approvalSnapshotStore.save({
+        ...existingSnap,
+        status: body.status,
+      });
+    }
+  }
 
   if (existing.task_id) {
     await repo.addTaskLog({

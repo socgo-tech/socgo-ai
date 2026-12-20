@@ -32,6 +32,11 @@ import {
   type PolicyEntryPoint,
   type ServerVerifiedSubject,
 } from '../policy/policyEngine.js';
+import {
+  buildExecutionSnapshot,
+  detectInternalInstructionsInContent,
+  type StoredApprovalRecord,
+} from '../policy/approvalBinding.js';
 import type { AuthUser } from '../types.js';
 
 const VIDEO_EXT = new Set(['.mp4', '.mov', '.m4v', '.avi', '.webm']);
@@ -242,12 +247,11 @@ export async function publishToPage(
     subject?: ServerVerifiedSubject | null;
     approvalStatus?: 'none' | 'pending' | 'approved' | 'rejected' | 'changes_requested';
     approvalId?: string | null;
+    approvedRecordOverride?: StoredApprovalRecord | null;
+    enforceVersionBinding?: boolean;
   },
 ): Promise<{ id: string; url: string; permalink_url: string; visibility_verified: boolean }> {
-  // Step 06/48: Backend Policy Engine check BEFORE side-effect & Meta Graph API
-  // 1. Requester/delegation subject MUST come from verified caller (route req.user or post schedule delegation).
-  // 2. Account ownership, enabled state & Page ID verified INDEPENDENTLY from requester permissions.
-  // 3. Approval defaults strictly to post/caller evidence (NEVER blindly default 'approved').
+  // Step 06 & 07/48: Backend Policy Engine + Version-Bound Approval + Caption Leak Check BEFORE Meta Graph API
   const emergencyRes = await readEmergencyStopState();
   const ownerCompanyId = String(acc.company_id || '').trim();
   const pageTargetId = String(acc.platform_account_id || '').trim();
@@ -262,10 +266,36 @@ export async function publishToPage(
     );
   }
 
+  const captionMessage = buildMessage(post);
+  const leakCheck = detectInternalInstructionsInContent(captionMessage);
+  if (!leakCheck.clean) {
+    throw new FacebookApiError(
+      `Chặn đăng Facebook (INTERNAL_INSTRUCTIONS_LEAKED): Caption chứa chỉ dẫn nội bộ (${leakCheck.matchedSignals.join(', ')}).`,
+    );
+  }
+
   const subject: ServerVerifiedSubject | null = policyContext?.subject ?? null;
+  const currentSnapshot =
+    policyContext?.enforceVersionBinding || policyContext?.approvedRecordOverride !== undefined
+      ? buildExecutionSnapshot({
+          action: 'facebook.publish_page',
+          channel: 'facebook',
+          senderAccountId: acc.id,
+          targetIds: [pageTargetId],
+          contentText: captionMessage,
+          mediaRefs: post.media_urls || [],
+          scheduledAt: post.scheduled_at || null,
+        })
+      : undefined;
+
+  // Step 07: When version binding is enforced, NEVER infer approved solely from status==='scheduled'/'publishing'
   const derivedApprovalStatus: 'none' | 'pending' | 'approved' | 'rejected' | 'changes_requested' =
     policyContext?.approvalStatus ??
-    (post.status === 'scheduled' || post.status === 'publishing' || post.status === 'approved' ? 'approved' : 'none');
+    (currentSnapshot
+      ? 'none'
+      : post.status === 'scheduled' || post.status === 'publishing' || post.status === 'approved'
+      ? 'approved'
+      : 'none');
 
   const policyCheck = evaluateExecutionPolicy({
     entryPoint: policyContext?.entryPoint ?? 'scheduler',
@@ -283,6 +313,8 @@ export async function publishToPage(
       requiresApproval: acc.require_approval !== false,
       approvalStatus: derivedApprovalStatus,
       approvalId: policyContext?.approvalId ?? post.approval_id ?? null,
+      currentSnapshot,
+      approvedRecordOverride: policyContext?.approvedRecordOverride,
     },
     emergencyStopState: emergencyRes.state,
   });

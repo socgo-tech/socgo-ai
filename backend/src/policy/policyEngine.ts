@@ -33,6 +33,11 @@ import {
   type SideEffectChannel,
 } from '../sandbox/executionGuard.js';
 import type { AuthUser, AutonomyLevel } from '../types.js';
+import {
+  verifyExecutionApprovalBinding,
+  type ApprovalExecutionSnapshot,
+  type StoredApprovalRecord,
+} from './approvalBinding.js';
 
 export const POLICY_VERSION = '2026.06.1';
 
@@ -90,6 +95,10 @@ export type PolicyReasonCode =
   | 'ALLOWED'
   | 'ALLOWED_SIMULATED'
   | 'APPROVAL_REQUIRED'
+  | 'APPROVAL_VERSION_MISMATCH'
+  | 'APPROVAL_SNAPSHOT_MISSING'
+  | 'PLAN_APPROVAL_NOT_EXECUTION_APPROVAL'
+  | 'INTERNAL_INSTRUCTIONS_LEAKED'
   | 'ENV_BLOCKED'
   | 'MISSING_CONTEXT'
   | 'UNKNOWN_ACTION'
@@ -106,6 +115,8 @@ export type PolicyReasonCode =
   | 'EMERGENCY_STOP_ACTIVE'
   | 'EMERGENCY_STATE_UNVERIFIED'
   | 'JOB_LEASE_MISMATCH'
+  | 'JOB_RESULT_REJECTED'
+  | 'RECONCILIATION_REQUIRED'
   | 'EXECUTOR_GUARD_REQUIRED';
 
 interface ActionDefinition {
@@ -441,10 +452,14 @@ export interface PolicyApprovalContext {
   /** Existing approval record status from server DB */
   approvalStatus?: 'none' | 'pending' | 'approved' | 'rejected' | 'changes_requested';
   approvalId?: string | null;
-  /** Whether parent plan was approved (NEVER overrides DENY!) */
+  /** Whether parent plan was approved (NEVER overrides DENY or substitutes for execution snapshot!) */
   planApproved?: boolean;
-  /** Whether full auto-approve is enabled in company_settings (NEVER overrides DENY!) */
+  /** Whether full auto-approve is enabled in company_settings (NEVER overrides DENY or version mismatch!) */
   fullAutoApproveEnabled?: boolean;
+  /** Step 07/48: Exact execution snapshot about to be executed (when provided, verified bit-for-bit against approved snapshot) */
+  currentSnapshot?: ApprovalExecutionSnapshot | null;
+  /** Step 07/48: Server-fetched approval record with snapshot to compare against currentSnapshot */
+  approvedRecordOverride?: StoredApprovalRecord | null;
 }
 
 export interface PolicyEvaluationInput {
@@ -889,7 +904,29 @@ export function evaluateExecutionPolicy(
     approval.requiresApproval ??
     (!exemptByServerPolicy && (res.serverAutonomy === 'red' || def.defaultRequiresApproval));
 
-  if (needsApproval) {
+  // Step 07/48: Always check internal instruction leaks when currentSnapshot is provided for outbound actions
+  if (approval.currentSnapshot && def.isExternal) {
+    const binding = verifyExecutionApprovalBinding({
+      approvalId: approval.approvalId,
+      companyId: effectiveSubject.companyId,
+      currentSnapshot: approval.currentSnapshot,
+      approvedRecordOverride: approval.approvedRecordOverride,
+      checkInternalLeak: true,
+    });
+    if (binding.reason_code === 'INTERNAL_INSTRUCTIONS_LEAKED') {
+      return finalize('DENY', 'INTERNAL_INSTRUCTIONS_LEAKED', binding.message, {
+        spoofDetected,
+        approvalId: approval.approvalId,
+      });
+    }
+    if (needsApproval && !binding.ok) {
+      // Full auto-approve NEVER overrides DENY or substitutes for a version-bound execution approval!
+      return finalize(binding.decision, binding.reason_code as PolicyReasonCode, binding.message, {
+        spoofDetected,
+        approvalId: approval.approvalId,
+      });
+    }
+  } else if (needsApproval) {
     const isApproved = approval.approvalStatus === 'approved' || Boolean(approval.fullAutoApproveEnabled);
     if (!isApproved) {
       return finalize(

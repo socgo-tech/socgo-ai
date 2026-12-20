@@ -16,6 +16,12 @@ import { socialRepo } from './socialRepo.js';
 import type { SocialAccount, SocialPost } from './types.js';
 import { isEmergencyStopActive, readEmergencyStopState } from '../emergency/emergencyService.js';
 import { evaluateExecutionPolicy } from '../policy/policyEngine.js';
+import {
+  buildExecutionSnapshot,
+  computeExecutionSnapshotDigest,
+  detectInternalInstructionsInContent,
+  type StoredApprovalRecord,
+} from '../policy/approvalBinding.js';
 import type { VerifiedWorkerScope } from '../middleware/workerAuth.js';
 
 const COMPANY = config.defaultCompanyId;
@@ -49,23 +55,34 @@ let lastWorkerName = '';
 let nextAllowedAt = 0;
 let lastNeedLogin = '';
 
-// Step 06/48: Server-issued per-claim lease binding (jobId -> claimToken + verified workerScope)
-// Guarantees ONLY the exact Worker holding the server-issued claim lease can pass /authorize.
+// Step 06 & 07/48: Server-issued per-claim lease binding (jobId -> claimToken + verified workerScope + claimedDigest)
+// Guarantees ONLY the exact Worker holding the server-issued claim lease can pass /authorize and /result,
+// AND verifies the exact payload handed to Worker has not changed before posting.
+// NEVER log claimToken anywhere!
 interface BrowserJobLease {
   claimToken: string;
   serviceScope: string;
   companyId: string;
   claimedAt: number;
+  claimedDigest?: string;
+  denied?: boolean;
+  deniedReason?: string;
 }
 const activeJobLeases = new Map<string, BrowserJobLease>();
 
-export function issueBrowserJobLease(jobId: string, workerScope: VerifiedWorkerScope): string {
+export function issueBrowserJobLease(
+  jobId: string,
+  workerScope: VerifiedWorkerScope,
+  claimedDigest?: string,
+): string {
   const claimToken = `lease_${crypto.randomBytes(24).toString('hex')}`;
   activeJobLeases.set(jobId, {
     claimToken,
     serviceScope: workerScope.serviceScope,
     companyId: workerScope.companyId,
     claimedAt: Date.now(),
+    claimedDigest,
+    denied: false,
   });
   return claimToken;
 }
@@ -74,15 +91,24 @@ export function revokeBrowserJobLease(jobId: string): void {
   activeJobLeases.delete(jobId);
 }
 
+export function markBrowserJobLeaseDenied(jobId: string, reason: string): void {
+  const lease = activeJobLeases.get(jobId);
+  if (lease) {
+    lease.denied = true;
+    lease.deniedReason = reason;
+  }
+}
+
 function verifyBrowserJobLease(
   jobId: string,
   workerScope: VerifiedWorkerScope,
   providedToken: string | undefined,
-): { ok: boolean; reason?: string } {
+): { ok: boolean; leaseMissing?: boolean; lease?: BrowserJobLease; reason?: string } {
   const lease = activeJobLeases.get(jobId);
   if (!lease) {
     return {
       ok: false,
+      leaseMissing: true,
       reason: 'Không tìm thấy lượt giao việc (claim lease) hợp lệ phía máy chủ cho job này.',
     };
   }
@@ -96,7 +122,7 @@ function verifyBrowserJobLease(
   if (!token) {
     return {
       ok: false,
-      reason: 'Thiếu mã lượt giao việc (claim_token) do máy chủ cấp khi claim.',
+      reason: 'Thiếu mã lượt giao việc do máy chủ cấp khi claim.',
     };
   }
   const a = Buffer.from(token);
@@ -104,10 +130,20 @@ function verifyBrowserJobLease(
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
     return {
       ok: false,
-      reason: 'Mã lượt giao việc (claim_token) không khớp — chỉ Worker đang giữ job mới được phép đăng.',
+      reason: 'Lượt giao việc không khớp — chỉ Worker đang giữ job mới được phép thao tác.',
     };
   }
-  return { ok: true };
+  return { ok: true, lease };
+}
+
+function buildBrowserPostText(post: Pick<SocialPost, 'title' | 'caption' | 'hashtags'>): string {
+  const tags = (post.hashtags || [])
+    .map((h) => h.trim())
+    .filter(Boolean)
+    .map((h) => (h.startsWith('#') ? h : `#${h.replace(/\s+/g, '')}`));
+  const body = (post.caption || '').trim() || post.title;
+  const missingTags = tags.filter((t) => !body.includes(t));
+  return missingTags.length ? `${body}\n\n${missingTags.join(' ')}` : body;
 }
 
 function vnNow(): Date {
@@ -224,6 +260,7 @@ export async function claimBrowserJob(
   workerScope?: VerifiedWorkerScope,
 ): Promise<{
   claim_token: string;
+  payload_digest: string;
   job: BrowserJob;
   post: Pick<SocialPost, 'id' | 'code' | 'title' | 'caption' | 'hashtags' | 'content_type'>;
   account: { id: string; name: string; account_type: string; profile_url: string };
@@ -311,23 +348,29 @@ export async function claimBrowserJob(
     if (browserPolicy.execution_mode === 'simulated') {
       return { wait_reason: `MÔ PHỎNG (${browserPolicy.trace_id}) — Không mở trình duyệt thật trong Sandbox/DRY_RUN.` };
     }
+    const text = buildBrowserPostText(post);
+    const media = (post.media_urls || []).map(mediaForWorker).filter((x): x is string => Boolean(x));
+    const claimedSnapshot = buildExecutionSnapshot({
+      action: 'facebook.browser_post',
+      channel: 'browser',
+      senderAccountId: acc.id,
+      targetIds: [job.target_url || job.target_id || acc.profile_url || ''],
+      contentText: text,
+      mediaRefs: media,
+      scheduledAt: post.scheduled_at || null,
+    });
+    const claimedDigest = computeExecutionSnapshotDigest(claimedSnapshot);
     const upd = await pool.query<BrowserJob>(
       `UPDATE social_browser_jobs SET status='running', started_at=now(), attempts=attempts+1, claimed_by=$2, updated_at=now()
        WHERE id=$1 AND status='queued' RETURNING *`,
       [job.id, workerName]
     );
     if (!upd.rowCount) continue;
-    const claimToken = issueBrowserJobLease(job.id, workerScope);
-    const tags = (post.hashtags || [])
-      .map((h) => h.trim())
-      .filter(Boolean)
-      .map((h) => (h.startsWith('#') ? h : `#${h.replace(/\s+/g, '')}`));
-    const body = (post.caption || '').trim() || post.title;
-    const missingTags = tags.filter((t) => !body.includes(t));
-    const text = missingTags.length ? `${body}\n\n${missingTags.join(' ')}` : body;
+    const claimToken = issueBrowserJobLease(job.id, workerScope, claimedDigest);
     broadcastRealtime('social_browser_jobs', 'UPDATE', job.id);
     return {
       claim_token: claimToken,
+      payload_digest: claimedDigest,
       job: upd.rows[0],
       post: {
         id: post.id,
@@ -339,24 +382,103 @@ export async function claimBrowserJob(
       },
       account: { id: acc.id, name: acc.name, account_type: acc.account_type, profile_url: acc.profile_url },
       text,
-      media: (post.media_urls || []).map(mediaForWorker).filter((x): x is string => Boolean(x)),
+      media,
     };
   }
   return { wait_reason: 'Không có việc.' };
 }
 
+export interface FinishBrowserJobOutcome {
+  accepted: boolean;
+  reason_code: string;
+  message: string;
+  needs_reconciliation?: boolean;
+  http_status: number;
+}
+
 export async function finishBrowserJob(
   id: string,
-  result: { ok: boolean; url?: string; error?: string; need_login?: boolean; pending_review?: boolean; screenshot_url?: string }
-): Promise<void> {
-  revokeBrowserJobLease(id);
+  result: { ok: boolean; url?: string; error?: string; need_login?: boolean; pending_review?: boolean; screenshot_url?: string },
+  authOpts?: { workerScope?: VerifiedWorkerScope; claimToken?: string },
+): Promise<FinishBrowserJobOutcome> {
+  const workerScope = authOpts?.workerScope;
+  if (!workerScope || !workerScope.allowedTools.includes('browser')) {
+    return {
+      accepted: false,
+      reason_code: 'TOOL_NOT_ALLOWED',
+      message: 'Worker không có phạm vi trình duyệt hợp lệ để báo kết quả.',
+      http_status: 403,
+    };
+  }
+
   const pool = getPool();
-  const { rows } = await pool.query<BrowserJob>(`SELECT * FROM social_browser_jobs WHERE id=$1`, [id]);
+  const { rows } = await pool.query<BrowserJob>(
+    `SELECT * FROM social_browser_jobs WHERE id=$1 AND company_id=$2 LIMIT 1`,
+    [id, COMPANY],
+  );
   const job = rows[0];
-  if (!job) return;
+  if (!job) {
+    return {
+      accepted: false,
+      reason_code: 'NOT_FOUND',
+      message: 'Không tìm thấy công việc trình duyệt trong phạm vi doanh nghiệp.',
+      http_status: 404,
+    };
+  }
+
+  // Block results for already-finished or unclaimed jobs WITHOUT mutating status
+  if (job.status !== 'running') {
+    return {
+      accepted: false,
+      reason_code: 'JOB_RESULT_REJECTED',
+      message: `Công việc không còn ở trạng thái running (hiện tại: ${job.status}) — từ chối cập nhật kết quả.`,
+      http_status: 409,
+    };
+  }
+
+  const leaseCheck = verifyBrowserJobLease(id, workerScope, authOpts?.claimToken);
+  if (!leaseCheck.ok) {
+    // If server restarted and in-memory lease cannot be verified -> mark reconciliation required, NEVER mark done!
+    if (leaseCheck.leaseMissing) {
+      const reconMsg = 'Cần đối soát sau khi máy chủ khởi động lại — không thể xác minh lượt nhận job.';
+      await pool.query(
+        `UPDATE social_browser_jobs SET status='pending_review', error_msg=$2, updated_at=now() WHERE id=$1 AND status='running'`,
+        [id, reconMsg],
+      );
+      await refreshPostFromJobs(job.post_id).catch(() => undefined);
+      broadcastRealtime('social_browser_jobs', 'UPDATE', id);
+      logWarn('Browser job result cần đối soát do thiếu lease sau khởi động lại', { job: id });
+      return {
+        accepted: false,
+        needs_reconciliation: true,
+        reason_code: 'RECONCILIATION_REQUIRED',
+        message: reconMsg,
+        http_status: 409,
+      };
+    }
+    // Wrong worker / stale token -> reject WITHOUT revoking valid holder's lease or mutating DB!
+    return {
+      accepted: false,
+      reason_code: 'JOB_LEASE_MISMATCH',
+      message: leaseCheck.reason || 'Từ chối kết quả vì không khớp lượt nhận job hợp lệ.',
+      http_status: 403,
+    };
+  }
+
+  // After authorization denial: allow recording failure/blocked reason, NEVER allow recording ok=true (published)!
+  if (leaseCheck.lease?.denied && result.ok) {
+    return {
+      accepted: false,
+      reason_code: 'JOB_RESULT_REJECTED',
+      message: `Công việc đã bị từ chối quyền thực thi (${leaseCheck.lease.deniedReason || 'DENY'}) — không được ghi nhận đăng thành công.`,
+      http_status: 403,
+    };
+  }
+
+  // Valid holder confirmed -> revoke lease and update DB
+  revokeBrowserJobLease(id);
   lastSeen = Date.now();
   if (result.need_login) {
-    // Facebook đòi đăng nhập / xác minh -> trả việc về hàng đợi, đánh dấu tài khoản cần đăng nhập lại
     await pool.query(
       `UPDATE social_browser_jobs SET status='queued', started_at=NULL, error_msg=$2, screenshot_url=$3, updated_at=now() WHERE id=$1`,
       [id, result.error || 'Facebook yêu cầu đăng nhập lại.', result.screenshot_url || '']
@@ -366,14 +488,13 @@ export async function finishBrowserJob(
     broadcastRealtime('social_browser_jobs', 'UPDATE', id);
     broadcastRealtime('social_accounts', 'UPDATE');
     logWarn('Đăng qua trình duyệt: Facebook yêu cầu đăng nhập lại', { job: id });
-    return;
+    return { accepted: true, reason_code: 'NEED_LOGIN_REQUEUED', message: 'Đã ghi nhận yêu cầu đăng nhập lại.', http_status: 200 };
   }
   const status = result.ok ? (result.pending_review ? 'pending_review' : 'done') : 'failed';
   await pool.query(
     `UPDATE social_browser_jobs SET status=$2, result_url=$3, error_msg=$4, screenshot_url=$5, finished_at=now(), updated_at=now() WHERE id=$1`,
     [id, status, (result.url || '').slice(0, 500), result.ok ? '' : (result.error || 'Không rõ lỗi').slice(0, 1000), result.screenshot_url || '']
   );
-  // giãn cách ngẫu nhiên trước lần đăng tiếp theo
   nextAllowedAt = Date.now() + MIN_GAP_MS + Math.floor(Math.random() * (MAX_GAP_MS - MIN_GAP_MS));
   if (result.ok && job.account_id) {
     const acc = await socialRepo.getAccount(job.account_id).catch(() => null);
@@ -389,6 +510,7 @@ export async function finishBrowserJob(
   await refreshPostFromJobs(job.post_id);
   broadcastRealtime('social_browser_jobs', 'UPDATE', id);
   broadcastRealtime('social_accounts', 'UPDATE');
+  return { accepted: true, reason_code: 'RECORDED', message: 'Đã ghi nhận kết quả lượt Worker hợp lệ.', http_status: 200 };
 }
 
 export async function retryBrowserJob(id: string): Promise<void> {
@@ -457,7 +579,10 @@ export async function authorizeBrowserJob(
   workerScope: VerifiedWorkerScope | undefined,
   opts?: {
     claimToken?: string;
+    payloadDigest?: string;
     workerNameHint?: string;
+    approvedRecordOverride?: StoredApprovalRecord | null;
+    enforceVersionBinding?: boolean;
     livePermissionLookup?: () => { revoked?: boolean; allowedTools?: string[]; emergencyStopActive?: boolean };
   },
 ): Promise<{
@@ -547,6 +672,57 @@ export async function authorizeBrowserJob(
     socialRepo.getPost(job.post_id).catch(() => null),
   ]);
   const accountActive = Boolean(acc && acc.enabled && acc.status !== 'needs_auth');
+  const targetVal = job.target_url || job.target_id || acc?.profile_url || '';
+  const liveText = post ? buildBrowserPostText(post) : '';
+  const liveMedia = post ? (post.media_urls || []).map(mediaForWorker).filter((x): x is string => Boolean(x)) : [];
+
+  // Step 07/48: Check leaked internal instructions before posting via browser
+  const leakCheck = detectInternalInstructionsInContent(liveText);
+  if (!leakCheck.clean) {
+    markBrowserJobLeaseDenied(jobId, 'INTERNAL_INSTRUCTIONS_LEAKED');
+    return {
+      allowed: false,
+      decision: 'DENY',
+      reason_code: 'INTERNAL_INSTRUCTIONS_LEAKED',
+      message: `Nội dung bài đăng trình duyệt chứa chỉ dẫn nội bộ (${leakCheck.matchedSignals.join(', ')}) — chặn trước khi đăng.`,
+      execution_mode: 'blocked',
+    };
+  }
+
+  const liveSnapshot = buildExecutionSnapshot({
+    action: 'facebook.browser_post',
+    channel: 'browser',
+    senderAccountId: job.account_id || '',
+    targetIds: [targetVal],
+    contentText: liveText,
+    mediaRefs: liveMedia,
+    scheduledAt: post?.scheduled_at || null,
+  });
+  const liveDigest = computeExecutionSnapshotDigest(liveSnapshot);
+
+  // Step 07/48: Verify the exact payload handed to Worker at claim time still matches live post/job data!
+  if (leaseCheck.lease?.claimedDigest && leaseCheck.lease.claimedDigest !== liveDigest) {
+    markBrowserJobLeaseDenied(jobId, 'APPROVAL_VERSION_MISMATCH');
+    return {
+      allowed: false,
+      decision: 'REQUIRE_APPROVAL',
+      reason_code: 'APPROVAL_VERSION_MISMATCH',
+      message: 'Nội dung/tệp/đích bài đăng đã thay đổi sau khi Worker claim job — chặn đăng và chuyển chờ duyệt lại.',
+      execution_mode: 'pending_approval',
+    };
+  }
+  if (opts?.payloadDigest && opts.payloadDigest !== liveDigest) {
+    markBrowserJobLeaseDenied(jobId, 'APPROVAL_VERSION_MISMATCH');
+    return {
+      allowed: false,
+      decision: 'REQUIRE_APPROVAL',
+      reason_code: 'APPROVAL_VERSION_MISMATCH',
+      message: 'Dữ liệu Worker chuẩn bị đăng không khớp với phiên bản hiện hành trên máy chủ — chặn đăng.',
+      execution_mode: 'pending_approval',
+    };
+  }
+
+  const useVersionBinding = Boolean(opts?.enforceVersionBinding || opts?.approvedRecordOverride !== undefined);
   const policy = evaluateExecutionPolicy({
     entryPoint: 'browser_job',
     action: 'facebook.browser_post',
@@ -563,17 +739,28 @@ export async function authorizeBrowserJob(
       resourceOwnerCompanyId: acc?.company_id || COMPANY,
       taskId: post?.source_task_id,
       senderAccountId: job.account_id || '',
-      targetId: job.target_url || job.target_id || acc?.profile_url || '',
+      targetId: targetVal,
       serverAutonomy: 'red',
     },
     approval: {
       requiresApproval: true,
-      approvalStatus: post && (post.status === 'scheduled' || post.status === 'publishing') ? 'approved' : 'none',
+      approvalStatus: useVersionBinding
+        ? 'none'
+        : post && (post.status === 'scheduled' || post.status === 'publishing')
+        ? 'approved'
+        : 'none',
+      approvalId: post?.approval_id ?? null,
+      currentSnapshot: useVersionBinding ? liveSnapshot : undefined,
+      approvedRecordOverride: opts?.approvedRecordOverride,
     },
     emergencyStopState: emergencyRes.state,
     untrustedClaims: { workerName: opts?.workerNameHint },
     livePermissionLookup: opts?.livePermissionLookup,
   });
+
+  if (policy.decision !== 'ALLOW') {
+    markBrowserJobLeaseDenied(jobId, policy.reason_code);
+  }
 
   // In Sandbox/DRY_RUN, never allow real Playwright browser posting
   const allowed = policy.decision === 'ALLOW' && policy.execution_mode === 'real';

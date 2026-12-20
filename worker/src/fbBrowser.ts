@@ -69,6 +69,7 @@ async function download(ref: string, destDir: string): Promise<string> {
 
 interface Claimed {
   claim_token?: string;
+  payload_digest?: string;
   job: { id: string; target_name: string; target_url: string; target_id: string | null };
   post: { code: string; title: string };
   account: { name: string; account_type: string; profile_url: string };
@@ -169,6 +170,7 @@ async function runJob(c: Claimed): Promise<void> {
     for (const m of c.media) files.push(await download(m, mediaDir));
   } catch (err) {
     await api(`/worker/social/browser/jobs/${c.job.id}/result`, {
+      claim_token: c.claim_token || '',
       ok: false,
       error: `Không tải được tệp đính kèm: ${err instanceof Error ? err.message : err}`,
     });
@@ -186,14 +188,22 @@ async function runJob(c: Claimed): Promise<void> {
   const mcpFile = path.join(jobDir, 'mcp.json');
   fs.writeFileSync(mcpFile, JSON.stringify(mcpConfig, null, 2), 'utf8');
 
-  // Step 06/48: Re-verify Backend Policy Engine right BEFORE launching Playwright/Post via shared gate
+  // Step 06 & 07/48: Re-verify Backend Policy Engine + exact payload digest right BEFORE launching Playwright
   const gate = await executeBrowserJobWithGate(c.job.id, {
     authorizeJob: (id) =>
       api<{ allowed: boolean; decision: string; reason_code: string; message: string }>(
         `/worker/social/browser/jobs/${id}/authorize`,
-        { claim_token: c.claim_token || '', workerName: NAME },
+        {
+          claim_token: c.claim_token || '',
+          payload_digest: c.payload_digest || '',
+          workerName: NAME,
+        },
       ),
-    reportResult: (id, payload) => api(`/worker/social/browser/jobs/${id}/result`, payload),
+    reportResult: (id, payload) =>
+      api(`/worker/social/browser/jobs/${id}/result`, {
+        ...payload,
+        claim_token: c.claim_token || '',
+      }),
     runBrowserCli: () =>
       runCli('claude', buildPrompt(c, files), jobDir, JOB_TIMEOUT_MS, {
         model: MODEL,
@@ -228,7 +238,10 @@ async function runJob(c: Claimed): Promise<void> {
           ? 'Quá thời gian thao tác. Kiểm tra nhóm, nếu chưa có bài thì bấm Đăng lại.'
           : `Claude không báo kết quả rõ ràng. Kiểm tra nhóm, nếu chưa có bài thì bấm Đăng lại. ${(result.stderr || '').slice(0, 300)}`,
       };
-  await api(`/worker/social/browser/jobs/${c.job.id}/result`, payload);
+  await api(`/worker/social/browser/jobs/${c.job.id}/result`, {
+    ...payload,
+    claim_token: c.claim_token || '',
+  });
   if (payload.need_login) {
     log('!!! Facebook yêu cầu đăng nhập lại. Đóng cửa sổ này, chạy dang-nhap-facebook.bat, đăng nhập, rồi chạy lại start-facebook-browser.bat và bấm "Đã đăng nhập lại" trên ceo.socgo.vn.');
   } else {

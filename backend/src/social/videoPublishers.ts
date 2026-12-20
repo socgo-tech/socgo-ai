@@ -23,6 +23,11 @@ import {
   evaluateExecutionPolicy,
   type ServerVerifiedSubject,
 } from '../policy/policyEngine.js';
+import {
+  buildExecutionSnapshot,
+  detectInternalInstructionsInContent,
+  type StoredApprovalRecord,
+} from '../policy/approvalBinding.js';
 import { decideSideEffect } from '../sandbox/executionGuard.js';
 
 export type VideoPlatform = 'youtube' | 'tiktok';
@@ -320,6 +325,8 @@ async function enforceVideoPublishPolicy(
     subject?: ServerVerifiedSubject | null;
     approvalStatus?: 'none' | 'pending' | 'approved' | 'rejected' | 'changes_requested';
     approvalId?: string | null;
+    approvedRecordOverride?: StoredApprovalRecord | null;
+    enforceVersionBinding?: boolean;
   },
 ): Promise<PublishResult | null> {
   const emergencyRes = await readEmergencyStopState();
@@ -336,14 +343,40 @@ async function enforceVideoPublishPolicy(
     );
   }
 
+  const captionMessage = buildMessage(post);
+  const leakCheck = detectInternalInstructionsInContent(captionMessage);
+  if (!leakCheck.clean) {
+    throw new SocialApiError(
+      `Chặn đăng ${platform} (INTERNAL_INSTRUCTIONS_LEAKED): Mô tả video chứa chỉ dẫn nội bộ (${leakCheck.matchedSignals.join(', ')}).`,
+    );
+  }
+
   const subject: ServerVerifiedSubject | null = policyContext?.subject ?? null;
+  const action = platform === 'youtube' ? 'youtube.upload_video' : 'tiktok.upload_video';
+  const currentSnapshot =
+    policyContext?.enforceVersionBinding || policyContext?.approvedRecordOverride !== undefined
+      ? buildExecutionSnapshot({
+          action,
+          channel: platform,
+          senderAccountId: acc.id,
+          targetIds: [channelTargetId],
+          contentText: `${post.title || ''}\n${captionMessage}`.trim(),
+          mediaRefs: post.media_urls || [],
+          scheduledAt: post.scheduled_at || null,
+        })
+      : undefined;
+
   const derivedApprovalStatus =
     policyContext?.approvalStatus ??
-    (post.status === 'scheduled' || post.status === 'publishing' || post.status === 'approved' ? 'approved' : 'none');
+    (currentSnapshot
+      ? 'none'
+      : post.status === 'scheduled' || post.status === 'publishing' || post.status === 'approved'
+      ? 'approved'
+      : 'none');
 
   const policy = evaluateExecutionPolicy({
     entryPoint: 'scheduler',
-    action: platform === 'youtube' ? 'youtube.upload_video' : 'tiktok.upload_video',
+    action,
     subject,
     resource: {
       companyId: config.defaultCompanyId,
@@ -357,6 +390,8 @@ async function enforceVideoPublishPolicy(
       requiresApproval: acc.require_approval !== false,
       approvalStatus: derivedApprovalStatus,
       approvalId: policyContext?.approvalId ?? post.approval_id ?? null,
+      currentSnapshot,
+      approvedRecordOverride: policyContext?.approvedRecordOverride,
     },
     emergencyStopState: emergencyRes.state,
   });

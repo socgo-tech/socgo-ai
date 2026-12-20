@@ -12,6 +12,7 @@ import { broadcastRealtime } from '../utils/realtime.js';
 import { invalidateAgentScoreCache } from '../utils/agentScoring.js';
 import { isEmergencyStopActive } from '../emergency/emergencyService.js';
 import { evaluateExecutionPolicy } from '../policy/policyEngine.js';
+import { verifyTaskCompletionEvidence } from '../policy/taskVerification.js';
 
 export const tasksRouter = Router();
 
@@ -616,6 +617,16 @@ tasksRouter.post('/:id/review', async (req, res, next) => {
           'Không thể nghiệm thu ĐẠT khi phiếu chưa thực hiện hoặc chưa có kết quả nộp (output).',
           400,
           'REVIEW_PRECONDITION_FAILED'
+        );
+      }
+
+      // Step 07/48 Guardrail 3: Evidence-based verification (MP4, real publish verification, no internal leak)
+      const evidence = verifyTaskCompletionEvidence(current);
+      if (!evidence.passed) {
+        throw new AppError(
+          `Không thể nghiệm thu ĐẠT (${evidence.reason_code}): ${evidence.message}`,
+          400,
+          evidence.reason_code,
         );
       }
     }

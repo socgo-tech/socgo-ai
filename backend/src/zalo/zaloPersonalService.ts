@@ -12,6 +12,10 @@ import {
   type PolicyEntryPoint,
   type ServerVerifiedSubject,
 } from '../policy/policyEngine.js';
+import {
+  buildExecutionSnapshot,
+  type StoredApprovalRecord,
+} from '../policy/approvalBinding.js';
 import { decideSideEffect } from '../sandbox/executionGuard.js';
 import type { EnvironmentPolicy } from '../sandbox/envPolicy.js';
 
@@ -1455,6 +1459,11 @@ class ZaloPersonalService {
     approvalStatus?: 'none' | 'pending' | 'approved' | 'rejected' | 'changes_requested';
     approvalId?: string | null;
     requiresApproval?: boolean;
+    contentText?: string;
+    mediaRefs?: string[];
+    scheduledAt?: string | null;
+    approvedRecordOverride?: StoredApprovalRecord | null;
+    enforceVersionBinding?: boolean;
     emergencyStopStateOverride?: EmergencyStopState;
     /** Optional server-verified account fixture for isolated tests (never populated from client body) */
     verifiedAccountOverride?: { id: string; company_id: string; status: string } | null;
@@ -1490,6 +1499,18 @@ class ZaloPersonalService {
     }
 
     const subject: ServerVerifiedSubject | null = params.subject ?? null;
+    const currentSnapshot =
+      params.enforceVersionBinding || params.approvedRecordOverride !== undefined
+        ? buildExecutionSnapshot({
+            action: params.action,
+            channel: 'zalo',
+            senderAccountId: params.accountId,
+            targetIds: [params.targetId],
+            contentText: params.contentText || '',
+            mediaRefs: params.mediaRefs || [],
+            scheduledAt: params.scheduledAt ?? null,
+          })
+        : undefined;
 
     const policy = evaluateExecutionPolicy({
       entryPoint: params.entryPoint ?? 'scheduler',
@@ -1506,6 +1527,8 @@ class ZaloPersonalService {
         requiresApproval: params.requiresApproval,
         approvalStatus: params.approvalStatus ?? 'none',
         approvalId: params.approvalId ?? null,
+        currentSnapshot,
+        approvedRecordOverride: params.approvedRecordOverride,
       },
       emergencyStopState: emergencyState,
       policyOverride: params.policyOverride,
@@ -1549,6 +1572,9 @@ class ZaloPersonalService {
         approvalStatus?: 'none' | 'pending' | 'approved' | 'rejected' | 'changes_requested';
         approvalId?: string | null;
         requiresApproval?: boolean;
+        scheduledAt?: string | null;
+        approvedRecordOverride?: StoredApprovalRecord | null;
+        enforceVersionBinding?: boolean;
         emergencyStopStateOverride?: EmergencyStopState;
         verifiedAccountOverride?: { id: string; company_id: string; status: string } | null;
         policyOverride?: EnvironmentPolicy;
@@ -1560,6 +1586,8 @@ class ZaloPersonalService {
       action: opts.isGroup ? 'zalo.group_message' : 'zalo.direct_message',
       accountId,
       targetId: threadId,
+      contentText: opts.content || '',
+      mediaRefs: opts.filePaths || [],
       ...opts.policyContext,
     });
     if (gate.simulated) {
@@ -1628,6 +1656,9 @@ class ZaloPersonalService {
         approvalStatus?: 'none' | 'pending' | 'approved' | 'rejected' | 'changes_requested';
         approvalId?: string | null;
         requiresApproval?: boolean;
+        scheduledAt?: string | null;
+        approvedRecordOverride?: StoredApprovalRecord | null;
+        enforceVersionBinding?: boolean;
         emergencyStopStateOverride?: EmergencyStopState;
         verifiedAccountOverride?: { id: string; company_id: string; status: string } | null;
         policyOverride?: EnvironmentPolicy;
@@ -1639,6 +1670,8 @@ class ZaloPersonalService {
       action: opts.isGroup ? 'zalo.group_message' : 'zalo.direct_message',
       accountId,
       targetId: threadId,
+      contentText: opts.msg || '',
+      mediaRefs: [opts.videoPath, ...(opts.thumbPath ? [opts.thumbPath] : [])],
       ...opts.policyContext,
     });
     if (gate.simulated) {
@@ -1711,6 +1744,9 @@ class ZaloPersonalService {
         approvalStatus?: 'none' | 'pending' | 'approved' | 'rejected' | 'changes_requested';
         approvalId?: string | null;
         requiresApproval?: boolean;
+        scheduledAt?: string | null;
+        approvedRecordOverride?: StoredApprovalRecord | null;
+        enforceVersionBinding?: boolean;
         emergencyStopStateOverride?: EmergencyStopState;
         verifiedAccountOverride?: { id: string; company_id: string; status: string } | null;
         policyOverride?: EnvironmentPolicy;
@@ -1722,6 +1758,8 @@ class ZaloPersonalService {
       action: 'zalo.friend_request',
       accountId,
       targetId: params.userId || params.phone || '',
+      contentText: params.message || '',
+      mediaRefs: [],
       ...params.policyContext,
     });
     if (gate.simulated) {

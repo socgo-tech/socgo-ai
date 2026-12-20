@@ -25,6 +25,11 @@ import { autoApproveIfFullMode, isFullAutoApproveEnabled } from '../utils/autoAp
 import { buildCeoMemoryContext } from '../memory/ceoMemoryService.js';
 import { decideApproval } from './approvals.js';
 import { authorizeBrowserJob, claimBrowserJob, finishBrowserJob } from '../social/browserJobs.js';
+import {
+  resolveCeoTaskDecision,
+  verifyTaskCompletionEvidence,
+  type ChannelPublishEvidence,
+} from '../policy/taskVerification.js';
 import { isFlowRunnerOnline, resolveGeminiApiKey, resolveOpenAiApiKey } from './settings.js';
 import { getAllAgentScores, invalidateAgentScoreCache } from '../utils/agentScoring.js';
 import { recurringRepo } from '../recurring/recurringRepo.js';
@@ -70,15 +75,17 @@ workerRouter.post('/social/browser/claim', async (req, res, next) => {
   }
 });
 
-// Step 06/48: Pre-execute authorization re-check right before Browser Worker launches Playwright
-// Uses server-proven req.workerScope AND server-issued claim_token (NEVER trusts client workerName).
+// Step 06 & 07/48: Pre-execute authorization re-check right before Browser Worker launches Playwright
+// Uses server-proven req.workerScope, server-issued claim_token, and payload_digest (NEVER logs claim_token).
 workerRouter.post('/social/browser/jobs/:id/authorize', async (req, res, next) => {
   try {
     const nameHint = String(req.body?.workerName || '').slice(0, 80);
     const claimToken = String(req.body?.claim_token || req.headers['x-claim-token'] || '').trim();
+    const payloadDigest = String(req.body?.payload_digest || '').trim() || undefined;
     res.json({
       data: await authorizeBrowserJob(req.params.id, req.workerScope, {
         claimToken,
+        payloadDigest,
         workerNameHint: nameHint,
       }),
     });
@@ -89,6 +96,7 @@ workerRouter.post('/social/browser/jobs/:id/authorize', async (req, res, next) =
 
 const browserResultSchema = z.object({
   ok: z.boolean(),
+  claim_token: z.string().max(200).optional(),
   url: z.string().max(500).optional(),
   error: z.string().max(2000).optional(),
   need_login: z.boolean().optional(),
@@ -101,8 +109,22 @@ workerRouter.post('/social/browser/jobs/:id/result', async (req, res, next) => {
     const body = browserResultSchema.parse(req.body || {});
     if (body.url && !/^https:\/\/(www\.|m\.|web\.)?facebook\.com\//i.test(body.url)) body.url = '';
     if (body.screenshot_url && !body.screenshot_url.startsWith('/uploads/')) body.screenshot_url = '';
-    await finishBrowserJob(req.params.id, body);
-    res.json({ data: { ok: true } });
+    const claimToken = String(body.claim_token || req.headers['x-claim-token'] || '').trim();
+    const outcome = await finishBrowserJob(req.params.id, body, {
+      workerScope: req.workerScope,
+      claimToken,
+    });
+    if (!outcome.accepted) {
+      res.status(outcome.http_status).json({
+        error: {
+          code: outcome.reason_code,
+          message: outcome.message,
+          needs_reconciliation: Boolean(outcome.needs_reconciliation),
+        },
+      });
+      return;
+    }
+    res.json({ data: { ok: true, reason_code: outcome.reason_code } });
   } catch (err) {
     next(err);
   }
@@ -1053,6 +1075,22 @@ workerRouter.post('/tasks/:id/review', async (req, res, next) => {
     const maxRework = settings.max_rework ?? 2;
 
     if (body.pass) {
+      // Step 07/48: Evidence-based verification BEFORE advancing to CEO_REVIEW
+      const evidence = verifyTaskCompletionEvidence(task);
+      if (!evidence.passed) {
+        const nextStatus: TaskStatus = evidence.recommended_status === 'BLOCKED' ? 'BLOCKED' : 'REWORK';
+        const updated = await repo.updateTask(task.id, { status: nextStatus });
+        await repo.addTaskLog({
+          task_id: task.id,
+          actor: body.actor,
+          action: 'REVIEW_EVIDENCE_FAILED',
+          note: `Chặn nghiệm thu ĐẠT (${evidence.reason_code}): ${evidence.message}`,
+        });
+        broadcastRealtime('tasks', 'UPDATE', task.id);
+        res.json({ data: updated, verification: evidence });
+        return;
+      }
+
       const updated = await repo.updateTask(task.id, { status: 'CEO_REVIEW' });
       await repo.addTaskLog({
         task_id: task.id,
@@ -2175,18 +2213,26 @@ workerRouter.post('/ceo-review/submit', async (req, res, next) => {
       if (task.status !== 'CEO_REVIEW') continue;
 
       const ceoRework = task.ceo_rework_count ?? 0;
-      if (d.decision === 'rework' && ceoRework < 1) {
+      // Step 07/48: NEVER auto-pass when CEO verdict is missing/invalid or rework limit is exhausted!
+      const resolved = resolveCeoTaskDecision({
+        decision: d.decision,
+        reason: d.reason,
+        ceoReworkCount: ceoRework,
+        maxCeoRework: 1,
+      });
+
+      if (resolved.outcome === 'rework') {
         reworkCount += 1;
         await repo.updateTask(task.id, {
           status: 'REWORK',
           ceo_rework_count: ceoRework + 1,
-          ceo_review_note: d.reason || 'AI CEO yêu cầu chỉnh sửa lại trước khi báo cáo Giám đốc.',
+          ceo_review_note: resolved.note,
         });
         await repo.addTaskLog({
           task_id: task.id,
           actor: 'AI CEO',
           action: 'CEO_REWORK',
-          note: `AI CEO trả lại (vòng CEO #${ceoRework + 1}): ${d.reason || 'Cần chỉnh sửa lại theo tiêu chí.'}`,
+          note: `AI CEO trả lại (vòng CEO #${ceoRework + 1}): ${resolved.note}`,
         });
         await repo.updateTask(task.id, { status: 'QUEUED' });
         await repo.addTaskLog({
@@ -2195,23 +2241,78 @@ workerRouter.post('/ceo-review/submit', async (req, res, next) => {
           action: 'REQUEUE_CEO_REWORK',
           note: 'Đưa lại vào QUEUED để xử lý yêu cầu chỉnh sửa của AI CEO.',
         });
-      } else {
-        approvedCount += 1;
-        const note =
-          d.decision === 'rework'
-            ? `Đã qua tối đa 1 vòng trả lại từ CEO — AI CEO nghiệm thu hoàn tất. ${d.reason || ''}`.trim()
-            : d.reason || 'AI CEO đã kiểm tra tổng thể và nghiệm thu đạt.';
+      } else if (resolved.outcome === 'blocked') {
+        reworkCount += 1;
         await repo.updateTask(task.id, {
+          status: 'BLOCKED',
+          ceo_review_note: `[${resolved.reason_code}] ${resolved.note}`,
+        });
+        await repo.addTaskLog({
+          task_id: task.id,
+          actor: 'AI CEO',
+          action: 'CEO_REVIEW_BLOCKED',
+          note: `Giữ phiếu chưa đạt (${resolved.reason_code}): ${resolved.note}`,
+        });
+        const escalation = await repo.createApproval({
+          project_id: task.project_id,
+          task_id: task.id,
+          title: `Cần Giám đốc kiểm tra: ${task.code} – ${task.title}`.slice(0, 180),
+          content: `Phiếu ${task.code} chưa đạt nghiệm thu (${resolved.reason_code}):\n${resolved.note}`,
+          plan_version: ceoRework + 1,
+          level: 'yellow',
+        });
+        broadcastRealtime('approvals', 'INSERT', escalation.id);
+      } else {
+        // Step 07/48: Verify real output evidence (MP4, channel publish verification, no internal instruction leak) BEFORE COMPLETED & Asset save!
+        let channelEvidence: ChannelPublishEvidence | null = null;
+        try {
+          const allPosts = await socialRepo.listPosts();
+          const linkedPost = allPosts.find((p) => p.source_task_id === task.id);
+          if (linkedPost) {
+            channelEvidence = {
+              status: linkedPost.status as ChannelPublishEvidence['status'],
+              external_id: linkedPost.external_id,
+              permalink_url: linkedPost.permalink_url || linkedPost.published_url,
+              visibility_verified: linkedPost.visibility_verified,
+            };
+          }
+        } catch {
+          // ignore DB lookup error when no linked social post
+        }
+
+        const evidence = verifyTaskCompletionEvidence(task, { channelEvidence });
+        if (!evidence.passed) {
+          reworkCount += 1;
+          const blockedStatus: TaskStatus = evidence.recommended_status === 'BLOCKED' ? 'BLOCKED' : 'REWORK';
+          await repo.updateTask(task.id, {
+            status: blockedStatus,
+            ceo_review_note: `[${evidence.reason_code}] ${evidence.message}`,
+          });
+          await repo.addTaskLog({
+            task_id: task.id,
+            actor: 'AI CEO',
+            action: 'CEO_EVIDENCE_REJECTED',
+            note: `Chặn đóng phiếu COMPLETED (${evidence.reason_code}): ${evidence.message}`,
+          });
+          broadcastRealtime('tasks', 'UPDATE', task.id);
+          continue;
+        }
+
+        approvedCount += 1;
+        const note = resolved.note;
+        const completedTask = await repo.updateTask(task.id, {
           status: 'COMPLETED',
           ceo_review_note: note,
         });
         invalidateAgentScoreCache();
-        // Tự động lưu mọi file & nội dung đầu ra đạt vào Kho tài sản dùng chung (không chặn luồng chính)
+        // Chỉ lưu Kho tài sản sau khi phiếu đã thực sự COMPLETED và qua kiểm tra bằng chứng
         void (async () => {
           try {
-            const proj = task.project_id ? await repo.getProject(task.project_id) : null;
-            const ag = task.assignee_agent_id ? (await repo.listAgents()).find((a) => a.id === task.assignee_agent_id) : null;
-            await assetRepo.saveFromApprovedTask(task, proj, ag?.name || 'AI');
+            const proj = completedTask.project_id ? await repo.getProject(completedTask.project_id) : null;
+            const ag = completedTask.assignee_agent_id
+              ? (await repo.listAgents()).find((a) => a.id === completedTask.assignee_agent_id)
+              : null;
+            await assetRepo.saveFromApprovedTask(completedTask, proj, ag?.name || 'AI');
           } catch {
             // non-blocking
           }
