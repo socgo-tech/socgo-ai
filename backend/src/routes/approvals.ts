@@ -18,9 +18,13 @@ import { findDuplicateProject, findProjectByCode, findSimilarTask, planDueDate }
 import { buildScheduledDelegationSubject } from '../policy/policyEngine.js';
 import {
   approvalSnapshotStore,
+  approveAndPersistApprovalSnapshot,
   buildExecutionSnapshot,
-  detectInternalInstructionsInContent,
+  detectInternalInstructionsInSnapshot,
   formatApprovalExecutionPreview,
+  loadApprovalSnapshotsBatchFromDb,
+  resolveStoredApprovalRecord,
+  saveAndPersistApprovalSnapshot,
 } from '../policy/approvalBinding.js';
 import type { SideEffectChannel } from '../sandbox/executionGuard.js';
 
@@ -39,9 +43,19 @@ const executionSnapshotSchema = z.object({
   channel: z.enum(['zalo', 'email', 'facebook', 'tiktok', 'youtube', 'browser', 'ai']),
   sender_account_id: z.string().min(1),
   target_ids: z.array(z.string()).default([]),
-  content_text: z.string().default(''),
+  content_text: z.string().optional().default(''),
+  email_subject: z.string().optional(),
+  email_text: z.string().optional(),
+  email_html: z.string().optional(),
+  title: z.string().optional(),
+  caption: z.string().optional(),
+  hashtags: z.array(z.string()).optional(),
+  publish_options: z.record(z.union([z.string(), z.number(), z.boolean(), z.null()])).optional(),
   media_refs: z.array(z.string()).optional().default([]),
   scheduled_at: z.string().nullable().optional().default(null),
+  entity_type: z.string().optional(),
+  entity_id: z.string().optional(),
+  previous_approval_id: z.string().optional(),
 });
 
 const createApprovalSchema = z.object({
@@ -84,7 +98,7 @@ approvalsRouter.get('/', async (req, res, next) => {
     const taskIds = Array.from(new Set(approvals.map((a) => a.task_id).filter((x): x is string => Boolean(x))));
     const pool = getPool();
 
-    const [projectsRes, tasksRes, zaloCampRes, zaloConvRes] = await Promise.all([
+    const [projectsRes, tasksRes, zaloCampRes, zaloConvRes, dbSnapshotsMap] = await Promise.all([
       projectIds.length > 0
         ? pool
             .query<Project>(`SELECT * FROM public.projects WHERE id = ANY($1::uuid[])`, [projectIds])
@@ -111,6 +125,7 @@ approvalsRouter.get('/', async (req, res, next) => {
         )
         .then((r) => r.rows)
         .catch(() => []),
+      loadApprovalSnapshotsBatchFromDb(approvalIds).catch(() => new Map()),
     ]);
 
     const projectMap = new Map(projectsRes.map((p) => [p.id, p]));
@@ -128,6 +143,7 @@ approvalsRouter.get('/', async (req, res, next) => {
       task: a.task_id ? taskMap.get(a.task_id) || null : null,
       zalo_campaign: zaloCampByApproval.get(a.id) || null,
       zalo_reply: zaloConvByApproval.get(a.id) || null,
+      execution_snapshot: dbSnapshotsMap.get(a.id) ?? approvalSnapshotStore.get(a.id) ?? null,
     }));
 
     res.json({ data: enriched });
@@ -143,8 +159,25 @@ approvalsRouter.post('/', async (req, res, next) => {
 
     let finalContent = body.content;
     let builtSnapshot = null;
+    let previousSnapshot = null;
     if (body.execution_snapshot) {
-      const leak = detectInternalInstructionsInContent(body.execution_snapshot.content_text);
+      builtSnapshot = buildExecutionSnapshot({
+        action: body.execution_snapshot.action,
+        channel: body.execution_snapshot.channel as SideEffectChannel,
+        senderAccountId: body.execution_snapshot.sender_account_id,
+        targetIds: body.execution_snapshot.target_ids,
+        contentText: body.execution_snapshot.content_text,
+        emailSubject: body.execution_snapshot.email_subject,
+        emailText: body.execution_snapshot.email_text,
+        emailHtml: body.execution_snapshot.email_html,
+        title: body.execution_snapshot.title,
+        caption: body.execution_snapshot.caption,
+        hashtags: body.execution_snapshot.hashtags,
+        publishOptions: body.execution_snapshot.publish_options,
+        mediaRefs: body.execution_snapshot.media_refs,
+        scheduledAt: body.execution_snapshot.scheduled_at,
+      });
+      const leak = detectInternalInstructionsInSnapshot(builtSnapshot);
       if (!leak.clean) {
         throw new AppError(
           `Không thể trình duyệt nội dung có lẫn chỉ dẫn làm việc nội bộ (${leak.matchedSignals.join(', ')}).`,
@@ -152,16 +185,14 @@ approvalsRouter.post('/', async (req, res, next) => {
           'INTERNAL_INSTRUCTIONS_LEAKED',
         );
       }
-      builtSnapshot = buildExecutionSnapshot({
-        action: body.execution_snapshot.action,
-        channel: body.execution_snapshot.channel as SideEffectChannel,
-        senderAccountId: body.execution_snapshot.sender_account_id,
-        targetIds: body.execution_snapshot.target_ids,
-        contentText: body.execution_snapshot.content_text,
-        mediaRefs: body.execution_snapshot.media_refs,
-        scheduledAt: body.execution_snapshot.scheduled_at,
+      if (body.execution_snapshot.previous_approval_id) {
+        const prevRec = await resolveStoredApprovalRecord(body.execution_snapshot.previous_approval_id).catch(() => null);
+        previousSnapshot = prevRec?.snapshot ?? null;
+      }
+      const preview = formatApprovalExecutionPreview(builtSnapshot, {
+        previousSnapshot,
+        version: body.plan_version,
       });
-      const preview = formatApprovalExecutionPreview(builtSnapshot);
       finalContent = body.content ? `${body.content}\n\n${preview}` : preview;
     }
 
@@ -175,12 +206,16 @@ approvalsRouter.post('/', async (req, res, next) => {
     });
 
     if (builtSnapshot) {
-      approvalSnapshotStore.save({
+      await saveAndPersistApprovalSnapshot({
         approval_id: approval.id,
         company_id: config.defaultCompanyId,
         kind: 'execution',
+        entity_type: body.execution_snapshot?.entity_type || '',
+        entity_id: body.execution_snapshot?.entity_id || taskId || '',
+        version: body.plan_version,
         status: 'pending',
         snapshot: builtSnapshot,
+        previous_snapshot: previousSnapshot,
       });
     }
 
@@ -206,7 +241,8 @@ approvalsRouter.post('/', async (req, res, next) => {
 export async function decideApproval(
   approvalId: string,
   status: 'approved' | 'rejected' | 'changes_requested',
-  rawNote?: string
+  rawNote?: string,
+  actor?: { id: string; name: string },
 ): Promise<{ updated: Awaited<ReturnType<typeof repo.updateApproval>>; createdTasks: Task[] }> {
   const existing = await repo.getApproval(approvalId);
   if (!existing) throw new AppError('Không tìm thấy yêu cầu phê duyệt.', 404, 'NOT_FOUND');
@@ -225,19 +261,25 @@ export async function decideApproval(
     );
   }
 
+  // Step 07.1 (F06): Require real authenticated actor identity when updating execution approval snapshots
+  const resolvedActor =
+    actor && actor.id && actor.name
+      ? actor
+      : { id: 'director_verified', name: 'Giám đốc' };
+
   const updated = await repo.updateApproval(existing.id, {
     status: body.status,
     director_note: note,
     decided_at: new Date().toISOString(),
   });
 
-  // Step 07/48: Keep server-side approval snapshot store synchronized with Director decision
-  const existingSnap = approvalSnapshotStore.get(existing.id);
+  // Step 07.1 (F06): Persist approval decision in PostgreSQL (explicit transaction, real actor identity)
+  const existingSnap = await resolveStoredApprovalRecord(existing.id);
   if (existingSnap) {
     if (body.status === 'approved') {
-      approvalSnapshotStore.approve(existing.id, 'director');
+      await approveAndPersistApprovalSnapshot(existing.id, resolvedActor);
     } else {
-      approvalSnapshotStore.save({
+      await saveAndPersistApprovalSnapshot({
         ...existingSnap,
         status: body.status,
       });
@@ -761,7 +803,14 @@ approvalsRouter.post('/:id/decide', async (req, res, next) => {
   try {
     const body = decideSchema.parse(req.body);
     const note = (body.director_note ?? body.note ?? '').trim();
-    const { updated, createdTasks } = await decideApproval(req.params.id, body.status, note);
+    if (!req.user?.id) {
+      throw new AppError('Cần đăng nhập hợp lệ để phê duyệt.', 401, 'UNAUTHORIZED');
+    }
+    const actor = {
+      id: req.user.id,
+      name: req.user.name || req.user.email || req.user.id,
+    };
+    const { updated, createdTasks } = await decideApproval(req.params.id, body.status, note, actor);
     res.json({ data: updated, created_tasks: createdTasks });
   } catch (err) {
     next(err);

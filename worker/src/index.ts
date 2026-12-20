@@ -961,7 +961,8 @@ async function handleCeoBatchReview(): Promise<void> {
       }
     }
 
-    const parsed = res.ok
+    const runSucceeded = Boolean(res.ok && !res.timedOut);
+    const parsed = runSucceeded
       ? extractJson<{
           decisions?: { task_id: string; decision: 'approve' | 'rework'; reason?: string }[];
           director_report?: string;
@@ -2840,15 +2841,17 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
           lesson?: { title?: string; content?: string; tags?: string[]; kind?: string };
         }>(revRes.stdout);
 
-        // Step 07/48: NEVER default Reviewer pass to revRes.ok when parsed JSON/boolean verdict is missing!
+        // Step 07.1 (F04): NEVER pass if Reviewer run failed, timed out, or boolean pass is missing!
         const hasValidVerdict = typeof parsedRev?.pass === 'boolean';
-        const pass = hasValidVerdict ? Boolean(parsedRev?.pass) : false;
+        const pass = Boolean(revRes.ok && !revRes.timedOut && hasValidVerdict && parsedRev?.pass === true);
         const note =
           parsedRev?.note ||
           (pass
             ? `${revActorLabel} xác nhận đạt tiêu chí.`
             : revRes.timedOut
-            ? 'AI Reviewer quá thời gian kiểm tra (3 phút).'
+            ? 'AI Reviewer quá thời gian kiểm tra (3 phút) — không thể nghiệm thu ĐẠT.'
+            : !revRes.ok
+            ? `${revActorLabel} gặp lỗi thực thi (exit=${revRes.exitCode}) — giữ phiếu chưa đạt.`
             : !hasValidVerdict
             ? `${revActorLabel} không trả về kết luận hợp lệ (thiếu boolean pass hoặc sai cấu trúc JSON) — giữ phiếu chưa đạt.`
             : revRes.stdout.slice(0, 400));

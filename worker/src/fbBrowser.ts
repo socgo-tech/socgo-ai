@@ -18,9 +18,13 @@ import { workerConfig } from './config.js';
 import { workerApi } from './api.js';
 import { detectInstalledTools, runCli } from './cliRunner.js';
 import { resolveEnvironmentPolicy } from './sandbox/envPolicy.js';
-import { executeBrowserJobWithGate, type BrowserJobExecutionDeps } from './fbBrowserGate.js';
+import {
+  computeWorkerBrowserPayloadDigest,
+  executeBrowserJobWithGate,
+  type BrowserJobExecutionDeps,
+} from './fbBrowserGate.js';
 
-export { executeBrowserJobWithGate, type BrowserJobExecutionDeps };
+export { computeWorkerBrowserPayloadDigest, executeBrowserJobWithGate, type BrowserJobExecutionDeps };
 
 const PROFILE_DIR = path.join(workerConfig.workspaceDir, 'fb-browser-profile');
 const JOBS_DIR = path.join(workerConfig.workspaceDir, 'fb-jobs');
@@ -71,8 +75,8 @@ interface Claimed {
   claim_token?: string;
   payload_digest?: string;
   job: { id: string; target_name: string; target_url: string; target_id: string | null };
-  post: { code: string; title: string };
-  account: { name: string; account_type: string; profile_url: string };
+  post: { code: string; title: string; scheduled_at?: string | null };
+  account: { id?: string; name: string; account_type: string; profile_url: string };
   text: string;
   media: string[];
 }
@@ -188,14 +192,43 @@ async function runJob(c: Claimed): Promise<void> {
   const mcpFile = path.join(jobDir, 'mcp.json');
   fs.writeFileSync(mcpFile, JSON.stringify(mcpConfig, null, 2), 'utf8');
 
-  // Step 06 & 07/48: Re-verify Backend Policy Engine + exact payload digest right BEFORE launching Playwright
+  // F02 item 6: Compute payload_digest directly from actual text + downloaded local files on disk
+  // (NEVER blindly echo c.payload_digest without verifying downloaded files!)
+  let computedDigest = '';
+  try {
+    computedDigest = computeWorkerBrowserPayloadDigest({
+      senderAccountId: c.account.id || '',
+      targetUrl: c.job.target_url || c.job.target_id || c.account.profile_url || '',
+      contentText: c.text,
+      mediaItems: c.media.map((ref, idx) => ({ ref, localPath: files[idx] })),
+      scheduledAt: c.post.scheduled_at ?? null,
+    });
+    if (c.payload_digest && c.payload_digest !== computedDigest) {
+      await api(`/worker/social/browser/jobs/${c.job.id}/result`, {
+        claim_token: c.claim_token || '',
+        payload_digest: computedDigest,
+        ok: false,
+        error: 'Tệp tải về trên máy Worker không khớp với mã băm phiên bản đã nhận khi claim — chặn đăng.',
+      });
+      return;
+    }
+  } catch (digestErr) {
+    await api(`/worker/social/browser/jobs/${c.job.id}/result`, {
+      claim_token: c.claim_token || '',
+      ok: false,
+      error: `Không thể tính payload_digest từ tệp thực tế trên đĩa: ${digestErr instanceof Error ? digestErr.message : digestErr}`,
+    });
+    return;
+  }
+
+  // Step 06 & 07.1 (F02): Re-verify Backend Policy Engine + freshly computed payload_digest right BEFORE launching Playwright
   const gate = await executeBrowserJobWithGate(c.job.id, {
     authorizeJob: (id) =>
-      api<{ allowed: boolean; decision: string; reason_code: string; message: string }>(
+      api<{ allowed: boolean; decision: string; reason_code: string; message: string; execution_mode?: string }>(
         `/worker/social/browser/jobs/${id}/authorize`,
         {
           claim_token: c.claim_token || '',
-          payload_digest: c.payload_digest || '',
+          payload_digest: computedDigest,
           workerName: NAME,
         },
       ),
@@ -203,6 +236,7 @@ async function runJob(c: Claimed): Promise<void> {
       api(`/worker/social/browser/jobs/${id}/result`, {
         ...payload,
         claim_token: c.claim_token || '',
+        payload_digest: computedDigest,
       }),
     runBrowserCli: () =>
       runCli('claude', buildPrompt(c, files), jobDir, JOB_TIMEOUT_MS, {
@@ -230,17 +264,19 @@ async function runJob(c: Claimed): Promise<void> {
 
   const parsed = parseResult(result.stdout);
   const payload = parsed
-    ? { ...parsed, screenshot_url }
+    ? { ...parsed, screenshot_url, uncertain_side_effect: Boolean(!parsed.ok && parsed.need_login) }
     : {
         ok: false,
         screenshot_url,
+        uncertain_side_effect: true,
         error: result.timedOut
-          ? 'Quá thời gian thao tác. Kiểm tra nhóm, nếu chưa có bài thì bấm Đăng lại.'
-          : `Claude không báo kết quả rõ ràng. Kiểm tra nhóm, nếu chưa có bài thì bấm Đăng lại. ${(result.stderr || '').slice(0, 300)}`,
+          ? 'Quá thời gian thao tác sau khi đã cấp quyền chạy trình duyệt — chuyển đối soát, không tự đăng lại.'
+          : `Claude không báo kết quả rõ ràng sau khi đã mở trình duyệt — chuyển đối soát. ${(result.stderr || '').slice(0, 300)}`,
       };
   await api(`/worker/social/browser/jobs/${c.job.id}/result`, {
     ...payload,
     claim_token: c.claim_token || '',
+    payload_digest: computedDigest,
   });
   if (payload.need_login) {
     log('!!! Facebook yêu cầu đăng nhập lại. Đóng cửa sổ này, chạy dang-nhap-facebook.bat, đăng nhập, rồi chạy lại start-facebook-browser.bat và bấm "Đã đăng nhập lại" trên ceo.socgo.vn.');

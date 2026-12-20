@@ -896,35 +896,46 @@ export function evaluateExecutionPolicy(
     );
   }
 
-  // Stage 5: Mandatory Approval Check (NEVER overrides DENY from Stages 1-4!)
-  // Exemption is decided ONLY by server-side policy (isServerApprovalExempt), never by defaulting approvalStatus='approved'.
+  // Stage 5: Mandatory Version-Bound Approval Check (NEVER overrides DENY from Stages 1-4!)
+  // F01: Version binding is MANDATORY for EVERY external action requiring approval (zero opt-in bypass!).
+  // Full Auto Approval NEVER overrides missing snapshot, version mismatch, plan/legacy approval, or DENY.
   const approval = input.approval || {};
   const exemptByServerPolicy = isServerApprovalExempt(actionStr as PolicyAction, effectiveSubject, input.entryPoint);
-  const needsApproval =
-    approval.requiresApproval ??
-    (!exemptByServerPolicy && (res.serverAutonomy === 'red' || def.defaultRequiresApproval));
+  const baseRequiresApproval = !exemptByServerPolicy && (res.serverAutonomy === 'red' || def.defaultRequiresApproval);
+  const needsApproval = def.isExternal
+    ? baseRequiresApproval || Boolean(approval.requiresApproval)
+    : approval.requiresApproval ?? baseRequiresApproval;
 
-  // Step 07/48: Always check internal instruction leaks when currentSnapshot is provided for outbound actions
-  if (approval.currentSnapshot && def.isExternal) {
-    const binding = verifyExecutionApprovalBinding({
-      approvalId: approval.approvalId,
-      companyId: effectiveSubject.companyId,
-      currentSnapshot: approval.currentSnapshot,
-      approvedRecordOverride: approval.approvedRecordOverride,
-      checkInternalLeak: true,
-    });
-    if (binding.reason_code === 'INTERNAL_INSTRUCTIONS_LEAKED') {
-      return finalize('DENY', 'INTERNAL_INSTRUCTIONS_LEAKED', binding.message, {
-        spoofDetected,
+  if (def.isExternal) {
+    // Always run leaked-internal-instruction check on ALL external actions (even server-exempt flows!)
+    if (approval.currentSnapshot) {
+      const binding = verifyExecutionApprovalBinding({
         approvalId: approval.approvalId,
+        companyId: effectiveSubject.companyId,
+        currentSnapshot: approval.currentSnapshot,
+        approvedRecordOverride: approval.approvedRecordOverride,
+        checkInternalLeak: true,
       });
-    }
-    if (needsApproval && !binding.ok) {
-      // Full auto-approve NEVER overrides DENY or substitutes for a version-bound execution approval!
-      return finalize(binding.decision, binding.reason_code as PolicyReasonCode, binding.message, {
-        spoofDetected,
-        approvalId: approval.approvalId,
-      });
+      if (binding.reason_code === 'INTERNAL_INSTRUCTIONS_LEAKED') {
+        return finalize('DENY', 'INTERNAL_INSTRUCTIONS_LEAKED', binding.message, {
+          spoofDetected,
+          approvalId: approval.approvalId,
+        });
+      }
+      if (needsApproval && !binding.ok) {
+        return finalize(binding.decision, binding.reason_code as PolicyReasonCode, binding.message, {
+          spoofDetected,
+          approvalId: approval.approvalId,
+        });
+      }
+    } else if (needsApproval) {
+      // F01: External action requiring approval WITHOUT a currentSnapshot -> MUST fail closed (APPROVAL_SNAPSHOT_MISSING)!
+      return finalize(
+        'REQUIRE_APPROVAL',
+        'APPROVAL_SNAPSHOT_MISSING',
+        'Hành động gửi/đăng ra ngoài bắt buộc phải có ảnh chụp phiên bản thực thi (execution snapshot) đã được phê duyệt.',
+        { spoofDetected, approvalId: approval.approvalId },
+      );
     }
   } else if (needsApproval) {
     const isApproved = approval.approvalStatus === 'approved' || Boolean(approval.fullAutoApproveEnabled);
@@ -932,7 +943,7 @@ export function evaluateExecutionPolicy(
       return finalize(
         'REQUIRE_APPROVAL',
         'APPROVAL_REQUIRED',
-        'Hành động hợp lệ trong phạm vi nhưng cần Giám đốc phê duyệt trước khi gọi adapter.',
+        'Hành động hợp lệ trong phạm vi nhưng cần Giám đốc phê duyệt trước khi thực thi.',
         { spoofDetected, approvalId: approval.approvalId },
       );
     }

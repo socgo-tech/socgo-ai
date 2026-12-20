@@ -21,6 +21,13 @@ import { extractSentMsgId, resetCampaignScheduleWait, triggerZaloSchedulerTick }
 import { describeMedia, mediaKindOf, writeMediaMeta } from './campaignMedia.js';
 import { getDirectoryPhoneFacets, queryDirectoryPhoneTargets } from '../business/directoryZaloTargets.js';
 import { buildDirectorSubject } from '../policy/policyEngine.js';
+import {
+  buildExecutionSnapshot,
+  detectInternalInstructionsInSnapshot,
+  formatApprovalExecutionPreview,
+  resolveStoredApprovalRecord,
+  saveAndPersistApprovalSnapshot,
+} from '../policy/approvalBinding.js';
 
 export const zaloRouter = Router();
 
@@ -418,6 +425,7 @@ zaloRouter.post('/campaigns', async (req, res, next) => {
     // Every outbound Zalo campaign is ALWAYS level = 'red' and starts in 'pending_approval' (unless explicit draft)
     const code = await zaloRepo.nextCampaignCode();
     let approvalId: string | null = null;
+    let zaloCampSnapshot = null;
     if (!body.draft) {
       const accounts = await zaloRepo.listAccounts();
       const selectedAccNames =
@@ -425,16 +433,38 @@ zaloRouter.post('/campaigns', async (req, res, next) => {
           ? accounts.filter((a) => body.account_ids.includes(a.id)).map((a) => a.name)
           : accounts.filter((a) => a.status === 'active' && a.enabled).map((a) => a.name);
 
+      const zaloAction =
+        body.task_type === 'friend'
+          ? 'zalo.friend_request'
+          : body.task_type === 'post' || body.task_type === 'group'
+          ? 'zalo.group_message'
+          : 'zalo.campaign_send';
+      zaloCampSnapshot = buildExecutionSnapshot({
+        action: zaloAction,
+        channel: 'zalo',
+        senderAccountId: body.account_ids[0] || 'zalo_pool',
+        targetIds: parsedTargets.map((t) => t.uid || t.group_id || t.phone || t.group_link || t.name || 'unknown'),
+        contentText: body.message_content,
+        mediaRefs: body.attachments || [],
+        scheduledAt: `${body.start_time}-${body.end_time}`,
+      });
+      const leak = detectInternalInstructionsInSnapshot(zaloCampSnapshot);
+      if (!leak.clean) {
+        throw new AppError(
+          `Không thể tạo chiến dịch Zalo chứa chỉ dẫn nội bộ (${leak.matchedSignals.join(', ')}).`,
+          400,
+          'INTERNAL_INSTRUCTIONS_LEAKED',
+        );
+      }
+
       const approvalSummary = [
         `Chiến dịch Zalo (${code}): ${body.title}`,
         `Loại tác vụ: ${TASK_TYPE_LABELS[body.task_type] || body.task_type}`,
-        `Số đối tượng: ${parsedTargets.length} đối tượng`,
         `Nguồn đối tượng: ${body.target_source || 'Danh sách đã chọn'}`,
         `Tài khoản sử dụng: ${selectedAccNames.length > 0 ? selectedAccNames.join(', ') : 'Chưa chọn tài khoản online'}`,
         `Khung giờ: ${body.start_time}–${body.end_time} (UTC+7) · Trần nội bộ: ${body.daily_limit} lượt/tài khoản/ngày`,
         '',
-        'Nội dung xem trước:',
-        body.message_content,
+        formatApprovalExecutionPreview(zaloCampSnapshot),
       ].join('\n');
 
       const approval = await repo.createApproval({
@@ -469,6 +499,19 @@ zaloRouter.post('/campaigns', async (req, res, next) => {
       distribution_mode: body.distribution_mode,
       created_by: body.created_by,
     });
+
+    if (approvalId && zaloCampSnapshot) {
+      await saveAndPersistApprovalSnapshot({
+        approval_id: approvalId,
+        company_id: config.defaultCompanyId,
+        kind: 'execution',
+        entity_type: 'zalo_campaign',
+        entity_id: campaign.id,
+        version: 1,
+        status: 'pending',
+        snapshot: zaloCampSnapshot,
+      });
+    }
 
     let finalCampaign = campaign;
     if (approvalId && !body.draft) {
@@ -658,21 +701,61 @@ zaloRouter.patch('/campaigns/:id', async (req, res, next) => {
     let approval = camp.approval_id ? await repo.getApproval(camp.approval_id) : null;
     const needsReapproval = contentChanged && camp.status !== 'draft' && hasWorkLeft;
     if (needsReapproval) {
-      // Nội dung gửi ra ngoài đã đổi -> luôn cần Giám đốc duyệt lại (mức đỏ)
+      // Nội dung gửi ra ngoài đã đổi -> luôn cần Giám đốc duyệt lại (mức đỏ) kèm snapshot phiên bản mới & diff
       const newVersion = (camp.approved_version || 1) + 1;
       const title = fields.title ?? camp.title;
+      const prevRec = camp.approval_id
+        ? await resolveStoredApprovalRecord(camp.approval_id).catch(() => null)
+        : null;
+      const reapprovalSnap = buildExecutionSnapshot({
+        action:
+          camp.task_type === 'friend'
+            ? 'zalo.friend_request'
+            : camp.task_type === 'post' || camp.task_type === 'group'
+            ? 'zalo.group_message'
+            : 'zalo.campaign_send',
+        channel: 'zalo',
+        senderAccountId: (fields.account_ids ?? camp.account_ids)[0] || 'zalo_pool',
+        targetIds: (Array.isArray(camp.targets) ? camp.targets : []).map(
+          (t) => t.uid || t.group_id || t.phone || t.group_link || t.name || 'unknown',
+        ),
+        contentText: fields.message_content ?? camp.message_content,
+        mediaRefs: fields.attachments ?? camp.attachments ?? [],
+        scheduledAt: `${fields.start_time ?? camp.start_time}-${fields.end_time ?? camp.end_time}`,
+      });
+      const leak = detectInternalInstructionsInSnapshot(reapprovalSnap);
+      if (!leak.clean) {
+        throw new AppError(
+          `Không thể cập nhật nội dung Zalo chứa chỉ dẫn nội bộ (${leak.matchedSignals.join(', ')}).`,
+          400,
+          'INTERNAL_INSTRUCTIONS_LEAKED',
+        );
+      }
+
       approval = await repo.createApproval({
         title: `[Kênh Zalo] ${camp.code} – ${title} (sửa lần ${newVersion - 1})`,
         content: [
           `Chiến dịch Zalo (${camp.code}) đã được sửa nội dung, cần duyệt lại trước khi gửi tiếp.`,
           `Cách chạy sau khi duyệt: ${mode === 'restart' ? 'Chạy lại từ đầu' : 'Chạy tiếp từ người tiếp theo'}`,
-          `Số đối tượng: ${targetCount}`,
           '',
-          'Nội dung mới:',
-          fields.message_content ?? camp.message_content,
+          formatApprovalExecutionPreview(reapprovalSnap, {
+            previousSnapshot: prevRec?.snapshot ?? null,
+            version: newVersion,
+          }),
         ].join('\n'),
         level: 'red',
         plan_version: newVersion,
+      });
+      await saveAndPersistApprovalSnapshot({
+        approval_id: approval.id,
+        company_id: config.defaultCompanyId,
+        kind: 'execution',
+        entity_type: 'zalo_campaign',
+        entity_id: camp.id,
+        version: newVersion,
+        status: 'pending',
+        snapshot: reapprovalSnap,
+        previous_snapshot: prevRec?.snapshot ?? null,
       });
       patch.approval_id = approval.id;
       patch.approved_version = newVersion;
@@ -1104,11 +1187,37 @@ zaloRouter.post('/inbox/:id/send-reply', async (req, res, next) => {
         : '';
 
     if (mode === 'request_approval') {
+      const replySnap = buildExecutionSnapshot({
+        action: conv.conversation_type === 'GROUP' ? 'zalo.group_message' : 'zalo.direct_message',
+        channel: 'zalo',
+        senderAccountId: acc.id,
+        targetIds: [conv.peer_id],
+        contentText: text || '',
+        mediaRefs: safeAttachments.map((a) => a.localPath),
+      });
+      const leak = detectInternalInstructionsInSnapshot(replySnap);
+      if (!leak.clean) {
+        throw new AppError(
+          `Không thể trình duyệt phản hồi Zalo chứa chỉ dẫn nội bộ (${leak.matchedSignals.join(', ')}).`,
+          400,
+          'INTERNAL_INSTRUCTIONS_LEAKED',
+        );
+      }
       const approval = await repo.createApproval({
         title: `[Zalo CSKH] Trả lời ${conv.peer_name} (qua ${acc.name})`,
-        content: `Khách hàng: ${conv.peer_name}\nTài khoản Zalo: ${acc.name}\nTin nhắn khách gần nhất: ${conv.last_message || '—'}\n\nNội dung AI CSKH gợi ý trả lời:\n${text || '[Đính kèm]'}${attSummary}`,
+        content: `Khách hàng: ${conv.peer_name}\nTài khoản Zalo: ${acc.name}\nTin nhắn khách gần nhất: ${conv.last_message || '—'}\n\n${formatApprovalExecutionPreview(replySnap)}`,
         level: 'red',
         plan_version: 1,
+      });
+      await saveAndPersistApprovalSnapshot({
+        approval_id: approval.id,
+        company_id: config.defaultCompanyId,
+        kind: 'execution',
+        entity_type: 'zalo_reply',
+        entity_id: conv.id,
+        version: 1,
+        status: 'pending',
+        snapshot: replySnap,
       });
       const updated = await zaloRepo.updateConversation(conv.id, {
         ai_suggested_reply: text,

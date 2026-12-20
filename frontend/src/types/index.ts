@@ -204,6 +204,52 @@ export interface WorkerRecord {
   created_at: string;
 }
 
+export interface ApprovalMediaSnapshotItem {
+  ref: string;
+  sha256: string;
+  order: number;
+}
+
+export interface ApprovalExecutionSnapshotData {
+  schema_version: string;
+  action: string;
+  channel: string;
+  entity_type?: string;
+  entity_id?: string;
+  sender_account_id: string;
+  target_ids: string[];
+  content_text: string;
+  email_subject?: string;
+  email_text?: string;
+  email_html?: string;
+  title?: string;
+  caption?: string;
+  hashtags?: string[];
+  publish_options?: Record<string, string | number | boolean | null>;
+  media_refs: string[];
+  media_items?: ApprovalMediaSnapshotItem[];
+  scheduled_at: string | null;
+}
+
+export interface ApprovalExecutionSnapshotRecord {
+  approval_id: string;
+  company_id: string;
+  kind: 'execution' | 'plan' | 'legacy';
+  entity_type?: string;
+  entity_id?: string;
+  version?: number;
+  status: ApprovalStatus;
+  snapshot: ApprovalExecutionSnapshotData | null;
+  digest: string;
+  previous_digest?: string;
+  previous_snapshot?: ApprovalExecutionSnapshotData | null;
+  changed_fields?: string[];
+  approved_by_id?: string;
+  approved_by_name?: string;
+  approved_at?: string;
+  created_at: string;
+}
+
 export interface Approval {
   id: string;
   company_id: string;
@@ -221,6 +267,7 @@ export interface Approval {
   task?: Task | null;
   zalo_campaign?: ZaloCampaign | null;
   zalo_reply?: ZaloConversation | null;
+  execution_snapshot?: ApprovalExecutionSnapshotRecord | null;
 }
 
 export interface PlanAllocation {

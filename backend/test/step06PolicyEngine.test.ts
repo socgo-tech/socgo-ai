@@ -17,6 +17,12 @@ import {
   type PolicyEntryPoint,
   type ServerVerifiedSubject,
 } from '../src/policy/policyEngine.js';
+import {
+  approvalSnapshotStore,
+  buildExecutionSnapshot,
+  computeExecutionSnapshotDigest,
+} from '../src/policy/approvalBinding.js';
+import type { SideEffectChannel } from '../src/sandbox/executionGuard.js';
 import { resolveEnvironmentPolicy } from '../src/sandbox/envPolicy.js';
 import { SandboxAuditStore } from '../src/sandbox/executionGuard.js';
 import { app } from '../src/index.js';
@@ -36,6 +42,52 @@ import type { FacebookGraphClient } from '../src/social/facebookGraphClient.js';
 
 const SANDBOX_ENV = resolveEnvironmentPolicy({ SOCGO_ENV: 'sandbox', DRY_RUN: '1', NODE_ENV: 'test' });
 const PROD_REAL_ENV = resolveEnvironmentPolicy({ SOCGO_ENV: 'production', DRY_RUN: '0', NODE_ENV: 'production' });
+
+/** Helper for Step 06 happy-path fixtures under Step 07.1 mandatory version-bound approval */
+function makeApprovedBinding(params: {
+  approvalId: string;
+  companyId: string;
+  action: string;
+  channel: SideEffectChannel;
+  senderAccountId: string;
+  targetId: string;
+  contentText?: string;
+  emailSubject?: string;
+  emailText?: string;
+  emailHtml?: string;
+  title?: string;
+  caption?: string;
+  hashtags?: string[];
+  publishOptions?: Record<string, string | number | boolean | null>;
+  mediaRefs?: string[];
+}) {
+  const snap = buildExecutionSnapshot({
+    action: params.action,
+    channel: params.channel,
+    senderAccountId: params.senderAccountId,
+    targetIds: [params.targetId],
+    contentText: params.contentText,
+    emailSubject: params.emailSubject,
+    emailText: params.emailText,
+    emailHtml: params.emailHtml,
+    title: params.title,
+    caption: params.caption,
+    hashtags: params.hashtags,
+    publishOptions: params.publishOptions,
+    mediaRefs: params.mediaRefs || [],
+    scheduledAt: null,
+  });
+  const rec = approvalSnapshotStore.save({
+    approval_id: params.approvalId,
+    company_id: params.companyId,
+    kind: 'execution',
+    status: 'approved',
+    snapshot: snap,
+    approved_by_id: 'dir_fixture',
+    approved_by_name: 'Giám đốc Fixture',
+  });
+  return { currentSnapshot: snap, approvedRecordOverride: rec, approvalId: params.approvalId };
+}
 
 const MARKETING_AGENT: ServerVerifiedSubject = {
   actorType: 'ai_agent',
@@ -154,7 +206,7 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
 
     for (const r of results) {
       expect(r.decision).toBe('REQUIRE_APPROVAL');
-      expect(r.reason_code).toBe('APPROVAL_REQUIRED');
+      expect(r.reason_code).toBe('APPROVAL_SNAPSHOT_MISSING');
       expect(r.recommended_task_status).toBe('PENDING_APPROVAL');
     }
   });
@@ -275,7 +327,7 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
     });
 
     expect(res.policy.decision).toBe('REQUIRE_APPROVAL');
-    expect(res.policy.reason_code).toBe('APPROVAL_REQUIRED');
+    expect(res.policy.reason_code).toBe('APPROVAL_SNAPSHOT_MISSING');
     expect(res.policy.recommended_task_status).toBe('PENDING_APPROVAL');
     expect(res.policy.approval_id).toBe('appr_fb_101');
     expect(res.executed).toBe(false);
@@ -383,6 +435,18 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
     let realCalls = 0;
     let isRevokedInDb = false;
 
+    const p06Binding = makeApprovedBinding({
+      approvalId: 'appr_p06_email',
+      companyId: 'comp_socgo_test',
+      action: 'email.campaign_send',
+      channel: 'email',
+      senderAccountId: 'email_acc_01',
+      targetId: 'sim_lead@sandbox.local',
+      emailSubject: 'P06 Campaign',
+      emailText: 'Hello',
+      emailHtml: '<p>Hello</p>',
+    });
+
     // Step 1: Scheduled when permission is still valid -> ALLOW
     const atSchedule = evaluateExecutionPolicy(
       {
@@ -404,7 +468,7 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
           targetId: 'sim_lead@sandbox.local',
           serverAutonomy: 'red',
         },
-        approval: { approvalStatus: 'approved' },
+        approval: { approvalStatus: 'approved', ...p06Binding },
         livePermissionLookup: () => ({ revoked: isRevokedInDb }),
         policyOverride: SANDBOX_ENV,
       },
@@ -649,6 +713,23 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
           }
         : MARKETING_AGENT;
 
+      const ch: SideEffectChannel = r.action.startsWith('zalo')
+        ? 'zalo'
+        : r.action.startsWith('email')
+        ? 'email'
+        : r.action === 'facebook.browser_post'
+        ? 'browser'
+        : 'facebook';
+      const rBinding = makeApprovedBinding({
+        approvalId: `appr_p09_${r.label}`,
+        companyId: 'comp_socgo_test',
+        action: r.action,
+        channel: ch,
+        senderAccountId: r.senderAccountId,
+        targetId: r.targetId,
+        contentText: `Nội dung hợp lệ P09 ${r.label}`,
+      });
+
       // Allowed (simulated in Sandbox)
       const okRes = await executeWithPolicyAndSandbox({
         policyInput: {
@@ -662,7 +743,7 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
             targetId: r.targetId,
             serverAutonomy: 'red',
           },
-          approval: { approvalStatus: 'approved' },
+          approval: { approvalStatus: 'approved', ...rBinding },
           policyOverride: SANDBOX_ENV,
         },
         simulatedAdapter: () => {
@@ -720,6 +801,17 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
     let fakeCalls = 0;
     let realCalls = 0;
 
+    const p10FbBinding = makeApprovedBinding({
+      approvalId: 'appr_p10_fb',
+      companyId: 'comp_socgo_test',
+      action: 'facebook.publish_page',
+      channel: 'facebook',
+      senderAccountId: 'page_socgo_official',
+      targetId: 'page_socgo_official',
+      title: 'P10 Post',
+      caption: 'P10 Caption',
+    });
+
     // With simulatedAdapter present -> executed in simulated mode, 0 real calls
     const withSim = await executeWithPolicyAndSandbox({
       policyInput: {
@@ -733,7 +825,7 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
           targetId: 'page_socgo_official',
           serverAutonomy: 'red',
         },
-        approval: { approvalStatus: 'approved', fullAutoApproveEnabled: true },
+        approval: { approvalStatus: 'approved', fullAutoApproveEnabled: true, ...p10FbBinding },
         policyOverride: SANDBOX_ENV,
       },
       simulatedAdapter: () => {
@@ -754,6 +846,17 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
     expect(fakeCalls).toBe(1);
     expect(realCalls).toBe(0);
 
+    const p10TikTokBinding = makeApprovedBinding({
+      approvalId: 'appr_p10_tt',
+      companyId: 'comp_socgo_test',
+      action: 'tiktok.upload_video',
+      channel: 'tiktok',
+      senderAccountId: 'page_socgo_official',
+      targetId: 'page_socgo_official',
+      title: 'P10 Video',
+      caption: 'P10 TikTok',
+    });
+
     // Without simulatedAdapter -> fail-closed BLOCKED, NOT reported as simulated, 0 real calls
     const withoutSim = await executeWithPolicyAndSandbox({
       policyInput: {
@@ -770,7 +873,7 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
           targetId: 'page_socgo_official',
           serverAutonomy: 'red',
         },
-        approval: { approvalStatus: 'approved' },
+        approval: { approvalStatus: 'approved', ...p10TikTokBinding },
         policyOverride: SANDBOX_ENV,
       },
       // intentionally omit simulatedAdapter
@@ -896,7 +999,7 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
       expect(directRes.ok).toBe(true);
       expect((directRes as { simulated?: boolean }).simulated).toBe(true);
 
-      // 3. Scheduled campaign WITHOUT approvalStatus -> REQUIRE_APPROVAL (no default approved!)
+      // 3. Scheduled campaign WITHOUT approvalStatus -> REQUIRE_APPROVAL (APPROVAL_SNAPSHOT_MISSING!)
       await expect(
         zaloPersonalService.sendFriendRequest('zalo_acc_01', {
           userId: 'sim_uid_123',
@@ -909,9 +1012,18 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
             verifiedAccountOverride: verifiedZaloAcc,
           },
         }),
-      ).rejects.toThrow(/APPROVAL_REQUIRED/);
+      ).rejects.toThrow(/APPROVAL_SNAPSHOT_MISSING/);
 
-      // 4. Scheduled campaign WITH approved status -> simulated in Sandbox, 0 SDK calls
+      // 4. Scheduled campaign WITH approved execution snapshot -> simulated in Sandbox, 0 SDK calls
+      const friendBinding = makeApprovedBinding({
+        approvalId: 'appr_camp_01',
+        companyId: config.defaultCompanyId,
+        action: 'zalo.friend_request',
+        channel: 'zalo',
+        senderAccountId: 'zalo_acc_01',
+        targetId: 'sim_uid_123',
+        contentText: 'Kết bạn mô phỏng',
+      });
       const friendRes = await zaloPersonalService.sendFriendRequest('zalo_acc_01', {
         userId: 'sim_uid_123',
         message: 'Kết bạn mô phỏng',
@@ -919,7 +1031,8 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
           entryPoint: 'scheduler',
           subject: campDelegation,
           approvalStatus: 'approved',
-          approvalId: 'appr_camp_01',
+          approvalId: friendBinding.approvalId,
+          approvedRecordOverride: friendBinding.approvedRecordOverride,
           policyOverride: SANDBOX_ENV,
           emergencyStopStateOverride: 'inactive',
           verifiedAccountOverride: verifiedZaloAcc,
@@ -1014,7 +1127,17 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
     })!;
 
     try {
-      // 1. Sandbox simulated with valid delegation + approval -> 0 SDK calls
+      // 1. Sandbox simulated with valid delegation + approved execution snapshot -> 0 SDK calls
+      const vidBinding = makeApprovedBinding({
+        approvalId: 'appr_zalo_vid_01',
+        companyId: config.defaultCompanyId,
+        action: 'zalo.direct_message',
+        channel: 'zalo',
+        senderAccountId: 'zalo_acc_01',
+        targetId: 'sim_peer_01',
+        contentText: 'Video mô phỏng',
+        mediaRefs: ['/tmp/sim-video.mp4'],
+      });
       const simVid = await zaloPersonalService.sendVideoFile('zalo_acc_01', 'sim_peer_01', {
         videoPath: '/tmp/sim-video.mp4',
         msg: 'Video mô phỏng',
@@ -1022,6 +1145,8 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
           entryPoint: 'scheduler',
           subject: campDelegation,
           approvalStatus: 'approved',
+          approvalId: vidBinding.approvalId,
+          approvedRecordOverride: vidBinding.approvedRecordOverride,
           policyOverride: SANDBOX_ENV,
           emergencyStopStateOverride: 'inactive',
           verifiedAccountOverride: verifiedZaloAcc,
@@ -1116,7 +1241,7 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
       }),
     ).rejects.toThrow(/ACTOR_UNVERIFIED/);
 
-    // 2. Campaign send WITHOUT approvalStatus (proves default 'approved' is removed!) -> REQUIRE_APPROVAL
+    // 2. Campaign send WITHOUT approved snapshot (proves default 'approved' is removed!) -> REQUIRE_APPROVAL
     await expect(
       sendAccountEmail({
         account: fakeEmailAcc,
@@ -1131,7 +1256,7 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
           policyOverride: SANDBOX_ENV,
         },
       }),
-    ).rejects.toThrow(/APPROVAL_REQUIRED/);
+    ).rejects.toThrow(/APPROVAL_SNAPSHOT_MISSING/);
 
     // 3. Unverified account (missing company_id) even with Director subject -> DENIED (ACCOUNT_OUT_OF_SCOPE)
     await expect(
@@ -1182,7 +1307,18 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
     });
     expect(autoReplySend.messageId).toMatch(/^<sim_email_/);
 
-    // 6. Approved campaign in Sandbox -> simulated messageId, 0 SMTP calls
+    // 6. Approved campaign with matching execution snapshot in Sandbox -> simulated messageId, 0 SMTP calls
+    const emailBinding = makeApprovedBinding({
+      approvalId: 'appr_email_01',
+      companyId: config.defaultCompanyId,
+      action: 'email.campaign_send',
+      channel: 'email',
+      senderAccountId: 'email_acc_01',
+      targetId: 'sim_lead@sandbox.local',
+      emailSubject: 'Đã duyệt mô phỏng',
+      emailText: '',
+      emailHtml: '<p>Test</p>',
+    });
     const simRes = await sendAccountEmail({
       account: fakeEmailAcc,
       to: 'sim_lead@sandbox.local',
@@ -1193,7 +1329,8 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
         action: 'email.campaign_send',
         subject: campDelegation,
         approvalStatus: 'approved',
-        approvalId: 'appr_email_01',
+        approvalId: emailBinding.approvalId,
+        approvedRecordOverride: emailBinding.approvedRecordOverride,
         emergencyStopStateOverride: 'inactive',
         policyOverride: SANDBOX_ENV,
       },
@@ -1321,6 +1458,16 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
     let permissionRevokedAfterClaim = false;
 
     // Step 1: Claim time (still authorized)
+    const browserBinding = makeApprovedBinding({
+      approvalId: 'appr_int_browser',
+      companyId: 'comp_socgo_test',
+      action: 'facebook.browser_post',
+      channel: 'browser',
+      senderAccountId: 'fb_personal_acc_01',
+      targetId: 'https://www.facebook.com/groups/sim_group_01',
+      contentText: 'Bài đăng trình duyệt hợp lệ',
+    });
+
     const atClaim = evaluateExecutionPolicy(
       {
         entryPoint: 'browser_job',
@@ -1339,7 +1486,7 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
           targetId: 'https://www.facebook.com/groups/sim_group_01',
           serverAutonomy: 'red',
         },
-        approval: { requiresApproval: true, approvalStatus: 'approved' },
+        approval: { requiresApproval: true, approvalStatus: 'approved', ...browserBinding },
         livePermissionLookup: () => ({ revoked: permissionRevokedAfterClaim }),
         policyOverride: PROD_REAL_ENV,
       },
@@ -1452,19 +1599,33 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
         }),
       ).rejects.toThrow(/TOOL_NOT_ALLOWED/);
 
-      // 3. Unapproved draft post with valid delegation -> blocked BEFORE Meta Graph Client
+      // 3. Unapproved draft post with valid delegation -> blocked BEFORE Meta Graph Client (APPROVAL_SNAPSHOT_MISSING)
       await expect(
         publishToPage(fakeAcc, draftPost, spyClient, {
           entryPoint: 'scheduler',
           subject: fbDelegation,
         }),
-      ).rejects.toThrow(/APPROVAL_REQUIRED/);
+      ).rejects.toThrow(/APPROVAL_SNAPSHOT_MISSING/);
 
-      // 4. Approved post in Sandbox env with valid delegation -> simulated, permalink_url='', 0 Meta calls
+      // 4. Approved post with matching execution snapshot in Sandbox env -> simulated, permalink_url='', 0 Meta calls
+      const fbBinding = makeApprovedBinding({
+        approvalId: 'appr_int_fb_01',
+        companyId: config.defaultCompanyId,
+        action: 'facebook.publish_page',
+        channel: 'facebook',
+        senderAccountId: 'acc_fb_01',
+        targetId: 'sim_page_103234',
+        title: approvedPost.title,
+        caption: approvedPost.caption,
+        hashtags: [],
+        publishOptions: { content_type: 'post', privacy: 'public' },
+      });
       const simRes = await publishToPage(fakeAcc, approvedPost, spyClient, {
         entryPoint: 'scheduler',
         subject: fbDelegation,
         approvalStatus: 'approved',
+        approvalId: fbBinding.approvalId,
+        approvedRecordOverride: fbBinding.approvedRecordOverride,
       });
       expect(simRes.id).toMatch(/^sim_fb_post_/);
       expect(simRes.permalink_url).toBe('');
@@ -1526,47 +1687,74 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
     const getPostSpy = vi.spyOn(socialRepo, 'getPost').mockResolvedValue({
       id: 'post_fixture_01',
       status: 'scheduled',
+      title: 'Fixture Post',
+      caption: 'Bài thử INT-BROWSER-ENDPOINT',
+      hashtags: [],
+      media_urls: [],
+      scheduled_at: null,
+      approval_id: 'appr_browser_fixture_01',
       source_task_id: 'task_fixture_01',
     } as unknown as SocialPost);
 
     try {
       revokeBrowserJobLease('job_fixture_01');
+      const epSnap = buildExecutionSnapshot({
+        action: 'facebook.browser_post',
+        channel: 'browser',
+        senderAccountId: 'fb_acc_fixture_01',
+        targetIds: ['https://www.facebook.com/groups/sim_grp_01'],
+        contentText: 'Bài thử INT-BROWSER-ENDPOINT',
+        mediaRefs: [],
+        scheduledAt: null,
+      });
+      const epDigest = computeExecutionSnapshotDigest(epSnap);
+      approvalSnapshotStore.save({
+        approval_id: 'appr_browser_fixture_01',
+        company_id: config.defaultCompanyId,
+        kind: 'execution',
+        status: 'approved',
+        snapshot: epSnap,
+      });
 
       // 1. Unclaimed job (status='queued') -> DENIED (PERMISSION_REVOKED)
       const resUnclaimed = await request(app)
         .post('/api/worker/social/browser/jobs/job_fixture_01/authorize')
         .set('x-worker-token', 'synthetic-pc-worker-token')
         .set('x-socgo-env', 'sandbox')
-        .send({ workerName: 'PC-Worker-A' });
+        .send({ workerName: 'PC-Worker-A', payload_digest: epDigest });
       expect(resUnclaimed.status).toBe(200);
       expect(resUnclaimed.body.data.allowed).toBe(false);
       expect(resUnclaimed.body.data.reason_code).toBe('PERMISSION_REVOKED');
 
       // 2. Claimed job (status='running') by PC Worker A -> server issues claim_token_A
       dbJobStatus = 'running';
-      const claimTokenA = issueBrowserJobLease('job_fixture_01', {
-        serviceScope: 'pc_worker',
-        companyId: config.defaultCompanyId,
-        env: 'sandbox',
-        allowedTools: ['browser'],
-      });
+      const claimTokenA = issueBrowserJobLease(
+        'job_fixture_01',
+        {
+          serviceScope: 'pc_worker',
+          companyId: config.defaultCompanyId,
+          env: 'sandbox',
+          allowedTools: ['browser'],
+        },
+        epDigest,
+      );
 
       // 3. PC Worker B (SAME pc_worker token!) tries to authorize WITHOUT claim_token_A -> DENIED (JOB_LEASE_MISMATCH)
       const resWorkerBNoToken = await request(app)
         .post('/api/worker/social/browser/jobs/job_fixture_01/authorize')
         .set('x-worker-token', 'synthetic-pc-worker-token')
         .set('x-socgo-env', 'sandbox')
-        .send({ workerName: 'PC-Worker-B', claim_token: 'lease_wrong_token_from_worker_b' });
+        .send({ workerName: 'PC-Worker-B', claim_token: 'lease_wrong_token_from_worker_b', payload_digest: epDigest });
       expect(resWorkerBNoToken.status).toBe(200);
       expect(resWorkerBNoToken.body.data.allowed).toBe(false);
       expect(resWorkerBNoToken.body.data.reason_code).toBe('JOB_LEASE_MISMATCH');
 
-      // 4. PC Worker A WITH valid claim_token_A passes lease & policy check (in Sandbox -> decision=ALLOW, execution_mode=simulated, allowed=false so real browser never opens!)
+      // 4. PC Worker A WITH valid claim_token_A & payload_digest passes policy check (in Sandbox -> decision=ALLOW, execution_mode=simulated, allowed=false so real browser never opens!)
       const resWorkerAValid = await request(app)
         .post('/api/worker/social/browser/jobs/job_fixture_01/authorize')
         .set('x-worker-token', 'synthetic-pc-worker-token')
         .set('x-socgo-env', 'sandbox')
-        .send({ workerName: 'PC-Worker-A', claim_token: claimTokenA });
+        .send({ workerName: 'PC-Worker-A', claim_token: claimTokenA, payload_digest: epDigest });
       expect(resWorkerAValid.status).toBe(200);
       expect(resWorkerAValid.body.data.decision).toBe('ALLOW');
       expect(resWorkerAValid.body.data.reason_code).toBe('ALLOWED_SIMULATED');
@@ -1577,18 +1765,28 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
         .post('/api/worker/social/browser/jobs/job_fixture_01/authorize')
         .set('x-worker-token', 'synthetic-vps-worker-token')
         .set('x-socgo-env', 'sandbox')
-        .send({ workerName: 'PC-Worker-A-Spoofed', claim_token: claimTokenA });
+        .send({ workerName: 'PC-Worker-A-Spoofed', claim_token: claimTokenA, payload_digest: epDigest });
       expect(resWrongScope.status).toBe(200);
       expect(resWrongScope.body.data.allowed).toBe(false);
       expect(resWrongScope.body.data.reason_code).toBe('TOOL_NOT_ALLOWED');
 
-      // 6. Account revoked after claim -> PC Worker A DENIED (PERMISSION_REVOKED)
+      // 6. Account revoked after claim (fresh lease) -> PC Worker A DENIED (PERMISSION_REVOKED)
       accEnabled = false;
+      const claimTokenA2 = issueBrowserJobLease(
+        'job_fixture_01',
+        {
+          serviceScope: 'pc_worker',
+          companyId: config.defaultCompanyId,
+          env: 'sandbox',
+          allowedTools: ['browser'],
+        },
+        epDigest,
+      );
       const resRevoked = await request(app)
         .post('/api/worker/social/browser/jobs/job_fixture_01/authorize')
         .set('x-worker-token', 'synthetic-pc-worker-token')
         .set('x-socgo-env', 'sandbox')
-        .send({ workerName: 'PC-Worker-A', claim_token: claimTokenA });
+        .send({ workerName: 'PC-Worker-A', claim_token: claimTokenA2, payload_digest: epDigest });
       expect(resRevoked.status).toBe(200);
       expect(resRevoked.body.data.allowed).toBe(false);
       expect(resRevoked.body.data.reason_code).toBe('PERMISSION_REVOKED');
@@ -1600,7 +1798,7 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
         .post('/api/worker/social/browser/jobs/job_fixture_01/authorize')
         .set('x-worker-token', 'synthetic-pc-worker-token')
         .set('x-socgo-env', 'sandbox')
-        .send({ workerName: 'PC-Worker-A', claim_token: claimTokenA });
+        .send({ workerName: 'PC-Worker-A', claim_token: claimTokenA2, payload_digest: epDigest });
       expect(resUnverifiedEmergency.status).toBe(200);
       expect(resUnverifiedEmergency.body.data.allowed).toBe(false);
       expect(resUnverifiedEmergency.body.data.reason_code).toBe('EMERGENCY_STATE_UNVERIFIED');

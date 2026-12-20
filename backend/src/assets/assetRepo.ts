@@ -7,7 +7,8 @@ import { getPool } from '../db/pgClient.js';
 import type { Project, Task } from '../types.js';
 import { resolveGeminiApiKey } from '../routes/settings.js';
 import { uploadRefToPath } from '../utils/uploadRefs.js';
-import { verifyTaskCompletionEvidence } from '../policy/taskVerification.js';
+import { taskRequiresActualPublish, verifyTaskCompletionEvidence } from '../policy/taskVerification.js';
+import { loadServerTaskChannelEvidences } from '../policy/taskEvidenceLoader.js';
 
 export type AssetKind = 'video' | 'anh' | 'bai_viet' | 'kich_ban' | 'prompt';
 
@@ -439,9 +440,15 @@ export const assetRepo = {
    * Tự lưu mọi file (video/ảnh) và nội dung đầu ra khi phiếu được nghiệm thu Đạt. Không lưu trùng nhờ SHA-256.
    */
   async saveFromApprovedTask(task: Task, project: Project | null, agentName: string): Promise<AssetRecord[]> {
-    // Step 07/48: Never save uncompleted or evidence-failed outputs to shared Asset Library
+    // Step 07.1 (F03 & F04): Never save uncompleted or evidence-failed outputs to shared Asset Library
     if (task.status !== 'COMPLETED') return [];
-    const evidence = verifyTaskCompletionEvidence(task);
+    const channelCheck = taskRequiresActualPublish(task)
+      ? await loadServerTaskChannelEvidences(task.id)
+      : { evidences: [], lookupError: false };
+    const evidence = verifyTaskCompletionEvidence(task, {
+      channelEvidences: channelCheck.evidences,
+      evidenceLookupError: channelCheck.lookupError,
+    });
     if (!evidence.passed) return [];
 
     const saved: AssetRecord[] = [];

@@ -3,7 +3,11 @@ import { getPool } from '../db/pgClient.js';
 import { decideApproval } from '../routes/approvals.js';
 import { broadcastRealtime } from './realtime.js';
 import { logInfo, logWarn } from './logger.js';
-import { isEmergencyStopActive } from '../emergency/emergencyService.js';
+import { readEmergencyStopState } from '../emergency/emergencyService.js';
+import {
+  detectInternalInstructionsInSnapshot,
+  resolveStoredApprovalRecord,
+} from '../policy/approvalBinding.js';
 
 /**
  * Chế độ Tự động phê duyệt khi Giám đốc không phản hồi:
@@ -33,17 +37,40 @@ export function isFullAutoApproveEnabled(settings: {
 
 export async function autoApproveIfFullMode(approvalId: string, reason?: string): Promise<boolean> {
   try {
-    // Step 06/48: Full auto-approve NEVER overrides Emergency Stop
-    if (await isEmergencyStopActive()) {
-      logWarn('autoApproveIfFullMode bị chặn vì đang bật Dừng khẩn cấp', { approvalId });
+    // Step 06/07.1: Full auto-approve NEVER overrides Emergency Stop (active or unverified!)
+    const emergency = await readEmergencyStopState();
+    if (emergency.state !== 'inactive') {
+      logWarn('autoApproveIfFullMode bị chặn vì Dừng khẩn cấp đang bật hoặc chưa xác minh', {
+        approvalId,
+        state: emergency.state,
+      });
       return false;
     }
     const settings = await repo.getSettings();
     if (!isFullAutoApproveEnabled(settings)) return false;
+
+    // F01: Full auto-approve NEVER approves execution records with missing snapshot or leaked internal instructions
+    const snapRec = await resolveStoredApprovalRecord(approvalId).catch(() => null);
+    if (snapRec?.kind === 'execution') {
+      if (!snapRec.snapshot || !snapRec.digest) {
+        logWarn('autoApproveIfFullMode bị chặn vì thiếu snapshot thực thi hợp lệ', { approvalId });
+        return false;
+      }
+      const leak = detectInternalInstructionsInSnapshot(snapRec.snapshot);
+      if (!leak.clean) {
+        logWarn('autoApproveIfFullMode bị chặn vì phát hiện chỉ dẫn nội bộ trong nội dung xuất bản', {
+          approvalId,
+          signals: leak.matchedSignals,
+        });
+        return false;
+      }
+    }
+
     await decideApproval(
       approvalId,
       'approved',
-      reason || 'Tự duyệt toàn bộ đang bật — hệ thống tự phê duyệt ngay, không hiển thị chờ duyệt lại.'
+      reason || 'Tự duyệt toàn bộ đang bật — hệ thống tự phê duyệt ngay, không hiển thị chờ duyệt lại.',
+      { id: 'system_auto_approve', name: 'Chính sách Tự động phê duyệt' },
     );
     return true;
   } catch (err) {
@@ -104,8 +131,9 @@ export async function runAutoApproveTick(): Promise<number> {
 
     const settings = await repo.getSettings();
     if (settings.auto_approve_all === false) return 0;
-    // Step 06/48: Auto-approve scheduler NEVER overrides Emergency Stop
-    if (await isEmergencyStopActive()) return 0;
+    // Step 06/07.1: Auto-approve scheduler NEVER overrides Emergency Stop (active or unverified!)
+    const emergency = await readEmergencyStopState();
+    if (emergency.state !== 'inactive') return 0;
 
     const delayMinutes = Math.max(0, Math.floor(Number(settings.auto_approve_delay_minutes ?? 0) || 0));
     const scope = normalizeAutoApproveScope(settings.auto_approve_scope);
@@ -130,7 +158,15 @@ export async function runAutoApproveTick(): Promise<number> {
 
     for (const a of due) {
       try {
-        await decideApproval(a.id, 'approved', autoNote);
+        const snapRec = await resolveStoredApprovalRecord(a.id).catch(() => null);
+        if (snapRec?.kind === 'execution') {
+          if (!snapRec.snapshot || !snapRec.digest) continue;
+          if (!detectInternalInstructionsInSnapshot(snapRec.snapshot).clean) continue;
+        }
+        await decideApproval(a.id, 'approved', autoNote, {
+          id: 'system_auto_approve',
+          name: 'Chính sách Tự động phê duyệt',
+        });
         count += 1;
         logInfo('Auto-approve: đã duyệt', {
           approvalId: a.id,

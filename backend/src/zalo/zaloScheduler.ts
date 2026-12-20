@@ -460,7 +460,8 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
           allowedTargetIds: friendTargetId ? [friendTargetId] : undefined,
           active: camp.status === 'running',
         }),
-        approvalStatus: (camp.status === 'running' && camp.approval_id ? 'approved' : 'none') as 'approved' | 'none',
+        // F01: Never infer approved solely from camp.status === 'running'; rely strictly on stored version-bound approval snapshot
+        approvalStatus: 'none' as const,
         approvalId: camp.approval_id || null,
       };
       const friendGreeting = splitZaloMessageParts(finalMsg, 5).join(' ') || finalMsg;
@@ -516,7 +517,7 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
           allowedTargetIds: [gid],
           active: camp.status === 'running',
         }),
-        approvalStatus: camp.status === 'running' && camp.approval_id ? 'approved' : 'none',
+        approvalStatus: 'none' as const,
         approvalId: camp.approval_id || null,
       });
       sendOk = true;
@@ -540,7 +541,7 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
           allowedTargetIds: [threadId],
           active: camp.status === 'running',
         }),
-        approvalStatus: camp.status === 'running' && camp.approval_id ? 'approved' : 'none',
+        approvalStatus: 'none' as const,
         approvalId: camp.approval_id || null,
       });
       sendOk = true;

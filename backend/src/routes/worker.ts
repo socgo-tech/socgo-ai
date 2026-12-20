@@ -27,9 +27,10 @@ import { decideApproval } from './approvals.js';
 import { authorizeBrowserJob, claimBrowserJob, finishBrowserJob } from '../social/browserJobs.js';
 import {
   resolveCeoTaskDecision,
+  taskRequiresActualPublish,
   verifyTaskCompletionEvidence,
-  type ChannelPublishEvidence,
 } from '../policy/taskVerification.js';
+import { loadServerTaskChannelEvidences } from '../policy/taskEvidenceLoader.js';
 import { isFlowRunnerOnline, resolveGeminiApiKey, resolveOpenAiApiKey } from './settings.js';
 import { getAllAgentScores, invalidateAgentScoreCache } from '../utils/agentScoring.js';
 import { recurringRepo } from '../recurring/recurringRepo.js';
@@ -97,10 +98,12 @@ workerRouter.post('/social/browser/jobs/:id/authorize', async (req, res, next) =
 const browserResultSchema = z.object({
   ok: z.boolean(),
   claim_token: z.string().max(200).optional(),
+  payload_digest: z.string().max(200).optional(),
   url: z.string().max(500).optional(),
   error: z.string().max(2000).optional(),
   need_login: z.boolean().optional(),
   pending_review: z.boolean().optional(),
+  uncertain_side_effect: z.boolean().optional(),
   screenshot_url: z.string().max(500).optional(),
 });
 
@@ -110,9 +113,11 @@ workerRouter.post('/social/browser/jobs/:id/result', async (req, res, next) => {
     if (body.url && !/^https:\/\/(www\.|m\.|web\.)?facebook\.com\//i.test(body.url)) body.url = '';
     if (body.screenshot_url && !body.screenshot_url.startsWith('/uploads/')) body.screenshot_url = '';
     const claimToken = String(body.claim_token || req.headers['x-claim-token'] || '').trim();
+    const payloadDigest = String(body.payload_digest || '').trim() || undefined;
     const outcome = await finishBrowserJob(req.params.id, body, {
       workerScope: req.workerScope,
       claimToken,
+      payloadDigest,
     });
     if (!outcome.accepted) {
       res.status(outcome.http_status).json({
@@ -1075,8 +1080,14 @@ workerRouter.post('/tasks/:id/review', async (req, res, next) => {
     const maxRework = settings.max_rework ?? 2;
 
     if (body.pass) {
-      // Step 07/48: Evidence-based verification BEFORE advancing to CEO_REVIEW
-      const evidence = verifyTaskCompletionEvidence(task);
+      // Step 07.1 (F03 & F04): Shared authoritative evidence verification BEFORE advancing to CEO_REVIEW
+      const channelCheck = taskRequiresActualPublish(task)
+        ? await loadServerTaskChannelEvidences(task.id)
+        : { evidences: [], lookupError: false };
+      const evidence = verifyTaskCompletionEvidence(task, {
+        channelEvidences: channelCheck.evidences,
+        evidenceLookupError: channelCheck.lookupError,
+      });
       if (!evidence.passed) {
         const nextStatus: TaskStatus = evidence.recommended_status === 'BLOCKED' ? 'BLOCKED' : 'REWORK';
         const updated = await repo.updateTask(task.id, { status: nextStatus });
@@ -2263,24 +2274,14 @@ workerRouter.post('/ceo-review/submit', async (req, res, next) => {
         });
         broadcastRealtime('approvals', 'INSERT', escalation.id);
       } else {
-        // Step 07/48: Verify real output evidence (MP4, channel publish verification, no internal instruction leak) BEFORE COMPLETED & Asset save!
-        let channelEvidence: ChannelPublishEvidence | null = null;
-        try {
-          const allPosts = await socialRepo.listPosts();
-          const linkedPost = allPosts.find((p) => p.source_task_id === task.id);
-          if (linkedPost) {
-            channelEvidence = {
-              status: linkedPost.status as ChannelPublishEvidence['status'],
-              external_id: linkedPost.external_id,
-              permalink_url: linkedPost.permalink_url || linkedPost.published_url,
-              visibility_verified: linkedPost.visibility_verified,
-            };
-          }
-        } catch {
-          // ignore DB lookup error when no linked social post
-        }
-
-        const evidence = verifyTaskCompletionEvidence(task, { channelEvidence });
+        // Step 07.1 (F03 & F04): Shared authoritative evidence check (ALL linked posts/browser jobs, fail-closed on DB error!)
+        const channelCheck = taskRequiresActualPublish(task)
+          ? await loadServerTaskChannelEvidences(task.id)
+          : { evidences: [], lookupError: false };
+        const evidence = verifyTaskCompletionEvidence(task, {
+          channelEvidences: channelCheck.evidences,
+          evidenceLookupError: channelCheck.lookupError,
+        });
         if (!evidence.passed) {
           reworkCount += 1;
           const blockedStatus: TaskStatus = evidence.recommended_status === 'BLOCKED' ? 'BLOCKED' : 'REWORK';

@@ -36,6 +36,12 @@ import {
   type VideoPlatform,
 } from './videoPublishers.js';
 import type { SocialPlatform, SocialPostEditEntry } from './types.js';
+import {
+  buildExecutionSnapshot,
+  detectInternalInstructionsInSnapshot,
+  formatApprovalExecutionPreview,
+  saveAndPersistApprovalSnapshot,
+} from '../policy/approvalBinding.js';
 
 export const socialRouter = Router();
 
@@ -1056,7 +1062,46 @@ socialRouter.post('/posts', async (req, res, next) => {
     const body = createPostsSchema.parse(req.body);
 
     let approvalId: string | null = null;
+    let builtSocialSnapshot = null;
     if (body.submit_for_approval) {
+      const primaryPlatform = body.platforms[0] || 'facebook';
+      const primaryAction =
+        primaryPlatform === 'youtube'
+          ? 'youtube.upload_video'
+          : primaryPlatform === 'tiktok'
+          ? 'tiktok.upload_video'
+          : 'facebook.publish_page';
+      const primaryAccountId = body.account_map[primaryPlatform] || '';
+      let primaryTargets = primaryPlatform === 'facebook' ? body.target_ids : [];
+      if (primaryAccountId && primaryTargets.length === 0) {
+        const acc = await socialRepo.getAccount(primaryAccountId).catch(() => null);
+        if (acc?.platform_account_id) primaryTargets = [acc.platform_account_id];
+        else primaryTargets = [primaryAccountId];
+      }
+      builtSocialSnapshot = buildExecutionSnapshot({
+        action: primaryAction,
+        channel: primaryPlatform,
+        senderAccountId: primaryAccountId || 'unassigned',
+        targetIds: primaryTargets,
+        title: body.title,
+        caption: body.caption,
+        hashtags: body.hashtags,
+        publishOptions: {
+          content_type: body.content_type,
+          privacy: body.privacy,
+        },
+        mediaRefs: body.media_urls,
+        scheduledAt: body.scheduled_at || null,
+      });
+      const leak = detectInternalInstructionsInSnapshot(builtSocialSnapshot);
+      if (!leak.clean) {
+        throw new AppError(
+          `Không thể trình duyệt bài MXH chứa chỉ dẫn nội bộ (${leak.matchedSignals.join(', ')}).`,
+          400,
+          'INTERNAL_INSTRUCTIONS_LEAKED',
+        );
+      }
+
       const projects = await repo.listProjects();
       const platformLabel = body.platforms
         .map((p) => (p === 'facebook' ? 'Facebook' : p === 'tiktok' ? 'TikTok' : 'YouTube'))
@@ -1067,10 +1112,8 @@ socialRouter.post('/posts', async (req, res, next) => {
         title: `[MXH · ${platformLabel}] Duyệt đăng nội dung: "${body.title}"`,
         content: [
           `Kênh đăng: ${platformLabel} (${body.content_type}).`,
-          body.scheduled_at
-            ? `Lịch đăng dự kiến: ${new Date(body.scheduled_at).toLocaleString('vi-VN')}.`
-            : 'Đăng ngay sau khi duyệt.',
-          `Nội dung:\n${body.caption.slice(0, 600)}`,
+          '',
+          formatApprovalExecutionPreview(builtSocialSnapshot),
         ].join('\n'),
         plan_version: 1,
         level: 'red',
@@ -1101,6 +1144,19 @@ socialRouter.post('/posts', async (req, res, next) => {
         source_task_id: body.source_task_id || null,
       });
       createdPosts.push(p);
+    }
+
+    if (approvalId && builtSocialSnapshot) {
+      await saveAndPersistApprovalSnapshot({
+        approval_id: approvalId,
+        company_id: config.defaultCompanyId,
+        kind: 'execution',
+        entity_type: 'social_post',
+        entity_id: createdPosts[0]?.id || '',
+        version: 1,
+        status: 'pending',
+        snapshot: builtSocialSnapshot,
+      });
     }
 
     if (approvalId) {

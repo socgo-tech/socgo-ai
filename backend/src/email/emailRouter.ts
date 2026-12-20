@@ -18,11 +18,18 @@ import {
   injectTrackingIntoHtml,
   resolvePublicTrackingBase,
   sendAccountEmail,
+  stripHtmlToText,
   syncAccountInboxReplies,
   verifyEmailCredentials,
 } from './emailService.js';
 import { handleAutoReplyForInbound, triggerEmailSchedulerTick } from './emailScheduler.js';
 import { buildDirectorSubject } from '../policy/policyEngine.js';
+import {
+  buildExecutionSnapshot,
+  detectInternalInstructionsInSnapshot,
+  formatApprovalExecutionPreview,
+  saveAndPersistApprovalSnapshot,
+} from '../policy/approvalBinding.js';
 import { config } from '../config.js';
 
 // 1x1 transparent GIF (43 bytes)
@@ -513,6 +520,27 @@ emailRouter.post('/campaigns', async (req, res, next) => {
       }))
     );
 
+    const firstStep = body.steps[0];
+    const campSnapshot = buildExecutionSnapshot({
+      action: 'email.campaign_send',
+      channel: 'email',
+      senderAccountId: body.account_ids[0] || 'email_pool',
+      targetIds: body.targets.map((t) => t.email),
+      emailSubject: firstStep?.subject || body.title,
+      emailText: stripHtmlToText(firstStep?.body_html || ''),
+      emailHtml: firstStep?.body_html || '',
+      mediaRefs: [],
+      scheduledAt: null,
+    });
+    const leak = detectInternalInstructionsInSnapshot(campSnapshot);
+    if (!leak.clean) {
+      throw new AppError(
+        `Không thể tạo chiến dịch Email chứa chỉ dẫn nội bộ (${leak.matchedSignals.join(', ')}).`,
+        400,
+        'INTERNAL_INSTRUCTIONS_LEAKED',
+      );
+    }
+
     // Always require CEO/Director Level-RED approval -> once approved, auto-runs & auto-replies 100%!
     const projects = await repo.listProjects();
     const approval = await repo.createApproval({
@@ -524,7 +552,8 @@ emailRouter.post('/campaigns', async (req, res, next) => {
         `Tự động dừng khi trả lời: ${body.stop_on_reply ? 'Có' : 'Không'} · Tự động trả lời AI 100%: ${
           body.auto_reply_enabled ? 'BẬT' : 'TẮT'
         }.`,
-        `Tiêu đề bước 1: ${body.steps[0]?.subject}`,
+        '',
+        formatApprovalExecutionPreview(campSnapshot),
       ].join('\n'),
       plan_version: 1,
       level: 'red',
@@ -534,6 +563,17 @@ emailRouter.post('/campaigns', async (req, res, next) => {
       ...body,
       status: 'pending_approval',
       approval_id: approval.id,
+    });
+
+    await saveAndPersistApprovalSnapshot({
+      approval_id: approval.id,
+      company_id: config.defaultCompanyId,
+      kind: 'execution',
+      entity_type: 'email_campaign',
+      entity_id: campaign.id,
+      version: 1,
+      status: 'pending',
+      snapshot: campSnapshot,
     });
 
     let finalCampaign = campaign;

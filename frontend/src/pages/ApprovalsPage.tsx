@@ -21,7 +21,220 @@ import {
   type AutoApproveScope,
 } from '@/lib/autoApprove';
 import { ZALO_TASK_TYPE_LABELS } from '@/components/ZaloNavTabs';
-import type { Approval, ApprovalStatus } from '@/types';
+import type { Approval, ApprovalExecutionSnapshotRecord, ApprovalStatus } from '@/types';
+
+function ExecutionSnapshotPreview({ record }: { record: ApprovalExecutionSnapshotRecord }) {
+  const [targetSearch, setTargetSearch] = useState('');
+  const [showAllTargets, setShowAllTargets] = useState(false);
+  const [showHtmlSource, setShowHtmlSource] = useState(false);
+
+  const snap = record.snapshot;
+  if (!snap) return null;
+
+  const allTargets = Array.isArray(snap.target_ids) ? snap.target_ids : [];
+  const filteredTargets = targetSearch.trim()
+    ? allTargets.filter((t) => t.toLowerCase().includes(targetSearch.trim().toLowerCase()))
+    : allTargets;
+  const visibleTargets = showAllTargets ? filteredTargets : filteredTargets.slice(0, 25);
+  const mediaItems =
+    Array.isArray(snap.media_items) && snap.media_items.length > 0
+      ? snap.media_items
+      : (snap.media_refs || []).map((ref, idx) => ({ ref, order: idx, sha256: '' }));
+  const changedFields = Array.isArray(record.changed_fields) ? record.changed_fields : [];
+
+  return (
+    <div
+      className="stack"
+      style={{
+        gap: 12,
+        padding: 12,
+        borderRadius: 10,
+        border: '1px solid var(--border)',
+        background: 'var(--bg-soft, #f8fafc)',
+      }}
+    >
+      <div className="between wrap" style={{ gap: 8 }}>
+        <div className="row wrap" style={{ gap: 6 }}>
+          <span className="badge" style={{ fontWeight: 600 }}>
+            Phiên bản v{record.version ?? 1}
+          </span>
+          <span className="tiny muted" style={{ fontFamily: 'monospace' }}>
+            {record.digest}
+          </span>
+        </div>
+        {record.approved_by_name && (
+          <span className="tiny muted">
+            Người duyệt: <strong>{record.approved_by_name}</strong> ({record.approved_by_id})
+          </span>
+        )}
+      </div>
+
+      {changedFields.length > 0 && (
+        <div
+          style={{
+            padding: '8px 10px',
+            borderRadius: 8,
+            background: '#fffbeb',
+            border: '1px solid #fde68a',
+            fontSize: 12,
+          }}
+        >
+          <strong>Thay đổi so với bản đã duyệt trước:</strong> {changedFields.join(', ')}
+          {record.previous_digest ? (
+            <div className="tiny muted" style={{ fontFamily: 'monospace', marginTop: 2 }}>
+              Bản cũ: {record.previous_digest}
+            </div>
+          ) : null}
+        </div>
+      )}
+
+      <div className="ap-kv-grid">
+        <div>
+          <span className="tiny muted">Hành động & Kênh</span>
+          <div className="strong small">
+            {snap.action} ({snap.channel})
+          </div>
+        </div>
+        <div>
+          <span className="tiny muted">Tài khoản gửi / Kênh</span>
+          <div className="strong small" style={{ wordBreak: 'break-all' }}>
+            {snap.sender_account_id}
+          </div>
+        </div>
+        <div>
+          <span className="tiny muted">Lịch dự kiến</span>
+          <div className="strong small">{snap.scheduled_at || 'Ngay sau khi duyệt'}</div>
+        </div>
+        <div>
+          <span className="tiny muted">Tổng đích nhận</span>
+          <div className="strong small">{allTargets.length} đích (đầy đủ)</div>
+        </div>
+      </div>
+
+      <div>
+        <div className="between wrap" style={{ gap: 6, marginBottom: 6 }}>
+          <div className="ap-sec-label" style={{ marginBottom: 0 }}>
+            Danh sách đích nhận ({filteredTargets.length}/{allTargets.length})
+          </div>
+          {allTargets.length > 10 && (
+            <input
+              type="text"
+              className="field"
+              style={{ maxWidth: 220, padding: '4px 8px', fontSize: 12 }}
+              placeholder="Lọc người nhận..."
+              value={targetSearch}
+              onChange={(e) => setTargetSearch(e.target.value)}
+            />
+          )}
+        </div>
+        <div
+          className="ap-content-box"
+          style={{ maxHeight: showAllTargets ? 320 : 140, overflowY: 'auto', fontSize: 12 }}
+        >
+          {visibleTargets.length === 0 ? (
+            <span className="muted">(Không có đích nhận khớp bộ lọc)</span>
+          ) : (
+            visibleTargets.map((t, idx) => (
+              <div key={`${t}-${idx}`} style={{ padding: '2px 0' }}>
+                {idx + 1}. {t}
+              </div>
+            ))
+          )}
+        </div>
+        {filteredTargets.length > 25 && (
+          <button
+            type="button"
+            className="btn ghost sm"
+            style={{ marginTop: 4 }}
+            onClick={() => setShowAllTargets((v) => !v)}
+          >
+            {showAllTargets
+              ? 'Thu gọn danh sách'
+              : `Xem đủ toàn bộ ${filteredTargets.length} đích nhận`}
+          </button>
+        )}
+      </div>
+
+      {snap.channel === 'email' ? (
+        <div className="stack" style={{ gap: 10 }}>
+          <div>
+            <div className="ap-sec-label">Tiêu đề Email (Subject)</div>
+            <div className="ap-content-box">{snap.email_subject || '(trống)'}</div>
+          </div>
+          <div>
+            <div className="ap-sec-label">Nội dung Plain Text (đầy đủ)</div>
+            <div className="ap-content-box">{snap.email_text || snap.content_text || '(trống)'}</div>
+          </div>
+          <div>
+            <div className="between" style={{ marginBottom: 4 }}>
+              <div className="ap-sec-label" style={{ marginBottom: 0 }}>
+                Nội dung HTML Email (đầy đủ)
+              </div>
+              <button
+                type="button"
+                className="btn ghost sm"
+                onClick={() => setShowHtmlSource((v) => !v)}
+              >
+                {showHtmlSource ? 'Ẩn mã HTML' : 'Xem mã nguồn HTML đầy đủ'}
+              </button>
+            </div>
+            <div
+              className="ap-content-box"
+              style={{
+                fontFamily: 'monospace',
+                fontSize: 12,
+                whiteSpace: 'pre-wrap',
+                maxHeight: showHtmlSource ? 400 : 160,
+                overflowY: 'auto',
+              }}
+            >
+              {snap.email_html || '(trống)'}
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="stack" style={{ gap: 8 }}>
+          {snap.title && (
+            <div>
+              <div className="ap-sec-label">Tiêu đề</div>
+              <div className="ap-content-box">{snap.title}</div>
+            </div>
+          )}
+          {snap.hashtags && snap.hashtags.length > 0 && (
+            <div>
+              <div className="ap-sec-label">Hashtags</div>
+              <div className="ap-content-box">{snap.hashtags.join(' ')}</div>
+            </div>
+          )}
+          <div>
+            <div className="ap-sec-label">Nội dung thực thi (đầy đủ)</div>
+            <div className="ap-content-box">{snap.caption || snap.content_text || '(trống)'}</div>
+          </div>
+        </div>
+      )}
+
+      {mediaItems.length > 0 && (
+        <div>
+          <div className="ap-sec-label">
+            Tệp đính kèm theo đúng thứ tự ({mediaItems.length} tệp)
+          </div>
+          <div className="ap-content-box" style={{ fontSize: 12 }}>
+            {mediaItems.map((m) => (
+              <div key={`${m.order}-${m.ref}`} style={{ padding: '3px 0', wordBreak: 'break-all' }}>
+                <strong>#{m.order + 1}</strong> {m.ref}
+                {m.sha256 ? (
+                  <span className="tiny muted" style={{ fontFamily: 'monospace', marginLeft: 6 }}>
+                    [sha256: {m.sha256.slice(0, 16)}…]
+                  </span>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
 
 const DELAY_PRESETS = AUTO_APPROVE_DELAY_OPTIONS;
 const PRESET_VALUES = AUTO_APPROVE_PRESET_VALUES;
@@ -603,6 +816,10 @@ export function ApprovalsPage() {
 
               {/* Body Content */}
               <div className="ap-detail-body">
+                {active.execution_snapshot?.snapshot && (
+                  <ExecutionSnapshotPreview record={active.execution_snapshot} />
+                )}
+
                 {active.zalo_campaign ? (
                   <div className="stack" style={{ gap: 16 }}>
                     <div className="ap-kv-grid">

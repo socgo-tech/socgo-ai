@@ -25,7 +25,8 @@ import {
 } from '../policy/policyEngine.js';
 import {
   buildExecutionSnapshot,
-  detectInternalInstructionsInContent,
+  detectInternalInstructionsInSnapshot,
+  resolveStoredApprovalRecord,
   type StoredApprovalRecord,
 } from '../policy/approvalBinding.js';
 import { decideSideEffect } from '../sandbox/executionGuard.js';
@@ -343,36 +344,44 @@ async function enforceVideoPublishPolicy(
     );
   }
 
-  const captionMessage = buildMessage(post);
-  const leakCheck = detectInternalInstructionsInContent(captionMessage);
+  const subject: ServerVerifiedSubject | null = policyContext?.subject ?? null;
+  const action = platform === 'youtube' ? 'youtube.upload_video' : 'tiktok.upload_video';
+
+  // F01 + F05: ALWAYS construct full structured video snapshot (no opt-in flag, never infer approved from status!)
+  const currentSnapshot = buildExecutionSnapshot({
+    action,
+    channel: platform,
+    senderAccountId: acc.id,
+    targetIds: [channelTargetId],
+    title: post.title || '',
+    caption: post.caption || '',
+    hashtags: post.hashtags || [],
+    publishOptions: {
+      content_type: post.content_type || 'short',
+      privacy: post.privacy || 'public',
+    },
+    mediaRefs: post.media_urls || [],
+    scheduledAt: post.scheduled_at || null,
+  });
+
+  const leakCheck = detectInternalInstructionsInSnapshot(currentSnapshot);
   if (!leakCheck.clean) {
     throw new SocialApiError(
-      `Chặn đăng ${platform} (INTERNAL_INSTRUCTIONS_LEAKED): Mô tả video chứa chỉ dẫn nội bộ (${leakCheck.matchedSignals.join(', ')}).`,
+      `Chặn đăng ${platform} (INTERNAL_INSTRUCTIONS_LEAKED): Nội dung video chứa chỉ dẫn nội bộ (${leakCheck.matchedSignals.join(', ')}).`,
     );
   }
 
-  const subject: ServerVerifiedSubject | null = policyContext?.subject ?? null;
-  const action = platform === 'youtube' ? 'youtube.upload_video' : 'tiktok.upload_video';
-  const currentSnapshot =
-    policyContext?.enforceVersionBinding || policyContext?.approvedRecordOverride !== undefined
-      ? buildExecutionSnapshot({
-          action,
-          channel: platform,
-          senderAccountId: acc.id,
-          targetIds: [channelTargetId],
-          contentText: `${post.title || ''}\n${captionMessage}`.trim(),
-          mediaRefs: post.media_urls || [],
-          scheduledAt: post.scheduled_at || null,
-        })
-      : undefined;
-
-  const derivedApprovalStatus =
-    policyContext?.approvalStatus ??
-    (currentSnapshot
-      ? 'none'
-      : post.status === 'scheduled' || post.status === 'publishing' || post.status === 'approved'
-      ? 'approved'
-      : 'none');
+  let resolvedApprovedRecord: StoredApprovalRecord | null = null;
+  try {
+    resolvedApprovedRecord = await resolveStoredApprovalRecord(
+      policyContext?.approvalId ?? post.approval_id ?? null,
+      policyContext?.approvedRecordOverride,
+    );
+  } catch (dbErr) {
+    throw new SocialApiError(
+      `Chặn đăng ${platform} (POLICY_LOOKUP_ERROR): Không đọc được bản ghi phê duyệt từ cơ sở dữ liệu (${dbErr instanceof Error ? dbErr.message : String(dbErr)}).`,
+    );
+  }
 
   const policy = evaluateExecutionPolicy({
     entryPoint: 'scheduler',
@@ -387,11 +396,11 @@ async function enforceVideoPublishPolicy(
       serverAutonomy: 'red',
     },
     approval: {
-      requiresApproval: acc.require_approval !== false,
-      approvalStatus: derivedApprovalStatus,
+      requiresApproval: true,
+      approvalStatus: policyContext?.approvalStatus ?? 'none',
       approvalId: policyContext?.approvalId ?? post.approval_id ?? null,
       currentSnapshot,
-      approvedRecordOverride: policyContext?.approvedRecordOverride,
+      approvedRecordOverride: resolvedApprovedRecord,
     },
     emergencyStopState: emergencyRes.state,
   });
@@ -774,7 +783,8 @@ async function publishDue(platform: VideoPlatform): Promise<void> {
           allowedTargetIds: [String(acc.platform_account_id || acc.id)],
           active: acc.enabled !== false,
         }),
-        approvalStatus: (post.status === 'scheduled' || post.status === 'approved' ? 'approved' : 'none') as 'approved' | 'none',
+        // F01: Never infer approved from post.status; rely strictly on stored version-bound approval snapshot
+        approvalStatus: 'none' as const,
         approvalId: post.approval_id ?? null,
       };
       const out =

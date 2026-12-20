@@ -68,13 +68,16 @@ describe('SOCGO AI CEO 2.0 — Step 07/48: Phê duyệt đúng phiên bản & Ng
     const fbSpyClient = { publishText: vi.fn() } as unknown as FacebookGraphClient;
 
     try {
-      // 1. Facebook version-bound approval
+      // 1. Facebook version-bound approval (structured F05 fields + real actor identity F06)
       const fbSnap = buildExecutionSnapshot({
         action: 'facebook.publish_page',
         channel: 'facebook',
         senderAccountId: 'acc_fb_01',
         targetIds: ['sim_page_103234'],
-        contentText: 'Ưu đãi tháng 12 từ SocGO — Đặt xe an toàn, đúng giờ!',
+        title: 'Ưu đãi tháng 12',
+        caption: 'Ưu đãi tháng 12 từ SocGO — Đặt xe an toàn, đúng giờ!',
+        hashtags: [],
+        publishOptions: { content_type: 'post', privacy: 'public' },
         mediaRefs: ['/uploads/social/banner-dec.png'],
         scheduledAt: '2026-12-21T09:00:00+07:00',
       });
@@ -93,7 +96,10 @@ describe('SOCGO AI CEO 2.0 — Step 07/48: Phê duyệt đúng phiên bản & Ng
         status: 'pending',
         snapshot: fbSnap,
       });
-      approvalSnapshotStore.approve(approvedFb.approval_id, 'director');
+      approvalSnapshotStore.approve(approvedFb.approval_id, {
+        id: 'dir_01',
+        name: 'Giám đốc Hải',
+      });
 
       const fbDelegation = buildScheduledDelegationSubject({
         serviceId: 'facebook_scheduler',
@@ -135,13 +141,15 @@ describe('SOCGO AI CEO 2.0 — Step 07/48: Phê duyệt đúng phiên bản & Ng
       expect(fbRes.permalink_url).toBe('');
       expect(fbSpyClient.publishText).toHaveBeenCalledTimes(0);
 
-      // 2. Email version-bound approval
+      // 2. Email version-bound approval (structured F05 email fields: subject, plain text, HTML)
       const emailSnap = buildExecutionSnapshot({
         action: 'email.campaign_send',
         channel: 'email',
         senderAccountId: 'email_acc_01',
         targetIds: ['sim_lead@sandbox.local'],
-        contentText: 'Chào đối tác SocGO\nMời anh/chị tham khảo bảng giá vận tải.',
+        emailSubject: 'Chào đối tác SocGO',
+        emailText: 'Mời anh/chị tham khảo bảng giá vận tải.',
+        emailHtml: '<p>Mời anh/chị tham khảo bảng giá vận tải.</p>',
         mediaRefs: [],
         scheduledAt: '2026-12-21T10:00:00+07:00',
       });
@@ -678,17 +686,77 @@ describe('SOCGO AI CEO 2.0 — Step 07/48: Phê duyệt đúng phiên bản & Ng
       expect(postRestartRes.body.error.needs_reconciliation).toBe(true);
       expect(jobStatus).toBe('pending_review');
 
-      // 7. Valid holder on fresh un-denied lease reporting ok:true -> 200 OK, status='done'
+      // 7. F02 strict lease state machine:
+      //    7a. Fresh CLAIMED lease WITHOUT /authorize calling /result ok:true -> MUST BE REJECTED (403 JOB_RESULT_REJECTED)!
       jobStatus = 'running';
       postCaption = 'Nội dung bài nhóm V1 đã duyệt';
       const freshToken = issueBrowserJobLease('job_v05', pcScope, claimedDigest);
-      const validOk = await request(app)
+      const unauthOk = await request(app)
         .post('/api/worker/social/browser/jobs/job_v05/result')
         .set('x-worker-token', 'synthetic-pc-tok-07')
         .set('x-socgo-env', 'sandbox')
-        .send({ ok: true, claim_token: freshToken, url: 'https://www.facebook.com/groups/sim_v05/posts/123' });
-      expect(validOk.status).toBe(200);
-      expect(jobStatus).toBe('done');
+        .send({ ok: true, claim_token: freshToken, payload_digest: claimedDigest, url: 'https://www.facebook.com/groups/sim_v05/posts/123' });
+      expect(unauthOk.status).toBe(403);
+      expect(unauthOk.body.error.code).toBe('JOB_RESULT_REJECTED');
+      expect(jobStatus).toBe('running');
+
+      //    7b. ONLY after /authorize succeeds in real mode with matching approved execution snapshot + payload_digest -> /result ok:true succeeds (200, status='done')!
+      const prevDry = process.env.DRY_RUN;
+      const prevNodeEnv = process.env.NODE_ENV;
+      process.env.SOCGO_ENV = 'production';
+      process.env.DRY_RUN = '0';
+      process.env.NODE_ENV = 'production';
+      try {
+        approvalSnapshotStore.save({
+          approval_id: 'appr_v05_real',
+          company_id: config.defaultCompanyId,
+          kind: 'execution',
+          status: 'approved',
+          snapshot: claimedSnap,
+        });
+        getPostSpy.mockResolvedValueOnce({
+          id: 'post_v05',
+          status: 'scheduled',
+          title: 'Bài V05',
+          caption: postCaption,
+          hashtags: [],
+          media_urls: [],
+          scheduled_at: null,
+          source_task_id: 'task_v05',
+          approval_id: 'appr_v05_real',
+        } as unknown as SocialPost);
+        const realToken = issueBrowserJobLease(
+          'job_v05',
+          { ...pcScope, env: 'production' },
+          claimedDigest,
+        );
+        const authReal = await request(app)
+          .post('/api/worker/social/browser/jobs/job_v05/authorize')
+          .set('x-worker-token', 'synthetic-pc-tok-07')
+          .set('x-socgo-env', 'production')
+          .send({ claim_token: realToken, payload_digest: claimedDigest, workerName: 'PC-A' });
+        expect(authReal.status).toBe(200);
+        expect(authReal.body.data.allowed).toBe(true);
+        expect(authReal.body.data.execution_mode).toBe('real');
+
+        const validOk = await request(app)
+          .post('/api/worker/social/browser/jobs/job_v05/result')
+          .set('x-worker-token', 'synthetic-pc-tok-07')
+          .set('x-socgo-env', 'production')
+          .send({
+            ok: true,
+            claim_token: realToken,
+            payload_digest: claimedDigest,
+            url: 'https://www.facebook.com/groups/sim_v05/posts/123',
+          });
+        expect(validOk.status).toBe(200);
+        expect(jobStatus).toBe('done');
+      } finally {
+        if (prevDry === undefined) delete process.env.DRY_RUN;
+        else process.env.DRY_RUN = prevDry;
+        if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+        else process.env.NODE_ENV = prevNodeEnv;
+      }
     } finally {
       revokeBrowserJobLease('job_v05');
       markBrowserJobLeaseDenied('job_v05', 'cleanup');

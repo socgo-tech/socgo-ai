@@ -12,7 +12,8 @@ import { broadcastRealtime } from '../utils/realtime.js';
 import { invalidateAgentScoreCache } from '../utils/agentScoring.js';
 import { isEmergencyStopActive } from '../emergency/emergencyService.js';
 import { evaluateExecutionPolicy } from '../policy/policyEngine.js';
-import { verifyTaskCompletionEvidence } from '../policy/taskVerification.js';
+import { taskRequiresActualPublish, verifyTaskCompletionEvidence } from '../policy/taskVerification.js';
+import { loadServerTaskChannelEvidences } from '../policy/taskEvidenceLoader.js';
 
 export const tasksRouter = Router();
 
@@ -620,8 +621,14 @@ tasksRouter.post('/:id/review', async (req, res, next) => {
         );
       }
 
-      // Step 07/48 Guardrail 3: Evidence-based verification (MP4, real publish verification, no internal leak)
-      const evidence = verifyTaskCompletionEvidence(current);
+      // Step 07.1 (F03 & F04): Shared authoritative evidence check (real MP4 binary, ALL channel posts, no internal leak)
+      const channelCheck = taskRequiresActualPublish(current)
+        ? await loadServerTaskChannelEvidences(current.id)
+        : { evidences: [], lookupError: false };
+      const evidence = verifyTaskCompletionEvidence(current, {
+        channelEvidences: channelCheck.evidences,
+        evidenceLookupError: channelCheck.lookupError,
+      });
       if (!evidence.passed) {
         throw new AppError(
           `Không thể nghiệm thu ĐẠT (${evidence.reason_code}): ${evidence.message}`,

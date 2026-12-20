@@ -403,7 +403,8 @@ async function processRunningCampaign(
               allowedTargetIds: [enr.contact_email],
               active: camp.status === 'running',
             }) ?? undefined,
-          approvalStatus: camp.status === 'running' && camp.approval_id ? 'approved' : 'none',
+          // F01: Never infer approved solely from camp.status === 'running'; rely strictly on stored version-bound approval snapshot
+          approvalStatus: 'none',
           approvalId: camp.approval_id || null,
         },
       });

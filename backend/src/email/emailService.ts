@@ -12,6 +12,8 @@ import {
 } from '../policy/policyEngine.js';
 import {
   buildExecutionSnapshot,
+  detectInternalInstructionsInSnapshot,
+  resolveStoredApprovalRecord,
   type StoredApprovalRecord,
 } from '../policy/approvalBinding.js';
 import { readEmergencyStopState, type EmergencyStopState } from '../emergency/emergencyService.js';
@@ -208,6 +210,7 @@ export async function sendAccountEmail(params: {
   subject: string;
   html: string;
   text?: string;
+  mediaRefs?: string[];
   inReplyTo?: string | null;
   references?: string[];
   messageId?: string;
@@ -222,16 +225,13 @@ export async function sendAccountEmail(params: {
     /** Step 07/48: Optional schedule timestamp & server approval record for strict version-binding */
     scheduledAt?: string | null;
     approvedRecordOverride?: StoredApprovalRecord | null;
+    /** Deprecated in B07.1: version-binding is always mandatory for approval-required sends */
     enforceVersionBinding?: boolean;
     emergencyStopStateOverride?: EmergencyStopState;
     policyOverride?: EnvironmentPolicy;
   };
 }): Promise<{ messageId: string }> {
-  // Step 06/48: Backend Policy Engine check BEFORE credentials/SMTP connection
-  // 1. Requester/delegation subject MUST come from verified caller (route req.user or campaign/scheduler delegation).
-  //    Never fabricate a subject from sender account alone.
-  // 2. Sender account ownership & active status verified INDEPENDENTLY from requester rights.
-  // 3. Approval defaults to 'none' (NEVER default 'approved'); exemption decided strictly by server policy.
+  // Step 06 & 07.1/48: Backend Policy Engine + MANDATORY Version-Bound Approval + Leak Check BEFORE SMTP
   const emergencyState: EmergencyStopState =
     params.policyContext?.emergencyStopStateOverride ?? (await readEmergencyStopState()).state;
 
@@ -259,18 +259,44 @@ export async function sendAccountEmail(params: {
 
   const subject: ServerVerifiedSubject | null = params.policyContext?.subject ?? null;
   const action = params.policyContext?.action ?? 'email.campaign_send';
-  const currentSnapshot =
-    params.policyContext?.enforceVersionBinding || params.policyContext?.approvedRecordOverride !== undefined
-      ? buildExecutionSnapshot({
-          action,
-          channel: 'email',
-          senderAccountId: params.account.id,
-          targetIds: [params.to],
-          contentText: `${params.subject}\n${params.text || params.html}`,
-          mediaRefs: [],
-          scheduledAt: params.policyContext?.scheduledAt ?? null,
-        })
-      : undefined;
+
+  // F01 + F05: ALWAYS construct structured email snapshot (separate subject, plain text, HTML, ordered media)
+  const currentSnapshot = buildExecutionSnapshot({
+    action,
+    channel: 'email',
+    senderAccountId: params.account.id,
+    targetIds: [params.to],
+    emailSubject: params.subject,
+    emailText: params.text ?? '',
+    emailHtml: params.html,
+    mediaRefs: params.mediaRefs || [],
+    scheduledAt: params.policyContext?.scheduledAt ?? null,
+  });
+
+  // F01 item 8: Check leaked internal instructions across ALL email flows (including Director manual & auto-reply)
+  const leakCheck = detectInternalInstructionsInSnapshot(currentSnapshot);
+  if (!leakCheck.clean) {
+    throw new AppError(
+      `Chặn gửi email (INTERNAL_INSTRUCTIONS_LEAKED): Nội dung chứa chỉ dẫn nội bộ (${leakCheck.matchedSignals.join(', ')}).`,
+      400,
+      'INTERNAL_INSTRUCTIONS_LEAKED',
+    );
+  }
+
+  // F06: Read authoritative approval record from PostgreSQL when DATABASE_URL is set (fail-closed on DB error)
+  let resolvedApprovedRecord: StoredApprovalRecord | null = null;
+  try {
+    resolvedApprovedRecord = await resolveStoredApprovalRecord(
+      params.policyContext?.approvalId,
+      params.policyContext?.approvedRecordOverride,
+    );
+  } catch (dbErr) {
+    throw new AppError(
+      `Chặn gửi email (POLICY_LOOKUP_ERROR): Không đọc được bản ghi phê duyệt từ cơ sở dữ liệu (${dbErr instanceof Error ? dbErr.message : String(dbErr)}).`,
+      503,
+      'POLICY_LOOKUP_ERROR',
+    );
+  }
 
   const policyCheck = evaluateExecutionPolicy({
     entryPoint: params.policyContext?.entryPoint ?? 'scheduler',
@@ -288,7 +314,7 @@ export async function sendAccountEmail(params: {
       approvalStatus: params.policyContext?.approvalStatus ?? 'none',
       approvalId: params.policyContext?.approvalId ?? null,
       currentSnapshot,
-      approvedRecordOverride: params.policyContext?.approvedRecordOverride,
+      approvedRecordOverride: resolvedApprovedRecord,
     },
     emergencyStopState: emergencyState,
     policyOverride: params.policyContext?.policyOverride,

@@ -14,6 +14,8 @@ import {
 } from '../policy/policyEngine.js';
 import {
   buildExecutionSnapshot,
+  detectInternalInstructionsInSnapshot,
+  resolveStoredApprovalRecord,
   type StoredApprovalRecord,
 } from '../policy/approvalBinding.js';
 import { decideSideEffect } from '../sandbox/executionGuard.js';
@@ -1499,18 +1501,37 @@ class ZaloPersonalService {
     }
 
     const subject: ServerVerifiedSubject | null = params.subject ?? null;
-    const currentSnapshot =
-      params.enforceVersionBinding || params.approvedRecordOverride !== undefined
-        ? buildExecutionSnapshot({
-            action: params.action,
-            channel: 'zalo',
-            senderAccountId: params.accountId,
-            targetIds: [params.targetId],
-            contentText: params.contentText || '',
-            mediaRefs: params.mediaRefs || [],
-            scheduledAt: params.scheduledAt ?? null,
-          })
-        : undefined;
+    // F01 + F05: ALWAYS construct full snapshot (never gated behind opt-in flag)
+    const currentSnapshot = buildExecutionSnapshot({
+      action: params.action,
+      channel: 'zalo',
+      senderAccountId: params.accountId,
+      targetIds: [params.targetId],
+      contentText: params.contentText || '',
+      mediaRefs: params.mediaRefs || [],
+      scheduledAt: params.scheduledAt ?? null,
+    });
+
+    // F01 item 8: Check leaked internal instructions across ALL Zalo flows (including Director manual send)
+    const leakCheck = detectInternalInstructionsInSnapshot(currentSnapshot);
+    if (!leakCheck.clean) {
+      throw new Error(
+        `Chặn thao tác Zalo (INTERNAL_INSTRUCTIONS_LEAKED): Nội dung chứa chỉ dẫn nội bộ (${leakCheck.matchedSignals.join(', ')}).`,
+      );
+    }
+
+    // F06: Authoritative DB lookup when DATABASE_URL is configured (fail-closed on DB error)
+    let resolvedApprovedRecord: StoredApprovalRecord | null = null;
+    try {
+      resolvedApprovedRecord = await resolveStoredApprovalRecord(
+        params.approvalId,
+        params.approvedRecordOverride,
+      );
+    } catch (dbErr) {
+      throw new Error(
+        `Chặn thao tác Zalo (POLICY_LOOKUP_ERROR): Không đọc được bản ghi phê duyệt từ cơ sở dữ liệu (${dbErr instanceof Error ? dbErr.message : String(dbErr)}).`,
+      );
+    }
 
     const policy = evaluateExecutionPolicy({
       entryPoint: params.entryPoint ?? 'scheduler',
@@ -1528,7 +1549,7 @@ class ZaloPersonalService {
         approvalStatus: params.approvalStatus ?? 'none',
         approvalId: params.approvalId ?? null,
         currentSnapshot,
-        approvedRecordOverride: params.approvedRecordOverride,
+        approvedRecordOverride: resolvedApprovedRecord,
       },
       emergencyStopState: emergencyState,
       policyOverride: params.policyOverride,

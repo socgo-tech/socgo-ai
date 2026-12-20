@@ -34,7 +34,8 @@ import {
 } from '../policy/policyEngine.js';
 import {
   buildExecutionSnapshot,
-  detectInternalInstructionsInContent,
+  detectInternalInstructionsInSnapshot,
+  resolveStoredApprovalRecord,
   type StoredApprovalRecord,
 } from '../policy/approvalBinding.js';
 import type { AuthUser } from '../types.js';
@@ -266,36 +267,42 @@ export async function publishToPage(
     );
   }
 
-  const captionMessage = buildMessage(post);
-  const leakCheck = detectInternalInstructionsInContent(captionMessage);
+  const subject: ServerVerifiedSubject | null = policyContext?.subject ?? null;
+  // F01 + F05: ALWAYS construct full structured Facebook snapshot (no opt-in flag, never infer approved from status!)
+  const currentSnapshot = buildExecutionSnapshot({
+    action: 'facebook.publish_page',
+    channel: 'facebook',
+    senderAccountId: acc.id,
+    targetIds: [pageTargetId],
+    title: post.title || '',
+    caption: post.caption || '',
+    hashtags: post.hashtags || [],
+    publishOptions: {
+      content_type: post.content_type || 'post',
+      privacy: post.privacy || 'public',
+    },
+    mediaRefs: post.media_urls || [],
+    scheduledAt: post.scheduled_at || null,
+  });
+
+  const leakCheck = detectInternalInstructionsInSnapshot(currentSnapshot);
   if (!leakCheck.clean) {
     throw new FacebookApiError(
-      `Chặn đăng Facebook (INTERNAL_INSTRUCTIONS_LEAKED): Caption chứa chỉ dẫn nội bộ (${leakCheck.matchedSignals.join(', ')}).`,
+      `Chặn đăng Facebook (INTERNAL_INSTRUCTIONS_LEAKED): Nội dung chứa chỉ dẫn nội bộ (${leakCheck.matchedSignals.join(', ')}).`,
     );
   }
 
-  const subject: ServerVerifiedSubject | null = policyContext?.subject ?? null;
-  const currentSnapshot =
-    policyContext?.enforceVersionBinding || policyContext?.approvedRecordOverride !== undefined
-      ? buildExecutionSnapshot({
-          action: 'facebook.publish_page',
-          channel: 'facebook',
-          senderAccountId: acc.id,
-          targetIds: [pageTargetId],
-          contentText: captionMessage,
-          mediaRefs: post.media_urls || [],
-          scheduledAt: post.scheduled_at || null,
-        })
-      : undefined;
-
-  // Step 07: When version binding is enforced, NEVER infer approved solely from status==='scheduled'/'publishing'
-  const derivedApprovalStatus: 'none' | 'pending' | 'approved' | 'rejected' | 'changes_requested' =
-    policyContext?.approvalStatus ??
-    (currentSnapshot
-      ? 'none'
-      : post.status === 'scheduled' || post.status === 'publishing' || post.status === 'approved'
-      ? 'approved'
-      : 'none');
+  let resolvedApprovedRecord: StoredApprovalRecord | null = null;
+  try {
+    resolvedApprovedRecord = await resolveStoredApprovalRecord(
+      policyContext?.approvalId ?? post.approval_id ?? null,
+      policyContext?.approvedRecordOverride,
+    );
+  } catch (dbErr) {
+    throw new FacebookApiError(
+      `Chặn đăng Facebook (POLICY_LOOKUP_ERROR): Không đọc được bản ghi phê duyệt từ cơ sở dữ liệu (${dbErr instanceof Error ? dbErr.message : String(dbErr)}).`,
+    );
+  }
 
   const policyCheck = evaluateExecutionPolicy({
     entryPoint: policyContext?.entryPoint ?? 'scheduler',
@@ -310,11 +317,11 @@ export async function publishToPage(
       serverAutonomy: 'red',
     },
     approval: {
-      requiresApproval: acc.require_approval !== false,
-      approvalStatus: derivedApprovalStatus,
+      requiresApproval: true,
+      approvalStatus: policyContext?.approvalStatus ?? 'none',
       approvalId: policyContext?.approvalId ?? post.approval_id ?? null,
       currentSnapshot,
-      approvedRecordOverride: policyContext?.approvedRecordOverride,
+      approvedRecordOverride: resolvedApprovedRecord,
     },
     emergencyStopState: emergencyRes.state,
   });
@@ -535,7 +542,8 @@ export async function executeLockedFacebookPublish(params: {
     const out = await publishToPage(acc, lock.post, params.clientOverride, {
       entryPoint: params.requester ? 'manual_api' : 'scheduler',
       subject: fbSubject,
-      approvalStatus: allowedStatuses.includes(post.status) ? 'approved' : 'none',
+      // F01: NEVER infer approved from post.status; rely strictly on stored version-bound approval snapshot
+      approvalStatus: 'none',
       approvalId: post.approval_id ?? null,
     });
     const durationMs = Date.now() - startedAt;
