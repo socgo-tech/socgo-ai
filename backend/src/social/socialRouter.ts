@@ -846,6 +846,7 @@ socialRouter.post('/posts/:id/publish-now', async (req, res, next) => {
     const result = await executeLockedFacebookPublish({
       postId: req.params.id,
       actorName: actor.name,
+      requester: req.user,
       bypassAutoPublishToggle: true,
     });
     if (!result.ok) {

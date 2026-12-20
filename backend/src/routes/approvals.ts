@@ -15,6 +15,7 @@ import { socialRepo } from '../social/socialRepo.js';
 import { resolveUploadRefs } from '../utils/uploadRefs.js';
 import { classifyTaskRouting, writeAntigravityTaskFile, writeChatgptTaskFile } from '../utils/orchestration.js';
 import { findDuplicateProject, findProjectByCode, findSimilarTask, planDueDate } from '../utils/projectMerge.js';
+import { buildScheduledDelegationSubject } from '../policy/policyEngine.js';
 
 function normalizeVi(text: string): string {
   return text
@@ -635,6 +636,21 @@ export async function decideApproval(
             await zaloPersonalService.sendMessage(acc.id, linkedZaloConv.peer_id, {
               content: linkedZaloConv.ai_suggested_reply,
               isGroup: linkedZaloConv.conversation_type === 'GROUP',
+              policyContext: {
+                entryPoint: 'manual_api',
+                subject:
+                  buildScheduledDelegationSubject({
+                    serviceId: 'approvals_director_reply',
+                    companyId: config.defaultCompanyId,
+                    tool: 'zalo',
+                    delegationRecordId: existing.id,
+                    allowedSenderAccountIds: [acc.id],
+                    allowedTargetIds: [linkedZaloConv.peer_id],
+                    active: true,
+                  }) ?? undefined,
+                approvalStatus: 'approved',
+                approvalId: existing.id,
+              },
             });
             await zaloRepo.addChatMessage({
               conversation_id: linkedZaloConv.id,

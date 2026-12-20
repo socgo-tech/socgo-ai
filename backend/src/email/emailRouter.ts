@@ -22,6 +22,8 @@ import {
   verifyEmailCredentials,
 } from './emailService.js';
 import { handleAutoReplyForInbound, triggerEmailSchedulerTick } from './emailScheduler.js';
+import { buildDirectorSubject } from '../policy/policyEngine.js';
+import { config } from '../config.js';
 
 // 1x1 transparent GIF (43 bytes)
 const TRANSPARENT_GIF = Buffer.from(
@@ -639,6 +641,11 @@ emailRouter.post('/inbox/:id/send', async (req, res, next) => {
       html: finalHtml,
       text: content,
       inReplyTo: thread.last_message_id,
+      policyContext: {
+        entryPoint: 'manual_api',
+        action: 'email.manual_send',
+        subject: buildDirectorSubject(req.user, config.defaultCompanyId) ?? undefined,
+      },
     });
 
     await emailRepo.incrementAccountSent(acc.id);

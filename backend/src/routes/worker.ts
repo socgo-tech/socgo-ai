@@ -64,19 +64,23 @@ export const workerRouter = Router();
 workerRouter.post('/social/browser/claim', async (req, res, next) => {
   try {
     const name = String(req.body?.workerName || 'May-Anh-Hai').slice(0, 80);
-    res.json({ data: await claimBrowserJob(name) });
+    res.json({ data: await claimBrowserJob(name, req.workerScope) });
   } catch (err) {
     next(err);
   }
 });
 
 // Step 06/48: Pre-execute authorization re-check right before Browser Worker launches Playwright
-// Uses server-proven req.workerScope from requireWorkerAuth (NEVER trusts client workerName).
+// Uses server-proven req.workerScope AND server-issued claim_token (NEVER trusts client workerName).
 workerRouter.post('/social/browser/jobs/:id/authorize', async (req, res, next) => {
   try {
     const nameHint = String(req.body?.workerName || '').slice(0, 80);
+    const claimToken = String(req.body?.claim_token || req.headers['x-claim-token'] || '').trim();
     res.json({
-      data: await authorizeBrowserJob(req.params.id, req.workerScope, { workerNameHint: nameHint }),
+      data: await authorizeBrowserJob(req.params.id, req.workerScope, {
+        claimToken,
+        workerNameHint: nameHint,
+      }),
     });
   } catch (err) {
     next(err);

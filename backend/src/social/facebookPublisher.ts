@@ -25,7 +25,14 @@ import {
   redactToken,
 } from './facebookGraphClient.js';
 import { decideSideEffect } from '../sandbox/executionGuard.js';
-import { evaluateExecutionPolicy } from '../policy/policyEngine.js';
+import {
+  buildDirectorSubject,
+  buildScheduledDelegationSubject,
+  evaluateExecutionPolicy,
+  type PolicyEntryPoint,
+  type ServerVerifiedSubject,
+} from '../policy/policyEngine.js';
+import type { AuthUser } from '../types.js';
 
 const VIDEO_EXT = new Set(['.mp4', '.mov', '.m4v', '.avi', '.webm']);
 
@@ -230,42 +237,43 @@ export async function publishToPage(
   acc: SocialAccount,
   post: SocialPost,
   clientOverride?: FacebookGraphClient,
+  policyContext?: {
+    entryPoint?: PolicyEntryPoint;
+    subject?: ServerVerifiedSubject | null;
+    approvalStatus?: 'none' | 'pending' | 'approved' | 'rejected' | 'changes_requested';
+    approvalId?: string | null;
+  },
 ): Promise<{ id: string; url: string; permalink_url: string; visibility_verified: boolean }> {
   // Step 06/48: Backend Policy Engine check BEFORE side-effect & Meta Graph API
-  // Uses narrow server-verified Facebook delegation (no fabricated director/'*' fallback)
-  // and tri-state emergency stop (fail-closed on 'unverified').
+  // 1. Requester/delegation subject MUST come from verified caller (route req.user or post schedule delegation).
+  // 2. Account ownership, enabled state & Page ID verified INDEPENDENTLY from requester permissions.
+  // 3. Approval defaults strictly to post/caller evidence (NEVER blindly default 'approved').
   const emergencyRes = await readEmergencyStopState();
   const ownerCompanyId = String(acc.company_id || '').trim();
   const pageTargetId = String(acc.platform_account_id || '').trim();
-  const accountVerified = Boolean(acc.id && ownerCompanyId && pageTargetId);
+  if (!acc.id || !ownerCompanyId || !pageTargetId) {
+    throw new FacebookApiError(
+      'Chặn đăng Facebook theo chính sách Backend (ACCOUNT_OUT_OF_SCOPE): Fanpage chưa xác minh được doanh nghiệp hoặc Page ID.',
+    );
+  }
+  if (acc.enabled === false) {
+    throw new FacebookApiError(
+      'Chặn đăng Facebook theo chính sách Backend (PERMISSION_REVOKED): Fanpage đang bị tắt/thu hồi quyền đăng.',
+    );
+  }
+
+  const subject: ServerVerifiedSubject | null = policyContext?.subject ?? null;
+  const derivedApprovalStatus: 'none' | 'pending' | 'approved' | 'rejected' | 'changes_requested' =
+    policyContext?.approvalStatus ??
+    (post.status === 'scheduled' || post.status === 'publishing' || post.status === 'approved' ? 'approved' : 'none');
+
   const policyCheck = evaluateExecutionPolicy({
-    entryPoint: 'scheduler',
+    entryPoint: policyContext?.entryPoint ?? 'scheduler',
     action: 'facebook.publish_page',
-    subject: accountVerified
-      ? {
-          actorType: 'scheduler',
-          actorId: 'facebook_publisher',
-          companyId: config.defaultCompanyId,
-          verifiedRole: 'facebook_publisher',
-          allowedTools: ['facebook'],
-          allowedSenderAccountIds: [acc.id],
-          allowedTargetIds: [pageTargetId],
-          active: acc.enabled !== false,
-          originSubject: {
-            actorType: 'scheduler',
-            actorId: `facebook_page_owner:${acc.id}`,
-            companyId: ownerCompanyId,
-            verifiedRole: 'facebook_sender_delegated',
-            allowedTools: ['facebook'],
-            allowedSenderAccountIds: [acc.id],
-            allowedTargetIds: [pageTargetId],
-            active: acc.enabled !== false,
-          },
-        }
-      : null,
+    subject,
     resource: {
       companyId: config.defaultCompanyId,
-      resourceOwnerCompanyId: ownerCompanyId || undefined,
+      resourceOwnerCompanyId: ownerCompanyId,
       taskId: post.source_task_id,
       senderAccountId: acc.id,
       targetId: pageTargetId,
@@ -273,7 +281,8 @@ export async function publishToPage(
     },
     approval: {
       requiresApproval: acc.require_approval !== false,
-      approvalStatus: post.status === 'scheduled' || post.status === 'publishing' ? 'approved' : 'none',
+      approvalStatus: derivedApprovalStatus,
+      approvalId: policyContext?.approvalId ?? post.approval_id ?? null,
     },
     emergencyStopState: emergencyRes.state,
   });
@@ -410,6 +419,7 @@ export function isFacebookAccountEligibleForAutoPublish(acc: SocialAccount | und
 export async function executeLockedFacebookPublish(params: {
   postId: string;
   actorName?: string;
+  requester?: AuthUser;
   bypassAutoPublishToggle?: boolean;
   clientOverride?: FacebookGraphClient;
 }): Promise<{ ok: boolean; status: string; post?: SocialPost; error?: string }> {
@@ -479,7 +489,23 @@ export async function executeLockedFacebookPublish(params: {
   broadcastRealtime('social_posts', 'UPDATE', post.id);
 
   try {
-    const out = await publishToPage(acc, lock.post, params.clientOverride);
+    const fbSubject = params.requester
+      ? buildDirectorSubject(params.requester, config.defaultCompanyId)
+      : buildScheduledDelegationSubject({
+          serviceId: 'facebook_scheduler',
+          companyId: acc.company_id || config.defaultCompanyId,
+          tool: 'facebook',
+          delegationRecordId: post.id,
+          allowedSenderAccountIds: [acc.id],
+          allowedTargetIds: acc.platform_account_id ? [acc.platform_account_id] : undefined,
+          active: acc.enabled !== false,
+        });
+    const out = await publishToPage(acc, lock.post, params.clientOverride, {
+      entryPoint: params.requester ? 'manual_api' : 'scheduler',
+      subject: fbSubject,
+      approvalStatus: allowedStatuses.includes(post.status) ? 'approved' : 'none',
+      approvalId: post.approval_id ?? null,
+    });
     const durationMs = Date.now() - startedAt;
 
     const updatedPost = await socialRepo.releasePublishLock(post.id, lock.lockToken, {

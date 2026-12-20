@@ -32,7 +32,7 @@ import {
   type SandboxAuditStore,
   type SideEffectChannel,
 } from '../sandbox/executionGuard.js';
-import type { AutonomyLevel } from '../types.js';
+import type { AuthUser, AutonomyLevel } from '../types.js';
 
 export const POLICY_VERSION = '2026.06.1';
 
@@ -105,6 +105,7 @@ export type PolicyReasonCode =
   | 'PERMISSION_REVOKED'
   | 'EMERGENCY_STOP_ACTIVE'
   | 'EMERGENCY_STATE_UNVERIFIED'
+  | 'JOB_LEASE_MISMATCH'
   | 'EXECUTOR_GUARD_REQUIRED';
 
 interface ActionDefinition {
@@ -537,6 +538,93 @@ export class PolicyAuditStore {
   }
 }
 
+/**
+ * Server-side helper: construct a verified subject from authenticated req.user (NEVER from client body).
+ */
+export function buildDirectorSubject(
+  user: AuthUser | undefined | null,
+  fallbackCompanyId?: string,
+): ServerVerifiedSubject | null {
+  if (!user || !user.id) return null;
+  const companyId = String(user.companyId || fallbackCompanyId || '').trim();
+  if (!companyId) return null;
+  return {
+    actorType: 'director',
+    actorId: user.id,
+    companyId,
+    verifiedRole: user.role,
+    allowedTools: user.role === 'director' ? ['*'] : [],
+    active: true,
+  };
+}
+
+/**
+ * Server-side helper: construct a narrow delegated subject from a verified schedule/campaign/post record.
+ */
+export function buildScheduledDelegationSubject(params: {
+  serviceId: string;
+  companyId: string;
+  tool: string;
+  delegationRecordId: string;
+  allowedSenderAccountIds?: string[];
+  allowedTargetIds?: string[];
+  active?: boolean;
+}): ServerVerifiedSubject | null {
+  const companyId = String(params.companyId || '').trim();
+  const recordId = String(params.delegationRecordId || '').trim();
+  if (!companyId || !recordId || !params.tool) return null;
+  const active = params.active !== false;
+  return {
+    actorType: 'scheduler',
+    actorId: params.serviceId,
+    companyId,
+    verifiedRole: `${params.tool}_scheduler`,
+    allowedTools: [params.tool],
+    allowedSenderAccountIds: params.allowedSenderAccountIds,
+    allowedTargetIds: params.allowedTargetIds,
+    active,
+    originSubject: {
+      actorType: 'scheduler',
+      actorId: `delegation:${params.tool}:${recordId}`,
+      companyId,
+      verifiedRole: `${params.tool}_delegated_record`,
+      allowedTools: [params.tool],
+      allowedSenderAccountIds: params.allowedSenderAccountIds,
+      allowedTargetIds: params.allowedTargetIds,
+      active,
+    },
+  };
+}
+
+/**
+ * Server-defined approval-exemption policy (NEVER decided by client or adapter defaults):
+ * - Auto-reply flows ('email.auto_reply', 'zalo.auto_reply') configured on server are exempt.
+ * - Direct interactive sends ('email.manual_send', 'zalo.direct_message', 'zalo.group_message',
+ *   'zalo.friend_request') initiated directly by an authenticated Director are exempt.
+ * All other external flows require explicit approvalStatus === 'approved' from a real approval/campaign/post record.
+ */
+export function isServerApprovalExempt(
+  action: PolicyAction,
+  effectiveSubject: ServerVerifiedSubject,
+  entryPoint: PolicyEntryPoint,
+): boolean {
+  if (action === 'email.auto_reply' || action === 'zalo.auto_reply') {
+    return entryPoint === 'auto_reply';
+  }
+  if (
+    entryPoint === 'manual_api' &&
+    effectiveSubject.actorType === 'director' &&
+    effectiveSubject.verifiedRole === 'director' &&
+    (action === 'email.manual_send' ||
+      action === 'zalo.direct_message' ||
+      action === 'zalo.group_message' ||
+      action === 'zalo.friend_request')
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export const policyAuditStore = new PolicyAuditStore();
 
 function isKnownAction(action: string): action is PolicyAction {
@@ -794,10 +882,12 @@ export function evaluateExecutionPolicy(
   }
 
   // Stage 5: Mandatory Approval Check (NEVER overrides DENY from Stages 1-4!)
+  // Exemption is decided ONLY by server-side policy (isServerApprovalExempt), never by defaulting approvalStatus='approved'.
   const approval = input.approval || {};
+  const exemptByServerPolicy = isServerApprovalExempt(actionStr as PolicyAction, effectiveSubject, input.entryPoint);
   const needsApproval =
     approval.requiresApproval ??
-    (res.serverAutonomy === 'red' || def.defaultRequiresApproval);
+    (!exemptByServerPolicy && (res.serverAutonomy === 'red' || def.defaultRequiresApproval));
 
   if (needsApproval) {
     const isApproved = approval.approvalStatus === 'approved' || Boolean(approval.fullAutoApproveEnabled);

@@ -3,6 +3,9 @@ import { broadcastRealtime } from '../utils/realtime.js';
 import { logInfo, logWarn } from '../utils/logger.js';
 import { crmRepo } from '../crm/crmRepo.js';
 import { zaloRepo } from './zaloRepo.js';
+import { buildDirectorSubject } from '../policy/policyEngine.js';
+import { config } from '../config.js';
+import type { AuthUser } from '../types.js';
 import { zaloPersonalService } from './zaloPersonalService.js';
 
 export interface ZaloRadarSession {
@@ -435,7 +438,7 @@ class ZaloRadarService {
     return created;
   }
 
-  async sendFriendToLead(leadId: string, message: string) {
+  async sendFriendToLead(leadId: string, message: string, requester?: AuthUser) {
     const cid = await zaloRepo.ensureCompanyId();
     const pool = getPool();
     const res = await pool.query(
@@ -454,6 +457,10 @@ class ZaloRadarService {
       userId: lead.sender_uid,
       displayName: lead.sender_name,
       message: text,
+      policyContext: {
+        entryPoint: 'manual_api',
+        subject: buildDirectorSubject(requester, config.defaultCompanyId) ?? undefined,
+      },
     });
 
     const upd = await pool.query(
@@ -466,7 +473,7 @@ class ZaloRadarService {
     return upd.rows[0] as ZaloRadarLead;
   }
 
-  async sendMessageToLead(leadId: string, message: string) {
+  async sendMessageToLead(leadId: string, message: string, requester?: AuthUser) {
     const cid = await zaloRepo.ensureCompanyId();
     const pool = getPool();
     const res = await pool.query(
@@ -483,6 +490,10 @@ class ZaloRadarService {
     await zaloPersonalService.sendMessage(lead.account_id, lead.sender_uid, {
       content: text,
       isGroup: false,
+      policyContext: {
+        entryPoint: 'manual_api',
+        subject: buildDirectorSubject(requester, config.defaultCompanyId) ?? undefined,
+      },
     });
 
     const upd = await pool.query(

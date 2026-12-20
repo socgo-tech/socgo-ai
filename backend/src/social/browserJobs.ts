@@ -7,6 +7,7 @@
  * - Máy anh (fbBrowser worker) nhận lần lượt từng việc. Giãn cách 4–9 phút giữa 2 lần đăng,
  *   chỉ chạy 7h–22h giờ Việt Nam, tôn trọng số bài tối đa / ngày của tài khoản để bảo vệ nick.
  */
+import crypto from 'node:crypto';
 import { config } from '../config.js';
 import { getPool } from '../db/pgClient.js';
 import { logInfo, logWarn } from '../utils/logger.js';
@@ -47,6 +48,67 @@ let lastSeen = 0;
 let lastWorkerName = '';
 let nextAllowedAt = 0;
 let lastNeedLogin = '';
+
+// Step 06/48: Server-issued per-claim lease binding (jobId -> claimToken + verified workerScope)
+// Guarantees ONLY the exact Worker holding the server-issued claim lease can pass /authorize.
+interface BrowserJobLease {
+  claimToken: string;
+  serviceScope: string;
+  companyId: string;
+  claimedAt: number;
+}
+const activeJobLeases = new Map<string, BrowserJobLease>();
+
+export function issueBrowserJobLease(jobId: string, workerScope: VerifiedWorkerScope): string {
+  const claimToken = `lease_${crypto.randomBytes(24).toString('hex')}`;
+  activeJobLeases.set(jobId, {
+    claimToken,
+    serviceScope: workerScope.serviceScope,
+    companyId: workerScope.companyId,
+    claimedAt: Date.now(),
+  });
+  return claimToken;
+}
+
+export function revokeBrowserJobLease(jobId: string): void {
+  activeJobLeases.delete(jobId);
+}
+
+function verifyBrowserJobLease(
+  jobId: string,
+  workerScope: VerifiedWorkerScope,
+  providedToken: string | undefined,
+): { ok: boolean; reason?: string } {
+  const lease = activeJobLeases.get(jobId);
+  if (!lease) {
+    return {
+      ok: false,
+      reason: 'Không tìm thấy lượt giao việc (claim lease) hợp lệ phía máy chủ cho job này.',
+    };
+  }
+  if (lease.companyId !== workerScope.companyId || lease.serviceScope !== workerScope.serviceScope) {
+    return {
+      ok: false,
+      reason: 'Phạm vi Worker không khớp với lượt giao việc đã cấp.',
+    };
+  }
+  const token = String(providedToken || '').trim();
+  if (!token) {
+    return {
+      ok: false,
+      reason: 'Thiếu mã lượt giao việc (claim_token) do máy chủ cấp khi claim.',
+    };
+  }
+  const a = Buffer.from(token);
+  const b = Buffer.from(lease.claimToken);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return {
+      ok: false,
+      reason: 'Mã lượt giao việc (claim_token) không khớp — chỉ Worker đang giữ job mới được phép đăng.',
+    };
+  }
+  return { ok: true };
+}
 
 function vnNow(): Date {
   return new Date(Date.now() + 7 * 3600_000);
@@ -157,7 +219,11 @@ async function refreshPostFromJobs(postId: string): Promise<void> {
 }
 
 /** Máy anh xin việc tiếp theo. Trả về null nếu chưa đến lượt. */
-export async function claimBrowserJob(workerName: string): Promise<{
+export async function claimBrowserJob(
+  workerName: string,
+  workerScope?: VerifiedWorkerScope,
+): Promise<{
+  claim_token: string;
   job: BrowserJob;
   post: Pick<SocialPost, 'id' | 'code' | 'title' | 'caption' | 'hashtags' | 'content_type'>;
   account: { id: string; name: string; account_type: string; profile_url: string };
@@ -167,7 +233,14 @@ export async function claimBrowserJob(workerName: string): Promise<{
 } | { wait_reason: string; next_at?: string }> {
   lastSeen = Date.now();
   lastWorkerName = workerName;
-  if (await isEmergencyStopActive()) {
+  if (!workerScope || !workerScope.allowedTools.includes('browser')) {
+    return { wait_reason: 'Chặn bởi chính sách Backend (TOOL_NOT_ALLOWED): Worker không có quyền trình duyệt.' };
+  }
+  const emergencyRes = await readEmergencyStopState();
+  if (emergencyRes.state === 'unverified') {
+    return { wait_reason: 'Không xác minh được trạng thái Dừng khẩn cấp (EMERGENCY_STATE_UNVERIFIED).' };
+  }
+  if (emergencyRes.state === 'active') {
     return { wait_reason: 'Đang bật Chế độ dừng khẩn cấp.' };
   }
   const pool = getPool();
@@ -244,6 +317,7 @@ export async function claimBrowserJob(workerName: string): Promise<{
       [job.id, workerName]
     );
     if (!upd.rowCount) continue;
+    const claimToken = issueBrowserJobLease(job.id, workerScope);
     const tags = (post.hashtags || [])
       .map((h) => h.trim())
       .filter(Boolean)
@@ -253,6 +327,7 @@ export async function claimBrowserJob(workerName: string): Promise<{
     const text = missingTags.length ? `${body}\n\n${missingTags.join(' ')}` : body;
     broadcastRealtime('social_browser_jobs', 'UPDATE', job.id);
     return {
+      claim_token: claimToken,
       job: upd.rows[0],
       post: {
         id: post.id,
@@ -274,6 +349,7 @@ export async function finishBrowserJob(
   id: string,
   result: { ok: boolean; url?: string; error?: string; need_login?: boolean; pending_review?: boolean; screenshot_url?: string }
 ): Promise<void> {
+  revokeBrowserJobLease(id);
   const pool = getPool();
   const { rows } = await pool.query<BrowserJob>(`SELECT * FROM social_browser_jobs WHERE id=$1`, [id]);
   const job = rows[0];
@@ -380,6 +456,7 @@ export async function authorizeBrowserJob(
   jobId: string,
   workerScope: VerifiedWorkerScope | undefined,
   opts?: {
+    claimToken?: string;
     workerNameHint?: string;
     livePermissionLookup?: () => { revoked?: boolean; allowedTools?: string[]; emergencyStopActive?: boolean };
   },
@@ -396,6 +473,17 @@ export async function authorizeBrowserJob(
       decision: 'DENY',
       reason_code: 'ACTOR_UNVERIFIED',
       message: 'Thiếu phạm vi Worker đã xác thực phía máy chủ.',
+      execution_mode: 'blocked',
+    };
+  }
+
+  // Must have browser tool permission from server-proven workerScope (never from client workerName)
+  if (!workerScope.allowedTools.includes('browser')) {
+    return {
+      allowed: false,
+      decision: 'DENY',
+      reason_code: 'TOOL_NOT_ALLOWED',
+      message: `Phạm vi Worker (${workerScope.serviceScope}) không được cấp quyền sử dụng công cụ trình duyệt (browser).`,
       execution_mode: 'blocked',
     };
   }
@@ -437,6 +525,19 @@ export async function authorizeBrowserJob(
       message: !job
         ? 'Không tìm thấy công việc trình duyệt trong phạm vi doanh nghiệp.'
         : `Công việc trình duyệt chưa được nhận hoặc đã bị thu hồi (trạng thái: ${job.status}).`,
+      execution_mode: 'blocked',
+    };
+  }
+
+  // Step 06/48: Bind claim and authorize to the SAME server-issued claim lease (claim_token)
+  // Even if two PC workers share the same pc_worker scope, ONLY the holder of claim_token can proceed.
+  const leaseCheck = verifyBrowserJobLease(jobId, workerScope, opts?.claimToken);
+  if (!leaseCheck.ok) {
+    return {
+      allowed: false,
+      decision: 'DENY',
+      reason_code: 'JOB_LEASE_MISMATCH',
+      message: leaseCheck.reason || 'Không xác minh được Worker đang giữ lượt giao job này.',
       execution_mode: 'blocked',
     };
   }

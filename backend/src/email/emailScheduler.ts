@@ -16,6 +16,8 @@ import {
 } from './emailService.js';
 import type { EmailAccount, EmailCampaign, EmailCampaignStep } from './types.js';
 import { isEmergencyStopActive } from '../emergency/emergencyService.js';
+import { buildScheduledDelegationSubject } from '../policy/policyEngine.js';
+import { config } from '../config.js';
 
 let timer: NodeJS.Timeout | null = null;
 let ticking = false;
@@ -132,6 +134,20 @@ export async function handleAutoReplyForInbound(
       text: aiRes.replyText,
       inReplyTo: inbound.messageId,
       references: [inbound.messageId],
+      policyContext: {
+        entryPoint: 'auto_reply',
+        action: 'email.auto_reply',
+        subject:
+          buildScheduledDelegationSubject({
+            serviceId: 'email_auto_reply',
+            companyId: account.company_id || config.defaultCompanyId,
+            tool: 'email',
+            delegationRecordId: thread.id,
+            allowedSenderAccountIds: [account.id],
+            allowedTargetIds: [inbound.fromEmail],
+            active: true,
+          }) ?? undefined,
+      },
     });
 
     await emailRepo.incrementAccountSent(account.id);
@@ -374,6 +390,22 @@ async function processRunningCampaign(
         to: enr.contact_email,
         subject: finalSubject,
         html: finalHtml,
+        policyContext: {
+          entryPoint: 'scheduler',
+          action: 'email.campaign_send',
+          subject:
+            buildScheduledDelegationSubject({
+              serviceId: 'email_campaign_scheduler',
+              companyId: camp.company_id || config.defaultCompanyId,
+              tool: 'email',
+              delegationRecordId: camp.id,
+              allowedSenderAccountIds: camp.account_ids?.length ? camp.account_ids : [chosenAcc.id],
+              allowedTargetIds: [enr.contact_email],
+              active: camp.status === 'running',
+            }) ?? undefined,
+          approvalStatus: camp.status === 'running' && camp.approval_id ? 'approved' : 'none',
+          approvalId: camp.approval_id || null,
+        },
       });
 
       await emailRepo.incrementAccountSent(chosenAcc.id);

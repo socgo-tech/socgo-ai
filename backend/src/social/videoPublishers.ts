@@ -18,7 +18,11 @@ import { socialRepo } from './socialRepo.js';
 import type { SocialAccount, SocialPlatform, SocialPost } from './types.js';
 import { isEmergencyStopActive, readEmergencyStopState } from '../emergency/emergencyService.js';
 import { config } from '../config.js';
-import { evaluateExecutionPolicy } from '../policy/policyEngine.js';
+import {
+  buildScheduledDelegationSubject,
+  evaluateExecutionPolicy,
+  type ServerVerifiedSubject,
+} from '../policy/policyEngine.js';
 import { decideSideEffect } from '../sandbox/executionGuard.js';
 
 export type VideoPlatform = 'youtube' | 'tiktok';
@@ -312,39 +316,38 @@ async function enforceVideoPublishPolicy(
   platform: VideoPlatform,
   acc: SocialAccount,
   post: SocialPost,
+  policyContext?: {
+    subject?: ServerVerifiedSubject | null;
+    approvalStatus?: 'none' | 'pending' | 'approved' | 'rejected' | 'changes_requested';
+    approvalId?: string | null;
+  },
 ): Promise<PublishResult | null> {
   const emergencyRes = await readEmergencyStopState();
   const ownerCompanyId = String(acc.company_id || '').trim();
   const channelTargetId = String(acc.platform_account_id || acc.id || '').trim();
-  const accountVerified = Boolean(acc.id && ownerCompanyId && channelTargetId);
+  if (!acc.id || !ownerCompanyId || !channelTargetId) {
+    throw new SocialApiError(
+      `Chặn đăng ${platform} theo chính sách Backend (ACCOUNT_OUT_OF_SCOPE): Kênh chưa xác minh được doanh nghiệp hoặc mã kênh.`,
+    );
+  }
+  if (acc.enabled === false) {
+    throw new SocialApiError(
+      `Chặn đăng ${platform} theo chính sách Backend (PERMISSION_REVOKED): Kênh đang bị tắt/thu hồi quyền đăng.`,
+    );
+  }
+
+  const subject: ServerVerifiedSubject | null = policyContext?.subject ?? null;
+  const derivedApprovalStatus =
+    policyContext?.approvalStatus ??
+    (post.status === 'scheduled' || post.status === 'publishing' || post.status === 'approved' ? 'approved' : 'none');
+
   const policy = evaluateExecutionPolicy({
     entryPoint: 'scheduler',
     action: platform === 'youtube' ? 'youtube.upload_video' : 'tiktok.upload_video',
-    subject: accountVerified
-      ? {
-          actorType: 'scheduler',
-          actorId: `${platform}_publisher`,
-          companyId: config.defaultCompanyId,
-          verifiedRole: `${platform}_publisher`,
-          allowedTools: [platform],
-          allowedSenderAccountIds: [acc.id],
-          allowedTargetIds: [channelTargetId],
-          active: acc.enabled !== false,
-          originSubject: {
-            actorType: 'scheduler',
-            actorId: `${platform}_account_owner:${acc.id}`,
-            companyId: ownerCompanyId,
-            verifiedRole: `${platform}_sender_delegated`,
-            allowedTools: [platform],
-            allowedSenderAccountIds: [acc.id],
-            allowedTargetIds: [channelTargetId],
-            active: acc.enabled !== false,
-          },
-        }
-      : null,
+    subject,
     resource: {
       companyId: config.defaultCompanyId,
-      resourceOwnerCompanyId: ownerCompanyId || undefined,
+      resourceOwnerCompanyId: ownerCompanyId,
       taskId: post.source_task_id,
       senderAccountId: acc.id,
       targetId: channelTargetId,
@@ -352,7 +355,8 @@ async function enforceVideoPublishPolicy(
     },
     approval: {
       requiresApproval: acc.require_approval !== false,
-      approvalStatus: post.status === 'scheduled' || post.status === 'publishing' ? 'approved' : 'none',
+      approvalStatus: derivedApprovalStatus,
+      approvalId: policyContext?.approvalId ?? post.approval_id ?? null,
     },
     emergencyStopState: emergencyRes.state,
   });
@@ -363,7 +367,7 @@ async function enforceVideoPublishPolicy(
     channel: platform,
     action: 'upload_video',
     taskId: post.source_task_id,
-    targetId: acc.platform_account_id || acc.id,
+    targetId: channelTargetId,
     hasSimulatedAdapter: true,
   });
   if (guard.decision === 'BLOCKED') {
@@ -380,8 +384,12 @@ async function enforceVideoPublishPolicy(
   return null;
 }
 
-async function publishYouTube(acc: SocialAccount, post: SocialPost): Promise<PublishResult> {
-  const sim = await enforceVideoPublishPolicy('youtube', acc, post);
+async function publishYouTube(
+  acc: SocialAccount,
+  post: SocialPost,
+  policyContext?: { subject?: ServerVerifiedSubject | null; approvalStatus?: 'none' | 'approved'; approvalId?: string | null },
+): Promise<PublishResult> {
+  const sim = await enforceVideoPublishPolicy('youtube', acc, post, policyContext);
   if (sim) return sim;
   const file = pickVideo(post);
   const token = await ytAccessToken(acc);
@@ -558,8 +566,12 @@ async function ttAccessToken(acc: SocialAccount): Promise<string> {
   return creds.access_token as string;
 }
 
-async function publishTikTok(acc: SocialAccount, post: SocialPost): Promise<PublishResult> {
-  const sim = await enforceVideoPublishPolicy('tiktok', acc, post);
+async function publishTikTok(
+  acc: SocialAccount,
+  post: SocialPost,
+  policyContext?: { subject?: ServerVerifiedSubject | null; approvalStatus?: 'none' | 'approved'; approvalId?: string | null },
+): Promise<PublishResult> {
+  const sim = await enforceVideoPublishPolicy('tiktok', acc, post, policyContext);
   if (sim) return sim;
   const file = pickVideo(post);
   const token = await ttAccessToken(acc);
@@ -717,7 +729,23 @@ async function publishDue(platform: VideoPlatform): Promise<void> {
     await socialRepo.updatePost(post.id, { status: 'publishing', error_msg: '' });
     broadcastRealtime('social_posts', 'UPDATE', post.id);
     try {
-      const out = platform === 'youtube' ? await publishYouTube(acc, post) : await publishTikTok(acc, post);
+      const videoPolicyCtx = {
+        subject: buildScheduledDelegationSubject({
+          serviceId: `${platform}_scheduler`,
+          companyId: acc.company_id || config.defaultCompanyId,
+          tool: platform,
+          delegationRecordId: post.id,
+          allowedSenderAccountIds: [acc.id],
+          allowedTargetIds: [String(acc.platform_account_id || acc.id)],
+          active: acc.enabled !== false,
+        }),
+        approvalStatus: (post.status === 'scheduled' || post.status === 'approved' ? 'approved' : 'none') as 'approved' | 'none',
+        approvalId: post.approval_id ?? null,
+      };
+      const out =
+        platform === 'youtube'
+          ? await publishYouTube(acc, post, videoPolicyCtx)
+          : await publishTikTok(acc, post, videoPolicyCtx);
       await socialRepo.updatePost(post.id, {
         status: out.done ? 'published' : 'publishing',
         published_at: new Date().toISOString(),

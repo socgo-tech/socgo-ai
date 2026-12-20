@@ -220,8 +220,10 @@ export async function sendAccountEmail(params: {
   };
 }): Promise<{ messageId: string }> {
   // Step 06/48: Backend Policy Engine check BEFORE credentials/SMTP connection
-  // Uses narrow server-verified email delegation (no fabricated director/'*' fallback)
-  // and tri-state emergency stop (fail-closed on 'unverified').
+  // 1. Requester/delegation subject MUST come from verified caller (route req.user or campaign/scheduler delegation).
+  //    Never fabricate a subject from sender account alone.
+  // 2. Sender account ownership & active status verified INDEPENDENTLY from requester rights.
+  // 3. Approval defaults to 'none' (NEVER default 'approved'); exemption decided strictly by server policy.
   const emergencyState: EmergencyStopState =
     params.policyContext?.emergencyStopStateOverride ?? (await readEmergencyStopState()).state;
 
@@ -232,34 +234,22 @@ export async function sendAccountEmail(params: {
       accountCompanyId &&
       !['disabled', 'error', 'paused'].includes(emailAccStatus),
   );
+  if (!params.account?.id || !accountCompanyId) {
+    throw new AppError(
+      'Chặn gửi email theo chính sách Backend (ACCOUNT_OUT_OF_SCOPE): Tài khoản gửi email chưa được xác minh doanh nghiệp sở hữu.',
+      403,
+      'ACCOUNT_OUT_OF_SCOPE',
+    );
+  }
+  if (!accountActive) {
+    throw new AppError(
+      `Chặn gửi email theo chính sách Backend (PERMISSION_REVOKED): Tài khoản gửi email đang ở trạng thái ${emailAccStatus || 'không hoạt động'}.`,
+      403,
+      'PERMISSION_REVOKED',
+    );
+  }
 
-  const delegatedOrigin: ServerVerifiedSubject | null = accountCompanyId
-    ? {
-        actorType: 'scheduler',
-        actorId: `email_account_owner:${params.account.id}`,
-        companyId: accountCompanyId,
-        verifiedRole: 'email_sender_delegated',
-        allowedTools: ['email'],
-        allowedSenderAccountIds: [params.account.id],
-        active: accountActive,
-      }
-    : null;
-
-  const subject: ServerVerifiedSubject | null = params.policyContext?.subject ?? (
-    accountCompanyId
-      ? {
-          actorType: 'scheduler',
-          actorId: 'email_service',
-          companyId: config.defaultCompanyId,
-          verifiedRole: 'email_service',
-          allowedTools: ['email'],
-          allowedSenderAccountIds: [params.account.id],
-          active: accountActive,
-          originSubject: delegatedOrigin,
-        }
-      : null
-  );
-
+  const subject: ServerVerifiedSubject | null = params.policyContext?.subject ?? null;
   const action = params.policyContext?.action ?? 'email.campaign_send';
   const policyCheck = evaluateExecutionPolicy({
     entryPoint: params.policyContext?.entryPoint ?? 'scheduler',
@@ -267,14 +257,14 @@ export async function sendAccountEmail(params: {
     subject,
     resource: {
       companyId: config.defaultCompanyId,
-      resourceOwnerCompanyId: accountCompanyId || undefined,
-      senderAccountId: params.account?.id || '',
+      resourceOwnerCompanyId: accountCompanyId,
+      senderAccountId: params.account.id,
       targetId: params.to,
       serverAutonomy: 'red',
     },
     approval: {
-      requiresApproval: params.policyContext?.requiresApproval ?? true,
-      approvalStatus: params.policyContext?.approvalStatus ?? 'approved',
+      requiresApproval: params.policyContext?.requiresApproval,
+      approvalStatus: params.policyContext?.approvalStatus ?? 'none',
       approvalId: params.policyContext?.approvalId ?? null,
     },
     emergencyStopState: emergencyState,

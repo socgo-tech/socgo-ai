@@ -20,6 +20,7 @@ import { zaloRepo } from './zaloRepo.js';
 import { extractSentMsgId, resetCampaignScheduleWait, triggerZaloSchedulerTick } from './zaloScheduler.js';
 import { describeMedia, mediaKindOf, writeMediaMeta } from './campaignMedia.js';
 import { getDirectoryPhoneFacets, queryDirectoryPhoneTargets } from '../business/directoryZaloTargets.js';
+import { buildDirectorSubject } from '../policy/policyEngine.js';
 
 export const zaloRouter = Router();
 
@@ -1169,12 +1170,16 @@ zaloRouter.post('/inbox/:id/send-reply', async (req, res, next) => {
       computedMentions.sort((a, b) => a.pos - b.pos);
     }
 
-    // Director directly approved sending from Inbox -> record approved red audit trail & send!
+    // Director directly approved sending from Inbox -> pass server-verified req.user subject
     const sentRes = await zaloPersonalService.sendMessage(acc.id, conv.peer_id, {
       content: text,
       isGroup: conv.conversation_type === 'GROUP',
       filePaths: safeAttachments.map((a) => a.localPath),
       mentions: computedMentions,
+      policyContext: {
+        entryPoint: 'manual_api',
+        subject: buildDirectorSubject(req.user, config.defaultCompanyId) ?? undefined,
+      },
     });
     const sentMsgId = extractSentMsgId(sentRes?.res);
 
@@ -1688,7 +1693,7 @@ zaloRouter.delete('/radar/:id/leads', async (req, res, next) => {
 zaloRouter.post('/radar/leads/:id/friend', async (req, res, next) => {
   try {
     const message = typeof req.body?.message === 'string' ? req.body.message : '';
-    const lead = await zaloRadarService.sendFriendToLead(req.params.id, message);
+    const lead = await zaloRadarService.sendFriendToLead(req.params.id, message, req.user);
     res.json({ data: lead });
   } catch (err) {
     next(err);
@@ -1698,7 +1703,7 @@ zaloRouter.post('/radar/leads/:id/friend', async (req, res, next) => {
 zaloRouter.post('/radar/leads/:id/message', async (req, res, next) => {
   try {
     const message = typeof req.body?.message === 'string' ? req.body.message : '';
-    const lead = await zaloRadarService.sendMessageToLead(req.params.id, message);
+    const lead = await zaloRadarService.sendMessageToLead(req.params.id, message, req.user);
     res.json({ data: lead });
   } catch (err) {
     next(err);

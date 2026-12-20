@@ -13,10 +13,14 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { workerConfig } from './config.js';
 import { workerApi } from './api.js';
 import { detectInstalledTools, runCli } from './cliRunner.js';
 import { resolveEnvironmentPolicy } from './sandbox/envPolicy.js';
+import { executeBrowserJobWithGate, type BrowserJobExecutionDeps } from './fbBrowserGate.js';
+
+export { executeBrowserJobWithGate, type BrowserJobExecutionDeps };
 
 const PROFILE_DIR = path.join(workerConfig.workspaceDir, 'fb-browser-profile');
 const JOBS_DIR = path.join(workerConfig.workspaceDir, 'fb-jobs');
@@ -64,6 +68,7 @@ async function download(ref: string, destDir: string): Promise<string> {
 }
 
 interface Claimed {
+  claim_token?: string;
   job: { id: string; target_name: string; target_url: string; target_id: string | null };
   post: { code: string; title: string };
   account: { name: string; account_type: string; profile_url: string };
@@ -150,46 +155,6 @@ function newestPng(dir: string): string | null {
   return pngs[0]?.f || null;
 }
 
-export interface BrowserJobExecutionDeps {
-  authorizeJob: (jobId: string) => Promise<{
-    allowed: boolean;
-    decision: string;
-    reason_code: string;
-    message: string;
-  }>;
-  reportResult: (jobId: string, payload: Record<string, unknown>) => Promise<void>;
-  runBrowserCli: () => Promise<{ stdout: string; stderr: string; timedOut?: boolean }>;
-  onLog?: (msg: string) => void;
-}
-
-/**
- * Step 06/48: Exported pre-post authorization gate for Browser Worker.
- * Calls Backend /authorize right before launching Playwright/runCli.
- * If denied or error (fail-closed) -> reports blocked result and NEVER invokes runBrowserCli.
- */
-export async function executeBrowserJobWithGate(
-  jobId: string,
-  deps: BrowserJobExecutionDeps,
-): Promise<{ executed: boolean; blockedReason?: string; cliResult?: { stdout: string; stderr: string; timedOut?: boolean } }> {
-  try {
-    const auth = await deps.authorizeJob(jobId);
-    if (!auth?.allowed) {
-      const reason = `Chặn trước khi đăng (${auth?.reason_code || 'DENY'}): ${auth?.message || 'Không đủ điều kiện thực thi.'}`;
-      deps.onLog?.(reason);
-      await deps.reportResult(jobId, { ok: false, error: reason });
-      return { executed: false, blockedReason: reason };
-    }
-  } catch (err) {
-    const reason = `Không xác minh được quyền thực thi trước khi đăng (fail-closed): ${err instanceof Error ? err.message : err}`;
-    deps.onLog?.(reason);
-    await deps.reportResult(jobId, { ok: false, error: reason });
-    return { executed: false, blockedReason: reason };
-  }
-
-  const cliResult = await deps.runBrowserCli();
-  return { executed: true, cliResult };
-}
-
 async function runJob(c: Claimed): Promise<void> {
   const jobDir = path.join(JOBS_DIR, c.job.id);
   const mediaDir = path.join(jobDir, 'media');
@@ -226,7 +191,7 @@ async function runJob(c: Claimed): Promise<void> {
     authorizeJob: (id) =>
       api<{ allowed: boolean; decision: string; reason_code: string; message: string }>(
         `/worker/social/browser/jobs/${id}/authorize`,
-        { workerName: NAME },
+        { claim_token: c.claim_token || '', workerName: NAME },
       ),
     reportResult: (id, payload) => api(`/worker/social/browser/jobs/${id}/result`, payload),
     runBrowserCli: () =>
@@ -317,4 +282,8 @@ async function main(): Promise<void> {
   }
 }
 
-void main();
+const isDirectEntry =
+  process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+if (isDirectEntry) {
+  void main();
+}

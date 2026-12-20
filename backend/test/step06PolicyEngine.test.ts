@@ -7,6 +7,8 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import request from 'supertest';
 import {
+  buildDirectorSubject,
+  buildScheduledDelegationSubject,
   evaluateExecutionPolicy,
   executeWithPolicyAndSandbox,
   PolicyAuditStore,
@@ -24,8 +26,10 @@ import { zaloPersonalService } from '../src/zalo/zaloPersonalService.js';
 import { publishToPage } from '../src/social/facebookPublisher.js';
 import { sendAccountEmail } from '../src/email/emailService.js';
 import { socialRepo } from '../src/social/socialRepo.js';
+import { issueBrowserJobLease, revokeBrowserJobLease } from '../src/social/browserJobs.js';
 import * as pgClient from '../src/db/pgClient.js';
 import * as emergencyService from '../src/emergency/emergencyService.js';
+import { executeBrowserJobWithGate } from '../../worker/src/fbBrowserGate.js';
 import type { EmailAccount } from '../src/email/types.js';
 import type { SocialAccount, SocialPost } from '../src/social/types.js';
 import type { FacebookGraphClient } from '../src/social/facebookGraphClient.js';
@@ -832,7 +836,7 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
 
   // ---- Review bổ sung Bước 06: Service & Route Integration Tests ----
 
-  it('INT-ZALO — Truy vết Zalo gửi trực tiếp, gửi nhóm & kết bạn qua zaloPersonalService → 0 lời gọi zca-js SDK thật', async () => {
+  it('INT-ZALO — Truy vết Zalo gửi trực tiếp, chiến dịch & kết bạn: cần quyền người giao/ủy quyền, kiểm tra tài khoản độc lập, không mặc định approved', async () => {
     const sdkSendMessage = vi.fn();
     const sdkSendFriendRequest = vi.fn();
     const getSessionSpy = vi.spyOn(zaloPersonalService, 'getSession').mockReturnValue({
@@ -840,14 +844,50 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
       sendFriendRequest: sdkSendFriendRequest,
     });
 
+    const directorSubj = buildDirectorSubject(
+      { id: 'dir_01', email: 'dir@sandbox.local', role: 'director', name: 'Giám đốc', companyId: config.defaultCompanyId },
+      config.defaultCompanyId,
+    )!;
+    const campDelegation = buildScheduledDelegationSubject({
+      serviceId: 'zalo_campaign_scheduler',
+      companyId: config.defaultCompanyId,
+      tool: 'zalo',
+      delegationRecordId: 'camp_zalo_01',
+      allowedSenderAccountIds: ['zalo_acc_01'],
+      allowedTargetIds: ['sim_peer_01', 'sim_uid_123'],
+      active: true,
+    })!;
+    const noZaloAgent: ServerVerifiedSubject = {
+      actorType: 'ai_agent',
+      actorId: 'agent_writer',
+      companyId: config.defaultCompanyId,
+      verifiedRole: 'content_writer',
+      allowedTools: ['content_draft'],
+      active: true,
+    };
+
     try {
       const verifiedZaloAcc = { id: 'zalo_acc_01', company_id: config.defaultCompanyId, status: 'active' };
 
-      // 1. Direct message in Sandbox -> simulated, 0 SDK calls
+      // 1. Missing requester/delegation subject -> DENIED (ACTOR_UNVERIFIED), 0 SDK calls
+      await expect(
+        zaloPersonalService.sendMessage('zalo_acc_01', 'sim_peer_01', {
+          content: 'Thiếu ngữ cảnh người giao',
+          policyContext: {
+            entryPoint: 'scheduler',
+            policyOverride: SANDBOX_ENV,
+            emergencyStopStateOverride: 'inactive',
+            verifiedAccountOverride: verifiedZaloAcc,
+          },
+        }),
+      ).rejects.toThrow(/ACTOR_UNVERIFIED/);
+
+      // 2. Director direct send (manual_api) -> server-defined exemption, simulated in Sandbox
       const directRes = await zaloPersonalService.sendMessage('zalo_acc_01', 'sim_peer_01', {
         content: 'Xin chào mô phỏng',
         policyContext: {
           entryPoint: 'manual_api',
+          subject: directorSubj,
           policyOverride: SANDBOX_ENV,
           emergencyStopStateOverride: 'inactive',
           verifiedAccountOverride: verifiedZaloAcc,
@@ -856,12 +896,30 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
       expect(directRes.ok).toBe(true);
       expect((directRes as { simulated?: boolean }).simulated).toBe(true);
 
-      // 2. Friend request in Sandbox -> simulated, 0 SDK calls
+      // 3. Scheduled campaign WITHOUT approvalStatus -> REQUIRE_APPROVAL (no default approved!)
+      await expect(
+        zaloPersonalService.sendFriendRequest('zalo_acc_01', {
+          userId: 'sim_uid_123',
+          message: 'Chưa có duyệt',
+          policyContext: {
+            entryPoint: 'scheduler',
+            subject: campDelegation,
+            policyOverride: SANDBOX_ENV,
+            emergencyStopStateOverride: 'inactive',
+            verifiedAccountOverride: verifiedZaloAcc,
+          },
+        }),
+      ).rejects.toThrow(/APPROVAL_REQUIRED/);
+
+      // 4. Scheduled campaign WITH approved status -> simulated in Sandbox, 0 SDK calls
       const friendRes = await zaloPersonalService.sendFriendRequest('zalo_acc_01', {
         userId: 'sim_uid_123',
         message: 'Kết bạn mô phỏng',
         policyContext: {
           entryPoint: 'scheduler',
+          subject: campDelegation,
+          approvalStatus: 'approved',
+          approvalId: 'appr_camp_01',
           policyOverride: SANDBOX_ENV,
           emergencyStopStateOverride: 'inactive',
           verifiedAccountOverride: verifiedZaloAcc,
@@ -870,25 +928,43 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
       expect(friendRes.ok).toBe(true);
       expect((friendRes as { simulated?: boolean }).simulated).toBe(true);
 
-      // 3. Unverified account (null) -> DENIED (no fabricated director/'*' fallback!), 0 SDK calls
+      // 5. Requester lacks 'zalo' tool even though account is valid -> DENIED (TOOL_NOT_ALLOWED)
       await expect(
-        zaloPersonalService.sendMessage('zalo_unknown_acc', 'sim_peer_01', {
-          content: 'Sẽ bị chặn do thiếu tài khoản xác minh',
+        zaloPersonalService.sendMessage('zalo_acc_01', 'sim_peer_01', {
+          content: 'Không có quyền Zalo',
           policyContext: {
             entryPoint: 'manual_api',
+            subject: noZaloAgent,
+            approvalStatus: 'approved',
+            policyOverride: SANDBOX_ENV,
+            emergencyStopStateOverride: 'inactive',
+            verifiedAccountOverride: verifiedZaloAcc,
+          },
+        }),
+      ).rejects.toThrow(/TOOL_NOT_ALLOWED/);
+
+      // 6. Unverified account (null) even with valid Director subject -> DENIED (ACCOUNT_OUT_OF_SCOPE)
+      await expect(
+        zaloPersonalService.sendMessage('zalo_unknown_acc', 'sim_peer_01', {
+          content: 'Tài khoản không xác minh',
+          policyContext: {
+            entryPoint: 'manual_api',
+            subject: directorSubj,
             policyOverride: SANDBOX_ENV,
             emergencyStopStateOverride: 'inactive',
             verifiedAccountOverride: null,
           },
         }),
-      ).rejects.toThrow(/ACTOR_UNVERIFIED/);
+      ).rejects.toThrow(/ACCOUNT_OUT_OF_SCOPE/);
 
-      // 4. Permission revoked before SDK call -> throws PERMISSION_REVOKED, 0 SDK calls
+      // 7. Permission revoked -> PERMISSION_REVOKED; Emergency active -> EMERGENCY_STOP_ACTIVE
       await expect(
         zaloPersonalService.sendMessage('zalo_acc_01', 'sim_peer_01', {
           content: 'Sẽ bị chặn',
           policyContext: {
             entryPoint: 'scheduler',
+            subject: campDelegation,
+            approvalStatus: 'approved',
             policyOverride: SANDBOX_ENV,
             emergencyStopStateOverride: 'inactive',
             verifiedAccountOverride: verifiedZaloAcc,
@@ -897,13 +973,14 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
         }),
       ).rejects.toThrow(/PERMISSION_REVOKED/);
 
-      // 5. Emergency stop active -> throws EMERGENCY_STOP_ACTIVE, 0 SDK calls
       await expect(
         zaloPersonalService.sendFriendRequest('zalo_acc_01', {
           userId: 'sim_uid_123',
           message: 'Sẽ bị chặn',
           policyContext: {
             entryPoint: 'scheduler',
+            subject: campDelegation,
+            approvalStatus: 'approved',
             policyOverride: SANDBOX_ENV,
             emergencyStopStateOverride: 'active',
             verifiedAccountOverride: verifiedZaloAcc,
@@ -926,14 +1003,25 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
       sendVideo: sdkSendVideo,
     });
     const verifiedZaloAcc = { id: 'zalo_acc_01', company_id: config.defaultCompanyId, status: 'active' };
+    const campDelegation = buildScheduledDelegationSubject({
+      serviceId: 'zalo_campaign_scheduler',
+      companyId: config.defaultCompanyId,
+      tool: 'zalo',
+      delegationRecordId: 'camp_vid_01',
+      allowedSenderAccountIds: ['zalo_acc_01'],
+      allowedTargetIds: ['sim_peer_01'],
+      active: true,
+    })!;
 
     try {
-      // 1. Sandbox simulated -> returns simulated result, 0 SDK calls
+      // 1. Sandbox simulated with valid delegation + approval -> 0 SDK calls
       const simVid = await zaloPersonalService.sendVideoFile('zalo_acc_01', 'sim_peer_01', {
         videoPath: '/tmp/sim-video.mp4',
         msg: 'Video mô phỏng',
         policyContext: {
           entryPoint: 'scheduler',
+          subject: campDelegation,
+          approvalStatus: 'approved',
           policyOverride: SANDBOX_ENV,
           emergencyStopStateOverride: 'inactive',
           verifiedAccountOverride: verifiedZaloAcc,
@@ -942,18 +1030,20 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
       expect(simVid.ok).toBe(true);
       expect((simVid as { simulated?: boolean }).simulated).toBe(true);
 
-      // 2. Unverified account -> DENIED, 0 SDK calls
+      // 2. Unverified account -> DENIED (ACCOUNT_OUT_OF_SCOPE), 0 SDK calls
       await expect(
         zaloPersonalService.sendVideoFile('zalo_unknown', 'sim_peer_01', {
           videoPath: '/tmp/sim-video.mp4',
           policyContext: {
-            entryPoint: 'manual_api',
+            entryPoint: 'scheduler',
+            subject: campDelegation,
+            approvalStatus: 'approved',
             policyOverride: SANDBOX_ENV,
             emergencyStopStateOverride: 'inactive',
             verifiedAccountOverride: null,
           },
         }),
-      ).rejects.toThrow(/ACTOR_UNVERIFIED/);
+      ).rejects.toThrow(/ACCOUNT_OUT_OF_SCOPE/);
 
       // 3. Emergency stop unverified -> DENIED (fail-closed), 0 SDK calls
       await expect(
@@ -961,6 +1051,8 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
           videoPath: '/tmp/sim-video.mp4',
           policyContext: {
             entryPoint: 'scheduler',
+            subject: campDelegation,
+            approvalStatus: 'approved',
             policyOverride: SANDBOX_ENV,
             emergencyStopStateOverride: 'unverified',
             verifiedAccountOverride: verifiedZaloAcc,
@@ -975,7 +1067,7 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
     }
   });
 
-  it('INT-EMAIL — sendEmail kiểm tra REQUIRE_APPROVAL, tài khoản xác minh & Sandbox trước SMTP → 0 lời gọi SMTP', async () => {
+  it('INT-EMAIL — sendAccountEmail kiểm tra người giao, miễn duyệt theo chính sách máy chủ, bỏ mặc định approved & chặn trước SMTP', async () => {
     const fakeEmailAcc = {
       id: 'email_acc_01',
       company_id: config.defaultCompanyId,
@@ -986,25 +1078,62 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
       smtp_secure: true,
     } as unknown as EmailAccount;
 
-    // 1. Missing approval -> throws APPROVAL_REQUIRED BEFORE SMTP
+    const directorSubj = buildDirectorSubject(
+      { id: 'dir_01', email: 'dir@sandbox.local', role: 'director', name: 'Giám đốc', companyId: config.defaultCompanyId },
+      config.defaultCompanyId,
+    )!;
+    const campDelegation = buildScheduledDelegationSubject({
+      serviceId: 'email_campaign_scheduler',
+      companyId: config.defaultCompanyId,
+      tool: 'email',
+      delegationRecordId: 'email_camp_01',
+      allowedSenderAccountIds: ['email_acc_01'],
+      allowedTargetIds: ['sim_lead@sandbox.local'],
+      active: true,
+    })!;
+    const autoReplyDelegation = buildScheduledDelegationSubject({
+      serviceId: 'email_auto_reply',
+      companyId: config.defaultCompanyId,
+      tool: 'email',
+      delegationRecordId: 'thread_01',
+      allowedSenderAccountIds: ['email_acc_01'],
+      allowedTargetIds: ['sim_lead@sandbox.local'],
+      active: true,
+    })!;
+
+    // 1. Missing subject -> DENIED (ACTOR_UNVERIFIED)
     await expect(
       sendAccountEmail({
         account: fakeEmailAcc,
         to: 'sim_lead@sandbox.local',
-        subject: 'Thử nghiệm chờ duyệt',
+        subject: 'Thiếu chủ thể',
         html: '<p>Test</p>',
         policyContext: {
-          entryPoint: 'manual_api',
-          action: 'email.manual_send',
-          requiresApproval: true,
-          approvalStatus: 'pending',
+          entryPoint: 'scheduler',
+          emergencyStopStateOverride: 'inactive',
+          policyOverride: SANDBOX_ENV,
+        },
+      }),
+    ).rejects.toThrow(/ACTOR_UNVERIFIED/);
+
+    // 2. Campaign send WITHOUT approvalStatus (proves default 'approved' is removed!) -> REQUIRE_APPROVAL
+    await expect(
+      sendAccountEmail({
+        account: fakeEmailAcc,
+        to: 'sim_lead@sandbox.local',
+        subject: 'Chưa có duyệt chiến dịch',
+        html: '<p>Test</p>',
+        policyContext: {
+          entryPoint: 'scheduler',
+          action: 'email.campaign_send',
+          subject: campDelegation,
           emergencyStopStateOverride: 'inactive',
           policyOverride: SANDBOX_ENV,
         },
       }),
     ).rejects.toThrow(/APPROVAL_REQUIRED/);
 
-    // 2. Unverified account (missing company_id) -> DENIED (no fabricated director/'*'!)
+    // 3. Unverified account (missing company_id) even with Director subject -> DENIED (ACCOUNT_OUT_OF_SCOPE)
     await expect(
       sendAccountEmail({
         account: { ...fakeEmailAcc, company_id: '' } as unknown as EmailAccount,
@@ -1012,15 +1141,48 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
         subject: 'Chặn thiếu company_id',
         html: '<p>Test</p>',
         policyContext: {
-          entryPoint: 'scheduler',
-          approvalStatus: 'approved',
+          entryPoint: 'manual_api',
+          action: 'email.manual_send',
+          subject: directorSubj,
           emergencyStopStateOverride: 'inactive',
           policyOverride: SANDBOX_ENV,
         },
       }),
-    ).rejects.toThrow(/ACTOR_UNVERIFIED/);
+    ).rejects.toThrow(/ACCOUNT_OUT_OF_SCOPE/);
 
-    // 3. Approved in Sandbox -> simulated messageId, 0 SMTP calls
+    // 4. Server-defined approval-exempt: Director manual_send -> simulated, 0 SMTP calls
+    const directorSend = await sendAccountEmail({
+      account: fakeEmailAcc,
+      to: 'sim_lead@sandbox.local',
+      subject: 'Giám đốc gửi trực tiếp',
+      html: '<p>Test</p>',
+      policyContext: {
+        entryPoint: 'manual_api',
+        action: 'email.manual_send',
+        subject: directorSubj,
+        emergencyStopStateOverride: 'inactive',
+        policyOverride: SANDBOX_ENV,
+      },
+    });
+    expect(directorSend.messageId).toMatch(/^<sim_email_/);
+
+    // 5. Server-defined approval-exempt: email.auto_reply -> simulated, 0 SMTP calls
+    const autoReplySend = await sendAccountEmail({
+      account: fakeEmailAcc,
+      to: 'sim_lead@sandbox.local',
+      subject: 'Re: Tư vấn',
+      html: '<p>Auto</p>',
+      policyContext: {
+        entryPoint: 'auto_reply',
+        action: 'email.auto_reply',
+        subject: autoReplyDelegation,
+        emergencyStopStateOverride: 'inactive',
+        policyOverride: SANDBOX_ENV,
+      },
+    });
+    expect(autoReplySend.messageId).toMatch(/^<sim_email_/);
+
+    // 6. Approved campaign in Sandbox -> simulated messageId, 0 SMTP calls
     const simRes = await sendAccountEmail({
       account: fakeEmailAcc,
       to: 'sim_lead@sandbox.local',
@@ -1028,12 +1190,58 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
       html: '<p>Test</p>',
       policyContext: {
         entryPoint: 'scheduler',
+        action: 'email.campaign_send',
+        subject: campDelegation,
         approvalStatus: 'approved',
+        approvalId: 'appr_email_01',
         emergencyStopStateOverride: 'inactive',
         policyOverride: SANDBOX_ENV,
       },
     });
     expect(simRes.messageId).toMatch(/^<sim_email_/);
+  });
+
+  it('INT-EMERGENCY-TRI-STATE — readEmergencyStopState kiểm tra đủ 3 trạng thái (active, inactive, unverified khi lỗi DB) & ca thiếu bản ghi company_settings', async () => {
+    emergencyService.invalidateEmergencyCache();
+    let mockRows: Array<{ emergency_stop?: boolean | null }> = [];
+    let shouldThrow = false;
+
+    const poolSpy = vi.spyOn(pgClient, 'getPool').mockReturnValue({
+      query: async () => {
+        if (shouldThrow) throw new Error('Simulated Postgres connection refused');
+        return { rows: mockRows, rowCount: mockRows.length };
+      },
+    } as unknown as ReturnType<typeof pgClient.getPool>);
+
+    try {
+      // 1. Missing settings row -> MUST return 'unverified' (NEVER 'inactive'!)
+      mockRows = [];
+      shouldThrow = false;
+      emergencyService.invalidateEmergencyCache();
+      const missingRes = await emergencyService.readEmergencyStopState();
+      expect(missingRes.state).toBe('unverified');
+
+      // 2. Row with emergency_stop = true -> 'active'
+      mockRows = [{ emergency_stop: true }];
+      emergencyService.invalidateEmergencyCache();
+      const activeRes = await emergencyService.readEmergencyStopState();
+      expect(activeRes.state).toBe('active');
+
+      // 3. Row with emergency_stop = false -> 'inactive'
+      mockRows = [{ emergency_stop: false }];
+      emergencyService.invalidateEmergencyCache();
+      const inactiveRes = await emergencyService.readEmergencyStopState();
+      expect(inactiveRes.state).toBe('inactive');
+
+      // 4. DB error -> 'unverified'
+      shouldThrow = true;
+      emergencyService.invalidateEmergencyCache();
+      const errRes = await emergencyService.readEmergencyStopState();
+      expect(errRes.state).toBe('unverified');
+    } finally {
+      emergencyService.invalidateEmergencyCache();
+      poolSpy.mockRestore();
+    }
   });
 
   it('INT-EMERGENCY-UNVERIFIED — Khi không xác minh được trạng thái Dừng khẩn cấp (DB lỗi) → 0 lời gọi SMTP, Zalo SDK, Facebook & Browser', async () => {
@@ -1045,6 +1253,10 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
       sendMessage: zaloSdkSend,
     });
     const fbClientSpy = { publishText: vi.fn() } as unknown as FacebookGraphClient;
+    const directorSubj = buildDirectorSubject(
+      { id: 'dir_01', email: 'dir@sandbox.local', role: 'director', name: 'Giám đốc', companyId: config.defaultCompanyId },
+      config.defaultCompanyId,
+    )!;
 
     const prevSocgoEnv = process.env.SOCGO_ENV;
     process.env.SOCGO_ENV = 'sandbox';
@@ -1061,7 +1273,7 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
           to: 'sim_lead@sandbox.local',
           subject: 'Blocked',
           html: '<p>x</p>',
-          policyContext: { approvalStatus: 'approved', policyOverride: SANDBOX_ENV },
+          policyContext: { subject: directorSubj, approvalStatus: 'approved', policyOverride: SANDBOX_ENV },
         }),
       ).rejects.toThrow(/EMERGENCY_STATE_UNVERIFIED/);
 
@@ -1070,6 +1282,7 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
         zaloPersonalService.sendMessage('zalo_acc_01', 'sim_peer_01', {
           content: 'Blocked',
           policyContext: {
+            subject: directorSubj,
             verifiedAccountOverride: { id: 'zalo_acc_01', company_id: config.defaultCompanyId, status: 'active' },
             policyOverride: SANDBOX_ENV,
           },
@@ -1089,6 +1302,7 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
           } as unknown as SocialAccount,
           { id: 'p1', status: 'scheduled', title: 't', caption: 'c', media_urls: [] } as unknown as SocialPost,
           fbClientSpy,
+          { entryPoint: 'scheduler', subject: directorSubj, approvalStatus: 'approved' },
         ),
       ).rejects.toThrow(/EMERGENCY_STATE_UNVERIFIED/);
 
@@ -1206,13 +1420,52 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
     const emergencySpy = vi
       .spyOn(emergencyService, 'readEmergencyStopState')
       .mockResolvedValue({ state: 'inactive' });
-    try {
-      // 1. Unapproved post -> blocked BEFORE Meta Graph Client
-      await expect(publishToPage(fakeAcc, draftPost, spyClient)).rejects.toThrow(/APPROVAL_REQUIRED/);
+    const fbDelegation = buildScheduledDelegationSubject({
+      serviceId: 'facebook_scheduler',
+      companyId: config.defaultCompanyId,
+      tool: 'facebook',
+      delegationRecordId: 'post_draft_01',
+      allowedSenderAccountIds: ['acc_fb_01'],
+      allowedTargetIds: ['sim_page_103234'],
+      active: true,
+    })!;
+    const noFbAgent: ServerVerifiedSubject = {
+      actorType: 'ai_agent',
+      actorId: 'agent_no_fb',
+      companyId: config.defaultCompanyId,
+      verifiedRole: 'content_writer',
+      allowedTools: ['content_draft'],
+      active: true,
+    };
 
-      // 2. Approved post in Sandbox env -> simulated, permalink_url='', 0 Meta calls
+    try {
+      // 1. Missing requester/delegation subject -> DENIED (ACTOR_UNVERIFIED)
+      await expect(publishToPage(fakeAcc, draftPost, spyClient)).rejects.toThrow(/ACTOR_UNVERIFIED/);
+
+      // 2. Requester lacks 'facebook' tool even with approved post & valid account -> DENIED (TOOL_NOT_ALLOWED)
       const approvedPost = { ...draftPost, status: 'scheduled' } as unknown as SocialPost;
-      const simRes = await publishToPage(fakeAcc, approvedPost, spyClient);
+      await expect(
+        publishToPage(fakeAcc, approvedPost, spyClient, {
+          entryPoint: 'manual_api',
+          subject: noFbAgent,
+          approvalStatus: 'approved',
+        }),
+      ).rejects.toThrow(/TOOL_NOT_ALLOWED/);
+
+      // 3. Unapproved draft post with valid delegation -> blocked BEFORE Meta Graph Client
+      await expect(
+        publishToPage(fakeAcc, draftPost, spyClient, {
+          entryPoint: 'scheduler',
+          subject: fbDelegation,
+        }),
+      ).rejects.toThrow(/APPROVAL_REQUIRED/);
+
+      // 4. Approved post in Sandbox env with valid delegation -> simulated, permalink_url='', 0 Meta calls
+      const simRes = await publishToPage(fakeAcc, approvedPost, spyClient, {
+        entryPoint: 'scheduler',
+        subject: fbDelegation,
+        approvalStatus: 'approved',
+      });
       expect(simRes.id).toMatch(/^sim_fb_post_/);
       expect(simRes.permalink_url).toBe('');
       expect(simRes.visibility_verified).toBe(false);
@@ -1224,7 +1477,7 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
     }
   });
 
-  it('INT-BROWSER-ENDPOINT — Đi qua POST /api/worker/social/browser/jobs/:id/authorize với Worker đã xác thực & DB fixture → runCli gọi 0 lần khi từ chối', async () => {
+  it('INT-BROWSER-ENDPOINT — Hai PC Worker cùng phạm vi, ràng buộc claim_token máy chủ & DB fixture → chỉ Worker giữ job qua cửa, runCli gọi 0 lần khi từ chối', async () => {
     const prevWorkerToken = config.workerToken;
     const prevWorkerTokenPc = config.workerTokenPc;
     const prevSocgoEnv = process.env.SOCGO_ENV;
@@ -1276,60 +1529,83 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
       source_task_id: 'task_fixture_01',
     } as unknown as SocialPost);
 
-    const fakeRunCli = vi.fn();
-
     try {
-      // 1. Unclaimed job (status='queued') -> DENIED (PERMISSION_REVOKED), even with valid pc_worker token
+      revokeBrowserJobLease('job_fixture_01');
+
+      // 1. Unclaimed job (status='queued') -> DENIED (PERMISSION_REVOKED)
       const resUnclaimed = await request(app)
         .post('/api/worker/social/browser/jobs/job_fixture_01/authorize')
         .set('x-worker-token', 'synthetic-pc-worker-token')
         .set('x-socgo-env', 'sandbox')
-        .send({ workerName: 'May-Anh-Hai' });
+        .send({ workerName: 'PC-Worker-A' });
       expect(resUnclaimed.status).toBe(200);
       expect(resUnclaimed.body.data.allowed).toBe(false);
       expect(resUnclaimed.body.data.reason_code).toBe('PERMISSION_REVOKED');
 
-      // 2. Claimed job (status='running') BUT requested by vps_worker (lacks 'browser' tool) -> DENIED (TOOL_NOT_ALLOWED)
+      // 2. Claimed job (status='running') by PC Worker A -> server issues claim_token_A
       dbJobStatus = 'running';
+      const claimTokenA = issueBrowserJobLease('job_fixture_01', {
+        serviceScope: 'pc_worker',
+        companyId: config.defaultCompanyId,
+        env: 'sandbox',
+        allowedTools: ['browser'],
+      });
+
+      // 3. PC Worker B (SAME pc_worker token!) tries to authorize WITHOUT claim_token_A -> DENIED (JOB_LEASE_MISMATCH)
+      const resWorkerBNoToken = await request(app)
+        .post('/api/worker/social/browser/jobs/job_fixture_01/authorize')
+        .set('x-worker-token', 'synthetic-pc-worker-token')
+        .set('x-socgo-env', 'sandbox')
+        .send({ workerName: 'PC-Worker-B', claim_token: 'lease_wrong_token_from_worker_b' });
+      expect(resWorkerBNoToken.status).toBe(200);
+      expect(resWorkerBNoToken.body.data.allowed).toBe(false);
+      expect(resWorkerBNoToken.body.data.reason_code).toBe('JOB_LEASE_MISMATCH');
+
+      // 4. PC Worker A WITH valid claim_token_A passes lease & policy check (in Sandbox -> decision=ALLOW, execution_mode=simulated, allowed=false so real browser never opens!)
+      const resWorkerAValid = await request(app)
+        .post('/api/worker/social/browser/jobs/job_fixture_01/authorize')
+        .set('x-worker-token', 'synthetic-pc-worker-token')
+        .set('x-socgo-env', 'sandbox')
+        .send({ workerName: 'PC-Worker-A', claim_token: claimTokenA });
+      expect(resWorkerAValid.status).toBe(200);
+      expect(resWorkerAValid.body.data.decision).toBe('ALLOW');
+      expect(resWorkerAValid.body.data.reason_code).toBe('ALLOWED_SIMULATED');
+      expect(resWorkerAValid.body.data.allowed).toBe(false); // Sandbox blocks real Playwright
+
+      // 5. vps_worker (lacks 'browser' tool) even with stolen claim_token_A -> DENIED (TOOL_NOT_ALLOWED)
       const resWrongScope = await request(app)
         .post('/api/worker/social/browser/jobs/job_fixture_01/authorize')
         .set('x-worker-token', 'synthetic-vps-worker-token')
         .set('x-socgo-env', 'sandbox')
-        .send({ workerName: 'May-Anh-Hai-Spoofed' });
+        .send({ workerName: 'PC-Worker-A-Spoofed', claim_token: claimTokenA });
       expect(resWrongScope.status).toBe(200);
       expect(resWrongScope.body.data.allowed).toBe(false);
       expect(resWrongScope.body.data.reason_code).toBe('TOOL_NOT_ALLOWED');
 
-      // 3. Claimed job (status='running') with pc_worker BUT account revoked after claim -> DENIED (PERMISSION_REVOKED)
+      // 6. Account revoked after claim -> PC Worker A DENIED (PERMISSION_REVOKED)
       accEnabled = false;
       const resRevoked = await request(app)
         .post('/api/worker/social/browser/jobs/job_fixture_01/authorize')
         .set('x-worker-token', 'synthetic-pc-worker-token')
         .set('x-socgo-env', 'sandbox')
-        .send({ workerName: 'May-Anh-Hai' });
+        .send({ workerName: 'PC-Worker-A', claim_token: claimTokenA });
       expect(resRevoked.status).toBe(200);
       expect(resRevoked.body.data.allowed).toBe(false);
       expect(resRevoked.body.data.reason_code).toBe('PERMISSION_REVOKED');
 
-      // Simulate Browser Worker pre-post gate consuming the real /authorize response
-      if (resRevoked.body.data.allowed) {
-        await fakeRunCli();
-      }
-      expect(fakeRunCli).toHaveBeenCalledTimes(0);
-
-      // 4. Emergency state unverified -> DENIED (EMERGENCY_STATE_UNVERIFIED), 0 runCli calls
+      // 7. Emergency state unverified -> DENIED (EMERGENCY_STATE_UNVERIFIED)
       accEnabled = true;
       emergencySpy.mockResolvedValueOnce({ state: 'unverified', error: 'DB unreachable' });
       const resUnverifiedEmergency = await request(app)
         .post('/api/worker/social/browser/jobs/job_fixture_01/authorize')
         .set('x-worker-token', 'synthetic-pc-worker-token')
         .set('x-socgo-env', 'sandbox')
-        .send({ workerName: 'May-Anh-Hai' });
+        .send({ workerName: 'PC-Worker-A', claim_token: claimTokenA });
       expect(resUnverifiedEmergency.status).toBe(200);
       expect(resUnverifiedEmergency.body.data.allowed).toBe(false);
       expect(resUnverifiedEmergency.body.data.reason_code).toBe('EMERGENCY_STATE_UNVERIFIED');
-      expect(fakeRunCli).toHaveBeenCalledTimes(0);
     } finally {
+      revokeBrowserJobLease('job_fixture_01');
       emergencySpy.mockRestore();
       querySpy.mockRestore();
       getAccSpy.mockRestore();
@@ -1339,6 +1615,58 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
       if (prevSocgoEnv === undefined) delete process.env.SOCGO_ENV;
       else process.env.SOCGO_ENV = prevSocgoEnv;
     }
+  });
+
+  it('INT-BROWSER-GATE-DIRECT — Gọi trực tiếp executeBrowserJobWithGate với adapter giả: gọi runBrowserCli=1 ở ca hợp lệ, 0 khi bị từ chối hoặc lỗi mạng', async () => {
+    // 1. Valid authorization -> runBrowserCli called 1 time, reportResult not called for error
+    const cliAllow = vi.fn().mockResolvedValue({ stdout: 'KET_QUA: {"ok": true}', stderr: '' });
+    const reportAllow = vi.fn().mockResolvedValue(undefined);
+    const resAllow = await executeBrowserJobWithGate('job_gate_01', {
+      authorizeJob: async () => ({
+        allowed: true,
+        decision: 'ALLOW',
+        reason_code: 'ALLOWED',
+        message: 'OK',
+      }),
+      reportResult: reportAllow,
+      runBrowserCli: cliAllow,
+    });
+    expect(resAllow.executed).toBe(true);
+    expect(cliAllow).toHaveBeenCalledTimes(1);
+    expect(reportAllow).toHaveBeenCalledTimes(0);
+
+    // 2. Denied authorization (e.g. JOB_LEASE_MISMATCH) -> runBrowserCli called 0 times, reportResult called with ok:false
+    const cliDeny = vi.fn();
+    const reportDeny = vi.fn().mockResolvedValue(undefined);
+    const resDeny = await executeBrowserJobWithGate('job_gate_02', {
+      authorizeJob: async () => ({
+        allowed: false,
+        decision: 'DENY',
+        reason_code: 'JOB_LEASE_MISMATCH',
+        message: 'Sai claim_token',
+      }),
+      reportResult: reportDeny,
+      runBrowserCli: cliDeny,
+    });
+    expect(resDeny.executed).toBe(false);
+    expect(resDeny.blockedReason).toContain('JOB_LEASE_MISMATCH');
+    expect(cliDeny).toHaveBeenCalledTimes(0);
+    expect(reportDeny).toHaveBeenCalledTimes(1);
+
+    // 3. Network error during authorizeJob (fail-closed) -> runBrowserCli called 0 times, reportResult called with ok:false
+    const cliNetErr = vi.fn();
+    const reportNetErr = vi.fn().mockResolvedValue(undefined);
+    const resNetErr = await executeBrowserJobWithGate('job_gate_03', {
+      authorizeJob: async () => {
+        throw new Error('ECONNREFUSED');
+      },
+      reportResult: reportNetErr,
+      runBrowserCli: cliNetErr,
+    });
+    expect(resNetErr.executed).toBe(false);
+    expect(resNetErr.blockedReason).toContain('fail-closed');
+    expect(cliNetErr).toHaveBeenCalledTimes(0);
+    expect(reportNetErr).toHaveBeenCalledTimes(1);
   });
 
   it('INT-ROUTES — /api/policy/status, /api/policy/audit-logs & /api/worker/social/browser/jobs/:id/authorize kiểm tra xác thực và phạm vi tenant', async () => {

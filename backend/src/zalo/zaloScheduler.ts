@@ -7,6 +7,8 @@ import type { ZaloAccount, ZaloCampaign, ZaloCampaignTarget } from './types.js';
 import { zaloPersonalService } from './zaloPersonalService.js';
 import { getTodayVnDate, zaloRepo } from './zaloRepo.js';
 import { isEmergencyStopActive } from '../emergency/emergencyService.js';
+import { buildScheduledDelegationSubject, type ServerVerifiedSubject } from '../policy/policyEngine.js';
+import { config } from '../config.js';
 
 let schedulerTimer: NodeJS.Timeout | null = null;
 let ticking = false;
@@ -95,7 +97,12 @@ async function sendCampaignContent(
   threadId: string,
   isGroup: boolean,
   text: string,
-  attachments: string[]
+  attachments: string[],
+  campaignAuth?: {
+    subject: ServerVerifiedSubject | null;
+    approvalStatus: 'none' | 'approved';
+    approvalId?: string | null;
+  },
 ): Promise<{ firstMsgId: string | null; sentParts: Array<{ text: string; msgId: string | null }> }> {
   if (await isEmergencyStopActive()) {
     throw new Error('Đang bật Chế độ dừng khẩn cấp — chặn gửi tin nhắn Zalo.');
@@ -111,6 +118,13 @@ async function sendCampaignContent(
   const sentParts: Array<{ text: string; msgId: string | null }> = [];
   let firstMsgId: string | null = null;
 
+  const policyContext = {
+    entryPoint: 'scheduler' as const,
+    subject: campaignAuth?.subject ?? null,
+    approvalStatus: campaignAuth?.approvalStatus ?? ('none' as const),
+    approvalId: campaignAuth?.approvalId ?? null,
+  };
+
   // Gửi lần lượt các tin nhắn ngắn đầu tiên (chỉ chữ), cách nhau 2–5 giây
   for (let i = 0; i < messageParts.length - 1; i++) {
     if (await isEmergencyStopActive()) {
@@ -121,6 +135,7 @@ async function sendCampaignContent(
       content: partText,
       isGroup,
       filePaths: [],
+      policyContext,
     });
     const partMsgId = extractSentMsgId(sent?.res);
     if (!firstMsgId) firstMsgId = partMsgId;
@@ -137,6 +152,7 @@ async function sendCampaignContent(
       content: lastText,
       isGroup,
       filePaths: others,
+      policyContext,
     });
     lastMsgId = extractSentMsgId(sent?.res);
     if (!firstMsgId) firstMsgId = lastMsgId;
@@ -153,6 +169,7 @@ async function sendCampaignContent(
       duration: meta.duration,
       width: meta.width,
       height: meta.height,
+      policyContext,
     });
     const vMsgId = extractSentMsgId(sent?.res);
     if (!lastMsgId) lastMsgId = vMsgId;
@@ -432,19 +449,48 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
         errorMsg = res.note;
       }
     } else if (taskType === 'friend') {
+      const friendTargetId = resolvedUid || target.uid || target.phone || '';
+      const campAuth = {
+        subject: buildScheduledDelegationSubject({
+          serviceId: 'zalo_campaign_scheduler',
+          companyId: camp.company_id || config.defaultCompanyId,
+          tool: 'zalo',
+          delegationRecordId: camp.id,
+          allowedSenderAccountIds: camp.account_ids?.length ? camp.account_ids : [chosenAcc.id],
+          allowedTargetIds: friendTargetId ? [friendTargetId] : undefined,
+          active: camp.status === 'running',
+        }),
+        approvalStatus: (camp.status === 'running' && camp.approval_id ? 'approved' : 'none') as 'approved' | 'none',
+        approvalId: camp.approval_id || null,
+      };
       const friendGreeting = splitZaloMessageParts(finalMsg, 5).join(' ') || finalMsg;
       const res = await zaloPersonalService.sendFriendRequest(chosenAcc.id, {
         phone: target.phone,
         userId: resolvedUid || target.uid,
         message: friendGreeting,
         displayName: resolvedName || target.name,
+        policyContext: {
+          entryPoint: 'scheduler',
+          ...campAuth,
+        },
       });
       resolvedUid = res.uid || resolvedUid;
       resolvedName = res.displayName || resolvedName;
       if (res.alreadyFriends && resolvedUid) {
         // Đã là bạn (hoặc vừa thành bạn) -> lời mời không được gửi, nên phải nhắn lời chào
         // thành tin nhắn chat thật (hỗ trợ tách 2-3 tin ngắn). Chỉ ghi "thành công" khi Zalo xác nhận đã gửi tin.
-        const { sentParts } = await sendCampaignContent(chosenAcc.id, resolvedUid, false, finalMsg, camp.attachments);
+        const { sentParts } = await sendCampaignContent(chosenAcc.id, resolvedUid, false, finalMsg, camp.attachments, {
+          ...campAuth,
+          subject: buildScheduledDelegationSubject({
+            serviceId: 'zalo_campaign_scheduler',
+            companyId: camp.company_id || config.defaultCompanyId,
+            tool: 'zalo',
+            delegationRecordId: camp.id,
+            allowedSenderAccountIds: camp.account_ids?.length ? camp.account_ids : [chosenAcc.id],
+            allowedTargetIds: [resolvedUid],
+            active: camp.status === 'running',
+          }),
+        });
         await recordOutgoingDirect(chosenAcc, resolvedUid, resolvedName, target, camp, sentParts);
         sendOk = true;
         logStatus = 'success';
@@ -460,7 +506,19 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
     } else if (taskType === 'post' || taskType === 'group') {
       const gid = target.group_id || target.uid;
       if (!gid) throw new Error('Thiếu mã nhóm Zalo (group_id).');
-      await sendCampaignContent(chosenAcc.id, gid, true, finalMsg, camp.attachments);
+      await sendCampaignContent(chosenAcc.id, gid, true, finalMsg, camp.attachments, {
+        subject: buildScheduledDelegationSubject({
+          serviceId: 'zalo_campaign_scheduler',
+          companyId: camp.company_id || config.defaultCompanyId,
+          tool: 'zalo',
+          delegationRecordId: camp.id,
+          allowedSenderAccountIds: camp.account_ids?.length ? camp.account_ids : [chosenAcc.id],
+          allowedTargetIds: [gid],
+          active: camp.status === 'running',
+        }),
+        approvalStatus: camp.status === 'running' && camp.approval_id ? 'approved' : 'none',
+        approvalId: camp.approval_id || null,
+      });
       sendOk = true;
       logStatus = 'success';
       resolvedUid = gid;
@@ -472,7 +530,19 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
         resolvedName = target.name || `${chosenAcc.name} (Chính mình)`;
       }
       if (!threadId) throw new Error('Không tìm thấy UID người nhận Zalo.');
-      const { sentParts } = await sendCampaignContent(chosenAcc.id, threadId, false, finalMsg, camp.attachments);
+      const { sentParts } = await sendCampaignContent(chosenAcc.id, threadId, false, finalMsg, camp.attachments, {
+        subject: buildScheduledDelegationSubject({
+          serviceId: 'zalo_campaign_scheduler',
+          companyId: camp.company_id || config.defaultCompanyId,
+          tool: 'zalo',
+          delegationRecordId: camp.id,
+          allowedSenderAccountIds: camp.account_ids?.length ? camp.account_ids : [chosenAcc.id],
+          allowedTargetIds: [threadId],
+          active: camp.status === 'running',
+        }),
+        approvalStatus: camp.status === 'running' && camp.approval_id ? 'approved' : 'none',
+        approvalId: camp.approval_id || null,
+      });
       sendOk = true;
       logStatus = 'success';
       resolvedUid = threadId;
