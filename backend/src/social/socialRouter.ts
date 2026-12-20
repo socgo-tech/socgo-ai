@@ -37,11 +37,11 @@ import {
 } from './videoPublishers.js';
 import type { SocialPlatform, SocialPostEditEntry } from './types.js';
 import {
-  buildExecutionSnapshot,
   detectInternalInstructionsInSnapshot,
   formatApprovalExecutionPreview,
   saveAndPersistApprovalSnapshot,
 } from '../policy/approvalBinding.js';
+import { buildSocialBatchApprovalSnapshot } from '../policy/executionSnapshotBuilders.js';
 
 export const socialRouter = Router();
 
@@ -1061,40 +1061,52 @@ socialRouter.post('/posts', async (req, res, next) => {
   try {
     const body = createPostsSchema.parse(req.body);
 
-    let approvalId: string | null = null;
-    let builtSocialSnapshot = null;
-    if (body.submit_for_approval) {
-      const primaryPlatform = body.platforms[0] || 'facebook';
-      const primaryAction =
-        primaryPlatform === 'youtube'
-          ? 'youtube.upload_video'
-          : primaryPlatform === 'tiktok'
-          ? 'tiktok.upload_video'
-          : 'facebook.publish_page';
-      const primaryAccountId = body.account_map[primaryPlatform] || '';
-      let primaryTargets = primaryPlatform === 'facebook' ? body.target_ids : [];
-      if (primaryAccountId && primaryTargets.length === 0) {
-        const acc = await socialRepo.getAccount(primaryAccountId).catch(() => null);
-        if (acc?.platform_account_id) primaryTargets = [acc.platform_account_id];
-        else primaryTargets = [primaryAccountId];
-      }
-      builtSocialSnapshot = buildExecutionSnapshot({
-        action: primaryAction,
-        channel: primaryPlatform,
-        senderAccountId: primaryAccountId || 'unassigned',
-        targetIds: primaryTargets,
+    // R01: Create ALL posts across ALL requested platforms first, then build ONE Parent snapshot
+    // containing exact child payloads for EVERY platform (Facebook API Page, Facebook Browser groups, YouTube, TikTok)!
+    const createdPosts = [];
+    for (const pl of body.platforms) {
+      const p = await socialRepo.createPost({
+        platform: pl,
+        account_id: body.account_map[pl] || null,
+        target_ids: pl === 'facebook' ? body.target_ids : [],
+        content_type:
+          pl === 'tiktok'
+            ? 'short'
+            : pl === 'youtube' && body.content_type === 'post'
+              ? 'short'
+              : body.content_type,
         title: body.title,
         caption: body.caption,
         hashtags: body.hashtags,
-        publishOptions: {
-          content_type: body.content_type,
-          privacy: body.privacy,
-        },
-        mediaRefs: body.media_urls,
-        scheduledAt: body.scheduled_at || null,
+        media_urls: body.media_urls,
+        privacy: body.privacy,
+        scheduled_at: body.scheduled_at || null,
+        status: body.submit_for_approval ? 'pending_approval' : 'draft',
+        approval_id: null,
+        source_task_id: body.source_task_id || null,
+      });
+      createdPosts.push(p);
+    }
+
+    let approvalId: string | null = null;
+    if (body.submit_for_approval) {
+      const [allAccounts, fbTargets] = await Promise.all([
+        socialRepo.listAccounts(),
+        socialRepo.listTargets('facebook').catch(() => []),
+      ]);
+      const accountsById = new Map(allAccounts.map((a) => [a.id, a]));
+      const targetsById = new Map(fbTargets.map((t) => [t.id, t]));
+
+      const builtSocialSnapshot = buildSocialBatchApprovalSnapshot({
+        posts: createdPosts,
+        accountsById,
+        targetsById,
       });
       const leak = detectInternalInstructionsInSnapshot(builtSocialSnapshot);
       if (!leak.clean) {
+        for (const p of createdPosts) {
+          await socialRepo.updatePost(p.id, { status: 'rejected' }).catch(() => undefined);
+        }
         throw new AppError(
           `Không thể trình duyệt bài MXH chứa chỉ dẫn nội bộ (${leak.matchedSignals.join(', ')}).`,
           400,
@@ -1119,39 +1131,16 @@ socialRouter.post('/posts', async (req, res, next) => {
         level: 'red',
       });
       approvalId = app.id;
-    }
 
-    const createdPosts = [];
-    for (const pl of body.platforms) {
-      const p = await socialRepo.createPost({
-        platform: pl,
-        account_id: body.account_map[pl] || null,
-        target_ids: pl === 'facebook' ? body.target_ids : [],
-        content_type:
-          pl === 'tiktok'
-            ? 'short'
-            : pl === 'youtube' && body.content_type === 'post'
-              ? 'short'
-              : body.content_type,
-        title: body.title,
-        caption: body.caption,
-        hashtags: body.hashtags,
-        media_urls: body.media_urls,
-        privacy: body.privacy,
-        scheduled_at: body.scheduled_at || null,
-        status: body.submit_for_approval ? 'pending_approval' : 'draft',
-        approval_id: approvalId,
-        source_task_id: body.source_task_id || null,
-      });
-      createdPosts.push(p);
-    }
+      for (let i = 0; i < createdPosts.length; i++) {
+        createdPosts[i] = await socialRepo.updatePost(createdPosts[i].id, { approval_id: approvalId });
+      }
 
-    if (approvalId && builtSocialSnapshot) {
       await saveAndPersistApprovalSnapshot({
         approval_id: approvalId,
         company_id: config.defaultCompanyId,
         kind: 'execution',
-        entity_type: 'social_post',
+        entity_type: createdPosts.length === 1 ? 'social_post' : 'social_post_batch',
         entity_id: createdPosts[0]?.id || '',
         version: 1,
         status: 'pending',

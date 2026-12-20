@@ -444,9 +444,11 @@ export const assetRepo = {
     if (task.status !== 'COMPLETED') return [];
     const channelCheck = taskRequiresActualPublish(task)
       ? await loadServerTaskChannelEvidences(task.id)
-      : { evidences: [], lookupError: false };
+      : { evidences: [], expectedTargets: [], expectedTargetCount: 0, lookupError: false };
     const evidence = verifyTaskCompletionEvidence(task, {
       channelEvidences: channelCheck.evidences,
+      expectedTargets: channelCheck.expectedTargets,
+      expectedTargetCount: channelCheck.expectedTargetCount,
       evidenceLookupError: channelCheck.lookupError,
     });
     if (!evidence.passed) return [];

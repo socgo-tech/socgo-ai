@@ -5,6 +5,9 @@
  * Zero real network/AI/Zalo/Email/Meta/TikTok/YouTube calls, zero real DB/secrets.
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import request from 'supertest';
 import {
   buildDirectorSubject,
@@ -51,6 +54,8 @@ function makeApprovedBinding(params: {
   channel: SideEffectChannel;
   senderAccountId: string;
   targetId: string;
+  entityType?: string;
+  entityId?: string;
   contentText?: string;
   emailSubject?: string;
   emailText?: string;
@@ -66,6 +71,8 @@ function makeApprovedBinding(params: {
     channel: params.channel,
     senderAccountId: params.senderAccountId,
     targetIds: [params.targetId],
+    entityType: params.entityType,
+    entityId: params.entityId,
     contentText: params.contentText,
     emailSubject: params.emailSubject,
     emailText: params.emailText,
@@ -1126,6 +1133,14 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
       active: true,
     })!;
 
+    const tmpUploads = fs.mkdtempSync(path.join(os.tmpdir(), 'socgo-s06-zalo-vid-'));
+    const zaloMediaDir = path.join(tmpUploads, 'zalo');
+    fs.mkdirSync(zaloMediaDir, { recursive: true });
+    const realSimVideoPath = path.join(zaloMediaDir, 'sim-video.mp4');
+    fs.copyFileSync(path.resolve(process.cwd(), 'test/fixtures/valid-sample.mp4'), realSimVideoPath);
+    const prevUploadsDir = config.uploadsDir;
+    (config as { uploadsDir: string }).uploadsDir = tmpUploads;
+
     try {
       // 1. Sandbox simulated with valid delegation + approved execution snapshot -> 0 SDK calls
       const vidBinding = makeApprovedBinding({
@@ -1136,10 +1151,10 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
         senderAccountId: 'zalo_acc_01',
         targetId: 'sim_peer_01',
         contentText: 'Video mô phỏng',
-        mediaRefs: ['/tmp/sim-video.mp4'],
+        mediaRefs: [realSimVideoPath],
       });
       const simVid = await zaloPersonalService.sendVideoFile('zalo_acc_01', 'sim_peer_01', {
-        videoPath: '/tmp/sim-video.mp4',
+        videoPath: realSimVideoPath,
         msg: 'Video mô phỏng',
         policyContext: {
           entryPoint: 'scheduler',
@@ -1158,7 +1173,7 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
       // 2. Unverified account -> DENIED (ACCOUNT_OUT_OF_SCOPE), 0 SDK calls
       await expect(
         zaloPersonalService.sendVideoFile('zalo_unknown', 'sim_peer_01', {
-          videoPath: '/tmp/sim-video.mp4',
+          videoPath: realSimVideoPath,
           policyContext: {
             entryPoint: 'scheduler',
             subject: campDelegation,
@@ -1173,7 +1188,7 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
       // 3. Emergency stop unverified -> DENIED (fail-closed), 0 SDK calls
       await expect(
         zaloPersonalService.sendVideoFile('zalo_acc_01', 'sim_peer_01', {
-          videoPath: '/tmp/sim-video.mp4',
+          videoPath: realSimVideoPath,
           policyContext: {
             entryPoint: 'scheduler',
             subject: campDelegation,
@@ -1188,6 +1203,8 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
       expect(sdkUploadAttachment).toHaveBeenCalledTimes(0);
       expect(sdkSendVideo).toHaveBeenCalledTimes(0);
     } finally {
+      (config as { uploadsDir: string }).uploadsDir = prevUploadsDir;
+      fs.rmSync(tmpUploads, { recursive: true, force: true });
       getSessionSpy.mockRestore();
     }
   });
@@ -1615,6 +1632,8 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
         channel: 'facebook',
         senderAccountId: 'acc_fb_01',
         targetId: 'sim_page_103234',
+        entityType: 'social_post',
+        entityId: approvedPost.id,
         title: approvedPost.title,
         caption: approvedPost.caption,
         hashtags: [],
@@ -1703,6 +1722,8 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
         channel: 'browser',
         senderAccountId: 'fb_acc_fixture_01',
         targetIds: ['https://www.facebook.com/groups/sim_grp_01'],
+        entityType: 'social_post',
+        entityId: 'post_fixture_01',
         contentText: 'Bài thử INT-BROWSER-ENDPOINT',
         mediaRefs: [],
         scheduledAt: null,
@@ -1791,14 +1812,24 @@ describe('SOCGO AI CEO 2.0 — Step 06/48 Backend Policy Engine (P01–P11)', ()
       expect(resRevoked.body.data.allowed).toBe(false);
       expect(resRevoked.body.data.reason_code).toBe('PERMISSION_REVOKED');
 
-      // 7. Emergency state unverified -> DENIED (EMERGENCY_STATE_UNVERIFIED)
+      // 7. Emergency state unverified (fresh lease since claimTokenA2 is terminally DENIED under R06) -> DENIED (EMERGENCY_STATE_UNVERIFIED)
       accEnabled = true;
+      const claimTokenA3 = issueBrowserJobLease(
+        'job_fixture_01',
+        {
+          serviceScope: 'pc_worker',
+          companyId: config.defaultCompanyId,
+          env: 'sandbox',
+          allowedTools: ['browser'],
+        },
+        epDigest,
+      );
       emergencySpy.mockResolvedValueOnce({ state: 'unverified', error: 'DB unreachable' });
       const resUnverifiedEmergency = await request(app)
         .post('/api/worker/social/browser/jobs/job_fixture_01/authorize')
         .set('x-worker-token', 'synthetic-pc-worker-token')
         .set('x-socgo-env', 'sandbox')
-        .send({ workerName: 'PC-Worker-A', claim_token: claimTokenA2, payload_digest: epDigest });
+        .send({ workerName: 'PC-Worker-A', claim_token: claimTokenA3, payload_digest: epDigest });
       expect(resUnverifiedEmergency.status).toBe(200);
       expect(resUnverifiedEmergency.body.data.allowed).toBe(false);
       expect(resUnverifiedEmergency.body.data.reason_code).toBe('EMERGENCY_STATE_UNVERIFIED');

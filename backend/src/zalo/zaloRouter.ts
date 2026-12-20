@@ -28,6 +28,7 @@ import {
   resolveStoredApprovalRecord,
   saveAndPersistApprovalSnapshot,
 } from '../policy/approvalBinding.js';
+import { buildZaloCampaignApprovalSnapshot } from '../policy/executionSnapshotBuilders.js';
 
 export const zaloRouter = Router();
 
@@ -424,64 +425,12 @@ zaloRouter.post('/campaigns', async (req, res, next) => {
 
     // Every outbound Zalo campaign is ALWAYS level = 'red' and starts in 'pending_approval' (unless explicit draft)
     const code = await zaloRepo.nextCampaignCode();
-    let approvalId: string | null = null;
-    let zaloCampSnapshot = null;
-    if (!body.draft) {
-      const accounts = await zaloRepo.listAccounts();
-      const selectedAccNames =
-        body.account_ids.length > 0
-          ? accounts.filter((a) => body.account_ids.includes(a.id)).map((a) => a.name)
-          : accounts.filter((a) => a.status === 'active' && a.enabled).map((a) => a.name);
-
-      const zaloAction =
-        body.task_type === 'friend'
-          ? 'zalo.friend_request'
-          : body.task_type === 'post' || body.task_type === 'group'
-          ? 'zalo.group_message'
-          : 'zalo.campaign_send';
-      zaloCampSnapshot = buildExecutionSnapshot({
-        action: zaloAction,
-        channel: 'zalo',
-        senderAccountId: body.account_ids[0] || 'zalo_pool',
-        targetIds: parsedTargets.map((t) => t.uid || t.group_id || t.phone || t.group_link || t.name || 'unknown'),
-        contentText: body.message_content,
-        mediaRefs: body.attachments || [],
-        scheduledAt: `${body.start_time}-${body.end_time}`,
-      });
-      const leak = detectInternalInstructionsInSnapshot(zaloCampSnapshot);
-      if (!leak.clean) {
-        throw new AppError(
-          `Không thể tạo chiến dịch Zalo chứa chỉ dẫn nội bộ (${leak.matchedSignals.join(', ')}).`,
-          400,
-          'INTERNAL_INSTRUCTIONS_LEAKED',
-        );
-      }
-
-      const approvalSummary = [
-        `Chiến dịch Zalo (${code}): ${body.title}`,
-        `Loại tác vụ: ${TASK_TYPE_LABELS[body.task_type] || body.task_type}`,
-        `Nguồn đối tượng: ${body.target_source || 'Danh sách đã chọn'}`,
-        `Tài khoản sử dụng: ${selectedAccNames.length > 0 ? selectedAccNames.join(', ') : 'Chưa chọn tài khoản online'}`,
-        `Khung giờ: ${body.start_time}–${body.end_time} (UTC+7) · Trần nội bộ: ${body.daily_limit} lượt/tài khoản/ngày`,
-        '',
-        formatApprovalExecutionPreview(zaloCampSnapshot),
-      ].join('\n');
-
-      const approval = await repo.createApproval({
-        title: `[Kênh Zalo] ${code} – ${body.title}`,
-        content: approvalSummary,
-        level: 'red',
-        plan_version: 1,
-      });
-      approvalId = approval.id;
-    }
-
     const campaign = await zaloRepo.createCampaign({
       code,
       title: body.title,
       task_type: body.task_type,
       status: body.draft ? 'draft' : 'pending_approval',
-      approval_id: approvalId,
+      approval_id: null,
       source_task_id: body.source_task_id ?? null,
       content_task_id: body.content_task_id ?? null,
       account_ids: body.account_ids,
@@ -499,6 +448,62 @@ zaloRouter.post('/campaigns', async (req, res, next) => {
       distribution_mode: body.distribution_mode,
       created_by: body.created_by,
     });
+
+    let approvalId: string | null = null;
+    let zaloCampSnapshot = null;
+    if (!body.draft) {
+      const accounts = await zaloRepo.listAccounts();
+      const selectedAccounts =
+        body.account_ids.length > 0
+          ? accounts.filter((a) => body.account_ids.includes(a.id))
+          : accounts.filter((a) => a.status === 'active' && a.enabled);
+      const accountsForSnap =
+        selectedAccounts.length > 0
+          ? selectedAccounts
+          : body.account_ids.map((id) => ({ id, zalo_id: '', name: id }));
+      const selectedAccNames = accountsForSnap.map((a) => a.name);
+
+      // R01: Build Parent + ALL Child payloads covering EVERY selected account x EVERY target x EVERY personalized part
+      zaloCampSnapshot = buildZaloCampaignApprovalSnapshot({
+        campaignId: campaign.id,
+        taskType: body.task_type,
+        accounts: accountsForSnap,
+        targets: parsedTargets,
+        messageContent: body.message_content,
+        variantContent: body.variant_content,
+        attachments: body.attachments || [],
+        scheduleWindow: `${body.start_time}-${body.end_time}`,
+      });
+      const leak = detectInternalInstructionsInSnapshot(zaloCampSnapshot);
+      if (!leak.clean) {
+        await zaloRepo.updateCampaign(campaign.id, { status: 'rejected' }).catch(() => undefined);
+        throw new AppError(
+          `Không thể tạo chiến dịch Zalo chứa chỉ dẫn nội bộ (${leak.matchedSignals.join(', ')}).`,
+          400,
+          'INTERNAL_INSTRUCTIONS_LEAKED',
+        );
+      }
+
+      const approvalSummary = [
+        `Chiến dịch Zalo (${code}): ${body.title}`,
+        `Loại tác vụ: ${TASK_TYPE_LABELS[body.task_type] || body.task_type}`,
+        `Nguồn đối tượng: ${body.target_source || 'Danh sách đã chọn'}`,
+        `Tài khoản sử dụng (${accountsForSnap.length}): ${selectedAccNames.length > 0 ? selectedAccNames.join(', ') : 'Chưa chọn tài khoản online'}`,
+        `Khung giờ: ${body.start_time}–${body.end_time} (UTC+7) · Trần nội bộ: ${body.daily_limit} lượt/tài khoản/ngày`,
+        '',
+        formatApprovalExecutionPreview(zaloCampSnapshot),
+      ].join('\n');
+
+      const approval = await repo.createApproval({
+        title: `[Kênh Zalo] ${code} – ${body.title}`,
+        content: approvalSummary,
+        level: 'red',
+        plan_version: 1,
+      });
+      approvalId = approval.id;
+      campaign.approval_id = approval.id;
+      await zaloRepo.updateCampaign(campaign.id, { approval_id: approval.id });
+    }
 
     if (approvalId && zaloCampSnapshot) {
       await saveAndPersistApprovalSnapshot({
@@ -707,21 +712,26 @@ zaloRouter.patch('/campaigns/:id', async (req, res, next) => {
       const prevRec = camp.approval_id
         ? await resolveStoredApprovalRecord(camp.approval_id).catch(() => null)
         : null;
-      const reapprovalSnap = buildExecutionSnapshot({
-        action:
-          camp.task_type === 'friend'
-            ? 'zalo.friend_request'
-            : camp.task_type === 'post' || camp.task_type === 'group'
-            ? 'zalo.group_message'
-            : 'zalo.campaign_send',
-        channel: 'zalo',
-        senderAccountId: (fields.account_ids ?? camp.account_ids)[0] || 'zalo_pool',
-        targetIds: (Array.isArray(camp.targets) ? camp.targets : []).map(
-          (t) => t.uid || t.group_id || t.phone || t.group_link || t.name || 'unknown',
-        ),
-        contentText: fields.message_content ?? camp.message_content,
-        mediaRefs: fields.attachments ?? camp.attachments ?? [],
-        scheduledAt: `${fields.start_time ?? camp.start_time}-${fields.end_time ?? camp.end_time}`,
+      const accounts = await zaloRepo.listAccounts();
+      const targetAccountIds = fields.account_ids ?? camp.account_ids ?? [];
+      const selectedAccounts =
+        targetAccountIds.length > 0
+          ? accounts.filter((a) => targetAccountIds.includes(a.id))
+          : accounts.filter((a) => a.status === 'active' && a.enabled);
+      const accountsForSnap =
+        selectedAccounts.length > 0
+          ? selectedAccounts
+          : targetAccountIds.map((id) => ({ id, zalo_id: '', name: id }));
+
+      const reapprovalSnap = buildZaloCampaignApprovalSnapshot({
+        campaignId: camp.id,
+        taskType: camp.task_type,
+        accounts: accountsForSnap,
+        targets: Array.isArray(camp.targets) ? camp.targets : [],
+        messageContent: fields.message_content ?? camp.message_content,
+        variantContent: fields.variant_content ?? camp.variant_content,
+        attachments: fields.attachments ?? camp.attachments ?? [],
+        scheduleWindow: `${fields.start_time ?? camp.start_time}-${fields.end_time ?? camp.end_time}`,
       });
       const leak = detectInternalInstructionsInSnapshot(reapprovalSnap);
       if (!leak.clean) {

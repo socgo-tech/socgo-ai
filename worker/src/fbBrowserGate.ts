@@ -11,7 +11,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 
-const APPROVAL_SNAPSHOT_SCHEMA = '2026.07.2';
+const APPROVAL_SNAPSHOT_SCHEMA = '2026.07.3';
 
 export interface BrowserLocalMediaInput {
   ref: string;
@@ -23,6 +23,7 @@ export interface BrowserLocalMediaInput {
  * that Playwright is about to post. Matches backend/src/policy/approvalBinding.ts bit-for-bit!
  */
 export function computeWorkerBrowserPayloadDigest(params: {
+  postId?: string;
   senderAccountId: string;
   targetUrl: string;
   contentText: string;
@@ -47,8 +48,8 @@ export function computeWorkerBrowserPayloadDigest(params: {
     v: APPROVAL_SNAPSHOT_SCHEMA,
     action: 'facebook.browser_post',
     channel: 'browser',
-    entity_type: '',
-    entity_id: '',
+    entity_type: params.postId ? 'social_post' : '',
+    entity_id: params.postId ? String(params.postId).trim() : '',
     sender_account_id: String(params.senderAccountId || '').trim(),
     target_ids: targetIds,
     content_text: String(params.contentText || '').replace(/\r\n/g, '\n').trim(),

@@ -138,6 +138,7 @@ export interface ZaloCampaignTarget {
   /** Khi chế độ "tất cả tài khoản cùng vào": chỉ định rõ tài khoản thực thi lượt này */
   account_id?: string;
   name?: string;
+  gender?: number | null;
   basis?: string;
   is_self?: boolean;
   /** Chiến dịch Tương tác nhóm: việc làm với thành viên nhóm (nhắn tin hoặc kết bạn) */

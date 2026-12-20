@@ -25,11 +25,11 @@ import {
 import { handleAutoReplyForInbound, triggerEmailSchedulerTick } from './emailScheduler.js';
 import { buildDirectorSubject } from '../policy/policyEngine.js';
 import {
-  buildExecutionSnapshot,
   detectInternalInstructionsInSnapshot,
   formatApprovalExecutionPreview,
   saveAndPersistApprovalSnapshot,
 } from '../policy/approvalBinding.js';
+import { buildEmailCampaignApprovalSnapshot } from '../policy/executionSnapshotBuilders.js';
 import { config } from '../config.js';
 
 // 1x1 transparent GIF (43 bytes)
@@ -520,20 +520,44 @@ emailRouter.post('/campaigns', async (req, res, next) => {
       }))
     );
 
-    const firstStep = body.steps[0];
-    const campSnapshot = buildExecutionSnapshot({
-      action: 'email.campaign_send',
-      channel: 'email',
-      senderAccountId: body.account_ids[0] || 'email_pool',
-      targetIds: body.targets.map((t) => t.email),
-      emailSubject: firstStep?.subject || body.title,
-      emailText: stripHtmlToText(firstStep?.body_html || ''),
-      emailHtml: firstStep?.body_html || '',
-      mediaRefs: [],
+    // R01: Resolve ALL selected sender accounts + tracking base URL and create campaign first so deterministic
+    // per-(campaign, step, account, recipient) child payloads match emailScheduler.ts 100% bit-for-bit!
+    const allAccounts = await emailRepo.listAccounts();
+    const selectedAccounts =
+      body.account_ids.length > 0
+        ? allAccounts.filter((a) => body.account_ids.includes(a.id))
+        : allAccounts.filter((a) => a.status === 'active');
+    const accountsForSnapshot =
+      selectedAccounts.length > 0
+        ? selectedAccounts
+        : body.account_ids.map((id) => ({ id, email: id, signature_html: '' }));
+    const emailSettings = await emailRepo.getEmailSettings().catch(() => ({ email_tracking_base_url: '' }));
+    const trackingBaseUrl = resolvePublicTrackingBase(emailSettings.email_tracking_base_url);
+
+    const campaign = await emailRepo.createCampaign({
+      ...body,
+      status: 'pending_approval',
+      approval_id: null,
+    });
+
+    const campSnapshot = buildEmailCampaignApprovalSnapshot({
+      campaignId: campaign.id,
+      accounts: accountsForSnapshot,
+      steps: body.steps.map((s, idx) => ({
+        step_order: s.step_order ?? idx + 1,
+        subject: s.subject,
+        variant_subject: s.variant_subject || '',
+        body_html: s.body_html,
+      })),
+      targets: body.targets,
+      trackOpens: body.track_opens ?? true,
+      trackClicks: body.track_clicks ?? true,
+      trackingBaseUrl,
       scheduledAt: null,
     });
     const leak = detectInternalInstructionsInSnapshot(campSnapshot);
     if (!leak.clean) {
+      await emailRepo.updateCampaign(campaign.id, { status: 'rejected' }).catch(() => undefined);
       throw new AppError(
         `Không thể tạo chiến dịch Email chứa chỉ dẫn nội bộ (${leak.matchedSignals.join(', ')}).`,
         400,
@@ -541,13 +565,13 @@ emailRouter.post('/campaigns', async (req, res, next) => {
       );
     }
 
-    // Always require CEO/Director Level-RED approval -> once approved, auto-runs & auto-replies 100%!
+    // Always require CEO/Director Level-RED approval -> once approved, ALL steps/accounts/recipients execute seamlessly!
     const projects = await repo.listProjects();
     const approval = await repo.createApproval({
       project_id: projects[0]?.id || null,
       title: `[Email Marketing] Duyệt chiến dịch "${body.title}" (${body.targets.length} người nhận · ${body.steps.length} bước)`,
       content: [
-        `Chiến dịch nhiều email (${body.steps.length} bước gửi tự động).`,
+        `Chiến dịch nhiều email (${body.steps.length} bước gửi tự động · ${accountsForSnapshot.length} tài khoản gửi).`,
         `Số người nhận: ${body.targets.length} địa chỉ.`,
         `Tự động dừng khi trả lời: ${body.stop_on_reply ? 'Có' : 'Không'} · Tự động trả lời AI 100%: ${
           body.auto_reply_enabled ? 'BẬT' : 'TẮT'
@@ -559,11 +583,8 @@ emailRouter.post('/campaigns', async (req, res, next) => {
       level: 'red',
     });
 
-    const campaign = await emailRepo.createCampaign({
-      ...body,
-      status: 'pending_approval',
-      approval_id: approval.id,
-    });
+    campaign.approval_id = approval.id;
+    await emailRepo.updateCampaign(campaign.id, { approval_id: approval.id });
 
     await saveAndPersistApprovalSnapshot({
       approval_id: approval.id,

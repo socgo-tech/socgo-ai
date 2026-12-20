@@ -621,12 +621,14 @@ tasksRouter.post('/:id/review', async (req, res, next) => {
         );
       }
 
-      // Step 07.1 (F03 & F04): Shared authoritative evidence check (real MP4 binary, ALL channel posts, no internal leak)
+      // Step 07.2 (R03 & R04): Shared authoritative evidence check (real ffprobe video, ALL expected targets, real screenshot, no internal leak)
       const channelCheck = taskRequiresActualPublish(current)
         ? await loadServerTaskChannelEvidences(current.id)
-        : { evidences: [], lookupError: false };
+        : { evidences: [], expectedTargets: [], expectedTargetCount: 0, lookupError: false };
       const evidence = verifyTaskCompletionEvidence(current, {
         channelEvidences: channelCheck.evidences,
+        expectedTargets: channelCheck.expectedTargets,
+        expectedTargetCount: channelCheck.expectedTargetCount,
         evidenceLookupError: channelCheck.lookupError,
       });
       if (!evidence.passed) {

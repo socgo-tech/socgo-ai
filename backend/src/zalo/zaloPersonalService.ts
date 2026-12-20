@@ -16,6 +16,7 @@ import {
   buildExecutionSnapshot,
   detectInternalInstructionsInSnapshot,
   resolveStoredApprovalRecord,
+  verifyLocalFilesMatchSnapshot,
   type StoredApprovalRecord,
 } from '../policy/approvalBinding.js';
 import { decideSideEffect } from '../sandbox/executionGuard.js';
@@ -1461,6 +1462,8 @@ class ZaloPersonalService {
     approvalStatus?: 'none' | 'pending' | 'approved' | 'rejected' | 'changes_requested';
     approvalId?: string | null;
     requiresApproval?: boolean;
+    entityType?: string;
+    entityId?: string;
     contentText?: string;
     mediaRefs?: string[];
     scheduledAt?: string | null;
@@ -1471,7 +1474,7 @@ class ZaloPersonalService {
     verifiedAccountOverride?: { id: string; company_id: string; status: string } | null;
     policyOverride?: EnvironmentPolicy;
     livePermissionLookup?: () => { revoked?: boolean; allowedTools?: string[]; emergencyStopActive?: boolean };
-  }): Promise<{ simulated: boolean; traceId: string }> {
+  }): Promise<{ simulated: boolean; traceId: string; snapshot: ReturnType<typeof buildExecutionSnapshot> }> {
     const [acc, emergencyRes] = await Promise.all([
       params.verifiedAccountOverride !== undefined
         ? Promise.resolve(params.verifiedAccountOverride)
@@ -1501,10 +1504,12 @@ class ZaloPersonalService {
     }
 
     const subject: ServerVerifiedSubject | null = params.subject ?? null;
-    // F01 + F05: ALWAYS construct full snapshot (never gated behind opt-in flag)
+    // F01 + F05 + R01: ALWAYS construct full snapshot (never gated behind opt-in flag)
     const currentSnapshot = buildExecutionSnapshot({
       action: params.action,
       channel: 'zalo',
+      entityType: params.entityType,
+      entityId: params.entityId,
       senderAccountId: params.accountId,
       targetIds: [params.targetId],
       contentText: params.contentText || '',
@@ -1550,6 +1555,8 @@ class ZaloPersonalService {
         approvalId: params.approvalId ?? null,
         currentSnapshot,
         approvedRecordOverride: resolvedApprovedRecord,
+        expectedEntityType: params.entityType,
+        expectedEntityId: params.entityId,
       },
       emergencyStopState: emergencyState,
       policyOverride: params.policyOverride,
@@ -1576,7 +1583,7 @@ class ZaloPersonalService {
     if (guard.decision === 'BLOCKED') {
       throw new Error(`Chặn thao tác Zalo theo chính sách môi trường (${guard.reason}).`);
     }
-    return { simulated: guard.decision === 'SIMULATED', traceId: guard.trace_id };
+    return { simulated: guard.decision === 'SIMULATED', traceId: guard.trace_id, snapshot: currentSnapshot };
   }
 
   async sendMessage(
@@ -1593,6 +1600,8 @@ class ZaloPersonalService {
         approvalStatus?: 'none' | 'pending' | 'approved' | 'rejected' | 'changes_requested';
         approvalId?: string | null;
         requiresApproval?: boolean;
+        entityType?: string;
+        entityId?: string;
         scheduledAt?: string | null;
         approvedRecordOverride?: StoredApprovalRecord | null;
         enforceVersionBinding?: boolean;
@@ -1633,6 +1642,11 @@ class ZaloPersonalService {
     };
     const validFiles = (opts.filePaths || []).filter((fp) => fp && fs.existsSync(fp));
     if (validFiles.length > 0) {
+      // R05: Verify exact file bytes right before passing attachments to Zalo SDK
+      const fileCheck = verifyLocalFilesMatchSnapshot(gate.snapshot, validFiles);
+      if (!fileCheck.ok) {
+        throw new Error(`Chặn gửi tệp Zalo (APPROVAL_VERSION_MISMATCH): ${fileCheck.reason}`);
+      }
       payload.attachments = validFiles;
     }
     if (opts.isGroup && Array.isArray(opts.mentions) && opts.mentions.length > 0 && payload.msg.length > 0) {
@@ -1677,6 +1691,8 @@ class ZaloPersonalService {
         approvalStatus?: 'none' | 'pending' | 'approved' | 'rejected' | 'changes_requested';
         approvalId?: string | null;
         requiresApproval?: boolean;
+        entityType?: string;
+        entityId?: string;
         scheduledAt?: string | null;
         approvedRecordOverride?: StoredApprovalRecord | null;
         enforceVersionBinding?: boolean;
@@ -1697,6 +1713,13 @@ class ZaloPersonalService {
     });
     if (gate.simulated) {
       return { ok: true, simulated: true, res: { msgId: `sim_zalo_vid_${gate.traceId}` } };
+    }
+    const vidFileCheck = verifyLocalFilesMatchSnapshot(
+      gate.snapshot,
+      [opts.videoPath, ...(opts.thumbPath ? [opts.thumbPath] : [])],
+    );
+    if (!vidFileCheck.ok) {
+      throw new Error(`Chặn gửi video Zalo (APPROVAL_VERSION_MISMATCH): ${vidFileCheck.reason}`);
     }
 
     let api = this.getSession(accountId);
@@ -1765,6 +1788,8 @@ class ZaloPersonalService {
         approvalStatus?: 'none' | 'pending' | 'approved' | 'rejected' | 'changes_requested';
         approvalId?: string | null;
         requiresApproval?: boolean;
+        entityType?: string;
+        entityId?: string;
         scheduledAt?: string | null;
         approvedRecordOverride?: StoredApprovalRecord | null;
         enforceVersionBinding?: boolean;

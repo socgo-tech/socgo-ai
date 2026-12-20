@@ -20,10 +20,12 @@ import {
   approvalSnapshotStore,
   approveAndPersistApprovalSnapshot,
   buildExecutionSnapshot,
+  decideApprovalAndSnapshotInDb,
   detectInternalInstructionsInSnapshot,
   formatApprovalExecutionPreview,
   loadApprovalSnapshotsBatchFromDb,
   resolveStoredApprovalRecord,
+  revokeApprovalAndSnapshotInDb,
   saveAndPersistApprovalSnapshot,
 } from '../policy/approvalBinding.js';
 import type { SideEffectChannel } from '../sandbox/executionGuard.js';
@@ -125,7 +127,9 @@ approvalsRouter.get('/', async (req, res, next) => {
         )
         .then((r) => r.rows)
         .catch(() => []),
-      loadApprovalSnapshotsBatchFromDb(approvalIds).catch(() => new Map()),
+      config.databaseUrl
+        ? loadApprovalSnapshotsBatchFromDb(approvalIds)
+        : Promise.resolve(new Map()),
     ]);
 
     const projectMap = new Map(projectsRes.map((p) => [p.id, p]));
@@ -143,7 +147,10 @@ approvalsRouter.get('/', async (req, res, next) => {
       task: a.task_id ? taskMap.get(a.task_id) || null : null,
       zalo_campaign: zaloCampByApproval.get(a.id) || null,
       zalo_reply: zaloConvByApproval.get(a.id) || null,
-      execution_snapshot: dbSnapshotsMap.get(a.id) ?? approvalSnapshotStore.get(a.id) ?? null,
+      // R02: When PostgreSQL is configured, NEVER fall back to RAM cache!
+      execution_snapshot: config.databaseUrl
+        ? dbSnapshotsMap.get(a.id) ?? null
+        : approvalSnapshotStore.get(a.id) ?? null,
     }));
 
     res.json({ data: enriched });
@@ -244,6 +251,19 @@ export async function decideApproval(
   rawNote?: string,
   actor?: { id: string; name: string },
 ): Promise<{ updated: Awaited<ReturnType<typeof repo.updateApproval>>; createdTasks: Task[] }> {
+  // R02: Remove default 'director_verified' actor — real authenticated actor identity is MANDATORY!
+  if (!actor || !String(actor.id || '').trim() || !String(actor.name || '').trim()) {
+    throw new AppError(
+      'Thiếu danh tính người phê duyệt thực tế đã xác thực (actor.id, actor.name).',
+      401,
+      'ACTOR_UNVERIFIED',
+    );
+  }
+  const resolvedActor = {
+    id: String(actor.id).trim(),
+    name: String(actor.name).trim(),
+  };
+
   const existing = await repo.getApproval(approvalId);
   if (!existing) throw new AppError('Không tìm thấy yêu cầu phê duyệt.', 404, 'NOT_FOUND');
   const body = { status };
@@ -261,28 +281,32 @@ export async function decideApproval(
     );
   }
 
-  // Step 07.1 (F06): Require real authenticated actor identity when updating execution approval snapshots
-  const resolvedActor =
-    actor && actor.id && actor.name
-      ? actor
-      : { id: 'director_verified', name: 'Giám đốc' };
-
-  const updated = await repo.updateApproval(existing.id, {
-    status: body.status,
-    director_note: note,
-    decided_at: new Date().toISOString(),
-  });
-
-  // Step 07.1 (F06): Persist approval decision in PostgreSQL (explicit transaction, real actor identity)
-  const existingSnap = await resolveStoredApprovalRecord(existing.id);
-  if (existingSnap) {
-    if (body.status === 'approved') {
-      await approveAndPersistApprovalSnapshot(existing.id, resolvedActor);
-    } else {
-      await saveAndPersistApprovalSnapshot({
-        ...existingSnap,
-        status: body.status,
-      });
+  // R02: Single atomic transaction updating BOTH `approvals` AND `approval_execution_snapshots` when PostgreSQL is configured!
+  let updated: Awaited<ReturnType<typeof repo.updateApproval>>;
+  if (config.databaseUrl) {
+    const txRes = await decideApprovalAndSnapshotInDb({
+      approvalId: existing.id,
+      status: body.status,
+      directorNote: note,
+      actor: resolvedActor,
+    });
+    updated = txRes.approvalRow as unknown as Awaited<ReturnType<typeof repo.updateApproval>>;
+  } else {
+    updated = await repo.updateApproval(existing.id, {
+      status: body.status,
+      director_note: note,
+      decided_at: new Date().toISOString(),
+    });
+    const existingSnap = await resolveStoredApprovalRecord(existing.id);
+    if (existingSnap) {
+      if (body.status === 'approved') {
+        await approveAndPersistApprovalSnapshot(existing.id, resolvedActor);
+      } else {
+        await saveAndPersistApprovalSnapshot({
+          ...existingSnap,
+          status: body.status,
+        });
+      }
     }
   }
 
@@ -812,6 +836,28 @@ approvalsRouter.post('/:id/decide', async (req, res, next) => {
     };
     const { updated, createdTasks } = await decideApproval(req.params.id, body.status, note, actor);
     res.json({ data: updated, created_tasks: createdTasks });
+  } catch (err) {
+    next(err);
+  }
+});
+
+approvalsRouter.post('/:id/revoke', async (req, res, next) => {
+  try {
+    if (!req.user?.id) {
+      throw new AppError('Cần đăng nhập hợp lệ để thu hồi phê duyệt.', 401, 'UNAUTHORIZED');
+    }
+    const reason = String(req.body?.reason || req.body?.note || 'Thu hồi phê duyệt bởi Giám đốc').trim();
+    const actor = {
+      id: req.user.id,
+      name: req.user.name || req.user.email || req.user.id,
+    };
+    const revoked = await revokeApprovalAndSnapshotInDb({
+      approvalId: req.params.id,
+      actor,
+      reason,
+    });
+    broadcastRealtime('approvals', 'UPDATE', req.params.id);
+    res.json({ data: { approval_id: req.params.id, status: 'revoked', snapshot: revoked } });
   } catch (err) {
     next(err);
   }

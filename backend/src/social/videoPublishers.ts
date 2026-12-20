@@ -24,11 +24,12 @@ import {
   type ServerVerifiedSubject,
 } from '../policy/policyEngine.js';
 import {
-  buildExecutionSnapshot,
   detectInternalInstructionsInSnapshot,
   resolveStoredApprovalRecord,
+  verifyLocalFilesMatchSnapshot,
   type StoredApprovalRecord,
 } from '../policy/approvalBinding.js';
+import { buildVideoPostExecutionSnapshot } from '../policy/executionSnapshotBuilders.js';
 import { decideSideEffect } from '../sandbox/executionGuard.js';
 
 export type VideoPlatform = 'youtube' | 'tiktok';
@@ -347,21 +348,12 @@ async function enforceVideoPublishPolicy(
   const subject: ServerVerifiedSubject | null = policyContext?.subject ?? null;
   const action = platform === 'youtube' ? 'youtube.upload_video' : 'tiktok.upload_video';
 
-  // F01 + F05: ALWAYS construct full structured video snapshot (no opt-in flag, never infer approved from status!)
-  const currentSnapshot = buildExecutionSnapshot({
-    action,
-    channel: platform,
-    senderAccountId: acc.id,
-    targetIds: [channelTargetId],
-    title: post.title || '',
-    caption: post.caption || '',
-    hashtags: post.hashtags || [],
-    publishOptions: {
-      content_type: post.content_type || 'short',
-      privacy: post.privacy || 'public',
-    },
-    mediaRefs: post.media_urls || [],
-    scheduledAt: post.scheduled_at || null,
+  // F01 + F05 + R01: Use shared canonical builder (matches SocialRouter parent/child payloads 100%)
+  const currentSnapshot = buildVideoPostExecutionSnapshot({
+    platform,
+    accountId: acc.id,
+    channelId: channelTargetId,
+    post,
   });
 
   const leakCheck = detectInternalInstructionsInSnapshot(currentSnapshot);
@@ -401,6 +393,8 @@ async function enforceVideoPublishPolicy(
       approvalId: policyContext?.approvalId ?? post.approval_id ?? null,
       currentSnapshot,
       approvedRecordOverride: resolvedApprovedRecord,
+      expectedEntityType: 'social_post',
+      expectedEntityId: post.id,
     },
     emergencyStopState: emergencyRes.state,
   });
@@ -425,13 +419,24 @@ async function enforceVideoPublishPolicy(
       note: `MÔ PHỎNG (${guard.trace_id}) — Không tải video thật lên ${platform}.`,
     };
   }
+  // R05: Verify exact local video file bytes match the approved snapshot before real upload
+  const realVideoPath = pickVideo(post);
+  const vidCheck = verifyLocalFilesMatchSnapshot(currentSnapshot, [realVideoPath]);
+  if (!vidCheck.ok) {
+    throw new SocialApiError(`Chặn đăng ${platform} (APPROVAL_VERSION_MISMATCH): ${vidCheck.reason}`);
+  }
   return null;
 }
 
-async function publishYouTube(
+export async function publishYouTube(
   acc: SocialAccount,
   post: SocialPost,
-  policyContext?: { subject?: ServerVerifiedSubject | null; approvalStatus?: 'none' | 'approved'; approvalId?: string | null },
+  policyContext?: {
+    subject?: ServerVerifiedSubject | null;
+    approvalStatus?: 'none' | 'approved';
+    approvalId?: string | null;
+    approvedRecordOverride?: StoredApprovalRecord | null;
+  },
 ): Promise<PublishResult> {
   const sim = await enforceVideoPublishPolicy('youtube', acc, post, policyContext);
   if (sim) return sim;
@@ -610,10 +615,15 @@ async function ttAccessToken(acc: SocialAccount): Promise<string> {
   return creds.access_token as string;
 }
 
-async function publishTikTok(
+export async function publishTikTok(
   acc: SocialAccount,
   post: SocialPost,
-  policyContext?: { subject?: ServerVerifiedSubject | null; approvalStatus?: 'none' | 'approved'; approvalId?: string | null },
+  policyContext?: {
+    subject?: ServerVerifiedSubject | null;
+    approvalStatus?: 'none' | 'approved';
+    approvalId?: string | null;
+    approvedRecordOverride?: StoredApprovalRecord | null;
+  },
 ): Promise<PublishResult> {
   const sim = await enforceVideoPublishPolicy('tiktok', acc, post, policyContext);
   if (sim) return sim;

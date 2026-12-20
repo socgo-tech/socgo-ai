@@ -75,7 +75,7 @@ interface Claimed {
   claim_token?: string;
   payload_digest?: string;
   job: { id: string; target_name: string; target_url: string; target_id: string | null };
-  post: { code: string; title: string; scheduled_at?: string | null };
+  post: { id?: string; code: string; title: string; scheduled_at?: string | null };
   account: { id?: string; name: string; account_type: string; profile_url: string };
   text: string;
   media: string[];
@@ -197,6 +197,7 @@ async function runJob(c: Claimed): Promise<void> {
   let computedDigest = '';
   try {
     computedDigest = computeWorkerBrowserPayloadDigest({
+      postId: c.post.id,
       senderAccountId: c.account.id || '',
       targetUrl: c.job.target_url || c.job.target_id || c.account.profile_url || '',
       contentText: c.text,

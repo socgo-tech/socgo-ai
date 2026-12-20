@@ -262,6 +262,8 @@ describe('SOCGO AI CEO 2.0 — Step 07.1/48 Regression Tests (T01–T18)', () =>
   it('T04 — Thay nội dung tệp trên cùng đường dẫn → SHA-256 tệp đổi và phải chờ duyệt lại', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'socgo-t04-'));
     const imgPath = path.join(tmpDir, 'banner.png');
+    const prevUploadsDir = config.uploadsDir;
+    (config as { uploadsDir: string }).uploadsDir = tmpDir;
     try {
       fs.writeFileSync(imgPath, Buffer.from('FAKE_PNG_CONTENT_VERSION_1'));
       const snapV1 = buildExecutionSnapshot({
@@ -288,30 +290,42 @@ describe('SOCGO AI CEO 2.0 — Step 07.1/48 Regression Tests (T01–T18)', () =>
 
       expect(computeExecutionSnapshotDigest(snapV1)).not.toBe(computeExecutionSnapshotDigest(snapV2));
     } finally {
+      (config as { uploadsDir: string }).uploadsDir = prevUploadsDir;
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
   it('T05 — Thay thứ tự ảnh có ý nghĩa hiển thị → digest đổi và phải chờ duyệt lại', () => {
-    const snapOrderA = buildExecutionSnapshot({
-      action: 'facebook.publish_page',
-      channel: 'facebook',
-      senderAccountId: 'acc_fb_t05',
-      targetIds: ['sim_page_t05'],
-      contentText: 'Album ảnh sản phẩm',
-      mediaRefs: ['/uploads/social/cover-1.png', '/uploads/social/detail-2.png'],
-      scheduledAt: null,
-    });
-    const snapOrderB = buildExecutionSnapshot({
-      action: 'facebook.publish_page',
-      channel: 'facebook',
-      senderAccountId: 'acc_fb_t05',
-      targetIds: ['sim_page_t05'],
-      contentText: 'Album ảnh sản phẩm',
-      mediaRefs: ['/uploads/social/detail-2.png', '/uploads/social/cover-1.png'],
-      scheduledAt: null,
-    });
-    expect(computeExecutionSnapshotDigest(snapOrderA)).not.toBe(computeExecutionSnapshotDigest(snapOrderB));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'socgo-t05-'));
+    fs.mkdirSync(path.join(tmpDir, 'social'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'social', 'cover-1.png'), Buffer.from('T05_COVER_1_BYTES'));
+    fs.writeFileSync(path.join(tmpDir, 'social', 'detail-2.png'), Buffer.from('T05_DETAIL_2_BYTES'));
+    const prevUploadsDir = config.uploadsDir;
+    (config as { uploadsDir: string }).uploadsDir = tmpDir;
+    try {
+      const snapOrderA = buildExecutionSnapshot({
+        action: 'facebook.publish_page',
+        channel: 'facebook',
+        senderAccountId: 'acc_fb_t05',
+        targetIds: ['sim_page_t05'],
+        contentText: 'Album ảnh sản phẩm',
+        mediaRefs: ['/uploads/social/cover-1.png', '/uploads/social/detail-2.png'],
+        scheduledAt: null,
+      });
+      const snapOrderB = buildExecutionSnapshot({
+        action: 'facebook.publish_page',
+        channel: 'facebook',
+        senderAccountId: 'acc_fb_t05',
+        targetIds: ['sim_page_t05'],
+        contentText: 'Album ảnh sản phẩm',
+        mediaRefs: ['/uploads/social/detail-2.png', '/uploads/social/cover-1.png'],
+        scheduledAt: null,
+      });
+      expect(computeExecutionSnapshotDigest(snapOrderA)).not.toBe(computeExecutionSnapshotDigest(snapOrderB));
+    } finally {
+      (config as { uploadsDir: string }).uploadsDir = prevUploadsDir;
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 
   it('T06 — Browser Worker đã claim nhưng CHƯA authorize → không được báo result thành công (status không thành done)', async () => {
@@ -605,6 +619,8 @@ describe('SOCGO AI CEO 2.0 — Step 07.1/48 Regression Tests (T01–T18)', () =>
         channel: 'browser',
         senderAccountId: 'acc_t09',
         targetIds: ['https://www.facebook.com/groups/sim_t09'],
+        entityType: 'social_post',
+        entityId: 'post_t09',
         contentText: 'Bài T09 thật',
         mediaRefs: [],
         scheduledAt: null,
@@ -708,19 +724,22 @@ describe('SOCGO AI CEO 2.0 — Step 07.1/48 Regression Tests (T01–T18)', () =>
     expect(simRes.recommended_status).toBe('BLOCKED');
   });
 
-  it('T12 — File MP4 không tồn tại, file rỗng (0 byte), hoặc file văn bản đổi đuôi .mp4 → không được COMPLETED', () => {
+  it('T12 — File MP4 không tồn tại, file rỗng (0 byte), văn bản đổi đuôi .mp4, hoặc giả 32-byte ftyp/mp42 → không được COMPLETED; chỉ MP4 phát được thật qua ffprobe mới PASS', () => {
     const tmpDir = fs.mkdtempSync(path.join(config.uploadsDir, 't12-'));
     const emptyMp4 = path.join(tmpDir, 'empty.mp4');
     const fakeTextMp4 = path.join(tmpDir, 'fake.mp4');
+    const headerOnlyMp4 = path.join(tmpDir, 'header-only.mp4');
     const validMp4 = path.join(tmpDir, 'real.mp4');
     fs.writeFileSync(emptyMp4, Buffer.alloc(0));
     fs.writeFileSync(fakeTextMp4, Buffer.from('This is just a plain text prompt renamed to .mp4'));
-    // Minimal valid ISO BMFF MP4 header: size(20) + 'ftyp' + 'mp42' + minor(0) + 'isom'
+    // Fake 32-byte header-only ISO BMFF MP4 (ftyp/mp42 without moov/video stream) -> MUST FAIL under R04!
     const mp4Header = Buffer.alloc(32);
     mp4Header.writeUInt32BE(20, 0);
     mp4Header.write('ftypmp42', 4, 'ascii');
     mp4Header.write('isom', 16, 'ascii');
-    fs.writeFileSync(validMp4, mp4Header);
+    fs.writeFileSync(headerOnlyMp4, mp4Header);
+    // Real playable H.264 MP4 verified by real ffprobe
+    fs.copyFileSync(path.resolve(process.cwd(), 'test/fixtures/valid-sample.mp4'), validMp4);
 
     const baseTask = {
       title: 'Dựng video quảng cáo 8s xuất file MP4',
@@ -754,7 +773,14 @@ describe('SOCGO AI CEO 2.0 — Step 07.1/48 Regression Tests (T01–T18)', () =>
       } as unknown as Task);
       expect(fakeRes.passed).toBe(false);
 
-      // 4. Genuine MP4 container header in allowed uploads dir -> PASS!
+      // 4. 32-byte header-only ftyp/mp42 without moov/playable stream -> MUST FAIL under R04 ffprobe check!
+      const headerOnlyRes = verifyTaskCompletionEvidence({
+        ...baseTask,
+        output_files: [`/uploads/${path.basename(tmpDir)}/header-only.mp4`],
+      } as unknown as Task);
+      expect(headerOnlyRes.passed).toBe(false);
+
+      // 5. Real playable H.264 MP4 verified by real ffprobe -> PASS!
       const validRes = verifyTaskCompletionEvidence({
         ...baseTask,
         output_files: [`/uploads/${path.basename(tmpDir)}/real.mp4`],
@@ -921,27 +947,37 @@ describe('SOCGO AI CEO 2.0 — Step 07.1/48 Regression Tests (T01–T18)', () =>
   });
 
   it('T17 — Preview phê duyệt hiển thị ĐẦY ĐỦ toàn bộ danh sách người nhận (không cắt ở 5 đích) và đầy đủ HTML email + diff bản cũ', () => {
-    const targets = Array.from({ length: 12 }, (_, i) => `sim_recipient_${i + 1}@sandbox.local`);
-    const snap = buildExecutionSnapshot({
-      action: 'email.campaign_send',
-      channel: 'email',
-      senderAccountId: 'email_acc_t17',
-      targetIds: targets,
-      contentText: 'Nội dung text',
-      emailSubject: 'Tiêu đề email',
-      emailText: 'Nội dung text',
-      emailHtml: '<div><strong>Nội dung HTML đầy đủ</strong></div>',
-      mediaRefs: ['/uploads/a.pdf', '/uploads/b.png'],
-      scheduledAt: '2026-12-22T09:00:00+07:00',
-    } as Parameters<typeof buildExecutionSnapshot>[0]);
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'socgo-t17-'));
+    fs.writeFileSync(path.join(tmpDir, 'a.pdf'), Buffer.from('%PDF-1.4\nT17_A'));
+    fs.writeFileSync(path.join(tmpDir, 'b.png'), Buffer.from('T17_B_PNG'));
+    const prevUploadsDir = config.uploadsDir;
+    (config as { uploadsDir: string }).uploadsDir = tmpDir;
+    try {
+      const targets = Array.from({ length: 12 }, (_, i) => `sim_recipient_${i + 1}@sandbox.local`);
+      const snap = buildExecutionSnapshot({
+        action: 'email.campaign_send',
+        channel: 'email',
+        senderAccountId: 'email_acc_t17',
+        targetIds: targets,
+        contentText: 'Nội dung text',
+        emailSubject: 'Tiêu đề email',
+        emailText: 'Nội dung text',
+        emailHtml: '<div><strong>Nội dung HTML đầy đủ</strong></div>',
+        mediaRefs: ['/uploads/a.pdf', '/uploads/b.png'],
+        scheduledAt: '2026-12-22T09:00:00+07:00',
+      } as Parameters<typeof buildExecutionSnapshot>[0]);
 
-    const preview = formatApprovalExecutionPreview(snap);
-    // ALL 12 recipients MUST be visible — NONE truncated!
-    for (const t of targets) {
-      expect(preview).toContain(t);
+      const preview = formatApprovalExecutionPreview(snap);
+      // ALL 12 recipients MUST be visible — NONE truncated!
+      for (const t of targets) {
+        expect(preview).toContain(t);
+      }
+      expect(preview).not.toContain('đích khác');
+      expect(preview).toContain('Nội dung HTML đầy đủ');
+    } finally {
+      (config as { uploadsDir: string }).uploadsDir = prevUploadsDir;
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
-    expect(preview).not.toContain('đích khác');
-    expect(preview).toContain('Nội dung HTML đầy đủ');
   });
 
   it('T18 — Luồng hợp lệ, đúng snapshot & đủ bằng chứng → chạy thành công trong Sandbox ở đúng trạng thái simulated, không gắn nhãn đăng thật', async () => {
@@ -1096,7 +1132,7 @@ describe('SOCGO AI CEO 2.0 — Step 07.1/48 Regression Tests (T01–T18)', () =>
         }),
       ).rejects.toThrow(/SIMULATED_PG_DISK_FULL/);
 
-      expect(queries).toEqual(['BEGIN', 'INSERT', 'ROLLBACK']);
+      expect(queries).toEqual(['BEGIN', 'SELECT', 'INSERT', 'ROLLBACK']);
       expect(released).toBe(true);
 
       // approve() rejects empty actor identity (no hardcoded 'director'!)

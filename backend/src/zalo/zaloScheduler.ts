@@ -102,6 +102,8 @@ async function sendCampaignContent(
     subject: ServerVerifiedSubject | null;
     approvalStatus: 'none' | 'approved';
     approvalId?: string | null;
+    entityType?: string;
+    entityId?: string;
   },
 ): Promise<{ firstMsgId: string | null; sentParts: Array<{ text: string; msgId: string | null }> }> {
   if (await isEmergencyStopActive()) {
@@ -123,6 +125,8 @@ async function sendCampaignContent(
     subject: campaignAuth?.subject ?? null,
     approvalStatus: campaignAuth?.approvalStatus ?? ('none' as const),
     approvalId: campaignAuth?.approvalId ?? null,
+    entityType: campaignAuth?.entityType,
+    entityId: campaignAuth?.entityId,
   };
 
   // Gửi lần lượt các tin nhắn ngắn đầu tiên (chỉ chữ), cách nhau 2–5 giây
@@ -463,6 +467,8 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
         // F01: Never infer approved solely from camp.status === 'running'; rely strictly on stored version-bound approval snapshot
         approvalStatus: 'none' as const,
         approvalId: camp.approval_id || null,
+        entityType: 'zalo_campaign',
+        entityId: camp.id,
       };
       const friendGreeting = splitZaloMessageParts(finalMsg, 5).join(' ') || finalMsg;
       const res = await zaloPersonalService.sendFriendRequest(chosenAcc.id, {
@@ -519,6 +525,8 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
         }),
         approvalStatus: 'none' as const,
         approvalId: camp.approval_id || null,
+        entityType: 'zalo_campaign',
+        entityId: camp.id,
       });
       sendOk = true;
       logStatus = 'success';
@@ -543,6 +551,8 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
         }),
         approvalStatus: 'none' as const,
         approvalId: camp.approval_id || null,
+        entityType: 'zalo_campaign',
+        entityId: camp.id,
       });
       sendOk = true;
       logStatus = 'success';

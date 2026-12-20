@@ -1,5 +1,6 @@
--- SOCGO AI CEO 2.0 — Step 07.1/48 (F06 & F02):
--- Persistent, version-bound approval execution snapshots & browser job lease/reconciliation columns.
+-- SOCGO AI CEO 2.0 — Step 07.1 & 07.2/48 (F02, F06, R02, R03, R06):
+-- Persistent, immutable, version-bound approval execution snapshots, structured task output_mode,
+-- and browser job lease/reconciliation columns.
 
 CREATE TABLE IF NOT EXISTS public.approval_execution_snapshots (
   approval_id UUID PRIMARY KEY REFERENCES public.approvals(id) ON DELETE CASCADE,
@@ -8,7 +9,7 @@ CREATE TABLE IF NOT EXISTS public.approval_execution_snapshots (
   entity_type TEXT NOT NULL DEFAULT '',
   entity_id TEXT NOT NULL DEFAULT '',
   version INT NOT NULL DEFAULT 1,
-  status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected', 'changes_requested')),
+  status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected', 'changes_requested', 'revoked')),
   snapshot_json JSONB,
   digest TEXT NOT NULL DEFAULT '',
   previous_digest TEXT NOT NULL DEFAULT '',
@@ -16,6 +17,9 @@ CREATE TABLE IF NOT EXISTS public.approval_execution_snapshots (
   approved_by_id TEXT NOT NULL DEFAULT '',
   approved_by_name TEXT NOT NULL DEFAULT '',
   approved_at TIMESTAMPTZ,
+  revoked_by_id TEXT NOT NULL DEFAULT '',
+  revoked_by_name TEXT NOT NULL DEFAULT '',
+  revoked_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -27,8 +31,13 @@ CREATE INDEX IF NOT EXISTS idx_approval_exec_snap_digest
   ON public.approval_execution_snapshots (company_id, digest)
   WHERE digest <> '';
 
--- Browser job state-machine persistence support (F02)
+-- Structured task output_mode support (R03)
+ALTER TABLE public.tasks
+  ADD COLUMN IF NOT EXISTS output_mode TEXT NOT NULL DEFAULT '';
+
+-- Browser job state-machine persistence support (F02 / R06)
 ALTER TABLE public.social_browser_jobs
   ADD COLUMN IF NOT EXISTS claimed_digest TEXT NOT NULL DEFAULT '',
   ADD COLUMN IF NOT EXISTS authorized_at TIMESTAMPTZ,
-  ADD COLUMN IF NOT EXISTS lease_state TEXT NOT NULL DEFAULT '';
+  ADD COLUMN IF NOT EXISTS lease_state TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS lease_expires_at TIMESTAMPTZ;

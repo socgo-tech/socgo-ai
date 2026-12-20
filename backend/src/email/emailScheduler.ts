@@ -11,9 +11,11 @@ import {
   renderTemplateString,
   resolvePublicTrackingBase,
   sendAccountEmail,
+  stripHtmlToText,
   syncAccountInboxReplies,
   type SyncedInboundItem,
 } from './emailService.js';
+import { deterministicEmailTrackingToken } from '../policy/executionSnapshotBuilders.js';
 import type { EmailAccount, EmailCampaign, EmailCampaignStep } from './types.js';
 import { isEmergencyStopActive } from '../emergency/emergencyService.js';
 import { buildScheduledDelegationSubject } from '../policy/policyEngine.js';
@@ -372,7 +374,9 @@ async function processRunningCampaign(
       step.variant_subject && camp.sent_count % 2 === 1 ? step.variant_subject : step.subject;
     const finalSubject = renderTemplateString(rawSubj, vars) || 'Thông tin từ SocGO';
     const renderedBodyHtml = ensureHtmlBody(renderTemplateString(step.body_html, vars));
-    const trackingToken = crypto.randomBytes(16).toString('hex');
+    const plainText = stripHtmlToText(renderedBodyHtml);
+    // R01: Deterministic per-(campaign, step, recipient) tracking token matching buildEmailCampaignApprovalSnapshot!
+    const trackingToken = deterministicEmailTrackingToken(camp.id, step.step_order, enr.contact_email);
 
     const finalHtml = injectTrackingIntoHtml({
       html: renderedBodyHtml,
@@ -389,10 +393,13 @@ async function processRunningCampaign(
         account: chosenAcc,
         to: enr.contact_email,
         subject: finalSubject,
+        text: plainText,
         html: finalHtml,
         policyContext: {
           entryPoint: 'scheduler',
           action: 'email.campaign_send',
+          entityType: 'email_campaign',
+          entityId: camp.id,
           subject:
             buildScheduledDelegationSubject({
               serviceId: 'email_campaign_scheduler',
@@ -403,7 +410,7 @@ async function processRunningCampaign(
               allowedTargetIds: [enr.contact_email],
               active: camp.status === 'running',
             }) ?? undefined,
-          // F01: Never infer approved solely from camp.status === 'running'; rely strictly on stored version-bound approval snapshot
+          // F01/R01: Never infer approved solely from camp.status === 'running'; rely strictly on stored version-bound approval snapshot
           approvalStatus: 'none',
           approvalId: camp.approval_id || null,
         },

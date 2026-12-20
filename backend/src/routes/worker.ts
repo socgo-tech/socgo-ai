@@ -1083,9 +1083,11 @@ workerRouter.post('/tasks/:id/review', async (req, res, next) => {
       // Step 07.1 (F03 & F04): Shared authoritative evidence verification BEFORE advancing to CEO_REVIEW
       const channelCheck = taskRequiresActualPublish(task)
         ? await loadServerTaskChannelEvidences(task.id)
-        : { evidences: [], lookupError: false };
+        : { evidences: [], expectedTargets: [], expectedTargetCount: 0, lookupError: false };
       const evidence = verifyTaskCompletionEvidence(task, {
         channelEvidences: channelCheck.evidences,
+        expectedTargets: channelCheck.expectedTargets,
+        expectedTargetCount: channelCheck.expectedTargetCount,
         evidenceLookupError: channelCheck.lookupError,
       });
       if (!evidence.passed) {
@@ -2277,9 +2279,11 @@ workerRouter.post('/ceo-review/submit', async (req, res, next) => {
         // Step 07.1 (F03 & F04): Shared authoritative evidence check (ALL linked posts/browser jobs, fail-closed on DB error!)
         const channelCheck = taskRequiresActualPublish(task)
           ? await loadServerTaskChannelEvidences(task.id)
-          : { evidences: [], lookupError: false };
+          : { evidences: [], expectedTargets: [], expectedTargetCount: 0, lookupError: false };
         const evidence = verifyTaskCompletionEvidence(task, {
           channelEvidences: channelCheck.evidences,
+          expectedTargets: channelCheck.expectedTargets,
+          expectedTargetCount: channelCheck.expectedTargetCount,
           evidenceLookupError: channelCheck.lookupError,
         });
         if (!evidence.passed) {

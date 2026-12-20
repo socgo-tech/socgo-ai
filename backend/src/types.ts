@@ -79,6 +79,8 @@ export interface TaskStatusHistoryEntry {
   approx?: boolean;
 }
 
+export type TaskOutputMode = 'draft_only' | 'schedule_only' | 'publish_real';
+
 export interface Task {
   id: string;
   company_id: string;
@@ -99,6 +101,7 @@ export interface Task {
   rework_count: number;
   output_text: string;
   output_files: string[];
+  output_mode?: TaskOutputMode | '' | null;
   executor?: string | null;
   plan_code?: string | null;
   ceo_rework_count?: number;

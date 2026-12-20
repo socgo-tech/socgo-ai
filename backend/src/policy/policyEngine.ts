@@ -95,8 +95,11 @@ export type PolicyReasonCode =
   | 'ALLOWED'
   | 'ALLOWED_SIMULATED'
   | 'APPROVAL_REQUIRED'
+  | 'APPROVAL_REVOKED'
   | 'APPROVAL_VERSION_MISMATCH'
   | 'APPROVAL_SNAPSHOT_MISSING'
+  | 'APPROVAL_ENTITY_MISMATCH'
+  | 'MEDIA_FILE_UNVERIFIABLE'
   | 'PLAN_APPROVAL_NOT_EXECUTION_APPROVAL'
   | 'INTERNAL_INSTRUCTIONS_LEAKED'
   | 'ENV_BLOCKED'
@@ -460,6 +463,9 @@ export interface PolicyApprovalContext {
   currentSnapshot?: ApprovalExecutionSnapshot | null;
   /** Step 07/48: Server-fetched approval record with snapshot to compare against currentSnapshot */
   approvedRecordOverride?: StoredApprovalRecord | null;
+  /** Step 07.2 (R05): Expected business entity binding to prevent cross-entity approval reuse */
+  expectedEntityType?: string;
+  expectedEntityId?: string;
 }
 
 export interface PolicyEvaluationInput {
@@ -914,6 +920,8 @@ export function evaluateExecutionPolicy(
         companyId: effectiveSubject.companyId,
         currentSnapshot: approval.currentSnapshot,
         approvedRecordOverride: approval.approvedRecordOverride,
+        expectedEntityType: approval.expectedEntityType,
+        expectedEntityId: approval.expectedEntityId,
         checkInternalLeak: true,
       });
       if (binding.reason_code === 'INTERNAL_INSTRUCTIONS_LEAKED') {

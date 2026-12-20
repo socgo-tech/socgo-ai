@@ -5,6 +5,9 @@
  * Zero real network/API/Zalo/Email/Meta/TikTok/YouTube/Browser/DB calls.
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import request from 'supertest';
 import { app } from '../src/index.js';
 import { config } from '../src/config.js';
@@ -67,6 +70,14 @@ describe('SOCGO AI CEO 2.0 — Step 07/48: Phê duyệt đúng phiên bản & Ng
     });
     const fbSpyClient = { publishText: vi.fn() } as unknown as FacebookGraphClient;
 
+    const tmpUploads = fs.mkdtempSync(path.join(os.tmpdir(), 'socgo-v01-'));
+    fs.mkdirSync(path.join(tmpUploads, 'social'), { recursive: true });
+    fs.mkdirSync(path.join(tmpUploads, 'zalo'), { recursive: true });
+    fs.writeFileSync(path.join(tmpUploads, 'social', 'banner-dec.png'), Buffer.from('V01_BANNER_PNG_BYTES'));
+    fs.writeFileSync(path.join(tmpUploads, 'zalo', 'brochure.jpg'), Buffer.from('V01_BROCHURE_JPG_BYTES'));
+    const prevUploadsDir = config.uploadsDir;
+    (config as { uploadsDir: string }).uploadsDir = tmpUploads;
+
     try {
       // 1. Facebook version-bound approval (structured F05 fields + real actor identity F06)
       const fbSnap = buildExecutionSnapshot({
@@ -74,6 +85,8 @@ describe('SOCGO AI CEO 2.0 — Step 07/48: Phê duyệt đúng phiên bản & Ng
         channel: 'facebook',
         senderAccountId: 'acc_fb_01',
         targetIds: ['sim_page_103234'],
+        entityType: 'social_post',
+        entityId: 'post_v1',
         title: 'Ưu đãi tháng 12',
         caption: 'Ưu đãi tháng 12 từ SocGO — Đặt xe an toàn, đúng giờ!',
         hashtags: [],
@@ -235,6 +248,8 @@ describe('SOCGO AI CEO 2.0 — Step 07/48: Phê duyệt đúng phiên bản & Ng
       expect((zaloRes as { simulated?: boolean }).simulated).toBe(true);
       expect(zaloSdkSend).toHaveBeenCalledTimes(0);
     } finally {
+      (config as { uploadsDir: string }).uploadsDir = prevUploadsDir;
+      fs.rmSync(tmpUploads, { recursive: true, force: true });
       emergencySpy.mockRestore();
       zaloSessSpy.mockRestore();
       if (prevSocgoEnv === undefined) delete process.env.SOCGO_ENV;
@@ -243,6 +258,13 @@ describe('SOCGO AI CEO 2.0 — Step 07/48: Phê duyệt đúng phiên bản & Ng
   });
 
   it('V02 — Đổi nội dung, ảnh/tệp, tài khoản gửi, đích hoặc lịch sau khi duyệt → chờ duyệt lại (APPROVAL_VERSION_MISMATCH), 0 lời gọi adapter kể cả khi bật tự duyệt toàn bộ', async () => {
+    const tmpUploads = fs.mkdtempSync(path.join(os.tmpdir(), 'socgo-v02-'));
+    fs.mkdirSync(path.join(tmpUploads, 'social'), { recursive: true });
+    fs.writeFileSync(path.join(tmpUploads, 'social', 'img-v1.png'), Buffer.from('V02_IMG_V1_BYTES'));
+    fs.writeFileSync(path.join(tmpUploads, 'social', 'img-v2-different.png'), Buffer.from('V02_IMG_V2_DIFF_BYTES'));
+    const prevUploadsDir = config.uploadsDir;
+    (config as { uploadsDir: string }).uploadsDir = tmpUploads;
+    try {
     const store = new ApprovalSnapshotStore(null);
     const baseSnap = buildExecutionSnapshot({
       action: 'facebook.publish_page',
@@ -390,6 +412,10 @@ describe('SOCGO AI CEO 2.0 — Step 07/48: Phê duyệt đúng phiên bản & Ng
 
     expect(fakeCalls).toBe(0);
     expect(realCalls).toBe(0);
+    } finally {
+      (config as { uploadsDir: string }).uploadsDir = prevUploadsDir;
+      fs.rmSync(tmpUploads, { recursive: true, force: true });
+    }
   });
 
   it('V03 — Bản duyệt kế hoạch (plan) hoặc bản ghi cũ thiếu snapshot (legacy) KHÔNG cho phép gửi → 0 lời gọi adapter', async () => {
@@ -616,6 +642,8 @@ describe('SOCGO AI CEO 2.0 — Step 07/48: Phê duyệt đúng phiên bản & Ng
         channel: 'browser',
         senderAccountId: 'fb_acc_v05',
         targetIds: ['https://www.facebook.com/groups/sim_v05'],
+        entityType: 'social_post',
+        entityId: 'post_v05',
         contentText: postCaption,
         mediaRefs: [],
         scheduledAt: null,
@@ -941,6 +969,12 @@ describe('SOCGO AI CEO 2.0 — Step 07/48: Phê duyệt đúng phiên bản & Ng
   });
 
   it('V07 — Sandbox & Dừng khẩn cấp vẫn chặn tuyệt đối dù bản duyệt khớp 100% phiên bản', async () => {
+    const tmpUploads = fs.mkdtempSync(path.join(os.tmpdir(), 'socgo-v07-'));
+    fs.mkdirSync(path.join(tmpUploads, 'social'), { recursive: true });
+    fs.writeFileSync(path.join(tmpUploads, 'social', 'ok.png'), Buffer.from('V07_OK_PNG_BYTES'));
+    const prevUploadsDir = config.uploadsDir;
+    (config as { uploadsDir: string }).uploadsDir = tmpUploads;
+    try {
     const snap = buildExecutionSnapshot({
       action: 'facebook.publish_page',
       channel: 'facebook',
@@ -1023,5 +1057,9 @@ describe('SOCGO AI CEO 2.0 — Step 07/48: Phê duyệt đúng phiên bản & Ng
     expect(simRes.mode).toBe('simulated');
     expect(fakeCalls).toBe(1);
     expect(realCalls).toBe(0);
+    } finally {
+      (config as { uploadsDir: string }).uploadsDir = prevUploadsDir;
+      fs.rmSync(tmpUploads, { recursive: true, force: true });
+    }
   });
 });

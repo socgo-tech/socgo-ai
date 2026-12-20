@@ -33,11 +33,12 @@ import {
   type ServerVerifiedSubject,
 } from '../policy/policyEngine.js';
 import {
-  buildExecutionSnapshot,
   detectInternalInstructionsInSnapshot,
   resolveStoredApprovalRecord,
+  verifyLocalFilesMatchSnapshot,
   type StoredApprovalRecord,
 } from '../policy/approvalBinding.js';
+import { buildFacebookPostExecutionSnapshot } from '../policy/executionSnapshotBuilders.js';
 import type { AuthUser } from '../types.js';
 
 const VIDEO_EXT = new Set(['.mp4', '.mov', '.m4v', '.avi', '.webm']);
@@ -268,21 +269,11 @@ export async function publishToPage(
   }
 
   const subject: ServerVerifiedSubject | null = policyContext?.subject ?? null;
-  // F01 + F05: ALWAYS construct full structured Facebook snapshot (no opt-in flag, never infer approved from status!)
-  const currentSnapshot = buildExecutionSnapshot({
-    action: 'facebook.publish_page',
-    channel: 'facebook',
-    senderAccountId: acc.id,
-    targetIds: [pageTargetId],
-    title: post.title || '',
-    caption: post.caption || '',
-    hashtags: post.hashtags || [],
-    publishOptions: {
-      content_type: post.content_type || 'post',
-      privacy: post.privacy || 'public',
-    },
-    mediaRefs: post.media_urls || [],
-    scheduledAt: post.scheduled_at || null,
+  // F01 + F05 + R01: Use shared canonical builder (matches SocialRouter parent/child payloads 100%)
+  const currentSnapshot = buildFacebookPostExecutionSnapshot({
+    accountId: acc.id,
+    pageId: pageTargetId,
+    post,
   });
 
   const leakCheck = detectInternalInstructionsInSnapshot(currentSnapshot);
@@ -322,6 +313,8 @@ export async function publishToPage(
       approvalId: policyContext?.approvalId ?? post.approval_id ?? null,
       currentSnapshot,
       approvedRecordOverride: resolvedApprovedRecord,
+      expectedEntityType: 'social_post',
+      expectedEntityId: post.id,
     },
     emergencyStopState: emergencyRes.state,
   });
@@ -369,6 +362,14 @@ export async function publishToPage(
     throw new FacebookApiError(
       `Không tìm thấy tệp đính kèm: ${missing.map((m) => m.ref).join(', ')}`,
     );
+  }
+  // R05: Verify exact local files opened for upload match the approved snapshot SHA-256
+  const localMediaFiles = media.map((m) => m.file).filter((f): f is string => Boolean(f));
+  if (localMediaFiles.length > 0 && localMediaFiles.length === media.length) {
+    const fileMatch = verifyLocalFilesMatchSnapshot(currentSnapshot, localMediaFiles);
+    if (!fileMatch.ok) {
+      throw new FacebookApiError(`Chặn đăng Facebook (APPROVAL_VERSION_MISMATCH): ${fileMatch.reason}`);
+    }
   }
 
   const isVideo = (m: { ref: string }) =>

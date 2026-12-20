@@ -145,6 +145,76 @@ Sau review độc lập trên commit Bước 07 đầu tiên (`47e5cf36f96813a36
 
 ---
 
-## 6. Quay lui an toàn & Kết luận
-- **Quay lui an toàn (bảo toàn `frontend/src/v2.css` và `PROMPT_CHAY_VA_PUSH.md`):** Dùng `git revert --no-commit <SHA>` hoặc tạo nhánh từ mốc Bước 06 (`482ff11618b9d77338e85a72218e9b8e0b8edb7c`). Tuyệt đối không dùng `git reset --hard`.
-- **Kết luận Bước 07.1/48:** **PASS** toàn bộ khắc phục F01–F07, hồi quy Vitest **105/105** ca thực thi, typecheck & build 3 khối Backend/Worker/Frontend; **BLOCKED** riêng phần tích hợp PostgreSQL thật (`6 skipped` trong `api.test.ts`) và Docker Sandbox/Playwright E2E do thiếu Docker CLI trên máy local.
+## 6. Khắc phục Independent Code Review vòng 2 — Bước 07.2/48 (R01–R06)
+
+Sau review độc lập trên commit Bước 07.1 (`a03be6c74ba6effb409d7aa7472ad981e5b733bf`), toàn bộ 6 hạng mục **R01–R06** đã được xử lý triệt để bằng tích hợp thực tế end-to-end (**IT-01..IT-08**), bao gồm **PostgreSQL thật cô lập trên đĩa (`@electric-sql/pglite` — PostgreSQL 19.0 WASM)** và **`ffprobe` thật (`ffprobe-static` 4.0.2)**, không nới lỏng Policy Engine và không bỏ qua bước xác minh nào:
+
+### 6.1. Tóm tắt khắc phục R01–R06
+- **R01 — Hoàn thiện luồng phê duyệt đến thực thi bằng Shared Canonical Builders (`executionSnapshotBuilders.ts`):**
+  - Tạo module dùng chung `backend/src/policy/executionSnapshotBuilders.ts` giữa Router, Scheduler, Adapter và Browser (schema `2026.07.3`), hỗ trợ snapshot cha (`ApprovalExecutionSnapshot`) kèm tập `child_payloads` định danh tường minh (`child_id` + `digest` tính bằng đúng `computeExecutionSnapshotDigest`) và `allowed_sender_account_ids`.
+  - **Email:** `buildEmailCampaignApprovalSnapshot` phủ đủ **mọi** tài khoản gửi, **mọi** người nhận và **mọi** bước (`step_order`) cùng token theo dõi xác định (`deterministicEmailTrackingToken` bằng HMAC-SHA256) dùng chung giữa `emailRouter.ts` và `emailScheduler.ts`; sửa lỗi `campaign.approval_id` không trả về trong HTTP 201.
+  - **Zalo:** `buildZaloCampaignApprovalSnapshot` phủ đủ **mọi** tài khoản, **mọi** đích (cá nhân/nhóm/kết bạn), biến thể A/B, tin tách phần (`splitZaloMessageParts`), đính kèm ảnh/video/tệp; chuẩn hóa đường dẫn media về dạng `/uploads/...` dùng `fs.realpathSync` để Router và Scheduler/Adapter khớp 100% SHA-256 trên cả Windows và Linux; sửa lỗi `campaign.approval_id` không trả về trong HTTP 201.
+  - **Social đa kênh & Browser:** `buildSocialBatchApprovalSnapshot`, `buildFacebookPostExecutionSnapshot`, `buildVideoPostExecutionSnapshot`, `buildBrowserJobExecutionSnapshot` phủ đồng thời **tất cả** `platforms` (`facebook`, `youtube`, `tiktok`) và **tất cả** `target_ids` Browser trên 1 lượt phê duyệt lô duy nhất; đồng bộ `postId` (`entity_type: 'social_post'`, `entity_id: post.id`) giữa `browserJobs.ts` và `worker/src/fbBrowserGate.ts` / `worker/src/fbBrowser.ts`.
+  - Hợp lệ chạy sạch 100% ở chế độ mô phỏng Sandbox mà không hỏi duyệt lại oan; sửa bất kỳ nội dung/tài khoản/đích/bước/tệp nào lập tức chặn (`APPROVAL_VERSION_MISMATCH`, 0 gọi adapter).
+- **R02 — Đồng nhất PostgreSQL (UUID, Transaction nguyên tử, Bất biến, Cấm fallback RAM, Danh tính người duyệt thật):**
+  - Sửa `ANY($1::text[])` → `ANY($1::uuid[])` và `$1::uuid` trên cột UUID `approval_id` trong `approvalBinding.ts`; nối `LEFT JOIN public.approvals` xác minh trạng thái đồng bộ.
+  - Cập nhật `backend/db/067_approval_execution_snapshots.sql`: thêm trạng thái `'revoked'` + cột `revoked_by_id`, `revoked_by_name`, `revoked_at`, `tasks.output_mode`, `social_browser_jobs.lease_expires_at`.
+  - `decideApprovalAndSnapshotInDb` và `revokeApprovalAndSnapshotInDb` chạy trong **1 transaction PostgreSQL duy nhất (`BEGIN ... COMMIT / ROLLBACK`)** cập nhật đồng thời `approvals` và `approval_execution_snapshots`.
+  - Snapshot đã duyệt (`status = 'approved'`) là **bất biến** (`SELECT ... FOR UPDATE` trong transaction; ghi đè digest khác trả lỗi `IMMUTABLE_APPROVED_SNAPSHOT`, buộc tạo phiên bản duyệt mới).
+  - Bỏ hoàn toàn actor mặc định `'director_verified'` trong `routes/approvals.ts` (bắt buộc actor đã xác thực `{ id, name }`); bổ sung endpoint `POST /api/approvals/:id/revoke`.
+  - Khi `DATABASE_URL` được cấu hình: **tuyệt đối không fallback RAM cache** khi thu hồi duyệt, DB lỗi, hoặc mất kết nối (`APPROVAL_DB_UNVERIFIED` / `APPROVAL_REVOKED`, 0 gọi adapter).
+- **R03 — Nghiệm thu xuất bản có bằng chứng có cấu trúc (`taskVerification.ts`, `taskEvidenceLoader.ts`):**
+  - Bổ sung trường có cấu trúc `tasks.output_mode: 'draft_only' | 'schedule_only' | 'publish_real'` (`backend/src/types.ts` + migration 067) và `resolveTaskOutputMode()` (khắc phục lỗi `"Đăng bài Facebook"` PASS sai khi chỉ dựa regex).
+  - Đối chiếu **đủ toàn bộ** đích bắt buộc (`expectedTargets` & `expectedTargetCount`), khớp `task_id`, `post_id`, `run_id`, `channel`, `account_id`, `target_id` và `content_digest` (không chỉ kiểm tra các bản ghi có trong DB).
+  - Ảnh chụp màn hình bằng chứng Browser (`inspectRealScreenshotFile`) bắt buộc tồn tại thực tế trong `uploadsDir` (qua `fs.realpathSync`), `size > 0`, đúng magic bytes nhị phân PNG/JPEG/WebP — từ chối đường dẫn rỗng/giả/tệp text đổi đuôi.
+  - Gắn kết luận Reviewer/AI CEO với mã băm phiên bản đầu ra (`computeTaskOutputHash`); dùng chung đúng 1 bộ `loadServerTaskChannelEvidences` + `verifyTaskCompletionEvidence` ở `routes/worker.ts`, `routes/tasks.ts` và `assets/assetRepo.ts`; chưa xác minh → `BLOCKED` / `pending_review`, không tự đăng lại.
+- **R04 — Xác minh video phát được bằng `ffprobe` thật (`taskVerification.ts`, `ffprobe-static`, `backend/Dockerfile`):**
+  - Tích hợp `ffprobe-static` (v4.0.2) chạy thực tế lệnh `ffprobe -v error -count_frames -show_format -show_streams -of json` (kèm cài Alpine `ffmpeg` trong `backend/Dockerfile`).
+  - Xác nhận: `codec_type === 'video'`, `width > 0`, `height > 0`, `duration > 0`, `nb_read_frames > 0`, container hợp lệ (MP4 khi phiếu yêu cầu MP4), **0 lỗi decode stderr**.
+  - Chặn tệp 32-byte header-only `ftyp/mp42` (`moov atom not found`), tệp cắt cụt/hỏng, 0 byte, text đổi đuôi `.mp4`, URL giả, và symlink trỏ ra ngoài `uploadsDir` (`fs.realpathSync`).
+  - Khi thiếu binary `ffprobe` → fail-closed `BLOCKED` (`VIDEO_VERIFIER_UNAVAILABLE`), **tuyệt đối không PASS**.
+  - Bổ sung fixture video MP4 H.264 phát được thật 1.054 byte (`backend/test/fixtures/valid-sample.mp4`, kiểm chứng 0 lỗi decode qua `ffprobe`).
+- **R05 — Immutable File Snapshots & Khóa tái sử dụng Approval chéo thực thể:**
+  - Xóa hoàn toàn fallback `ref_hash` khi không đọc được tệp trên đĩa → chặn ngay với `MEDIA_FILE_UNVERIFIABLE` (0 gọi adapter).
+  - Chuẩn hóa mọi tệp media cục bộ trong `uploadsDir` qua `fs.realpathSync` (chặn symlink thoát thư mục) + `verifyLocalFilesMatchSnapshot()` kiểm chứng đúng byte SHA-256 trước khi mở tệp gửi.
+  - Khóa `entity_type` + `entity_id` giữa bản duyệt và thực thể chạy → tái sử dụng `approval_id` của bài/chiến dịch khác bị chặn ngay với `APPROVAL_ENTITY_MISMATCH`.
+- **R06 — Gia cố Race Condition cho Browser Worker Lease (`browserJobs.ts`):**
+  - Thêm trạng thái khóa đồng bộ trước `await` (`'AUTHORIZING'`) ngăn 2 lệnh `/authorize` song song cùng chạy đồng thời; chỉ 1 lệnh đi qua kiểm tra và khóa `authorizedDigest`.
+  - Gắn số lượt `attempt` vào `BrowserJobLease`; kiểm tra lại lease, TTL, đúng `attempt` và trạng thái ngay sau mỗi `await` trước khi chuyển `AUTHORIZED` hoặc `CONSUMED`.
+  - Trạng thái kết thúc (`CONSUMED`, `DENIED`, `EXPIRED`) không bao giờ bị hồi sinh; token sai gây **0 lần sửa DB** và giữ nguyên lease của Worker hợp lệ; timeout/restart/nghi ngờ side-effect → `pending_review` (`RECONCILIATION_REQUIRED`), không tự requeue.
+
+### 6.2. Bộ kiểm thử tích hợp Bước 07.2 (`backend/test/step07_2IntegrationAndVerification.test.ts` — **8/8 PASS**)
+| Ca | Hạng mục | Nội dung kiểm chứng thực tế | Kết quả |
+|---|---|---|---|
+| **IT-01** | **R01** | Email đa tài khoản (2), đa bước (2), đa người nhận (2) đi từ `POST /api/email/campaigns` → `POST /api/approvals/:id/decide` → `sendAccountEmail` đủ 4 lượt gửi mô phỏng; sửa HTML/tài khoản bị chặn `0` lần gọi | **PASS** |
+| **IT-02** | **R01** | Zalo đa tài khoản (2), đa người nhận (2), tách tin + đính kèm ảnh thật đi từ `POST /api/zalo/campaigns` → duyệt 1 lần → `zaloPersonalService.sendMessage` mô phỏng đủ lượt; sửa nội dung/tài khoản bị chặn `0` SDK | **PASS** |
+| **IT-03** | **R01** | Social đa kênh (Facebook API + YouTube + TikTok + Browser 2 nhóm) từ `POST /api/social/posts` → duyệt 1 lần → chạy đúng mọi kênh qua adapter/Browser `/authorize`; sửa 1 kênh bị chặn | **PASS** |
+| **IT-04** | **R02** | **PostgreSQL thật cô lập trên đĩa (`@electric-sql/pglite` — PostgreSQL 19.0 WASM)**: chạy migration `067_approval_execution_snapshots.sql`, truy vấn `ANY($1::uuid[])`, transaction nguyên tử + rollback khi lỗi DB, bất biến bản đã duyệt (`IMMUTABLE_APPROVED_SNAPSHOT`), thu hồi `POST /api/approvals/:id/revoke`, **restart mô phỏng xóa sạch RAM** đọc lại từ đĩa Postgres, cấm fallback RAM khi DB ngắt | **PASS** |
+| **IT-05** | **R03** | `output_mode` có cấu trúc (`draft_only`/`schedule_only`/`publish_real`), sửa lỗi `"Đăng bài Facebook"` PASS sai, kiểm tra đủ 100% đích (`expectedTargets` 2 nhóm thiếu 1 → FAIL), ảnh chụp Browser thật vs giả/thiếu/text đổi đuôi, lệch `content_digest`/`run_id`, đồng nhất bằng chứng giữa Reviewer/AI CEO/manual/Asset Library | **PASS** |
+| **IT-06** | **R04** | Chạy **`ffprobe` thật**: `valid-sample.mp4` (H.264 16×16 1s) → PASS; 32-byte header-only `ftyp/mp42`, file cắt cụt, 0 byte, text đổi đuôi `.mp4`, URL giả, symlink thoát `uploadsDir` → FAIL; thiếu `ffprobe` → `BLOCKED` (`VIDEO_VERIFIER_UNAVAILABLE`) | **PASS** |
+| **IT-07** | **R05** | Thiếu tệp trên đĩa → `MEDIA_FILE_UNVERIFIABLE` (bỏ `ref_hash` fallback), symlink thoát `uploadsDir` bị chặn, sửa 1 byte trên đĩa giữa duyệt & gửi bị chặn 0 adapter, tái sử dụng `approval_id` chéo thực thể → `APPROVAL_ENTITY_MISMATCH` | **PASS** |
+| **IT-08** | **R06** | Race condition Browser Worker: 2 `/authorize` song song (chỉ 1 lệnh chạy), 2 `/result` song song (`200` + `409`), Worker sai token (`0` DB mutations, không làm hỏng lease Worker thật), `DENIED`/`CONSUMED`/`EXPIRED` không hồi sinh, restart/mất lease → `pending_review` (`RECONCILIATION_REQUIRED`) | **PASS** |
+
+### 6.3. Tổng kết Hồi quy Vitest & Build/Typecheck (Bước 07.2)
+- **Vitest toàn bộ Backend (`cd backend; npm test`):** **8/8 file PASS — `113 passed | 6 skipped (119)`, 0 failed**:
+  - `test/step07_2IntegrationAndVerification.test.ts`: **8/8 PASS** (`IT-01..IT-08`, gồm PGlite PostgreSQL 19.0 WASM trên đĩa & `ffprobe` 4.0.2 thật)
+  - `test/step07_1ReviewFixes.test.ts`: **20/20 PASS** (`T01–T20`, đã cập nhật `T12` dùng MP4 thật và xác nhận 32-byte `ftyp/mp42` FAIL)
+  - `test/step07ApprovalAndVerification.test.ts`: **7/7 PASS** (`V01–V07`)
+  - `test/step06PolicyEngine.test.ts`: **21/21 PASS** (`P01–P11` + 10 `INT-*`)
+  - `test/step05Sandbox.test.ts`: **16/16 PASS** (`S01–S16`)
+  - `test/facebookMarketingManager.test.ts`: **25/25 PASS**
+  - `test/zaloPersonalize.test.ts`: **12/12 PASS**
+  - `test/api.test.ts`: **4/4 PASS** + **6 skipped** (6 ca cần TCP PostgreSQL server ngoài đặt qua `DATABASE_URL` — chưa chạy trên máy local cô lập)
+- **Typecheck & Build cả 3 gói:**
+  - Backend (`npm run typecheck && npm run build`): **PASS** (0 lỗi)
+  - Worker (`npm run typecheck && npm run build`): **PASS** (0 lỗi)
+  - Frontend (`npm run typecheck && npm run build`): **PASS** (0 lỗi, Vite build 10.06s)
+- **Mục chưa chạy / BLOCKED ghi nhận trung thực:**
+  - **PostgreSQL server TCP ngoài (`api.test.ts` 6 ca):** `skipped` (môi trường cô lập không cấu hình `DATABASE_URL` ngoài; riêng toàn bộ SQL/UUID/migration 067/transaction/rollback/restart của R02 đã chạy thực tế trên **PostgreSQL 19.0 WASM nhúng `@electric-sql/pglite`** trong `IT-04`).
+  - **Docker Sandbox & Playwright E2E (`127.0.0.1:4100`):** **BLOCKED** — máy local không cài Docker CLI.
+
+---
+
+## 7. Quay lui an toàn & Kết luận
+- **Quay lui an toàn (bảo toàn `frontend/src/v2.css` và `PROMPT_CHAY_VA_PUSH.md`):** Dùng `git revert --no-commit <SHA>` hoặc tách nhánh từ mốc Bước 07.1 (`a03be6c74ba6effb409d7aa7472ad981e5b733bf`) hoặc Bước 06 (`482ff11618b9d77338e85a72218e9b8e0b8edb7c`). Tuyệt đối không dùng `git reset --hard`.
+- **Kết luận Bước 07.2/48:** **PASS** toàn bộ 6 hạng mục R01–R06, 8/8 ca tích hợp `IT-01..IT-08` (có PostgreSQL thật nhúng PGlite + `ffprobe` thật), hồi quy Vitest **113/113** ca thực thi, typecheck & build 3 khối Backend/Worker/Frontend; ghi nhận trung thực **6 ca `api.test.ts` `skipped`** (chưa nối PostgreSQL TCP ngoài) và **Docker Sandbox/Playwright E2E `BLOCKED`** (máy local thiếu Docker CLI). Giữ nguyên ở local chờ ChatGPT review độc lập.

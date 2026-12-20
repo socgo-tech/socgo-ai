@@ -222,6 +222,9 @@ export async function sendAccountEmail(params: {
     approvalStatus?: 'none' | 'pending' | 'approved' | 'rejected' | 'changes_requested';
     approvalId?: string | null;
     requiresApproval?: boolean;
+    /** Step 07.2 (R01/R05): Business entity binding (e.g. email_campaign + campaignId) */
+    entityType?: string;
+    entityId?: string;
     /** Step 07/48: Optional schedule timestamp & server approval record for strict version-binding */
     scheduledAt?: string | null;
     approvedRecordOverride?: StoredApprovalRecord | null;
@@ -260,10 +263,12 @@ export async function sendAccountEmail(params: {
   const subject: ServerVerifiedSubject | null = params.policyContext?.subject ?? null;
   const action = params.policyContext?.action ?? 'email.campaign_send';
 
-  // F01 + F05: ALWAYS construct structured email snapshot (separate subject, plain text, HTML, ordered media)
+  // F01 + F05 + R01: ALWAYS construct structured email snapshot (separate subject, plain text, HTML, ordered media, entity binding)
   const currentSnapshot = buildExecutionSnapshot({
     action,
     channel: 'email',
+    entityType: params.policyContext?.entityType,
+    entityId: params.policyContext?.entityId,
     senderAccountId: params.account.id,
     targetIds: [params.to],
     emailSubject: params.subject,
@@ -315,6 +320,8 @@ export async function sendAccountEmail(params: {
       approvalId: params.policyContext?.approvalId ?? null,
       currentSnapshot,
       approvedRecordOverride: resolvedApprovedRecord,
+      expectedEntityType: params.policyContext?.entityType,
+      expectedEntityId: params.policyContext?.entityId,
     },
     emergencyStopState: emergencyState,
     policyOverride: params.policyContext?.policyOverride,
