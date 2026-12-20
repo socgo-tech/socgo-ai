@@ -160,6 +160,7 @@ export interface PlanTaskSpec {
   depends_on_index?: number[];
   executor?: string;
   tools?: string[];
+  output_mode?: TaskOutputMode;
   due_date?: string | null;
 }
 

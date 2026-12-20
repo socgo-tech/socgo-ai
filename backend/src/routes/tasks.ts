@@ -36,6 +36,7 @@ const createTaskSchema = z.object({
   acceptance_criteria: z.string().optional().default(''),
   acceptanceCriteria: z.string().optional(),
   tools: z.array(z.string()).optional().default([]),
+  output_mode: z.enum(['draft_only', 'schedule_only', 'publish_real']).optional(),
   due_date: z.string().nullable().optional(),
   dueDate: z.string().nullable().optional(),
   autonomy: autonomyEnum.optional().default('green'),
@@ -376,6 +377,18 @@ tasksRouter.post('/', async (req, res, next) => {
       initialStatus = 'WAITING_CHATGPT';
     }
 
+    const resolvedOutputMode = resolveTaskOutputMode(
+      {
+        title: body.title,
+        goal: body.goal,
+        expected_output: body.expectedOutput ?? body.expected_output,
+        acceptance_criteria: body.acceptanceCriteria ?? body.acceptance_criteria,
+        tools: body.tools,
+        output_mode: body.output_mode,
+      },
+      body.output_mode,
+    );
+
     let task = await repo.createTask({
       code: body.code,
       project_id: projectId,
@@ -387,6 +400,7 @@ tasksRouter.post('/', async (req, res, next) => {
       expected_output: body.expectedOutput ?? body.expected_output,
       acceptance_criteria: body.acceptanceCriteria ?? body.acceptance_criteria,
       tools: body.tools,
+      output_mode: resolvedOutputMode,
       due_date: body.due_date ?? body.dueDate ?? null,
       autonomy: body.autonomy,
       depends_on: body.dependsOn ?? body.depends_on,
@@ -462,6 +476,7 @@ tasksRouter.patch('/:id', async (req, res, next) => {
     }
     if (body.output_text !== undefined) patch.output_text = body.output_text;
     if (body.output_files !== undefined) patch.output_files = body.output_files;
+    if (body.output_mode !== undefined) patch.output_mode = body.output_mode;
     if (body.input_files !== undefined) patch.input_files = body.input_files;
     if (body.task_category !== undefined) patch.task_category = body.task_category;
     if (body.executor !== undefined) patch.executor = body.executor;
@@ -626,12 +641,13 @@ tasksRouter.post('/:id/review', async (req, res, next) => {
       const channelCheck =
         outputMode !== 'draft_only'
           ? await loadServerTaskChannelEvidences(current.id)
-          : { evidences: [], expectedTargets: [], expectedTargetCount: 0, lookupError: false };
+          : { evidences: [], expectedTargets: [], expectedTargetCount: 0, lookupError: false, missingApprovalManifest: false };
       const evidence = verifyTaskCompletionEvidence(current, {
         channelEvidences: channelCheck.evidences,
         expectedTargets: channelCheck.expectedTargets,
         expectedTargetCount: channelCheck.expectedTargetCount,
         evidenceLookupError: channelCheck.lookupError,
+        missingApprovalManifest: channelCheck.missingApprovalManifest,
       });
       if (!evidence.passed) {
         throw new AppError(

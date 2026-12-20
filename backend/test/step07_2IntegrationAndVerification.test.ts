@@ -1085,23 +1085,23 @@ describe('SOCGO AI CEO 2.0 — Step 07.2/48 Full Integration & Verification (IT-
       // 4. Mismatched content_digest -> EVIDENCE_MISMATCH (BLOCKED)!
       const wrongDigest = verifyTaskCompletionEvidence(simpleFbTask, {
         expectedTargets: [
-          { task_id: 'task_fb_simple', post_id: 'p1', channel: 'facebook', account_id: 'a1', target_id: 'page_1', content_digest: 'snap_v2_expected' },
+          { task_id: 'task_fb_simple', post_id: 'p1', approval_id: 'appr_it05', channel: 'facebook', account_id: 'a1', target_id: 'page_1', content_digest: 'snap_v2_expected' },
         ],
         channelEvidences: [
-          { task_id: 'task_fb_simple', post_id: 'p1', channel: 'facebook', account_id: 'a1', target_id: 'page_1', content_digest: 'snap_v1_stale', status: 'published', external_id: '103234_999', permalink_url: 'https://www.facebook.com/socgo/posts/999', visibility_verified: true },
+          { task_id: 'task_fb_simple', post_id: 'p1', approval_id: 'appr_it05', attempt: 1, channel: 'facebook', account_id: 'a1', target_id: 'page_1', content_digest: 'snap_v1_stale', status: 'published', external_id: '103234_999', permalink_url: 'https://www.facebook.com/socgo/posts/999', visibility_verified: true },
         ],
       });
       expect(wrongDigest.passed).toBe(false);
       expect(wrongDigest.reason_code).toBe('EVIDENCE_MISMATCH');
 
-      // 5. Browser screenshot validation: nonexistent path & fake text-.png REJECTED; real PNG PASSES!
+      // 5. Browser screenshot validation: nonexistent path & fake text-.png REJECTED; real PNG + authorized_digest + permalink PASSES!
       expect(inspectRealScreenshotFile('/uploads/does-not-exist.png', tmpUploads).valid).toBe(false);
       expect(inspectRealScreenshotFile('/uploads/fake-proof.png', tmpUploads).valid).toBe(false);
       expect(inspectRealScreenshotFile('/uploads/real-proof.png', tmpUploads).valid).toBe(true);
 
       const fakeShotRes = verifyTaskCompletionEvidence(simpleFbTask, {
         channelEvidences: [
-          { task_id: 'task_fb_simple', channel: 'browser', status: 'done', claimed_digest: 'snap_it05_fake', screenshot_url: '/uploads/does-not-exist.png' },
+          { task_id: 'task_fb_simple', approval_id: 'appr_it05_br', attempt: 1, account_id: 'acc_br', target_id: 'https://www.facebook.com/groups/g1', channel: 'browser', status: 'done', claimed_digest: 'snap_it05_fake', authorized_digest: 'snap_it05_fake', result_url: 'https://www.facebook.com/groups/g1/posts/123', screenshot_url: '/uploads/does-not-exist.png' },
         ],
         uploadsDirOverride: tmpUploads,
       });
@@ -1110,7 +1110,7 @@ describe('SOCGO AI CEO 2.0 — Step 07.2/48 Full Integration & Verification (IT-
 
       const realShotRes = verifyTaskCompletionEvidence(simpleFbTask, {
         channelEvidences: [
-          { task_id: 'task_fb_simple', channel: 'browser', status: 'done', claimed_digest: 'snap_it05_real', screenshot_url: '/uploads/real-proof.png' },
+          { task_id: 'task_fb_simple', approval_id: 'appr_it05_br', attempt: 1, account_id: 'acc_br', target_id: 'https://www.facebook.com/groups/g1', channel: 'browser', status: 'done', claimed_digest: 'snap_it05_real', authorized_digest: 'snap_it05_real', result_url: 'https://www.facebook.com/groups/g1/posts/123', screenshot_url: '/uploads/real-proof.png' },
         ],
         uploadsDirOverride: tmpUploads,
       });
@@ -1364,6 +1364,9 @@ describe('SOCGO AI CEO 2.0 — Step 07.2/48 Full Integration & Verification (IT-
             ],
             rowCount: 1,
           };
+        }
+        if (q.includes('UPDATE social_browser_jobs') && q.includes('authorized_digest')) {
+          return { rows: [{ id: 'job_it08' }], rowCount: 1 };
         }
         if (q.includes('UPDATE social_browser_jobs') && q.includes('SET status=')) {
           dbMutations += 1;

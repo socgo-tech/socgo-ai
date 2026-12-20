@@ -993,6 +993,8 @@ async function handleCeoBatchReview(): Promise<void> {
           task_id: t.id,
           decision: 'rework' as const,
           output_hash: t.output_hash,
+          run_id: t.latest_run_id,
+          attempt: t.latest_attempt,
           reason:
             d?.reason ||
             'AI CEO không trả về kết luận nghiệm thu hợp lệ (thiếu quyết định hoặc sai cấu trúc JSON) — giữ phiếu chưa đạt.',
@@ -1002,6 +1004,8 @@ async function handleCeoBatchReview(): Promise<void> {
         task_id: t.id,
         decision: d.decision,
         output_hash: t.output_hash,
+        run_id: t.latest_run_id,
+        attempt: t.latest_attempt,
         reason:
           d.reason ||
           (d.decision === 'approve'
@@ -1632,6 +1636,9 @@ async function runZaloCampaignTask(claimedData: ClaimedTaskPayload, taskDir: str
       note: `Hoàn tất chiến dịch Zalo ${campaign.code} (${campaign.target_count}/${campaign.target_count} người nhận).`,
       actor: 'zalo-engine',
       output_hash: submitted.output_hash,
+      run_id: submitted.run_id || run.id,
+      attempt: submitted.attempt ?? run.attempt,
+      runOk: true,
     });
     log(`Phiếu Zalo ${task.code} -> ${campaign.code} đã completed -> COMPLETED`);
   } else {
@@ -1808,6 +1815,9 @@ async function runEmailCampaignTask(claimedData: ClaimedTaskPayload, taskDir: st
       note: `Hoàn tất chiến dịch Email ${campaign.code} (${recipients.length}/${recipients.length} người nhận).`,
       actor: 'email-engine',
       output_hash: submitted.output_hash,
+      run_id: submitted.run_id || run.id,
+      attempt: submitted.attempt ?? run.attempt,
+      runOk: true,
     });
     log(`Phiếu Email ${task.code} -> ${campaign.code} đã completed -> COMPLETED`);
   } else {
@@ -1896,6 +1906,8 @@ async function executeGeminiTextAndFinish(params: {
       actor: `AI Reviewer (${reviewerCli})`,
       requeueOnRework: true,
       output_hash: submitted.output_hash,
+      run_id: submitted.run_id || run.id,
+      attempt: submitted.attempt ?? run.attempt,
       runOk: revRes.ok,
       timedOut: revRes.timedOut,
     });
@@ -1905,6 +1917,9 @@ async function executeGeminiTextAndFinish(params: {
       note: `Gemini (${aiConn.gemini_text_model}) hoàn thành nội dung.`,
       actor: 'gemini-api',
       output_hash: submitted.output_hash,
+      run_id: submitted.run_id || run.id,
+      attempt: submitted.attempt ?? run.attempt,
+      runOk: true,
     });
   }
   log(`Phiếu ${task.code} -> Hoàn thành qua Gemini API (${execSec}s)`);
@@ -1969,6 +1984,9 @@ async function executeGeminiImageAndFinish(params: {
     note: `Đã tạo ${uploaded.length} ảnh thiết kế bằng Gemini ${aiConn.gemini_image_model}.`,
     actor: 'gemini-image',
     output_hash: submitted.output_hash,
+    run_id: submitted.run_id || run.id,
+    attempt: submitted.attempt ?? run.attempt,
+    runOk: true,
   });
   log(`Phiếu ảnh ${task.code} -> Đã tạo ${uploaded.length} ảnh bằng Gemini!`);
   return true;
@@ -2023,6 +2041,9 @@ async function executeOpenAiImageAndFinish(params: {
     note: `Đã tạo ${uploaded.length} ảnh thiết kế thật bằng OpenAI Image (${imgRes.model || 'gpt-image-1'}).`,
     actor: 'openai-image',
     output_hash: submitted.output_hash,
+    run_id: submitted.run_id || run.id,
+    attempt: submitted.attempt ?? run.attempt,
+    runOk: true,
   });
   log(`Phiếu ảnh ${task.code} -> Đã tạo ${uploaded.length} ảnh thật bằng OpenAI Image!`);
   return true;
@@ -2105,6 +2126,9 @@ async function executeVideoWithFlowOrVeo(params: {
         note: `Đã dựng video MP4 bằng Gemini ${aiConn.gemini_video_model} và đính kèm kết quả.`,
         actor: 'gemini-veo',
         output_hash: submitted.output_hash,
+        run_id: submitted.run_id || run.id,
+        attempt: submitted.attempt ?? run.attempt,
+        runOk: true,
       });
       log(`Phiếu video ${task.code} -> Hoàn thành qua Gemini Veo!`);
       return true;
@@ -2819,6 +2843,9 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
         actor: 'Auto-Pass Fast Check',
         requeueOnRework: false,
         output_hash: submitted.output_hash,
+        run_id: submitted.run_id || run.id,
+        attempt: submitted.attempt ?? run.attempt,
+        runOk: true,
       });
       log(`Nghiệm thu nhanh (Auto-Pass) ${task.code}: ĐẠT -> CEO_REVIEW`, { execSec });
     } else {
@@ -2881,6 +2908,8 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
           actor: revActorLabel,
           requeueOnRework: true,
           output_hash: submitted.output_hash,
+          run_id: submitted.run_id || run.id,
+          attempt: submitted.attempt ?? run.attempt,
           runOk: revRes.ok,
           timedOut: revRes.timedOut,
           // Tự học: gửi bài học cả khi đạt lẫn khi trượt (lỗi / chậm / kinh nghiệm)

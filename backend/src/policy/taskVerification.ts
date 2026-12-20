@@ -1,31 +1,31 @@
 /**
- * SOCGO AI CEO 2.0 — Step 07.2/48 (R03 & R04):
- * Structured Evidence-Based Publish Verification, Real `ffprobe` Video Inspection & Output-Bound Verdicts
+ * SOCGO AI CEO 2.0 — Step 07.2, 07.3 & 07.4/48 (R03, R04, C01, C02, D01, D02):
+ * Structured Evidence-Based Publish Verification, Real Image & Video Decoding,
+ * Strict Permalink Validation & Output/Run-Bound Verdicts
  *
  * Guarantees:
- * - R03 (Structured Publish Verification):
- *   + Uses explicit structured `output_mode` (`draft_only` | `schedule_only` | `publish_real`) plus
- *     broad structured channel/intent inference (fixes `"Đăng bài Facebook"` false-PASS!).
- *   + Verifies ALL required targets (`expectedTargets` & `expectedTargetCount`), NOT just found DB rows.
- *   + Verifies every evidence matches `task_id`, `post_id`, `run_id`, `channel`, `account_id`, `target_id`,
- *     and `content_digest`.
- *   + Verifies Browser screenshot files actually exist on disk inside `uploadsDir` (realpathSync, no symlink
- *     escape, size > 0, real PNG/JPEG/WebP image magic bytes) — NEVER accepts a bare fake path string!
- *   + Rejects `sim_*` simulated IDs, null/missing evidence on `publish_real`, DB errors, and unknown status.
- * - R04 (Real Playable Video Inspection):
- *   + Verifies local file strictly inside `uploadsDir` using `fs.realpathSync` (blocks symlink escape!).
- *   + Runs REAL `ffprobe` (`-v error -show_format -show_streams -of json`) verifying real video stream
- *     (`codec_type === 'video'`, `width > 0`, `height > 0`), `duration > 0`, valid container, and zero decode error.
- *   + Rejects 32-byte header-only MP4 (`moov atom not found`), corrupt/truncated files, 0-byte files,
- *     renamed text files, fake URLs, and wrong container when MP4 is explicitly required.
- *   + Missing `ffprobe` verifier -> BLOCKED (`VIDEO_VERIFIER_UNAVAILABLE`), NEVER defaults to PASS!
- *   + Binds file & Reviewer/CEO verdict to the exact task and output version hash (`computeTaskOutputHash`).
+ * - D01 (Mandatory Approval & Immutable Manifest):
+ *   + Missing required approval manifest, approval_id, attempt (>0), account_id, target_id,
+ *     or immutable content_digest on `publish_real` ALWAYS returns BLOCKED — NEVER falls back to PASS!
+ *   + `schedule_only` requires persisted schedule record matching task_id, approval_id,
+ *     version content_digest, account_id, target_id, AND exact scheduled_at epoch!
+ * - D02 (Real Media Decoding, Strict Permalink & Run-Bound Verdicts):
+ *   + Images are decoded via BOTH pure-Node structural/CRC32/zlib-IDAT/IEND/SOF-EOI parser
+ *     AND real `ffprobe -v error -count_frames` — 32-byte fake PNGs and truncated JPEGs ALWAYS FAIL!
+ *   + Browser jobs CANNOT pass on an arbitrary screenshot alone — MUST have BOTH immutable
+ *     `authorized_digest` AND a valid non-homepage Facebook post permalink!
+ *   + Facebook, YouTube, AND TikTok permalinks are validated strictly against actual post/video
+ *     URL patterns and `external_id` (homepage URLs, bare page/channel/profile roots, mismatched IDs,
+ *     and pending `tt:*` IDs ALWAYS FAIL!).
+ *   + Reviewer & CEO verdicts require `runOk === true` (when enforced on real endpoints),
+ *     exact `output_hash`, AND exact latest succeeded `run_id`/`attempt`!
  */
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { config } from '../config.js';
 import type { Task, TaskOutputMode } from '../types.js';
 import { detectInternalInstructionsInContent } from './approvalBinding.js';
@@ -38,7 +38,10 @@ export type VerificationReasonCode =
   | 'MISSING_VIDEO_MP4_EVIDENCE'
   | 'INVALID_VIDEO_MP4_FILE'
   | 'VIDEO_VERIFIER_UNAVAILABLE'
+  | 'IMAGE_VERIFIER_UNAVAILABLE'
+  | 'MISSING_EXECUTION_MANIFEST'
   | 'MISSING_EXECUTION_DIGEST'
+  | 'MISSING_AUTHORIZED_DIGEST'
   | 'MISSING_SCHEDULE_EVIDENCE'
   | 'SCHEDULE_NOT_PUBLISHED'
   | 'PUBLISH_UNVERIFIED_RECONCILIATION'
@@ -48,6 +51,7 @@ export type VerificationReasonCode =
   | 'INTERNAL_INSTRUCTIONS_LEAKED'
   | 'REVIEWER_VERDICT_INVALID'
   | 'REVIEWER_RUN_FAILED'
+  | 'RUN_ATTEMPT_MISMATCH'
   | 'OUTPUT_HASH_MISSING'
   | 'OUTPUT_VERSION_MISMATCH'
   | 'CEO_VERDICT_MISSING'
@@ -63,6 +67,7 @@ export interface ExpectedPublishTarget {
   account_id?: string | null;
   target_id?: string | null;
   content_digest?: string | null;
+  scheduled_at?: string | null;
 }
 
 export interface ChannelPublishEvidence {
@@ -76,6 +81,7 @@ export interface ChannelPublishEvidence {
   target_id?: string | null;
   content_digest?: string | null;
   claimed_digest?: string | null;
+  authorized_digest?: string | null;
   scheduled_at?: string | null;
   status?:
     | 'draft'
@@ -103,6 +109,7 @@ export interface TaskEvidenceVerificationResult {
 }
 
 const VIDEO_EXT_RE = /\.(mp4|mov|m4v|webm|mkv|avi)(\?.*)?$/i;
+const IMAGE_EXT_RE = /\.(png|jpe?g|webp)(\?.*)?$/i;
 const PUBLISH_TOOLS = new Set(['facebook', 'tiktok', 'youtube', 'browser', 'social', 'fanpage']);
 
 function normVi(s: string): string {
@@ -135,12 +142,12 @@ export function taskRequiresMp4Specifically(
 }
 
 /**
- * R03: Structured task output mode resolution (`draft_only` | `schedule_only` | `publish_real`).
- * - Trusts explicit structured `outputMode` / `task.output_mode` first.
- * - Otherwise infers from BOTH structured `task.tools` AND publish verbs (including `"Đăng bài Facebook"`!).
+ * R03/D01: Structured task output mode resolution (`draft_only` | `schedule_only` | `publish_real`).
  */
 export function resolveTaskOutputMode(
-  task: Pick<Task, 'title' | 'goal' | 'expected_output' | 'acceptance_criteria' | 'tools' | 'output_mode'>,
+  task: Pick<Task, 'title' | 'goal' | 'expected_output' | 'acceptance_criteria' | 'tools' | 'output_mode'> & {
+    task_category?: string | null;
+  },
   explicitOutputMode?: TaskOutputMode,
 ): TaskOutputMode {
   if (explicitOutputMode) return explicitOutputMode;
@@ -161,9 +168,10 @@ export function resolveTaskOutputMode(
   const asksPublish = /\b(dang bai|dang facebook|dang fanpage|dang len|xuat ban|publish|dang video len youtube|dang video len tiktok|dang nhom|post to facebook|post to page)\b/.test(
     hay,
   );
-  // Pure drafting tasks like "Soạn caption bài đăng Fanpage" without publish verb & without publish tool stay draft_only
   const pureDrafting =
-    /^\s*(soan|viet)\s+(caption|noi dung|bai|kich ban)/.test(normVi(task.title || '')) && !hasPublishTool && !/\b(dang bai that|xuat ban len|dang len fanpage|dang len page|publish)\b/.test(hay);
+    /^\s*(soan|viet)\s+(caption|noi dung|bai|kich ban)/.test(normVi(task.title || '')) &&
+    !hasPublishTool &&
+    !/\b(dang bai that|xuat ban len|dang len fanpage|dang len page|publish)\b/.test(hay);
 
   if (!pureDrafting && (asksPublish || (hasPublishTool && /\b(dang|publish|xuat ban|post)\b/.test(hay)))) {
     return 'publish_real';
@@ -250,8 +258,7 @@ export function resolveUploadRealPath(
 }
 
 /**
- * R03 & R04: Deterministic hash of a task's current output (text + real file hashes when available)
- * so Reviewer/CEO verdicts and media files are cryptographically bound to the current output version.
+ * R03 & R04: Deterministic hash of a task's current output (text + real file hashes when available).
  */
 export function computeTaskOutputHash(
   task: Pick<Task, 'output_text' | 'output_files'> & { id?: string },
@@ -281,54 +288,6 @@ export function computeTaskOutputHash(
 }
 
 /**
- * R03: Verifies a Browser screenshot proof file actually exists inside uploadsDir (realpathSync),
- * is non-empty, and has valid PNG / JPEG / WebP binary image magic bytes!
- */
-export function inspectRealScreenshotFile(
-  screenshotRef: string,
-  uploadsDirOverride?: string,
-): { valid: boolean; reason: string; format?: 'png' | 'jpeg' | 'webp'; sizeBytes?: number } {
-  const { realPath, reason } = resolveUploadRealPath(screenshotRef, uploadsDirOverride);
-  if (!realPath) {
-    return { valid: false, reason: reason || 'Không tìm thấy tệp ảnh chụp màn hình xác minh.' };
-  }
-  let stat: fs.Stats;
-  try {
-    stat = fs.statSync(realPath);
-  } catch {
-    return { valid: false, reason: 'Không đọc được metadata ảnh chụp xác minh.' };
-  }
-  if (!stat.isFile() || stat.size < 16) {
-    return { valid: false, reason: 'Ảnh chụp xác minh rỗng hoặc quá nhỏ, không có giá trị chứng minh.' };
-  }
-  const fd = fs.openSync(realPath, 'r');
-  const buf = Buffer.alloc(16);
-  let n = 0;
-  try {
-    n = fs.readSync(fd, buf, 0, 16, 0);
-  } finally {
-    fs.closeSync(fd);
-  }
-  // PNG: 89 50 4E 47 0D 0A 1A 0A
-  if (n >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
-    return { valid: true, reason: 'Ảnh PNG xác minh hợp lệ.', format: 'png', sizeBytes: stat.size };
-  }
-  // JPEG: FF D8 FF
-  if (n >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
-    return { valid: true, reason: 'Ảnh JPEG xác minh hợp lệ.', format: 'jpeg', sizeBytes: stat.size };
-  }
-  // WebP: RIFF....WEBP
-  if (
-    n >= 12 &&
-    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
-    buf.subarray(8, 12).toString('ascii') === 'WEBP'
-  ) {
-    return { valid: true, reason: 'Ảnh WebP xác minh hợp lệ.', format: 'webp', sizeBytes: stat.size };
-  }
-  return { valid: false, reason: 'Tệp ảnh chụp xác minh không phải định dạng ảnh PNG/JPEG/WebP hợp lệ.' };
-}
-
-/**
  * Resolves the `ffprobe` binary (explicit override > FFPROBE_PATH env > bundled ffprobe-static > PATH `ffprobe`).
  */
 export function resolveFfprobeBinary(explicitPath?: string): string | null {
@@ -349,6 +308,310 @@ export function resolveFfprobeBinary(explicitPath?: string): string | null {
   return 'ffprobe';
 }
 
+// IEEE 802.3 CRC32 table for strict PNG chunk validation (D02-1)
+const CRC32_TABLE = (() => {
+  const tbl = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) {
+      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    tbl[n] = c >>> 0;
+  }
+  return tbl;
+})();
+
+function crc32Bytes(buf: Buffer): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    c = CRC32_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function validatePngStructure(buf: Buffer): { ok: boolean; width?: number; height?: number; reason?: string } {
+  const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  if (buf.length < 33 || !buf.subarray(0, 8).equals(PNG_SIG)) {
+    return { ok: false, reason: 'Thiếu chữ ký PNG hợp lệ hoặc tệp quá ngắn.' };
+  }
+  let offset = 8;
+  let sawIhdr = false;
+  let sawIend = false;
+  let width = 0;
+  let height = 0;
+  const idatChunks: Buffer[] = [];
+
+  while (offset + 12 <= buf.length) {
+    const chunkLen = buf.readUInt32BE(offset);
+    const chunkType = buf.subarray(offset + 4, offset + 8).toString('ascii');
+    const dataStart = offset + 8;
+    const dataEnd = dataStart + chunkLen;
+    const crcEnd = dataEnd + 4;
+    if (crcEnd > buf.length) {
+      return { ok: false, reason: `Chunk PNG "${chunkType}" bị cắt cụt (vượt kích thước tệp).` };
+    }
+    const expectedCrc = buf.readUInt32BE(dataEnd);
+    const actualCrc = crc32Bytes(buf.subarray(offset + 4, dataEnd));
+    if (actualCrc !== expectedCrc) {
+      return { ok: false, reason: `Chunk PNG "${chunkType}" sai mã kiểm tra CRC32 (tệp giả/hỏng).` };
+    }
+    const data = buf.subarray(dataStart, dataEnd);
+    if (!sawIhdr) {
+      if (chunkType !== 'IHDR' || chunkLen !== 13) {
+        return { ok: false, reason: 'PNG thiếu chunk IHDR hợp lệ ở đầu tệp.' };
+      }
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      if (width <= 0 || height <= 0) {
+        return { ok: false, reason: 'Kích thước ảnh PNG (width/height) không hợp lệ.' };
+      }
+      sawIhdr = true;
+    } else if (chunkType === 'IDAT') {
+      idatChunks.push(data);
+    } else if (chunkType === 'IEND') {
+      sawIend = true;
+      break;
+    }
+    offset = crcEnd;
+  }
+
+  if (!sawIhdr || !sawIend || idatChunks.length === 0) {
+    return { ok: false, reason: 'PNG thiếu dữ liệu ảnh IDAT hoặc thiếu chunk kết thúc IEND (tệp header giả).' };
+  }
+  try {
+    const rawPixels = zlib.inflateSync(Buffer.concat(idatChunks));
+    if (rawPixels.length === 0) {
+      return { ok: false, reason: 'Luồng ảnh PNG IDAT giải nén ra 0 byte.' };
+    }
+  } catch {
+    return { ok: false, reason: 'Luồng dữ liệu nén IDAT của ảnh PNG bị lỗi (zlib inflate thất bại).' };
+  }
+  return { ok: true, width, height };
+}
+
+function validateJpegStructure(buf: Buffer): { ok: boolean; width?: number; height?: number; reason?: string } {
+  if (buf.length < 20 || buf[0] !== 0xff || buf[1] !== 0xd8) {
+    return { ok: false, reason: 'Thiếu header SOI của ảnh JPEG.' };
+  }
+  let offset = 2;
+  let width = 0;
+  let height = 0;
+  let sawSof = false;
+  let sawSos = false;
+  let sawEoi = false;
+
+  while (offset + 2 <= buf.length) {
+    if (buf[offset] !== 0xff) {
+      return { ok: false, reason: 'Cấu trúc marker JPEG không hợp lệ.' };
+    }
+    while (offset < buf.length && buf[offset] === 0xff) offset += 1;
+    if (offset >= buf.length) break;
+    const marker = buf[offset];
+    offset += 1;
+    if (marker === 0xd9) {
+      sawEoi = true;
+      break;
+    }
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) {
+      continue;
+    }
+    if (offset + 2 > buf.length) {
+      return { ok: false, reason: 'Marker JPEG bị cắt cụt.' };
+    }
+    const segLen = buf.readUInt16BE(offset);
+    if (segLen < 2 || offset + segLen > buf.length) {
+      return { ok: false, reason: 'Độ dài segment JPEG vượt kích thước tệp (tệp bị cắt cụt).' };
+    }
+    // SOF0..SOF3, SOF5..SOF7, SOF9..SOF11, SOF13..SOF15
+    if (
+      (marker >= 0xc0 && marker <= 0xc3) ||
+      (marker >= 0xc5 && marker <= 0xc7) ||
+      (marker >= 0xc9 && marker <= 0xcb) ||
+      (marker >= 0xcd && marker <= 0xcf)
+    ) {
+      if (segLen >= 7) {
+        height = buf.readUInt16BE(offset + 3);
+        width = buf.readUInt16BE(offset + 5);
+        sawSof = width > 0 && height > 0;
+      }
+    }
+    if (marker === 0xda) {
+      sawSos = true;
+      // Scan compressed entropy stream for EOI (FF D9)
+      for (let i = offset + segLen; i < buf.length - 1; i++) {
+        if (buf[i] === 0xff && buf[i + 1] === 0xd9) {
+          sawEoi = true;
+          break;
+        }
+      }
+      break;
+    }
+    offset += segLen;
+  }
+
+  if (!sawSof || !sawSos || !sawEoi) {
+    return { ok: false, reason: 'Ảnh JPEG bị cắt cụt (thiếu SOF/SOS hoặc mã kết thúc EOI FF D9).' };
+  }
+  return { ok: true, width, height };
+}
+
+function validateWebpStructure(buf: Buffer): { ok: boolean; reason?: string } {
+  if (
+    buf.length < 24 ||
+    buf.subarray(0, 4).toString('ascii') !== 'RIFF' ||
+    buf.subarray(8, 12).toString('ascii') !== 'WEBP'
+  ) {
+    return { ok: false, reason: 'Header RIFF/WEBP không hợp lệ.' };
+  }
+  const riffSize = buf.readUInt32LE(4);
+  if (riffSize + 8 > buf.length) {
+    return { ok: false, reason: 'Tệp WebP bị cắt cụt (nhỏ hơn kích thước khai báo trong RIFF).' };
+  }
+  const chunk = buf.subarray(12, 16).toString('ascii');
+  if (!['VP8 ', 'VP8L', 'VP8X'].includes(chunk)) {
+    return { ok: false, reason: `Chunk WebP "${chunk}" không hợp lệ.` };
+  }
+  return { ok: true };
+}
+
+/**
+ * Step 07.4/48 (D02-1): Real image decoding verification (NOT magic bytes alone!).
+ * Runs BOTH strict binary format/zlib/CRC/EOI validation AND real `ffprobe -v error -count_frames`
+ * decoding. Rejects 32-byte fake PNG headers, truncated JPEGs, corrupt WebP, 0-byte files, and symlinks!
+ */
+export function inspectRealScreenshotFile(
+  screenshotRef: string,
+  uploadsDirOverride?: string,
+  ffprobePath?: string,
+): {
+  valid: boolean;
+  verifierUnavailable?: boolean;
+  reason: string;
+  format?: 'png' | 'jpeg' | 'webp';
+  width?: number;
+  height?: number;
+  sizeBytes?: number;
+} {
+  const { realPath, reason } = resolveUploadRealPath(screenshotRef, uploadsDirOverride);
+  if (!realPath) {
+    return { valid: false, reason: reason || 'Không tìm thấy tệp ảnh chụp màn hình xác minh.' };
+  }
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(realPath);
+  } catch {
+    return { valid: false, reason: 'Không đọc được metadata ảnh chụp xác minh.' };
+  }
+  if (!stat.isFile() || stat.size < 20) {
+    return { valid: false, reason: 'Ảnh chụp xác minh rỗng hoặc quá nhỏ, không có giá trị chứng minh.' };
+  }
+
+  let buf: Buffer;
+  try {
+    buf = fs.readFileSync(realPath);
+  } catch {
+    return { valid: false, reason: 'Không thể đọc nội dung tệp ảnh xác minh.' };
+  }
+
+  let detectedFormat: 'png' | 'jpeg' | 'webp' | null = null;
+  let parsedWidth: number | undefined;
+  let parsedHeight: number | undefined;
+
+  if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    const pngCheck = validatePngStructure(buf);
+    if (!pngCheck.ok) {
+      return { valid: false, reason: `Giải mã PNG thất bại: ${pngCheck.reason}` };
+    }
+    detectedFormat = 'png';
+    parsedWidth = pngCheck.width;
+    parsedHeight = pngCheck.height;
+  } else if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    const jpgCheck = validateJpegStructure(buf);
+    if (!jpgCheck.ok) {
+      return { valid: false, reason: `Giải mã JPEG thất bại: ${jpgCheck.reason}` };
+    }
+    detectedFormat = 'jpeg';
+    parsedWidth = jpgCheck.width;
+    parsedHeight = jpgCheck.height;
+  } else if (
+    buf.length >= 12 &&
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    const webpCheck = validateWebpStructure(buf);
+    if (!webpCheck.ok) {
+      return { valid: false, reason: `Giải mã WebP thất bại: ${webpCheck.reason}` };
+    }
+    detectedFormat = 'webp';
+  } else {
+    return { valid: false, reason: 'Tệp ảnh chụp xác minh không phải định dạng ảnh PNG/JPEG/WebP hợp lệ.' };
+  }
+
+  // Secondary real decode via ffprobe (libavcodec frame decode) — fail-closed if unavailable or decode error!
+  const ffprobeBin = resolveFfprobeBinary(ffprobePath);
+  if (!ffprobeBin) {
+    return {
+      valid: false,
+      verifierUnavailable: true,
+      reason: 'Thiếu bộ giải mã ảnh (ffprobe) — chặn xác minh ảnh (BLOCKED), không mặc định PASS.',
+    };
+  }
+  const probe = spawnSync(
+    ffprobeBin,
+    ['-v', 'error', '-count_frames', '-show_format', '-show_streams', '-of', 'json', realPath],
+    { encoding: 'utf8', timeout: 10_000, windowsHide: true },
+  );
+  if (probe.error) {
+    const code = (probe.error as NodeJS.ErrnoException).code;
+    return {
+      valid: false,
+      verifierUnavailable: true,
+      reason: `Không chạy được bộ giải mã ảnh ffprobe (${code || probe.error.message}) — chặn xác minh.`,
+    };
+  }
+  const stderrTrim = String(probe.stderr || '').trim();
+  if (probe.status !== 0 || stderrTrim.length > 0) {
+    return {
+      valid: false,
+      reason: `Bộ giải mã ảnh (ffprobe) báo lỗi trên tệp "${path.basename(realPath)}": ${stderrTrim || `exit=${probe.status}`}`,
+    };
+  }
+  let parsed: {
+    streams?: Array<{
+      codec_type?: string;
+      width?: number;
+      height?: number;
+      nb_read_frames?: string | number;
+    }>;
+  };
+  try {
+    parsed = JSON.parse(String(probe.stdout || '{}'));
+  } catch {
+    return { valid: false, reason: 'ffprobe không trả về JSON hợp lệ khi giải mã ảnh.' };
+  }
+  const imgStream = (Array.isArray(parsed.streams) ? parsed.streams : []).find(
+    (s) => s.codec_type === 'video' && Number(s.width || 0) > 0 && Number(s.height || 0) > 0,
+  );
+  if (!imgStream) {
+    return { valid: false, reason: `Không giải mã được khung hình ảnh hợp lệ từ "${path.basename(realPath)}".` };
+  }
+  const readFrames = Number(imgStream.nb_read_frames ?? 1);
+  if (Number.isFinite(readFrames) && readFrames <= 0) {
+    return { valid: false, reason: `Ảnh "${path.basename(realPath)}" giải mã ra 0 khung hình.` };
+  }
+
+  const width = Number(imgStream.width || parsedWidth || 0);
+  const height = Number(imgStream.height || parsedHeight || 0);
+  return {
+    valid: true,
+    reason: `Ảnh ${detectedFormat.toUpperCase()} (${width}x${height}) giải mã hợp lệ.`,
+    format: detectedFormat,
+    width,
+    height,
+    sizeBytes: stat.size,
+  };
+}
+
 export interface VideoFileInspectionResult {
   valid: boolean;
   verifierUnavailable?: boolean;
@@ -364,11 +627,6 @@ export interface VideoFileInspectionResult {
 
 /**
  * R04: Real playable video inspection via `ffprobe` + `fs.realpathSync` symlink guard.
- * - Verifies real video stream (`codec_type === 'video'`, `width > 0`, `height > 0`).
- * - Verifies `duration > 0` and valid container (`mp4`/`mov` when MP4 specifically required).
- * - Rejects 32-byte header-only MP4 (`moov atom not found`), corrupt/truncated files, 0-byte files,
- *   renamed text files, fake URLs, and symlinks escaping `uploadsDir`.
- * - If `ffprobe` verifier is unavailable (`ENOENT`), returns `verifierUnavailable: true` -> BLOCKED (NEVER PASS!).
  */
 export function inspectRealVideoFile(
   fileRef: string,
@@ -448,7 +706,6 @@ export function inspectRealVideoFile(
     };
   }
 
-  // Reject decoder errors even if ffprobe exited 0 (e.g. broken slice header / no decodable frame)
   if (/moov atom not found|invalid data found|decode_slice_header error|no frame!/i.test(stderrTrim)) {
     return {
       valid: false,
@@ -540,10 +797,11 @@ function isSimulatedExternalId(id?: string | null): boolean {
 }
 
 /**
- * Step 07.3/48 (C01): Validates that a Facebook URL points to a SPECIFIC published post/media permalink,
- * explicitly REJECTING Facebook homepage (`https://www.facebook.com/`, `/home.php`) and bare page/group/profile roots!
+ * Step 07.3 & 07.4/48 (C01 & D02-4): Validates that a Facebook URL points to a SPECIFIC published
+ * post/media permalink (rejecting homepage & bare page/group/profile roots), and when `expectedExternalId`
+ * contains a numeric post ID, verifies the URL references that exact post ID!
  */
-export function isValidFacebookPostUrl(rawUrl?: string | null): boolean {
+export function isValidFacebookPostUrl(rawUrl?: string | null, expectedExternalId?: string | null): boolean {
   const s = String(rawUrl || '').trim();
   if (!s) return false;
   let parsed: URL;
@@ -559,7 +817,6 @@ export function isValidFacebookPostUrl(rawUrl?: string | null): boolean {
   const pathname = parsed.pathname.replace(/\/+$/, '') || '/';
   const lowerPath = pathname.toLowerCase();
 
-  // Explicit reject of homepage / shell navigation paths
   if (
     lowerPath === '/' ||
     lowerPath === '/home.php' ||
@@ -575,30 +832,142 @@ export function isValidFacebookPostUrl(rawUrl?: string | null): boolean {
     return false;
   }
 
-  // Query-based permalinks: /permalink.php?story_fbid=...&id=... OR /story.php?story_fbid=...&id=... OR /photo.php?fbid=...
+  let matchedValidPattern = false;
+  let extractedPostToken = '';
+
   if (lowerPath === '/permalink.php' || lowerPath === '/story.php') {
-    return Boolean(parsed.searchParams.get('story_fbid') && parsed.searchParams.get('id'));
-  }
-  if (lowerPath === '/photo' || lowerPath === '/photo.php') {
-    return Boolean(parsed.searchParams.get('fbid'));
+    const fbid = parsed.searchParams.get('story_fbid') || '';
+    const id = parsed.searchParams.get('id') || '';
+    if (fbid && id) {
+      matchedValidPattern = true;
+      extractedPostToken = fbid;
+    }
+  } else if (lowerPath === '/photo' || lowerPath === '/photo.php') {
+    const fbid = parsed.searchParams.get('fbid') || '';
+    if (fbid) {
+      matchedValidPattern = true;
+      extractedPostToken = fbid;
+    }
+  } else {
+    const m1 = /^\/[^/]+\/(?:posts|videos|photos)\/([^/]+)/i.exec(pathname);
+    const m2 = /^\/groups\/[^/]+\/(?:posts|permalink)\/([^/]+)/i.exec(pathname);
+    const m3 = /^\/(?:permalink|reel|videos)\/([^/]+)/i.exec(pathname);
+    const m4 = /^\/share\/(?:p|v|r)\/([^/]+)/i.exec(pathname);
+    const m5 = /^\/(\d+_\d+)$/.exec(pathname);
+    if (m1) {
+      matchedValidPattern = true;
+      extractedPostToken = m1[1];
+    } else if (m2) {
+      matchedValidPattern = true;
+      extractedPostToken = m2[1];
+    } else if (m3) {
+      matchedValidPattern = true;
+      extractedPostToken = m3[1];
+    } else if (m4) {
+      matchedValidPattern = true;
+      extractedPostToken = m4[1];
+    } else if (m5) {
+      matchedValidPattern = true;
+      extractedPostToken = m5[1];
+    }
   }
 
-  // Specific post / media / reel / share / composite Graph ID paths
-  if (/^\/[^/]+\/(posts|videos|photos)\/[^/]+/i.test(pathname)) return true;
-  if (/^\/groups\/[^/]+\/(posts|permalink)\/[^/]+/i.test(pathname)) return true;
-  if (/^\/(permalink|reel|videos)\/[^/]+/i.test(pathname)) return true;
-  if (/^\/share\/(p|v|r)\/[^/]+/i.test(pathname)) return true;
-  if (/^\/\d+_\d+$/.test(pathname)) return true;
+  if (!matchedValidPattern) return false;
 
-  // Bare page root (/socgo.official), bare group root (/groups/xyz), etc. -> NOT a published post permalink!
-  return false;
+  const exp = String(expectedExternalId || '').trim();
+  if (exp) {
+    if (isSimulatedExternalId(exp)) return false;
+    const mComp = /^\d+_(\d+)$/.exec(exp);
+    const expectedPostNumeric = mComp ? mComp[1] : /^\d+$/.test(exp) ? exp : '';
+    if (expectedPostNumeric) {
+      // Allow pfbid... opaque tokens only when URL does not contain a conflicting numeric post ID;
+      // if extracted token is numeric or composite, it MUST match expectedExternalId / expectedPostNumeric!
+      if (/^\d+$/.test(extractedPostToken) && extractedPostToken !== expectedPostNumeric && extractedPostToken !== exp) {
+        return false;
+      }
+      if (/^\d+_\d+$/.test(extractedPostToken) && extractedPostToken !== exp && !extractedPostToken.endsWith(`_${expectedPostNumeric}`)) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
-const IMAGE_EXT_RE = /\.(png|jpe?g|webp)(\?.*)?$/i;
+/**
+ * Step 07.4/48 (D02-4): Strictly validates YouTube published video/Shorts/Live URLs.
+ * Rejects homepage (`/`), channel/handle roots (`/@socgo`, `/channel/...`), and mismatched video IDs!
+ */
+export function isValidYouTubeVideoUrl(rawUrl?: string | null, expectedVideoId?: string | null): boolean {
+  const s = String(rawUrl || '').trim();
+  if (!s) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(s);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'https:') return false;
+  const host = parsed.hostname.toLowerCase();
+  const pathname = parsed.pathname.replace(/\/+$/, '') || '/';
+
+  let extractedId = '';
+  if (host === 'youtu.be') {
+    const m = /^\/([A-Za-z0-9_-]{6,32})$/.exec(pathname);
+    if (m) extractedId = m[1];
+  } else if (/^(www\.|m\.)?youtube\.com$/.test(host)) {
+    if (pathname === '/watch') {
+      const v = String(parsed.searchParams.get('v') || '').trim();
+      if (/^[A-Za-z0-9_-]{6,32}$/.test(v)) extractedId = v;
+    } else {
+      const m = /^\/(?:shorts|live|embed)\/([A-Za-z0-9_-]{6,32})$/.exec(pathname);
+      if (m) extractedId = m[1];
+    }
+  } else {
+    return false;
+  }
+
+  if (!extractedId) return false;
+  const exp = String(expectedVideoId || '').trim();
+  if (exp) {
+    if (isSimulatedExternalId(exp)) return false;
+    if (extractedId !== exp) return false;
+  }
+  return true;
+}
+
+/**
+ * Step 07.4/48 (D02-4): Strictly validates TikTok published video/photo URLs.
+ * Rejects homepage (`/`), profile roots (`/@socgo`), pending `tt:*` publish IDs, and mismatched video IDs!
+ */
+export function isValidTikTokVideoUrl(rawUrl?: string | null, expectedVideoId?: string | null): boolean {
+  const s = String(rawUrl || '').trim();
+  if (!s) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(s);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'https:') return false;
+  const host = parsed.hostname.toLowerCase();
+  if (!/^(www\.|m\.)?tiktok\.com$/.test(host)) return false;
+
+  const pathname = parsed.pathname.replace(/\/+$/, '') || '/';
+  const m = /^\/@[^/]+\/(?:video|photo)\/(\d+)$/i.exec(pathname);
+  if (!m) return false;
+  const extractedId = m[1];
+
+  const exp = String(expectedVideoId || '').trim();
+  if (exp) {
+    if (isSimulatedExternalId(exp) || /^tt:/i.test(exp)) return false;
+    if (extractedId !== exp) return false;
+  }
+  return true;
+}
 
 function verifySingleChannelEvidence(
   ev: ChannelPublishEvidence,
-  opts?: { uploadsDirOverride?: string; expectedTaskId?: string; requireImmutableDigest?: boolean },
+  opts?: { uploadsDirOverride?: string; expectedTaskId?: string; ffprobePath?: string },
 ): TaskEvidenceVerificationResult | null {
   if (opts?.expectedTaskId && ev.task_id && ev.task_id !== opts.expectedTaskId) {
     return {
@@ -645,6 +1014,35 @@ function verifySingleChannelEvidence(
     };
   }
 
+  // D01: Mandatory approval_id, attempt (>0), account_id & target_id on EVERY publish_real evidence!
+  if (!String(ev.approval_id || '').trim()) {
+    return {
+      passed: false,
+      reason_code: 'MISSING_EXECUTION_MANIFEST',
+      recommended_status: 'BLOCKED',
+      needs_reconciliation: true,
+      message: 'Bằng chứng xuất bản thiếu approval_id đã phê duyệt — tuyệt đối không fallback sang PASS.',
+    };
+  }
+  if (!Number.isInteger(Number(ev.attempt)) || Number(ev.attempt) <= 0) {
+    return {
+      passed: false,
+      reason_code: 'EVIDENCE_MISMATCH',
+      recommended_status: 'BLOCKED',
+      needs_reconciliation: true,
+      message: 'Bằng chứng xuất bản thiếu số lượt thực thi hợp lệ (attempt >= 1) — giữ BLOCKED.',
+    };
+  }
+  if (!String(ev.account_id || '').trim() || !String(ev.target_id || '').trim()) {
+    return {
+      passed: false,
+      reason_code: 'EVIDENCE_MISMATCH',
+      recommended_status: 'BLOCKED',
+      needs_reconciliation: true,
+      message: 'Bằng chứng xuất bản thiếu account_id hoặc target_id thực tế — giữ BLOCKED.',
+    };
+  }
+
   const channel = ev.channel;
   const url = String(ev.permalink_url || ev.result_url || '').trim();
 
@@ -658,48 +1056,49 @@ function verifySingleChannelEvidence(
         message: 'Công việc đăng qua trình duyệt chưa ở trạng thái done.',
       };
     }
-    // C01: Browser MUST have persisted real claimed_digest / content_digest! Missing digest -> BLOCKED!
-    const browserDigest = String(ev.claimed_digest || ev.content_digest || '').trim();
-    if (!browserDigest) {
+    // D02-2 & D02-3: Browser MUST have persisted real `authorized_digest`! Missing -> BLOCKED!
+    const authorizedDigest = String(ev.authorized_digest || '').trim();
+    if (!authorizedDigest) {
       return {
         passed: false,
-        reason_code: 'MISSING_EXECUTION_DIGEST',
+        reason_code: 'MISSING_AUTHORIZED_DIGEST',
         recommended_status: 'BLOCKED',
         needs_reconciliation: true,
-        message: 'Công việc trình duyệt thiếu claimed_digest thực tế — chặn nghiệm thu (BLOCKED) chờ đối soát.',
+        message: 'Công việc trình duyệt thiếu authorized_digest đã lưu từ /authorize — chặn nghiệm thu (BLOCKED).',
       };
     }
-    const validFbResultUrl = isValidFacebookPostUrl(url);
-    const hasScreenshotRef = Boolean(String(ev.screenshot_url || '').trim());
-
-    if (url && !validFbResultUrl) {
+    const claimedDigest = String(ev.claimed_digest || '').trim();
+    if (claimedDigest && claimedDigest !== authorizedDigest) {
+      return {
+        passed: false,
+        reason_code: 'EVIDENCE_MISMATCH',
+        recommended_status: 'BLOCKED',
+        needs_reconciliation: true,
+        message: 'claimed_digest không khớp authorized_digest của công việc trình duyệt — chặn nghiệm thu (BLOCKED).',
+      };
+    }
+    // D02-2: Browser CANNOT pass solely on an arbitrary screenshot! Valid post permalink is MANDATORY!
+    if (!isValidFacebookPostUrl(url, ev.external_id)) {
       return {
         passed: false,
         reason_code: 'PUBLISH_UNVERIFIED_RECONCILIATION',
         recommended_status: 'BLOCKED',
         needs_reconciliation: true,
-        message: `Đường dẫn kết quả Browser "${url}" không phải permalink bài viết Facebook hợp lệ (từ chối URL trang chủ/root trang).`,
+        message: url
+          ? `Đường dẫn kết quả Browser "${url}" không phải permalink bài viết Facebook hợp lệ (từ chối URL trang chủ/root trang).`
+          : 'Công việc trình duyệt thiếu permalink bài viết Facebook hợp lệ — không nghiệm thu chỉ dựa vào screenshot.',
       };
     }
-    if (!validFbResultUrl && !hasScreenshotRef) {
-      return {
-        passed: false,
-        reason_code: 'PUBLISH_UNVERIFIED_RECONCILIATION',
-        recommended_status: 'BLOCKED',
-        needs_reconciliation: true,
-        message: 'Công việc trình duyệt thiếu permalink bài viết Facebook hợp lệ và thiếu ảnh chụp xác minh.',
-      };
-    }
-    // R03: Whenever screenshot_url is present (or used as sole proof), verify the actual image file on disk!
-    if (hasScreenshotRef) {
-      const shotCheck = inspectRealScreenshotFile(ev.screenshot_url!, opts?.uploadsDirOverride);
+    // If screenshot_url is provided, decode it with real decoder (reject fake 32B PNG / corrupt JPEG!)
+    if (String(ev.screenshot_url || '').trim()) {
+      const shotCheck = inspectRealScreenshotFile(ev.screenshot_url!, opts?.uploadsDirOverride, opts?.ffprobePath);
       if (!shotCheck.valid) {
         return {
           passed: false,
-          reason_code: 'PUBLISH_UNVERIFIED_RECONCILIATION',
+          reason_code: shotCheck.verifierUnavailable ? 'IMAGE_VERIFIER_UNAVAILABLE' : 'PUBLISH_UNVERIFIED_RECONCILIATION',
           recommended_status: 'BLOCKED',
           needs_reconciliation: true,
-          message: `Ảnh chụp xác minh Browser không hợp lệ (${shotCheck.reason}) — không chấp nhận chuỗi đường dẫn giả.`,
+          message: `Ảnh chụp xác minh Browser không hợp lệ (${shotCheck.reason}) — chặn nghiệm thu.`,
         };
       }
     }
@@ -716,53 +1115,52 @@ function verifySingleChannelEvidence(
     };
   }
 
-  if (opts?.requireImmutableDigest && !String(ev.content_digest || '').trim()) {
+  // D01-1: Immutable content_digest is ALWAYS MANDATORY on publish_real — NEVER fallback to PASS!
+  if (!String(ev.content_digest || '').trim()) {
     return {
       passed: false,
       reason_code: 'MISSING_EXECUTION_DIGEST',
       recommended_status: 'BLOCKED',
       needs_reconciliation: true,
-      message: 'Bằng chứng xuất bản thiếu digest nội dung thực thi bất biến (published_digest) — không tính lại từ caption hiện hành, giữ BLOCKED.',
+      message: 'Bằng chứng xuất bản thiếu digest nội dung thực thi bất biến (published_digest) — không fallback sang PASS, giữ BLOCKED.',
     };
   }
 
   if (channel === 'facebook') {
-    const validFbLink = isValidFacebookPostUrl(url);
+    const validFbLink = isValidFacebookPostUrl(url, ev.external_id);
     if (!ev.external_id || !validFbLink || ev.visibility_verified !== true) {
       return {
         passed: false,
         reason_code: 'PUBLISH_UNVERIFIED_RECONCILIATION',
         recommended_status: 'BLOCKED',
         needs_reconciliation: true,
-        message: 'Bài Facebook thiếu external_id thật, permalink bài viết Facebook hợp lệ (từ chối URL trang chủ/root) hoặc visibility_verified=true — giữ chờ đối soát.',
+        message: 'Bài Facebook thiếu external_id thật, permalink bài viết Facebook khớp bài đã đăng hoặc visibility_verified=true — giữ chờ đối soát.',
       };
     }
     return null;
   }
 
   if (channel === 'youtube') {
-    const validYt = /^https:\/\/(www\.)?(youtube\.com|youtu\.be)\//i.test(url);
-    if (!ev.external_id || !validYt) {
+    if (!ev.external_id || !isValidYouTubeVideoUrl(url, ev.external_id)) {
       return {
         passed: false,
         reason_code: 'PUBLISH_UNVERIFIED_RECONCILIATION',
         recommended_status: 'BLOCKED',
         needs_reconciliation: true,
-        message: 'Video YouTube thiếu external_id thật hoặc đường dẫn YouTube hợp lệ — giữ chờ đối soát.',
+        message: 'Video YouTube thiếu external_id thật hoặc permalink video YouTube không khớp bài đã đăng (từ chối URL trang chủ/kênh) — giữ chờ đối soát.',
       };
     }
     return null;
   }
 
   if (channel === 'tiktok') {
-    const validTt = /^https:\/\/(www\.|vm\.|vt\.)?tiktok\.com\//i.test(url);
-    if (!ev.external_id || !validTt) {
+    if (!ev.external_id || /^tt:/i.test(String(ev.external_id)) || !isValidTikTokVideoUrl(url, ev.external_id)) {
       return {
         passed: false,
         reason_code: 'PUBLISH_UNVERIFIED_RECONCILIATION',
         recommended_status: 'BLOCKED',
         needs_reconciliation: true,
-        message: 'Video TikTok thiếu external_id thật hoặc đường dẫn TikTok hợp lệ — giữ chờ đối soát.',
+        message: 'Video TikTok thiếu external_id thật hoặc permalink video TikTok không khớp bài đã đăng (từ chối URL trang chủ/profile hoặc mã chờ tt:) — giữ chờ đối soát.',
       };
     }
     return null;
@@ -794,6 +1192,7 @@ export function verifyTaskCompletionEvidence(
     expectedTargets?: ExpectedPublishTarget[];
     expectedTargetCount?: number;
     evidenceLookupError?: boolean;
+    missingApprovalManifest?: boolean;
     outputMode?: TaskOutputMode;
     uploadsDirOverride?: string;
     ffprobePath?: string;
@@ -833,7 +1232,6 @@ export function verifyTaskCompletionEvidence(
         expectedSha256: opts?.expectedVideoSha256,
       }),
     );
-    // C02: EVERY attached video file MUST pass ffprobe — NEVER pass just because 1 of N was valid!
     const failedVideos = inspections.filter((r) => !r.valid);
     if (failedVideos.length > 0) {
       if (failedVideos.some((r) => r.verifierUnavailable)) {
@@ -854,12 +1252,11 @@ export function verifyTaskCompletionEvidence(
     }
   }
 
-  // C02: Verify EVERY attached file in `output_files` exists on disk inside uploadsDir & is valid!
+  // C02 & D02-1: Verify EVERY attached file in `output_files` exists on disk inside uploadsDir & decodes cleanly!
   for (const rawRef of outFiles) {
     const ref = String(rawRef || '').trim();
     if (!ref) continue;
     if (VIDEO_EXT_RE.test(ref)) {
-      // Already inspected above if taskRequiresVideoFile; inspect here too if non-video task attached a video file!
       if (!taskRequiresVideoFile(task)) {
         const vidRes = inspectRealVideoFile(ref, {
           uploadsDir: opts?.uploadsDirOverride,
@@ -879,13 +1276,14 @@ export function verifyTaskCompletionEvidence(
       continue;
     }
     if (IMAGE_EXT_RE.test(ref)) {
-      const imgRes = inspectRealScreenshotFile(ref, opts?.uploadsDirOverride);
+      const imgRes = inspectRealScreenshotFile(ref, opts?.uploadsDirOverride, opts?.ffprobePath);
       if (!imgRes.valid) {
         return {
           passed: false,
-          reason_code: 'MISSING_OUTPUT_EVIDENCE',
-          recommended_status: 'REWORK',
-          message: `Tệp ảnh đầu ra "${ref}" không hợp lệ hoặc không tồn tại trên đĩa: ${imgRes.reason}`,
+          reason_code: imgRes.verifierUnavailable ? 'IMAGE_VERIFIER_UNAVAILABLE' : 'MISSING_OUTPUT_EVIDENCE',
+          recommended_status: imgRes.verifierUnavailable ? 'BLOCKED' : 'REWORK',
+          ...(imgRes.verifierUnavailable ? { needs_reconciliation: true } : {}),
+          message: `Tệp ảnh đầu ra "${ref}" không đạt kiểm tra giải mã thực tế: ${imgRes.reason}`,
         };
       }
       continue;
@@ -920,7 +1318,7 @@ export function verifyTaskCompletionEvidence(
     }
   }
 
-  // 2. R03 & C01 — Structured Publish Mode Verification (draft_only vs schedule_only vs publish_real)
+  // 2. R03, C01 & D01 — Structured Publish Mode Verification (draft_only vs schedule_only vs publish_real)
   const mode = resolveTaskOutputMode(task, opts?.outputMode);
   if (mode === 'publish_real') {
     if (opts?.evidenceLookupError) {
@@ -930,6 +1328,15 @@ export function verifyTaskCompletionEvidence(
         recommended_status: 'BLOCKED',
         needs_reconciliation: true,
         message: 'Lỗi truy vấn bằng chứng xuất bản từ cơ sở dữ liệu — chặn đóng phiếu (chờ đối soát, không tự đăng lại).',
+      };
+    }
+    if (opts?.missingApprovalManifest) {
+      return {
+        passed: false,
+        reason_code: 'MISSING_EXECUTION_MANIFEST',
+        recommended_status: 'BLOCKED',
+        needs_reconciliation: true,
+        message: 'Thiếu manifest phê duyệt thực thi bắt buộc cho phiếu đăng bài thật — tuyệt đối không fallback sang PASS.',
       };
     }
 
@@ -965,22 +1372,21 @@ export function verifyTaskCompletionEvidence(
       };
     }
 
-    const requireImmutableDigest = requiredTargets.some((t) => Boolean(t.content_digest));
-    // Verify EVERY single evidence record (including immutable digest, real screenshot & non-homepage URL)
+    // Verify EVERY single evidence record (mandatory approval_id, attempt, account, target, immutable digest, real image decode & strict permalink!)
     for (const ev of evidences) {
       const failure = verifySingleChannelEvidence(ev, {
         uploadsDirOverride: opts?.uploadsDirOverride,
         expectedTaskId: task.id,
-        requireImmutableDigest,
+        ffprobePath: opts?.ffprobePath,
       });
       if (failure) return failure;
     }
 
-    // R03 & C01: Verify EVERY required expectedTarget (from approved manifest!) matches approval_id, task, attempt, account, target & immutable digest!
+    // D01: Verify EVERY required expectedTarget (from immutable approved manifest!) matches ALL 6 fields!
     for (const req of requiredTargets) {
       const matched = evidences.find((ev) => {
         if (req.approval_id && ev.approval_id !== req.approval_id) return false;
-        if (req.task_id && ev.task_id && ev.task_id !== req.task_id) return false;
+        if (req.task_id && ev.task_id !== req.task_id) return false;
         if (req.post_id && ev.post_id !== req.post_id) return false;
         if (req.run_id && ev.run_id !== req.run_id) return false;
         if (req.attempt !== undefined && req.attempt !== null && ev.attempt !== req.attempt) return false;
@@ -988,7 +1394,9 @@ export function verifyTaskCompletionEvidence(
         if (req.account_id && ev.account_id !== req.account_id) return false;
         if (req.target_id && ev.target_id !== req.target_id) return false;
         if (req.content_digest) {
-          const evDigest = String(ev.content_digest || ev.claimed_digest || '').trim();
+          const evDigest = String(
+            ev.channel === 'browser' ? ev.authorized_digest || '' : ev.content_digest || '',
+          ).trim();
           if (!evDigest || evDigest !== req.content_digest) return false;
         }
         return true;
@@ -999,12 +1407,13 @@ export function verifyTaskCompletionEvidence(
           reason_code: 'EVIDENCE_MISMATCH',
           recommended_status: 'BLOCKED',
           needs_reconciliation: true,
-          message: `Không tìm thấy bằng chứng khớp đầy đủ cho đích bắt buộc trong manifest đã duyệt (approval=${req.approval_id || '*'}, channel=${req.channel || '*'}, post=${req.post_id || '*'}, account=${req.account_id || '*'}, target=${req.target_id || '*'}, digest=${req.content_digest || '*'}).`,
+          message: `Không tìm thấy bằng chứng khớp đầy đủ 6 trường bắt buộc theo manifest đã duyệt (task=${req.task_id || '*'}, approval=${req.approval_id || '*'}, channel=${req.channel || '*'}, post=${req.post_id || '*'}, account=${req.account_id || '*'}, target=${req.target_id || '*'}, digest=${req.content_digest || '*'}).`,
         };
       }
     }
   } else if (mode === 'schedule_only') {
-    // C01: Strict schedule_only verification — requires persisted scheduled DB record(s), NOT AI text alone!
+    // D01-5: Strict schedule_only verification — requires persisted schedule record matching
+    // task_id, approval_id, version content_digest, account_id, target_id, AND exact approved scheduled_at!
     if (opts?.evidenceLookupError) {
       return {
         passed: false,
@@ -1012,6 +1421,15 @@ export function verifyTaskCompletionEvidence(
         recommended_status: 'BLOCKED',
         needs_reconciliation: true,
         message: 'Lỗi truy vấn trạng thái lịch đăng từ cơ sở dữ liệu — chặn đóng phiếu.',
+      };
+    }
+    if (opts?.missingApprovalManifest) {
+      return {
+        passed: false,
+        reason_code: 'MISSING_EXECUTION_MANIFEST',
+        recommended_status: 'BLOCKED',
+        needs_reconciliation: true,
+        message: 'Phiếu lên lịch (schedule_only) thiếu bản duyệt/manifest bắt buộc — chặn đóng phiếu.',
       };
     }
     const evidences: ChannelPublishEvidence[] = Array.isArray(opts?.channelEvidences)
@@ -1032,6 +1450,15 @@ export function verifyTaskCompletionEvidence(
       };
     }
     for (const ev of evidences) {
+      if (task.id && ev.task_id && ev.task_id !== task.id) {
+        return {
+          passed: false,
+          reason_code: 'EVIDENCE_MISMATCH',
+          recommended_status: 'BLOCKED',
+          needs_reconciliation: true,
+          message: `Bản ghi lịch thuộc phiếu "${ev.task_id}", không khớp phiếu hiện tại "${task.id}".`,
+        };
+      }
       if (ev.status !== 'scheduled' && ev.status !== 'published' && ev.status !== 'done') {
         return {
           passed: false,
@@ -1053,11 +1480,23 @@ export function verifyTaskCompletionEvidence(
     }
     for (const req of requiredTargets) {
       const matched = evidences.find((ev) => {
-        if (req.approval_id && ev.approval_id && ev.approval_id !== req.approval_id) return false;
+        if (req.task_id && ev.task_id !== req.task_id) return false;
+        if (req.approval_id && ev.approval_id !== req.approval_id) return false;
         if (req.post_id && ev.post_id !== req.post_id) return false;
         if (req.channel && ev.channel !== req.channel) return false;
         if (req.account_id && ev.account_id !== req.account_id) return false;
         if (req.target_id && ev.target_id !== req.target_id) return false;
+        if (req.content_digest) {
+          const evDigest = String(ev.content_digest || '').trim();
+          if (!evDigest || evDigest !== req.content_digest) return false;
+        }
+        if (req.scheduled_at) {
+          const reqEpoch = new Date(req.scheduled_at).getTime();
+          const evEpoch = ev.scheduled_at ? new Date(ev.scheduled_at).getTime() : NaN;
+          if (!Number.isFinite(reqEpoch) || !Number.isFinite(evEpoch) || reqEpoch !== evEpoch) {
+            return false;
+          }
+        }
         return true;
       });
       if (!matched) {
@@ -1066,7 +1505,7 @@ export function verifyTaskCompletionEvidence(
           reason_code: 'EVIDENCE_MISMATCH',
           recommended_status: 'BLOCKED',
           needs_reconciliation: true,
-          message: `Thiếu bản ghi lịch khớp đích bắt buộc (channel=${req.channel || '*'}, post=${req.post_id || '*'}, target=${req.target_id || '*'}).`,
+          message: `Thiếu bản ghi lịch khớp đúng phiếu, phê duyệt, phiên bản, đích và thời gian đã duyệt (task=${req.task_id || '*'}, approval=${req.approval_id || '*'}, target=${req.target_id || '*'}, scheduled_at=${req.scheduled_at || '*'}).`,
         };
       }
     }
@@ -1094,19 +1533,30 @@ export function verifyTaskCompletionEvidence(
 }
 
 /**
- * F04 & R03: Strict Reviewer verdict parser bound to execution health & output version hash.
+ * F04, R03 & D02-5: Strict Reviewer verdict parser bound to execution health, output version hash, and exact run_id/attempt.
  */
 export function resolveReviewerVerdict(
   parsed: { pass?: unknown; note?: unknown } | null | undefined,
   meta?: {
     runOk?: boolean;
+    requireRunOk?: boolean;
     timedOut?: boolean;
     outputHash?: string;
     expectedOutputHash?: string;
+    runId?: string;
+    expectedRunId?: string;
+    attempt?: number;
+    expectedAttempt?: number;
   },
 ): {
   pass: boolean;
-  reason_code: 'VERIFIED' | 'REVIEWER_VERDICT_INVALID' | 'REVIEWER_RUN_FAILED' | 'OUTPUT_HASH_MISSING' | 'OUTPUT_VERSION_MISMATCH';
+  reason_code:
+    | 'VERIFIED'
+    | 'REVIEWER_VERDICT_INVALID'
+    | 'REVIEWER_RUN_FAILED'
+    | 'RUN_ATTEMPT_MISMATCH'
+    | 'OUTPUT_HASH_MISSING'
+    | 'OUTPUT_VERSION_MISMATCH';
   note: string;
 } {
   if (meta?.timedOut) {
@@ -1116,12 +1566,31 @@ export function resolveReviewerVerdict(
       note: 'AI Reviewer bị quá thời gian (timeout) — không thể nghiệm thu ĐẠT.',
     };
   }
-  if (meta?.runOk === false) {
+  if (meta?.runOk === false || (meta?.requireRunOk && meta?.runOk !== true)) {
     return {
       pass: false,
       reason_code: 'REVIEWER_RUN_FAILED',
-      note: 'Lượt chạy AI Reviewer gặp lỗi kỹ thuật (CLI/API failed) — không thể nghiệm thu ĐẠT.',
+      note: 'Thiếu xác nhận lượt chạy hợp lệ (runOk=true) hoặc lượt chạy gặp lỗi — không thể nghiệm thu ĐẠT.',
     };
+  }
+  if (meta?.expectedRunId) {
+    const gotRun = String(meta.runId || '').trim();
+    if (!gotRun || gotRun !== meta.expectedRunId) {
+      return {
+        pass: false,
+        reason_code: 'RUN_ATTEMPT_MISMATCH',
+        note: `Kết luận AI Reviewer không khớp lượt xử lý hợp lệ mới nhất (nhận run_id="${gotRun || 'trống'}", kỳ vọng "${meta.expectedRunId}").`,
+      };
+    }
+  }
+  if (meta?.expectedAttempt !== undefined && meta.expectedAttempt !== null) {
+    if (meta.attempt === undefined || meta.attempt === null || Number(meta.attempt) !== Number(meta.expectedAttempt)) {
+      return {
+        pass: false,
+        reason_code: 'RUN_ATTEMPT_MISMATCH',
+        note: `Kết luận AI Reviewer không khớp số lượt xử lý mới nhất (nhận attempt=${meta.attempt ?? 'trống'}, kỳ vọng ${meta.expectedAttempt}).`,
+      };
+    }
   }
   if (meta?.expectedOutputHash) {
     const providedHash = String(meta.outputHash || '').trim();
@@ -1161,7 +1630,7 @@ export function resolveReviewerVerdict(
 }
 
 /**
- * F04 & R03: Strict AI CEO review decision resolver bound to execution health & output version hash.
+ * F04, R03 & D02-5: Strict AI CEO review decision resolver bound to execution health, output version hash, and exact run_id/attempt.
  */
 export function resolveCeoTaskDecision(params: {
   decision?: unknown;
@@ -1169,9 +1638,14 @@ export function resolveCeoTaskDecision(params: {
   ceoReworkCount: number;
   maxCeoRework?: number;
   runOk?: boolean;
+  requireRunOk?: boolean;
   timedOut?: boolean;
   outputHash?: string;
   expectedOutputHash?: string;
+  runId?: string;
+  expectedRunId?: string;
+  attempt?: number;
+  expectedAttempt?: number;
 }): {
   outcome: 'approve' | 'rework' | 'blocked';
   reason_code:
@@ -1179,18 +1653,38 @@ export function resolveCeoTaskDecision(params: {
     | 'CEO_VERDICT_MISSING'
     | 'CEO_REWORK_LIMIT_EXCEEDED'
     | 'REVIEWER_RUN_FAILED'
+    | 'RUN_ATTEMPT_MISMATCH'
     | 'OUTPUT_HASH_MISSING'
     | 'OUTPUT_VERSION_MISMATCH';
   note: string;
 } {
-  if (params.timedOut || params.runOk === false) {
+  if (params.timedOut || params.runOk === false || (params.requireRunOk && params.runOk !== true)) {
     return {
       outcome: 'blocked',
       reason_code: 'REVIEWER_RUN_FAILED',
       note: params.timedOut
         ? 'Lượt kiểm tra của AI CEO bị quá thời gian (timeout) — giữ trạng thái BLOCKED, không tự đóng COMPLETED.'
-        : 'Lượt kiểm tra của AI CEO bị lỗi thực thi — giữ trạng thái BLOCKED, không tự đóng COMPLETED.',
+        : 'Thiếu xác nhận lượt kiểm tra hợp lệ (runOk=true) hoặc lượt chạy bị lỗi — giữ trạng thái BLOCKED, không tự đóng COMPLETED.',
     };
+  }
+  if (params.expectedRunId) {
+    const gotRun = String(params.runId || '').trim();
+    if (!gotRun || gotRun !== params.expectedRunId) {
+      return {
+        outcome: 'blocked',
+        reason_code: 'RUN_ATTEMPT_MISMATCH',
+        note: `Quyết định của AI CEO không khớp lượt xử lý hợp lệ mới nhất (nhận run_id="${gotRun || 'trống'}", kỳ vọng "${params.expectedRunId}") — giữ BLOCKED.`,
+      };
+    }
+  }
+  if (params.expectedAttempt !== undefined && params.expectedAttempt !== null) {
+    if (params.attempt === undefined || params.attempt === null || Number(params.attempt) !== Number(params.expectedAttempt)) {
+      return {
+        outcome: 'blocked',
+        reason_code: 'RUN_ATTEMPT_MISMATCH',
+        note: `Quyết định của AI CEO không khớp số lượt xử lý mới nhất (nhận attempt=${params.attempt ?? 'trống'}, kỳ vọng ${params.expectedAttempt}) — giữ BLOCKED.`,
+      };
+    }
   }
   if (params.expectedOutputHash) {
     const providedHash = String(params.outputHash || '').trim();

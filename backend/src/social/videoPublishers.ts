@@ -828,15 +828,21 @@ export async function publishDue(platform: VideoPlatform): Promise<void> {
       logInfo(`Đã tải bài ${post.code} lên ${platform} (${acc.name})`, { url: out.url, id: out.external_id });
     } catch (err) {
       let msg = err instanceof Error ? err.message : String(err);
-      if (msg.startsWith('Không kết nối được')) msg += ' Kiểm tra kênh xem video đã lên chưa, nếu chưa thì bấm Đăng lại.';
+      const uncertainOutcome =
+        msg.startsWith('Không kết nối được') ||
+        /\b(timeout|timed out|ETIMEDOUT|ECONNRESET|AbortError|socket hang up)\b/i.test(msg);
+      if (uncertainOutcome) {
+        msg += ' Trạng thái đăng chưa xác minh — chuyển unknown_result để đối soát, không tự đăng lại.';
+      }
       const kind = err instanceof SocialApiError ? err.kind : 'other';
+      const nextStatus = uncertainOutcome ? 'unknown_result' : kind === 'rate' ? 'scheduled' : 'failed';
       await socialRepo.updatePost(post.id, {
-        status: kind === 'rate' ? 'scheduled' : 'failed',
+        status: nextStatus,
         error_msg: msg,
-        ...(kind === 'rate' ? { scheduled_at: new Date(Date.now() + 60 * 60_000).toISOString() } : {}),
+        ...(nextStatus === 'scheduled' ? { scheduled_at: new Date(Date.now() + 60 * 60_000).toISOString() } : {}),
       });
       if (kind === 'auth') await socialRepo.updateAccount(acc.id, { status: 'needs_auth' }).catch(() => undefined);
-      logWarn(`Đăng bài ${post.code} lên ${platform} (${acc.name}) thất bại`, { err: msg });
+      logWarn(`Đăng bài ${post.code} lên ${platform} (${acc.name}) thất bại`, { err: msg, nextStatus });
     }
     broadcastRealtime('social_posts', 'UPDATE', post.id);
     broadcastRealtime('social_accounts', 'UPDATE', acc.id);

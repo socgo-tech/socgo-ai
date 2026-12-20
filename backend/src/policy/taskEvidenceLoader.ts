@@ -1,6 +1,6 @@
 /**
- * SOCGO AI CEO 2.0 — Step 07.3/48 (R03 & C01):
- * Shared Authoritative Server Channel Evidence Loader
+ * SOCGO AI CEO 2.0 — Step 07.3 & 07.4/48 (R03, C01, D01, D02):
+ * Shared Authoritative Server Channel Evidence Loader & Immutable Task Execution Manifests
  *
  * Used identically across:
  * - POST /api/worker/tasks/:id/review (Reviewer gate)
@@ -8,42 +8,304 @@
  * - POST /api/tasks/:id/review (Manual Director/CEO review gate)
  * - assetRepo.saveFromApprovedTask (Asset Library persistence gate)
  *
- * Guarantees (C01):
+ * Guarantees (C01 + D01 + D02):
+ * - Persists an IMMUTABLE task-bound execution manifest (`public.task_execution_manifests`,
+ *   with in-memory store ONLY when `!config.databaseUrl` — ZERO RAM fallback when PostgreSQL is configured!).
+ * - Deleting a post or target after approval CANNOT shrink the mandatory `expectedTargets` count!
  * - Loads ALL linked `social_posts` for a task (via `.filter()`, NEVER `.find()`).
- * - Derives required `expectedTargets` from the **APPROVED EXECUTION MANIFEST**
- *   (`approval_execution_snapshots`) whenever available — tampering `post.target_ids` or
- *   `post.caption` after approval CANNOT shrink required targets or forge a digest match!
  * - NEVER recomputes `evidences[*].content_digest` from mutable `post.caption`! Reads ONLY
- *   the IMMUTABLE persisted `published_digest` (API posts) or `authorized_digest`/`claimed_digest`
- *   (Browser jobs), together with `approval_id`, `attempt`, `account_id`, and `target_id`.
- * - Missing immutable digest on published/done evidence -> `content_digest: null` -> BLOCKED.
+ *   the IMMUTABLE persisted `published_digest` (API posts) or `authorized_digest` (Browser jobs),
+ *   together with `approval_id`, `attempt`, `account_id`, `target_id`, and `scheduled_at`.
+ * - Missing approved manifest/snapshot on a task with external publish posts sets
+ *   `missingApprovalManifest: true` -> MUST BLOCKED (NEVER falls back to PASS!).
+ * - Missing `authorized_digest` on Browser jobs leaves `authorized_digest: null` -> BLOCKED.
  * - NEVER silently swallows DB errors (`lookupError: true` -> fail-closed `BLOCKED`).
  */
+import crypto from 'node:crypto';
 import { config } from '../config.js';
 import { getPool } from '../db/pgClient.js';
 import { socialRepo } from '../social/socialRepo.js';
 import type { BrowserJob } from '../social/browserJobs.js';
-import { resolveStoredApprovalRecord, type StoredApprovalRecord } from './approvalBinding.js';
+import {
+  computeExecutionSnapshotDigest,
+  resolveStoredApprovalRecord,
+  type ApprovalExecutionSnapshot,
+  type StoredApprovalRecord,
+} from './approvalBinding.js';
 import { isSocialBrowserAccount } from './executionSnapshotBuilders.js';
+import type { TaskOutputMode } from '../types.js';
 import type { ChannelPublishEvidence, ExpectedPublishTarget } from './taskVerification.js';
+
+export interface TaskExecutionManifestRecord {
+  company_id: string;
+  task_id: string;
+  approval_id: string;
+  output_mode: TaskOutputMode;
+  task_output_hash: string;
+  expected_targets: ExpectedPublishTarget[];
+  manifest_digest: string;
+  created_at: string;
+}
+
+function stableManifestJson(input: unknown): string {
+  if (input === null || typeof input !== 'object') return JSON.stringify(input);
+  if (Array.isArray(input)) return `[${input.map((v) => stableManifestJson(v)).join(',')}]`;
+  const obj = input as Record<string, unknown>;
+  const keys = Object.keys(obj).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableManifestJson(obj[k])}`).join(',')}}`;
+}
+
+export function computeTaskManifestDigest(input: {
+  task_id: string;
+  approval_id: string;
+  output_mode: TaskOutputMode;
+  task_output_hash: string;
+  expected_targets: ExpectedPublishTarget[];
+}): string {
+  return crypto
+    .createHash('sha256')
+    .update(stableManifestJson(input), 'utf8')
+    .digest('hex');
+}
+
+export function buildExpectedTargetsFromExecutionSnapshot(args: {
+  approvalId: string;
+  taskId: string;
+  defaultPostId?: string | null;
+  snapshot: ApprovalExecutionSnapshot;
+  parentDigest?: string;
+}): ExpectedPublishTarget[] {
+  const out: ExpectedPublishTarget[] = [];
+  const children = Array.isArray(args.snapshot.child_payloads) ? args.snapshot.child_payloads : [];
+  if (children.length > 0) {
+    for (const c of children) {
+      const cTargets = c.target_ids.length > 0 ? c.target_ids : [c.sender_account_id];
+      for (const tid of cTargets) {
+        out.push({
+          approval_id: args.approvalId,
+          task_id: args.taskId,
+          post_id: c.entity_id || args.defaultPostId || null,
+          channel: c.channel as ExpectedPublishTarget['channel'],
+          account_id: c.sender_account_id,
+          target_id: tid,
+          content_digest: c.digest,
+          scheduled_at: c.scheduled_at ?? args.snapshot.scheduled_at ?? null,
+        });
+      }
+    }
+    return out;
+  }
+
+  const parentDigest = args.parentDigest || computeExecutionSnapshotDigest(args.snapshot);
+  const sTargets =
+    args.snapshot.target_ids.length > 0 ? args.snapshot.target_ids : [args.snapshot.sender_account_id];
+  for (const tid of sTargets) {
+    out.push({
+      approval_id: args.approvalId,
+      task_id: args.taskId,
+      post_id: args.defaultPostId || null,
+      channel: args.snapshot.channel as ExpectedPublishTarget['channel'],
+      account_id: args.snapshot.sender_account_id,
+      target_id: tid,
+      content_digest: parentDigest,
+      scheduled_at: args.snapshot.scheduled_at ?? null,
+    });
+  }
+  return out;
+}
+
+/**
+ * In-memory store for task execution manifests — used ONLY when `!config.databaseUrl`.
+ * Strictly immutable per `(task_id, approval_id)`: once saved, cannot be overwritten or shrunk!
+ */
+class TaskExecutionManifestStore {
+  private byKey = new Map<string, TaskExecutionManifestRecord>();
+
+  private keyOf(taskId: string, approvalId: string): string {
+    return `${taskId}::${approvalId}`;
+  }
+
+  save(rec: Omit<TaskExecutionManifestRecord, 'manifest_digest' | 'created_at'> & { manifest_digest?: string; created_at?: string }): TaskExecutionManifestRecord {
+    const key = this.keyOf(rec.task_id, rec.approval_id);
+    const existing = this.byKey.get(key);
+    if (existing) {
+      // Immutable once recorded for (task_id, approval_id)
+      return existing;
+    }
+    const clonedTargets = rec.expected_targets.map((t) => ({ ...t }));
+    const full: TaskExecutionManifestRecord = {
+      company_id: rec.company_id,
+      task_id: rec.task_id,
+      approval_id: rec.approval_id,
+      output_mode: rec.output_mode,
+      task_output_hash: rec.task_output_hash,
+      expected_targets: clonedTargets,
+      manifest_digest:
+        rec.manifest_digest ||
+        computeTaskManifestDigest({
+          task_id: rec.task_id,
+          approval_id: rec.approval_id,
+          output_mode: rec.output_mode,
+          task_output_hash: rec.task_output_hash,
+          expected_targets: clonedTargets,
+        }),
+      created_at: rec.created_at || new Date().toISOString(),
+    };
+    this.byKey.set(key, full);
+    return full;
+  }
+
+  listByTask(taskId: string): TaskExecutionManifestRecord[] {
+    const res: TaskExecutionManifestRecord[] = [];
+    for (const r of this.byKey.values()) {
+      if (r.task_id === taskId) {
+        res.push({
+          ...r,
+          expected_targets: r.expected_targets.map((t) => ({ ...t })),
+        });
+      }
+    }
+    res.sort((a, b) => b.created_at.localeCompare(a.created_at));
+    return res;
+  }
+
+  clear(): void {
+    this.byKey.clear();
+  }
+}
+
+export const taskExecutionManifestStore = new TaskExecutionManifestStore();
+
+/**
+ * Persist an immutable task-bound execution manifest.
+ * - When `config.databaseUrl` is set: inserts into `public.task_execution_manifests` (ON CONFLICT DO NOTHING — immutable!).
+ * - When `!config.databaseUrl`: stores in `taskExecutionManifestStore`.
+ */
+export async function saveAndPersistTaskExecutionManifest(input: {
+  company_id: string;
+  task_id: string;
+  approval_id: string;
+  output_mode: TaskOutputMode;
+  task_output_hash?: string;
+  expected_targets: ExpectedPublishTarget[];
+}): Promise<TaskExecutionManifestRecord> {
+  const clonedTargets = input.expected_targets.map((t) => ({ ...t }));
+  const taskOutputHash = String(input.task_output_hash || '');
+  const manifestDigest = computeTaskManifestDigest({
+    task_id: input.task_id,
+    approval_id: input.approval_id,
+    output_mode: input.output_mode,
+    task_output_hash: taskOutputHash,
+    expected_targets: clonedTargets,
+  });
+  const nowIso = new Date().toISOString();
+  const record: TaskExecutionManifestRecord = {
+    company_id: input.company_id,
+    task_id: input.task_id,
+    approval_id: input.approval_id,
+    output_mode: input.output_mode,
+    task_output_hash: taskOutputHash,
+    expected_targets: clonedTargets,
+    manifest_digest: manifestDigest,
+    created_at: nowIso,
+  };
+
+  if (config.databaseUrl) {
+    const pool = getPool();
+    await pool.query(
+      `INSERT INTO public.task_execution_manifests
+        (company_id, task_id, approval_id, output_mode, task_output_hash, manifest_json, manifest_digest)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)
+       ON CONFLICT (company_id, task_id, approval_id) DO NOTHING`,
+      [
+        record.company_id,
+        record.task_id,
+        record.approval_id,
+        record.output_mode,
+        record.task_output_hash,
+        JSON.stringify({ expected_targets: clonedTargets }),
+        record.manifest_digest,
+      ],
+    );
+    return record;
+  }
+
+  return taskExecutionManifestStore.save(record);
+}
+
+/**
+ * Load immutable task execution manifests for a task.
+ * ZERO RAM fallback when `config.databaseUrl` is configured!
+ */
+export async function loadTaskExecutionManifests(
+  taskId: string,
+  companyId: string = config.defaultCompanyId,
+): Promise<TaskExecutionManifestRecord[]> {
+  if (config.databaseUrl) {
+    const pool = getPool();
+    const { rows } = await pool.query<{
+      company_id: string;
+      task_id: string;
+      approval_id: string;
+      output_mode: string;
+      task_output_hash: string;
+      manifest_json: { expected_targets?: ExpectedPublishTarget[] } | ExpectedPublishTarget[] | null;
+      manifest_digest: string;
+      created_at: string | Date;
+    }>(
+      `SELECT company_id, task_id, approval_id, output_mode, task_output_hash, manifest_json, manifest_digest, created_at
+         FROM public.task_execution_manifests
+        WHERE company_id = $1 AND task_id = $2
+        ORDER BY created_at DESC`,
+      [companyId, taskId],
+    );
+    return rows.map((r) => {
+      const mj = r.manifest_json;
+      const targets = Array.isArray(mj)
+        ? mj
+        : mj && Array.isArray(mj.expected_targets)
+          ? mj.expected_targets
+          : [];
+      return {
+        company_id: r.company_id,
+        task_id: r.task_id,
+        approval_id: r.approval_id,
+        output_mode: (r.output_mode || 'publish_real') as TaskOutputMode,
+        task_output_hash: r.task_output_hash || '',
+        expected_targets: targets,
+        manifest_digest: r.manifest_digest || '',
+        created_at: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at || ''),
+      };
+    });
+  }
+  return taskExecutionManifestStore.listByTask(taskId);
+}
 
 export interface LoadedTaskChannelEvidence {
   evidences: ChannelPublishEvidence[];
   expectedTargets: ExpectedPublishTarget[];
   expectedTargetCount: number;
   lookupError: boolean;
+  missingApprovalManifest: boolean;
 }
 
 export async function loadServerTaskChannelEvidences(taskId: string): Promise<LoadedTaskChannelEvidence> {
   try {
-    const [allPosts, allAccounts, fbTargets] = await Promise.all([
+    const [persistedManifests, allPosts, allAccounts, fbTargets] = await Promise.all([
+      loadTaskExecutionManifests(taskId),
       socialRepo.listPosts(),
       socialRepo.listAccounts().catch(() => []),
       socialRepo.listTargets('facebook').catch(() => []),
     ]);
     const linkedPosts = allPosts.filter((p) => p.source_task_id === taskId);
-    if (linkedPosts.length === 0) {
-      return { evidences: [], expectedTargets: [], expectedTargetCount: 0, lookupError: false };
+    if (linkedPosts.length === 0 && persistedManifests.length === 0) {
+      return {
+        evidences: [],
+        expectedTargets: [],
+        expectedTargetCount: 0,
+        lookupError: false,
+        missingApprovalManifest: false,
+      };
     }
 
     const accountsById = new Map(allAccounts.map((a) => [a.id, a]));
@@ -63,10 +325,13 @@ export async function loadServerTaskChannelEvidences(taskId: string): Promise<Lo
       }
     }
 
-    // Resolve approved manifests once per unique approval_id
+    // Resolve approved execution snapshots once per unique approval_id across BOTH persisted manifests & surviving posts
     const manifestByApprovalId = new Map<string, StoredApprovalRecord | null>();
     const uniqueApprovalIds = Array.from(
-      new Set(linkedPosts.map((p) => p.approval_id).filter((id): id is string => Boolean(id))),
+      new Set([
+        ...persistedManifests.map((m) => m.approval_id),
+        ...linkedPosts.map((p) => p.approval_id).filter((id): id is string => Boolean(id)),
+      ]),
     );
     for (const apprId of uniqueApprovalIds) {
       const rec = await resolveStoredApprovalRecord(apprId);
@@ -75,7 +340,27 @@ export async function loadServerTaskChannelEvidences(taskId: string): Promise<Lo
 
     const evidences: ChannelPublishEvidence[] = [];
     const expectedTargets: ExpectedPublishTarget[] = [];
+    const coveredApprovalIds = new Set<string>();
+    let missingApprovalManifest = false;
 
+    // D01: Step 1 — Load required targets from IMMUTABLE persisted `task_execution_manifests` FIRST!
+    // Deleting one or more posts from `social_posts` after approval CANNOT reduce required targets!
+    for (const m of persistedManifests) {
+      const apprRec = manifestByApprovalId.get(m.approval_id) ?? null;
+      if (apprRec?.status === 'approved' && m.expected_targets.length > 0) {
+        coveredApprovalIds.add(m.approval_id);
+        for (const t of m.expected_targets) {
+          expectedTargets.push({
+            ...t,
+            task_id: t.task_id || taskId,
+            approval_id: t.approval_id || m.approval_id,
+          });
+        }
+      }
+    }
+
+    // Step 2 — Collect evidences from surviving `social_posts` & `social_browser_jobs`
+    // and fall back to approved execution snapshot ONLY for approvals not already in persisted manifests.
     for (const p of linkedPosts) {
       const acc = p.account_id ? accountsById.get(p.account_id) : undefined;
       const jobs = browserJobsByPost.get(p.id) || [];
@@ -83,16 +368,14 @@ export async function loadServerTaskChannelEvidences(taskId: string): Promise<Lo
       const approvedRec = p.approval_id ? manifestByApprovalId.get(p.approval_id) ?? null : null;
       const approvedSnap = approvedRec?.status === 'approved' ? approvedRec.snapshot : null;
 
-      // C01: Derive expectedTargets from APPROVED MANIFEST whenever an approved execution snapshot exists!
-      let populatedFromManifest = false;
-      if (approvedSnap) {
+      let populatedFromApprovedManifest = Boolean(p.approval_id && coveredApprovalIds.has(p.approval_id));
+
+      if (!populatedFromApprovedManifest && approvedSnap && p.approval_id) {
         const children = Array.isArray(approvedSnap.child_payloads) ? approvedSnap.child_payloads : [];
         if (children.length > 0) {
-          const matchingChildren = children.filter(
-            (c) => !c.entity_id || c.entity_id === p.id,
-          );
+          const matchingChildren = children.filter((c) => !c.entity_id || c.entity_id === p.id);
           if (matchingChildren.length > 0) {
-            populatedFromManifest = true;
+            populatedFromApprovedManifest = true;
             for (const c of matchingChildren) {
               const cTargets = c.target_ids.length > 0 ? c.target_ids : [c.sender_account_id];
               for (const tid of cTargets) {
@@ -104,12 +387,13 @@ export async function loadServerTaskChannelEvidences(taskId: string): Promise<Lo
                   account_id: c.sender_account_id,
                   target_id: tid,
                   content_digest: c.digest,
+                  scheduled_at: c.scheduled_at ?? approvedSnap.scheduled_at ?? null,
                 });
               }
             }
           }
         } else if (approvedRec?.digest) {
-          populatedFromManifest = true;
+          populatedFromApprovedManifest = true;
           const sTargets =
             approvedSnap.target_ids.length > 0 ? approvedSnap.target_ids : [approvedSnap.sender_account_id];
           for (const tid of sTargets) {
@@ -121,13 +405,19 @@ export async function loadServerTaskChannelEvidences(taskId: string): Promise<Lo
               account_id: approvedSnap.sender_account_id,
               target_id: tid,
               content_digest: approvedRec.digest,
+              scheduled_at: approvedSnap.scheduled_at ?? null,
             });
           }
         }
       }
 
+      if (!populatedFromApprovedManifest) {
+        // D01: Post has NO approved immutable manifest / execution snapshot -> flag fail-closed!
+        missingApprovalManifest = true;
+      }
+
       if (isBrowser) {
-        if (!populatedFromManifest) {
+        if (!populatedFromApprovedManifest) {
           const requiredTargetUrls: string[] = [];
           for (const tid of p.target_ids || []) {
             const t = targetsById.get(tid);
@@ -145,6 +435,7 @@ export async function loadServerTaskChannelEvidences(taskId: string): Promise<Lo
               account_id: p.account_id,
               target_id: targetUrl,
               content_digest: null,
+              scheduled_at: p.scheduled_at || null,
             });
           }
         }
@@ -163,7 +454,9 @@ export async function loadServerTaskChannelEvidences(taskId: string): Promise<Lo
             account_id: j.account_id,
             target_id: jobTarget,
             claimed_digest: storedClaimed,
-            content_digest: storedAuthorized || storedClaimed,
+            authorized_digest: storedAuthorized,
+            // D02: Browser MUST prove immutable `authorized_digest` — NEVER fall back to `claimed_digest`!
+            content_digest: storedAuthorized || null,
             scheduled_at: p.scheduled_at || null,
             status: j.status as ChannelPublishEvidence['status'],
             result_url: j.result_url || null,
@@ -172,7 +465,7 @@ export async function loadServerTaskChannelEvidences(taskId: string): Promise<Lo
         }
       } else {
         const targetId = String(p.published_target_id || acc?.platform_account_id || p.account_id || '').trim();
-        if (!populatedFromManifest) {
+        if (!populatedFromApprovedManifest) {
           expectedTargets.push({
             approval_id: p.approval_id || null,
             task_id: taskId,
@@ -181,10 +474,11 @@ export async function loadServerTaskChannelEvidences(taskId: string): Promise<Lo
             account_id: p.account_id,
             target_id: targetId || null,
             content_digest: null,
+            scheduled_at: p.scheduled_at || null,
           });
         }
 
-        // C01: NEVER recompute content_digest from mutable current p.caption!
+        // C01/D01: NEVER recompute content_digest from mutable current p.caption!
         // Read ONLY the immutable persisted `published_digest` written at actual publish time!
         const immutableDigest = String(p.published_digest || '').trim() || null;
         const immutableApprovalId = p.published_approval_id ?? p.approval_id ?? null;
@@ -210,13 +504,25 @@ export async function loadServerTaskChannelEvidences(taskId: string): Promise<Lo
       }
     }
 
+    if (expectedTargets.length === 0 && persistedManifests.length > 0) {
+      // Manifests exist on the task, but NONE of their approvals are currently approved!
+      missingApprovalManifest = true;
+    }
+
     return {
       evidences,
       expectedTargets,
       expectedTargetCount: expectedTargets.length,
       lookupError: false,
+      missingApprovalManifest,
     };
   } catch {
-    return { evidences: [], expectedTargets: [], expectedTargetCount: 0, lookupError: true };
+    return {
+      evidences: [],
+      expectedTargets: [],
+      expectedTargetCount: 0,
+      lookupError: true,
+      missingApprovalManifest: true,
+    };
   }
 }

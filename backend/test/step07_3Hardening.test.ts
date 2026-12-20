@@ -602,7 +602,7 @@ describe('SOCGO AI CEO 2.0 — Step 07.3/48 Hardening & Regression Tests (C01–
         .post(`/api/worker/tasks/${taskId}/review`)
         .set('x-worker-token', 'synthetic-vps-c02-1')
         .set('x-socgo-env', 'sandbox')
-        .send({ pass: true, note: 'Verdict bản cũ', output_hash: hashV1 });
+        .send({ pass: true, note: 'Verdict bản cũ', output_hash: hashV1, runOk: true });
       expect(revStaleHash.body.verification?.passed).toBe(false);
       expect(revStaleHash.body.verification?.reason_code).toBe('OUTPUT_VERSION_MISMATCH');
       expect(curTask.status).not.toBe('CEO_REVIEW');
@@ -614,7 +614,7 @@ describe('SOCGO AI CEO 2.0 — Step 07.3/48 Hardening & Regression Tests (C01–
         .post(`/api/worker/tasks/${taskId}/review`)
         .set('x-worker-token', 'synthetic-vps-c02-1')
         .set('x-socgo-env', 'sandbox')
-        .send({ pass: true, note: 'Khớp đúng phiên bản V2', output_hash: hashV2 });
+        .send({ pass: true, note: 'Khớp đúng phiên bản V2', output_hash: hashV2, runOk: true });
       expect(revExact.status).toBe(200);
       expect(curTask.status).toBe('CEO_REVIEW');
     } finally {
@@ -711,6 +711,7 @@ describe('SOCGO AI CEO 2.0 — Step 07.3/48 Hardening & Regression Tests (C01–
           groupKey: claimRes.body.data.groupKey,
           planCode: 'KH-C02',
           projectId: projId,
+          runOk: true,
           decisions: [{ task_id: taskId, decision: 'approve', reason: 'Hash cũ', output_hash: claimedHash }],
           director_report: 'Báo cáo',
         });
@@ -728,6 +729,7 @@ describe('SOCGO AI CEO 2.0 — Step 07.3/48 Hardening & Regression Tests (C01–
           groupKey: claimRes.body.data.groupKey,
           planCode: 'KH-C02',
           projectId: projId,
+          runOk: true,
           decisions: [{ task_id: taskId, decision: 'approve', reason: 'Đạt chuẩn', output_hash: freshHash }],
           director_report: 'Báo cáo',
         });

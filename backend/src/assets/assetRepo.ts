@@ -446,12 +446,13 @@ export const assetRepo = {
     const channelCheck =
       outputMode !== 'draft_only'
         ? await loadServerTaskChannelEvidences(task.id)
-        : { evidences: [], expectedTargets: [], expectedTargetCount: 0, lookupError: false };
+        : { evidences: [], expectedTargets: [], expectedTargetCount: 0, lookupError: false, missingApprovalManifest: false };
     const evidence = verifyTaskCompletionEvidence(task, {
       channelEvidences: channelCheck.evidences,
       expectedTargets: channelCheck.expectedTargets,
       expectedTargetCount: channelCheck.expectedTargetCount,
       evidenceLookupError: channelCheck.lookupError,
+      missingApprovalManifest: channelCheck.missingApprovalManifest,
     });
     if (!evidence.passed) return [];
 

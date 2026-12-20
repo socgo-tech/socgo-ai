@@ -343,10 +343,10 @@ export async function claimBrowserJob(
     return { wait_reason: 'Đang bật Chế độ dừng khẩn cấp.' };
   }
   const pool = getPool();
-  // việc chạy quá lâu (máy tắt giữa chừng) -> báo lỗi để người dùng kiểm tra
+  // D02-6: việc chạy quá lâu (máy tắt hoặc trình duyệt đóng giữa chừng) -> chuyển pending_review để đối soát, CẤM tự đăng lại!
   const stale = await pool.query<BrowserJob>(
-    `UPDATE social_browser_jobs SET status='failed', finished_at=now(), updated_at=now(),
-       error_msg='Quá thời gian không thấy kết quả (máy tắt hoặc trình duyệt bị đóng). Kiểm tra nhóm, nếu chưa có bài thì bấm Đăng lại.'
+    `UPDATE social_browser_jobs SET status='pending_review', finished_at=now(), updated_at=now(),
+       error_msg='Quá thời gian không thấy kết quả (máy tắt hoặc trình duyệt bị đóng). Chuyển chờ đối soát thủ công, không tự đăng lại.'
      WHERE company_id=$1 AND status='running' AND started_at < now() - ($2 || ' milliseconds')::interval RETURNING *`,
     [COMPANY, String(RUNNING_TIMEOUT_MS)]
   );
@@ -744,6 +744,9 @@ export async function retryBrowserJob(id: string): Promise<void> {
     [id]
   );
   const cur = await pool.query<BrowserJob>(`SELECT * FROM social_browser_jobs WHERE id=$1 AND company_id=$2`, [id, COMPANY]);
+  if (cur.rows[0]?.status === 'pending_review') {
+    throw new Error('Công việc đang chờ đối soát kết quả thực tế (pending_review) — không được tự động đăng lại.');
+  }
   if (cur.rows[0] && !/^https?:\/\/(www\.|m\.|web\.)?facebook\.com\//i.test(cur.rows[0].target_url || '')) {
     throw new Error(`"${cur.rows[0].target_name}" chưa có link Facebook. Sửa link nhóm trước rồi bấm Đăng lại.`);
   }
@@ -1109,15 +1112,11 @@ export async function authorizeBrowserJob(
     };
   }
 
-  // F02 item 3: ONLY execution_mode === 'real' with decision === 'ALLOW' transitions lease to AUTHORIZED!
+  // F02 item 3 + D02-3: ONLY execution_mode === 'real' with decision === 'ALLOW' AND durable DB persistence of authorized_digest grants execution!
   const allowed = policy.decision === 'ALLOW' && policy.execution_mode === 'real';
   if (allowed) {
-    lease.state = 'AUTHORIZED';
-    lease.authorizedDigest = liveDigest;
-    lease.authorizedAt = Date.now();
-    // C01: Persist real authorized_digest / claimed_digest / approval_id in DB so verification reads immutable proof!
-    await getPool()
-      .query(
+    try {
+      const upd = await getPool().query(
         `UPDATE social_browser_jobs
             SET authorized_digest=$2,
                 claimed_digest=COALESCE(NULLIF(claimed_digest, ''), $2),
@@ -1125,10 +1124,33 @@ export async function authorizeBrowserJob(
                 authorized_at=now(),
                 lease_state='AUTHORIZED',
                 updated_at=now()
-          WHERE id=$1 AND status='running'`,
+          WHERE id=$1 AND status='running'
+          RETURNING id`,
         [jobId, liveDigest, post?.approval_id ?? null],
-      )
-      .catch(() => undefined);
+      );
+      if (!upd || (typeof upd.rowCount === 'number' && upd.rowCount === 0)) {
+        markBrowserJobLeaseDenied(jobId, 'AUTHORIZATION_PERSIST_FAILED');
+        return {
+          allowed: false,
+          decision: 'DENY',
+          reason_code: 'POLICY_LOOKUP_ERROR',
+          message: 'Không lưu được xác minh quyền (authorized_digest) xuống cơ sở dữ liệu — chặn đăng trình duyệt (fail-closed).',
+          execution_mode: 'blocked',
+        };
+      }
+    } catch {
+      markBrowserJobLeaseDenied(jobId, 'AUTHORIZATION_PERSIST_FAILED');
+      return {
+        allowed: false,
+        decision: 'DENY',
+        reason_code: 'POLICY_LOOKUP_ERROR',
+        message: 'Lỗi cơ sở dữ liệu khi lưu authorized_digest — chặn đăng trình duyệt (fail-closed).',
+        execution_mode: 'blocked',
+      };
+    }
+    lease.state = 'AUTHORIZED';
+    lease.authorizedDigest = liveDigest;
+    lease.authorizedAt = Date.now();
   } else {
     markBrowserJobLeaseDenied(
       jobId,

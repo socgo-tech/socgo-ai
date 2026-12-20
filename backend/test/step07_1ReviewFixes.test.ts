@@ -582,6 +582,9 @@ describe('SOCGO AI CEO 2.0 — Step 07.1/48 Regression Tests (T01–T18)', () =>
             rowCount: 1,
           };
         }
+        if (q.includes('UPDATE social_browser_jobs') && q.includes('authorized_digest')) {
+          return { rows: [{ id: 'job_t09' }], rowCount: 1 };
+        }
         if (q.includes('UPDATE social_browser_jobs') && q.includes('SET status=')) {
           if (jobStatus !== 'running') return { rows: [], rowCount: 0 };
           jobStatus = 'done';

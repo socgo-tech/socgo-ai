@@ -29,6 +29,11 @@ import {
   saveAndPersistApprovalSnapshot,
 } from '../policy/approvalBinding.js';
 import type { SideEffectChannel } from '../sandbox/executionGuard.js';
+import {
+  buildExpectedTargetsFromExecutionSnapshot,
+  saveAndPersistTaskExecutionManifest,
+} from '../policy/taskEvidenceLoader.js';
+import { computeTaskOutputHash, resolveTaskOutputMode } from '../policy/taskVerification.js';
 
 function normalizeVi(text: string): string {
   return text
@@ -224,6 +229,26 @@ approvalsRouter.post('/', async (req, res, next) => {
         snapshot: builtSnapshot,
         previous_snapshot: previousSnapshot,
       });
+      if (taskId) {
+        const sourceTask = await repo.getTask(taskId).catch(() => null);
+        await saveAndPersistTaskExecutionManifest({
+          company_id: config.defaultCompanyId,
+          task_id: taskId,
+          approval_id: approval.id,
+          output_mode: sourceTask
+            ? resolveTaskOutputMode(sourceTask)
+            : builtSnapshot.scheduled_at
+              ? 'schedule_only'
+              : 'publish_real',
+          task_output_hash: sourceTask ? computeTaskOutputHash(sourceTask) : '',
+          expected_targets: buildExpectedTargetsFromExecutionSnapshot({
+            approvalId: approval.id,
+            taskId,
+            defaultPostId: body.execution_snapshot?.entity_id || null,
+            snapshot: builtSnapshot,
+          }),
+        });
+      }
     }
 
     if (taskId) {
@@ -631,6 +656,7 @@ export async function decideApproval(
             expected_output: spec.expected_output || '',
             acceptance_criteria: spec.acceptance_criteria || '',
             tools: spec.tools || [],
+            ...(spec.output_mode ? { output_mode: spec.output_mode } : {}),
             due_date: spec.due_date ?? null,
             autonomy,
             depends_on: depIds,

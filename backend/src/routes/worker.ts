@@ -7,7 +7,7 @@ import { config } from '../config.js';
 import { crmRepo } from '../crm/crmRepo.js';
 import { repo } from '../db/index.js';
 import { getPool } from '../db/pgClient.js';
-import type { Approval, KnowledgeItem, PlanPayload, Task, TaskLog, TaskStatus } from '../types.js';
+import type { Approval, KnowledgeItem, PlanPayload, Task, TaskLog, TaskRun, TaskStatus } from '../types.js';
 import { AppError } from '../utils/errors.js';
 import {
   classifyTaskRouting,
@@ -305,6 +305,8 @@ const reviewSchema = z.object({
   actor: z.string().optional().default('AI Reviewer'),
   requeueOnRework: z.boolean().optional().default(true),
   output_hash: z.string().optional(),
+  run_id: z.string().optional(),
+  attempt: z.number().int().min(1).optional(),
   runOk: z.boolean().optional(),
   timedOut: z.boolean().optional(),
   lesson: z
@@ -316,6 +318,42 @@ const reviewSchema = z.object({
     })
     .optional(),
 });
+
+/**
+ * Step 07.4/48 (D02-5): Resolves the latest authoritative execution run for a task so
+ * Reviewer and AI CEO verdicts are cryptographically bound to the exact latest succeeded run_id/attempt.
+ */
+async function resolveLatestTaskRunBinding(taskId: string): Promise<{
+  hasRuns: boolean;
+  validSucceededRun: boolean;
+  latestRunId?: string;
+  latestAttempt?: number;
+}> {
+  let runs: TaskRun[] | null = null;
+  try {
+    runs = await repo.listTaskRuns(taskId);
+  } catch {
+    runs = null;
+  }
+  if (!runs || runs.length === 0) {
+    return { hasRuns: false, validSucceededRun: true };
+  }
+  const sorted = [...runs].sort((a, b) => {
+    const da = Number(b.attempt || 0) - Number(a.attempt || 0);
+    if (da !== 0) return da;
+    return String(b.finished_at || b.started_at || '').localeCompare(String(a.finished_at || a.started_at || ''));
+  });
+  const newest = sorted[0];
+  if (newest.status !== 'succeeded') {
+    return { hasRuns: true, validSucceededRun: false };
+  }
+  return {
+    hasRuns: true,
+    validSucceededRun: true,
+    latestRunId: newest.id,
+    latestAttempt: newest.attempt,
+  };
+}
 
 /**
  * Tự học (anh Hải 12/12): mỗi lỗi / mỗi lần chậm / mỗi kinh nghiệm tốt thành bài học của đúng AI + phòng + loại việc,
@@ -391,6 +429,7 @@ const planTaskSchema = z.object({
   depends_on_index: z.array(z.number().int().min(0)).optional().default([]),
   executor: z.string().optional(),
   tools: z.array(z.string()).optional(),
+  output_mode: z.enum(['draft_only', 'schedule_only', 'publish_real']).optional(),
   due_date: z.string().nullable().optional(),
 });
 
@@ -1070,7 +1109,13 @@ workerRouter.post('/tasks/:id/submit', async (req, res, next) => {
 
     broadcastRealtime('tasks', 'UPDATE', task.id);
     const output_hash = computeTaskOutputHash(updated);
-    res.json({ data: updated, output_hash });
+    const runBinding = await resolveLatestTaskRunBinding(task.id);
+    res.json({
+      data: updated,
+      output_hash,
+      run_id: runBinding.latestRunId,
+      attempt: runBinding.latestAttempt,
+    });
   } catch (err) {
     next(err);
   }
@@ -1086,15 +1131,21 @@ workerRouter.post('/tasks/:id/review', async (req, res, next) => {
     const maxRework = settings.max_rework ?? 2;
 
     if (body.pass) {
-      // Step 07.3 (C02): Mandatory output_hash & Reviewer run-health verification BEFORE advancing to CEO_REVIEW
+      // Step 07.3 & 07.4 (C02 & D02-5): Mandatory output_hash, runOk=true, AND latest succeeded run_id/attempt verification!
       const expectedOutputHash = computeTaskOutputHash(task);
+      const runBinding = await resolveLatestTaskRunBinding(task.id);
       const verdictCheck = resolveReviewerVerdict(
         { pass: body.pass, note: body.note },
         {
-          runOk: body.runOk,
+          runOk: runBinding.validSucceededRun ? body.runOk : false,
+          requireRunOk: true,
           timedOut: body.timedOut,
           outputHash: body.output_hash,
           expectedOutputHash,
+          runId: body.run_id,
+          expectedRunId: runBinding.latestRunId,
+          attempt: body.attempt,
+          expectedAttempt: runBinding.latestAttempt,
         },
       );
       if (!verdictCheck.pass) {
@@ -1118,17 +1169,24 @@ workerRouter.post('/tasks/:id/review', async (req, res, next) => {
         return;
       }
 
-      // Step 07.1 & 07.3 (F03, F04, C01): Shared authoritative evidence verification BEFORE advancing to CEO_REVIEW
+      // Step 07.1, 07.3 & 07.4 (F03, F04, C01, D01): Shared authoritative evidence verification BEFORE advancing to CEO_REVIEW
       const outputMode = resolveTaskOutputMode(task);
       const channelCheck =
         outputMode !== 'draft_only'
           ? await loadServerTaskChannelEvidences(task.id)
-          : { evidences: [], expectedTargets: [], expectedTargetCount: 0, lookupError: false };
+          : {
+              evidences: [],
+              expectedTargets: [],
+              expectedTargetCount: 0,
+              lookupError: false,
+              missingApprovalManifest: false,
+            };
       const evidence = verifyTaskCompletionEvidence(task, {
         channelEvidences: channelCheck.evidences,
         expectedTargets: channelCheck.expectedTargets,
         expectedTargetCount: channelCheck.expectedTargetCount,
         evidenceLookupError: channelCheck.lookupError,
+        missingApprovalManifest: channelCheck.missingApprovalManifest,
       });
       if (!evidence.passed) {
         const nextStatus: TaskStatus = evidence.recommended_status === 'BLOCKED' ? 'BLOCKED' : 'REWORK';
@@ -2140,7 +2198,18 @@ workerRouter.post('/ceo-review/claim', async (_req, res, next) => {
       };
     };
 
-    const reviewTasks = selectedTasks.filter((t) => t.status === 'CEO_REVIEW').map(enrich);
+    const reviewTasks = await Promise.all(
+      selectedTasks
+        .filter((t) => t.status === 'CEO_REVIEW')
+        .map(async (t) => {
+          const runBinding = await resolveLatestTaskRunBinding(t.id);
+          return {
+            ...enrich(t),
+            latest_run_id: runBinding.latestRunId,
+            latest_attempt: runBinding.latestAttempt,
+          };
+        }),
+    );
     const siblingTasks = selectedTasks.filter((t) => t.status !== 'CEO_REVIEW').map(enrich);
     const rankedKnowledge = rankAndFilterKnowledge(knowledge, upgrades, {
       projectId: sample.project_id,
@@ -2175,6 +2244,8 @@ const ceoBatchSubmitSchema = z.object({
         decision: z.enum(['approve', 'rework']),
         reason: z.string().optional().default(''),
         output_hash: z.string().optional(),
+        run_id: z.string().optional(),
+        attempt: z.number().int().min(1).optional(),
       })
     )
     .default([]),
@@ -2271,16 +2342,22 @@ workerRouter.post('/ceo-review/submit', async (req, res, next) => {
 
       const ceoRework = task.ceo_rework_count ?? 0;
       const expectedOutputHash = computeTaskOutputHash(task);
-      // Step 07 & 07.3 (C02): Bind CEO verdict to exact current output_hash; reject missing/stale hash!
+      const runBinding = d.decision === 'approve' ? await resolveLatestTaskRunBinding(task.id) : null;
+      // Step 07, 07.3 & 07.4 (C02 & D02-5): Bind CEO approve verdict to runOk=true, exact output_hash, AND latest succeeded run_id/attempt!
       const resolved = resolveCeoTaskDecision({
         decision: d.decision,
         reason: d.reason,
         ceoReworkCount: ceoRework,
         maxCeoRework: 1,
-        runOk: body.runOk,
+        runOk: d.decision === 'approve' ? (runBinding?.validSucceededRun ? body.runOk : false) : body.runOk,
+        requireRunOk: d.decision === 'approve',
         timedOut: body.timedOut,
         outputHash: d.output_hash,
         expectedOutputHash: d.decision === 'approve' ? expectedOutputHash : undefined,
+        runId: d.run_id,
+        expectedRunId: d.decision === 'approve' ? runBinding?.latestRunId : undefined,
+        attempt: d.attempt,
+        expectedAttempt: d.decision === 'approve' ? runBinding?.latestAttempt : undefined,
       });
 
       if (resolved.outcome === 'rework') {
@@ -2325,17 +2402,24 @@ workerRouter.post('/ceo-review/submit', async (req, res, next) => {
         });
         broadcastRealtime('approvals', 'INSERT', escalation.id);
       } else {
-        // Step 07.1 & 07.3 (F03, F04, C01): Shared authoritative evidence check (ALL linked posts/browser jobs, publish_real + schedule_only)
+        // Step 07.1, 07.3 & 07.4 (F03, F04, C01, D01): Shared authoritative evidence check (ALL linked posts/browser jobs, publish_real + schedule_only)
         const outputMode = resolveTaskOutputMode(task);
         const channelCheck =
           outputMode !== 'draft_only'
             ? await loadServerTaskChannelEvidences(task.id)
-            : { evidences: [], expectedTargets: [], expectedTargetCount: 0, lookupError: false };
+            : {
+                evidences: [],
+                expectedTargets: [],
+                expectedTargetCount: 0,
+                lookupError: false,
+                missingApprovalManifest: false,
+              };
         const evidence = verifyTaskCompletionEvidence(task, {
           channelEvidences: channelCheck.evidences,
           expectedTargets: channelCheck.expectedTargets,
           expectedTargetCount: channelCheck.expectedTargetCount,
           evidenceLookupError: channelCheck.lookupError,
+          missingApprovalManifest: channelCheck.missingApprovalManifest,
         });
         if (!evidence.passed) {
           reworkCount += 1;

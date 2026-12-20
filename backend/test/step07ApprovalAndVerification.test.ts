@@ -933,6 +933,7 @@ describe('SOCGO AI CEO 2.0 — Step 07/48: Phê duyệt đúng phiên bản & Ng
           groupKey: 'grp_v06_test',
           planCode: 'KH-07',
           projectId: '22222222-2222-4222-8222-000000000001',
+          runOk: true,
           decisions: [
             {
               task_id: '11111111-1111-4111-8111-000000000001',

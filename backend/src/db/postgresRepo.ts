@@ -26,6 +26,7 @@ import type {
 } from '../types.js';
 import { AppError } from '../utils/errors.js';
 import { broadcastRealtime } from '../utils/realtime.js';
+import { resolveTaskOutputMode } from '../policy/taskVerification.js';
 import type { Repository, TaskFilter } from './repository.js';
 
 function normalizeVi(text: string): string {
@@ -295,6 +296,15 @@ export class PostgresRepository implements Repository {
         ceo_review_note: data.ceo_review_note ?? '',
         antigravity_doc_path: data.antigravity_doc_path ?? null,
         task_category: data.task_category ?? null,
+        output_mode: resolveTaskOutputMode({
+          title: data.title,
+          goal: data.goal ?? '',
+          expected_output: data.expected_output ?? '',
+          acceptance_criteria: data.acceptance_criteria ?? '',
+          task_category: data.task_category ?? null,
+          tools: data.tools ?? [],
+          output_mode: data.output_mode,
+        }),
       };
       if (data.input_files && data.input_files.length > 0) {
         row.input_files = JSON.stringify(data.input_files);

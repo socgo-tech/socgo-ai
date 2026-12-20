@@ -42,6 +42,11 @@ import {
   saveAndPersistApprovalSnapshot,
 } from '../policy/approvalBinding.js';
 import { buildSocialBatchApprovalSnapshot } from '../policy/executionSnapshotBuilders.js';
+import {
+  buildExpectedTargetsFromExecutionSnapshot,
+  saveAndPersistTaskExecutionManifest,
+} from '../policy/taskEvidenceLoader.js';
+import { computeTaskOutputHash, resolveTaskOutputMode } from '../policy/taskVerification.js';
 
 export const socialRouter = Router();
 
@@ -1146,6 +1151,28 @@ socialRouter.post('/posts', async (req, res, next) => {
         status: 'pending',
         snapshot: builtSocialSnapshot,
       });
+
+      if (body.source_task_id) {
+        const sourceTask = await repo.getTask(body.source_task_id).catch(() => null);
+        const manifestTargets = buildExpectedTargetsFromExecutionSnapshot({
+          approvalId,
+          taskId: body.source_task_id,
+          defaultPostId: createdPosts[0]?.id || null,
+          snapshot: builtSocialSnapshot,
+        });
+        await saveAndPersistTaskExecutionManifest({
+          company_id: config.defaultCompanyId,
+          task_id: body.source_task_id,
+          approval_id: approvalId,
+          output_mode: sourceTask
+            ? resolveTaskOutputMode(sourceTask)
+            : body.scheduled_at
+              ? 'schedule_only'
+              : 'publish_real',
+          task_output_hash: sourceTask ? computeTaskOutputHash(sourceTask) : '',
+          expected_targets: manifestTargets,
+        });
+      }
     }
 
     if (approvalId) {

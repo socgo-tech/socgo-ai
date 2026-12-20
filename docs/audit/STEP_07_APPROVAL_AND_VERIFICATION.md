@@ -259,6 +259,69 @@ Tiếp tục từ commit Bước 07.2 (`33a2c036e4f1ee147f8f82d6962ee459056c08f3
 
 ---
 
-## 8. Quay lui an toàn & Kết luận
-- **Quay lui an toàn (bảo toàn `frontend/src/v2.css` và `PROMPT_CHAY_VA_PUSH.md`):** Dùng `git revert --no-commit <SHA>` hoặc tách nhánh từ mốc Bước 07.2 (`33a2c036e4f1ee147f8f82d6962ee459056c08f3`) hoặc Bước 06 (`482ff11618b9d77338e85a72218e9b8e0b8edb7c`). Tuyệt đối không dùng `git reset --hard`.
-- **Kết luận Bước 07.3/48:** **PASS** toàn bộ 4 hạng mục C01–C04 (TDD `15 failed` → `15 passed`), full regression B05–B07.3 **128/128** ca thực thi, typecheck & build 3 khối Backend/Worker/Frontend; ghi nhận trung thực **MOCK** (transport/repo cô lập), **6 ca `SKIPPED`** (PostgreSQL 16 TCP server thực tế — khác với PGlite nhúng đã PASS trong `IT-04`) và **Docker Sandbox/Playwright `BLOCKED`**. Dừng tại local chờ ChatGPT review độc lập trước khi triển khai B08.
+## 8. Gia cố Bước 07.4/48 (D01–D03 — Phê duyệt & Manifest bất biến, Giải mã Ảnh/Permalink/Run Binding, Scheduler & File Integrity)
+
+Sau đánh giá độc lập bản B07.3 (`36069f97716bfb9267c3071111da125e89a8e5b1`), toàn bộ 3 nhóm lỗi mở **D01–D03** đã được xử lý theo đúng quy trình TDD (viết bộ hồi quy `backend/test/step07_4Hardening.test.ts` tái hiện **`12 failed | 2 passed`** trước khi sửa, sau đó sửa production và chạy lại **`15 passed (15)`**):
+
+### D01 — Phê duyệt và bằng chứng bắt buộc
+- **Cấm tuyệt đối fallback sang PASS khi thiếu phê duyệt hoặc thiếu digest (`backend/src/policy/taskVerification.ts`, `backend/src/policy/taskEvidenceLoader.ts`):**
+  - Gỡ điều kiện `requireImmutableDigest = requiredTargets.some(...)` vốn tự hạ thành `false` khi bài đăng không có manifest duyệt. Trên `publish_real`, mọi bằng chứng bắt buộc phải có `approval_id`, `attempt >= 1`, `account_id`, `target_id` và `content_digest` bất biến (`published_digest` cho API / `authorized_digest` cho Browser); thiếu bất kỳ trường nào hoặc thiếu manifest duyệt (`missingApprovalManifest: true`) → `BLOCKED` (`MISSING_EXECUTION_MANIFEST` / `MISSING_EXECUTION_DIGEST` / `EVIDENCE_MISMATCH`).
+- **Lưu manifest thực thi bất biến gắn với phiên bản phiếu (`backend/db/067_approval_execution_snapshots.sql`, `backend/src/policy/taskEvidenceLoader.ts`, `backend/src/social/socialRouter.ts`, `backend/src/routes/approvals.ts`):**
+  - Bổ sung bảng `public.task_execution_manifests` với ràng buộc `UNIQUE (company_id, task_id, approval_id)` và `INSERT ... ON CONFLICT DO NOTHING` bất biến (ZERO fallback RAM khi `DATABASE_URL` được cấu hình).
+  - Cả `POST /api/social/posts` (khi `submit_for_approval && source_task_id`) và `POST /api/approvals` (khi `task_id && execution_snapshot`) đều lưu danh sách đích đầy đủ từ snapshot đã trình duyệt.
+  - `loadServerTaskChannelEvidences` ưu tiên nạp `expectedTargets` từ `task_execution_manifests` đã được duyệt trước — xóa 1 bài đăng hoặc 1 đích khỏi `social_posts` sau duyệt **không thể làm giảm số lượng bằng chứng bắt buộc** (`D01-2`, `D01-6`).
+- **Tích hợp `output_mode` vào luồng tạo/cập nhật phiếu thực tế (`backend/src/types.ts`, `backend/src/db/postgresRepo.ts`, `backend/src/routes/tasks.ts`, `backend/src/routes/approvals.ts`, `backend/src/routes/worker.ts`):**
+  - Hỗ trợ `output_mode` (`draft_only | schedule_only | publish_real`) xuyên suốt `POST /api/tasks`, `PATCH /api/tasks/:id`, `PlanTaskSpec` / `planTaskSchema`, `decideApproval` tạo phiếu từ kế hoạch, và tự giải quyết + lưu cột `tasks.output_mode` trong `PostgresRepository.createTask`.
+- **Siết chặt nghiệm thu `schedule_only` (`backend/src/policy/taskVerification.ts`):**
+  - Bắt buộc bản ghi lịch trên máy chủ khớp đầy đủ `task_id`, `approval_id`, `account_id`, `target_id`, `content_digest` và đúng mốc thời gian `scheduled_at` đã duyệt (so sánh epoch chuẩn hóa UTC, `D01-5`).
+
+### D02 — Chất lượng bằng chứng đầu ra
+- **Giải mã ảnh thật (không chỉ magic bytes) (`backend/src/policy/taskVerification.ts`):**
+  - Nâng cấp `inspectRealScreenshotFile`: kiểm tra cấu trúc nhị phân đầy đủ (PNG chunk/CRC32/IHDR/`zlib.inflateSync(IDAT)`/IEND; JPEG SOI/SOF/SOS/EOI; WebP RIFF/VP8) **kết hợp** chạy bộ giải mã `ffprobe -v error -count_frames` (`width > 0`, `height > 0`, `nb_read_frames >= 1`, `stderr === ''`; fail-closed `IMAGE_VERIFIER_UNAVAILABLE` nếu thiếu `ffprobe`). Ảnh PNG giả 32 byte & JPEG cắt cụt đều FAIL; PNG thật 1x1 PASS đúng `width=1, height=1` (`D02-1`).
+- **Browser không nghiệm thu chỉ bằng screenshot; bắt buộc `authorized_digest` & lưu DB fail-closed (`backend/src/policy/taskVerification.ts`, `backend/src/policy/taskEvidenceLoader.ts`, `backend/src/social/browserJobs.ts`):**
+  - `verifySingleChannelEvidence` yêu cầu Browser có đồng thời `authorized_digest` bất biến (không fallback sang `claimed_digest`), `approval_id`, `attempt >= 1`, `account_id`, `target_id` VÀ permalink bài viết Facebook hợp lệ (cấm PASS chỉ bằng screenshot bất kỳ, `D02-2`).
+  - Gỡ `.catch(() => undefined)` trong `authorizeBrowserJob`: nếu `UPDATE social_browser_jobs SET authorized_digest=... RETURNING id` lỗi DB hoặc trả `rowCount === 0`, đánh dấu lease `DENIED` (`AUTHORIZATION_PERSIST_FAILED`) và trả `allowed: false, decision: 'DENY', execution_mode: 'blocked'` (`D02-3`).
+- **Kiểm tra permalink chuẩn cho cả Facebook, YouTube và TikTok (`backend/src/policy/taskVerification.ts`):**
+  - Bổ sung `isValidYouTubeVideoUrl(url, externalId)`, `isValidTikTokVideoUrl(url, externalId)` và siết `isValidFacebookPostUrl(url, externalId)` đối chiếu chéo ID bài/video thật — chặn URL trang chủ (`/`), root kênh/profile (`/@socgo`), mã chờ `tt:*`, mã `sim_*` và lệch ID (`D02-4`).
+- **Gắn verdict Reviewer & CEO với `output_hash`, `runOk=true` và đúng lượt xử lý (`run_id`/`attempt`) (`backend/src/policy/taskVerification.ts`, `backend/src/routes/worker.ts`, `worker/src/api.ts`, `worker/src/index.ts`):**
+  - `POST /api/worker/tasks/:id/submit` trả thêm `run_id`, `attempt`; `POST /api/worker/ceo-review/claim` gắn `latest_run_id`, `latest_attempt`; `POST /api/worker/tasks/:id/review` & `POST /api/worker/ceo-review/submit` bắt buộc `runOk === true` (`requireRunOk: true`) và đối chiếu đúng lượt `succeeded` mới nhất từ `repo.listTaskRuns(task.id)` (lệch lượt hoặc thiếu `runOk` → `RUN_ATTEMPT_MISMATCH` / `REVIEWER_RUN_FAILED`, `D02-5`).
+- **Không tự đăng lại khi kết quả chưa xác minh (`backend/src/social/browserJobs.ts`, `backend/src/social/videoPublishers.ts`):**
+  - Job Browser quá thời gian (`RUNNING_TIMEOUT_MS`) chuyển sang `'pending_review'` (thay vì `'failed'`), và `retryBrowserJob` từ chối rõ ràng trạng thái `'pending_review'`.
+  - Lỗi mất kết nối / timeout trong `videoPublishers.publishDue` chuyển trạng thái bài sang `'unknown_result'` để chờ đối soát, không tự chuyển lại `'scheduled'` (`D02-6`).
+
+### D03 — Bảo toàn Scheduler và Policy Engine
+- **Không bỏ qua trường lịch/điều kiện bắt buộc bị thiếu trong `publish_options` (`backend/src/email/emailScheduler.ts`, `backend/src/zalo/zaloScheduler.ts`):**
+  - Gỡ nhánh bỏ qua khi thiếu `publish_options` hoặc `approvedOpts[k] === undefined` — thiếu bất kỳ khóa lịch/điều kiện bắt buộc nào đều tạm dừng về `pending_approval` với `0` lượt gửi (`D03-1`).
+- **Kiểm tra đúng phiên bản tệp trước khi gửi (`backend/src/zalo/zaloScheduler.ts`, `facebookPublisher.ts`, `videoPublishers.ts`):**
+  - `sendCampaignContent` fail-closed khi có tệp đính kèm nhưng thiếu `approvalId` hoặc thiếu snapshot duyệt hợp lệ; đổi 1 byte tệp trên đĩa sau duyệt bị chặn `APPROVAL_VERSION_MISMATCH` (`0` lần gọi API/SDK, `D03-2`).
+- **Bảo toàn 100% quy tắc lọc chỉ dẫn nội bộ C04, Sandbox, Emergency Stop, Policy Engine và version binding (`D03-3`).**
+
+### Bằng chứng kiểm thử B07.4 (Phân tách trung thực PASS / MOCK / SKIPPED / BLOCKED)
+- **TDD RED → GREEN (`backend/test/step07_4Hardening.test.ts`):**
+  - Trước khi sửa production: **`12 failed | 2 passed (14)`** (tái hiện đầy đủ lỗi D01–D03).
+  - Sau khi sửa production + bổ sung PGlite SQL `D01-6`: **`15 passed (15)`** (`D01-1..D01-6`, `D02-1..D02-6`, `D03-1..D03-3`).
+- **Full Regression B05–B07.4 (`npm test` trong `backend/`):**
+  - **PASS (10/10 file, `143 passed | 6 skipped (149)`, 0 failed):**
+    - `test/step07_4Hardening.test.ts`: **15/15 PASS** (gồm PGlite SQL thật trên đĩa `D01-6` + `ffprobe` giải mã PNG/JPEG thật `D02-1`)
+    - `test/step07_3Hardening.test.ts`: **15/15 PASS**
+    - `test/step07_2IntegrationAndVerification.test.ts`: **8/8 PASS** (gồm PGlite SQL thật trên đĩa `IT-04` + `ffprobe` MP4 thật `IT-06`)
+    - `test/step07_1ReviewFixes.test.ts`: **18/18 PASS**
+    - `test/step07ApprovalAndVerification.test.ts`: **9/9 PASS**
+    - `test/step06PolicyEngine.test.ts`: **21/21 PASS**
+    - `test/step05Sandbox.test.ts`: **16/16 PASS**
+    - `test/facebookMarketingManager.test.ts`: **25/25 PASS**
+    - `test/zaloPersonalize.test.ts`: **12/12 PASS**
+    - `test/api.test.ts`: **4/4 PASS** (6 ca còn lại SKIPPED)
+  - **MOCK (cô lập không phát tác động ngoài):**
+    - Toàn bộ lời gọi SMTP, `zca-js`, Meta Graph API, YouTube Data API, TikTok API, Playwright CLI trong B05–B07.4 chạy qua Sandbox guard / transport giả (`0` lời gọi thật ra ngoài); các ca unit/route dùng `vi.spyOn` cho repo (riêng SQL/UUID/migration 067/`task_execution_manifests`/transaction/rollback/restart chạy trực tiếp trên PGlite WASM lưu đĩa trong `IT-04` & `D01-6`).
+  - **SKIPPED:**
+    - `test/api.test.ts`: **6 ca `skipped`** — yêu cầu **PostgreSQL 16 TCP server thực tế** cấu hình qua `DATABASE_URL` (phân biệt rõ với PGlite WASM nhúng đã PASS ở `IT-04` và `D01-6`).
+  - **BLOCKED:**
+    - **Docker Sandbox & Playwright E2E tại `127.0.0.1:4100`:** `BLOCKED` do máy local không cài Docker CLI.
+- **Typecheck & Build cả 3 khối:** Backend **PASS** (`tsc --noEmit` + `tsc`), Worker **PASS** (`tsc --noEmit` + `tsc`), Frontend **PASS** (`tsc -b --noEmit` + `vite build` 11.67s, 0 lỗi).
+
+---
+
+## 9. Quay lui an toàn & Kết luận
+- **Quay lui an toàn (bảo toàn `frontend/src/v2.css` và `PROMPT_CHAY_VA_PUSH.md`):** Dùng `git revert --no-commit <SHA>` hoặc tách nhánh từ mốc Bước 07.3 (`36069f97716bfb9267c3071111da125e89a8e5b1`) hoặc Bước 06 (`482ff11618b9d77338e85a72218e9b8e0b8edb7c`). Tuyệt đối không dùng `git reset --hard`.
+- **Kết luận Bước 07.4/48:** **PASS** toàn bộ 3 nhóm D01–D03 (TDD `12 failed | 2 passed` → `15 passed`), full regression B05–B07.4 **143/143** ca thực thi, typecheck & build 3 khối Backend/Worker/Frontend; ghi nhận trung thực **MOCK** (transport/repo cô lập), **6 ca `SKIPPED`** (PostgreSQL 16 TCP server thực tế — phân biệt rõ với PGlite WASM nhúng đã PASS trong `IT-04` & `D01-6`) và **Docker Sandbox/Playwright `BLOCKED`**. Dừng tại local chờ ChatGPT review độc lập trước khi triển khai B08.

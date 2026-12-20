@@ -250,27 +250,28 @@ async function processRunningCampaign(
       await emailRepo.updateCampaign(camp.id, { status: 'pending_approval' });
       return;
     }
-    if (approvedRec.snapshot.publish_options) {
-      const currentSchedOpts = computeEmailCampaignScheduleOptions({
-        startTime: camp.start_time,
-        endTime: camp.end_time,
-        dailyLimit: camp.daily_limit,
-        trackOpens: camp.track_opens,
-        trackClicks: camp.track_clicks,
-        stopOnReply: camp.stop_on_reply,
-        steps,
-      });
-      const approvedOpts = approvedRec.snapshot.publish_options;
-      const drifted = Object.keys(currentSchedOpts).some(
-        (k) => approvedOpts[k] !== undefined && approvedOpts[k] !== currentSchedOpts[k],
+    // D03-1: NEVER skip missing publish_options or missing mandatory schedule/condition keys!
+    const currentSchedOpts = computeEmailCampaignScheduleOptions({
+      startTime: camp.start_time,
+      endTime: camp.end_time,
+      dailyLimit: camp.daily_limit,
+      trackOpens: camp.track_opens,
+      trackClicks: camp.track_clicks,
+      stopOnReply: camp.stop_on_reply,
+      steps,
+    });
+    const approvedOpts = approvedRec.snapshot.publish_options;
+    const drifted =
+      !approvedOpts ||
+      Object.keys(currentSchedOpts).some(
+        (k) => approvedOpts[k] === undefined || approvedOpts[k] !== currentSchedOpts[k],
       );
-      if (drifted) {
-        logWarn('Chiến dịch Email bị thay đổi lịch/điều kiện sau khi duyệt (APPROVAL_VERSION_MISMATCH) -> yêu cầu duyệt lại', {
-          code: camp.code,
-        });
-        await emailRepo.updateCampaign(camp.id, { status: 'pending_approval' });
-        return;
-      }
+    if (drifted) {
+      logWarn('Chiến dịch Email thiếu hoặc thay đổi lịch/điều kiện bắt buộc sau khi duyệt (APPROVAL_VERSION_MISMATCH) -> yêu cầu duyệt lại', {
+        code: camp.code,
+      });
+      await emailRepo.updateCampaign(camp.id, { status: 'pending_approval' });
+      return;
     }
   } catch (err) {
     logWarn('Không xác minh được bản phê duyệt chiến dịch Email (fail-closed) -> tạm dừng', {

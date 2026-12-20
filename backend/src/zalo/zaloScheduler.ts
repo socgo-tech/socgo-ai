@@ -133,14 +133,20 @@ async function sendCampaignContent(
     }
     resolved.push(resolvedPath);
   }
-  // C02: Verify exact bytes on disk match approved snapshot BEFORE sending even Part 1 of a split message!
-  if (resolved.length > 0 && campaignAuth?.approvalId) {
+  // C02 & D03-2: Fail-closed verification that exact bytes on disk match approved snapshot BEFORE sending Part 1!
+  if (resolved.length > 0) {
+    if (!campaignAuth?.approvalId) {
+      throw new Error('Chặn gửi Zalo (APPROVAL_REQUIRED): Thiếu approvalId để xác minh phiên bản tệp đính kèm.');
+    }
     const approvedRec = await resolveStoredApprovalRecord(campaignAuth.approvalId);
-    if (approvedRec?.snapshot) {
-      const match = verifyLocalFilesMatchSnapshot(approvedRec.snapshot, resolved);
-      if (!match.ok) {
-        throw new Error(`Chặn gửi Zalo (APPROVAL_VERSION_MISMATCH): ${match.reason}`);
-      }
+    if (!approvedRec || approvedRec.status !== 'approved' || !approvedRec.snapshot) {
+      throw new Error(
+        'Chặn gửi Zalo (APPROVAL_VERSION_MISMATCH): Thiếu bản ghi phê duyệt hợp lệ để xác minh phiên bản tệp đính kèm.',
+      );
+    }
+    const match = verifyLocalFilesMatchSnapshot(approvedRec.snapshot, resolved);
+    if (!match.ok) {
+      throw new Error(`Chặn gửi Zalo (APPROVAL_VERSION_MISMATCH): ${match.reason}`);
     }
   }
   const videos = resolved.filter((p) => readMediaMeta(p).kind === 'video');
@@ -357,28 +363,29 @@ async function processCampaign(
       await zaloRepo.updateCampaign(camp.id, { status: 'pending_approval' });
       return;
     }
-    if (approvedRec.snapshot.publish_options) {
-      const currentSchedOpts = computeZaloCampaignScheduleOptions({
-        taskType: camp.task_type,
-        startTime: camp.start_time,
-        endTime: camp.end_time,
-        dailyLimit: camp.daily_limit,
-        minDelaySec: camp.min_delay_sec,
-        maxDelaySec: camp.max_delay_sec,
-        distributionMode: camp.distribution_mode,
-        approvedVersion: camp.approved_version,
-      });
-      const approvedOpts = approvedRec.snapshot.publish_options;
-      const drifted = Object.keys(currentSchedOpts).some(
-        (k) => approvedOpts[k] !== undefined && approvedOpts[k] !== currentSchedOpts[k],
+    // D03-1: NEVER skip missing publish_options or missing mandatory schedule/condition keys!
+    const currentSchedOpts = computeZaloCampaignScheduleOptions({
+      taskType: camp.task_type,
+      startTime: camp.start_time,
+      endTime: camp.end_time,
+      dailyLimit: camp.daily_limit,
+      minDelaySec: camp.min_delay_sec,
+      maxDelaySec: camp.max_delay_sec,
+      distributionMode: camp.distribution_mode,
+      approvedVersion: camp.approved_version,
+    });
+    const approvedOpts = approvedRec.snapshot.publish_options;
+    const drifted =
+      !approvedOpts ||
+      Object.keys(currentSchedOpts).some(
+        (k) => approvedOpts[k] === undefined || approvedOpts[k] !== currentSchedOpts[k],
       );
-      if (drifted) {
-        logWarn('Chiến dịch Zalo bị thay đổi lịch/điều kiện/phiên bản sau duyệt (APPROVAL_VERSION_MISMATCH) -> yêu cầu duyệt lại', {
-          code: camp.code,
-        });
-        await zaloRepo.updateCampaign(camp.id, { status: 'pending_approval' });
-        return;
-      }
+    if (drifted) {
+      logWarn('Chiến dịch Zalo thiếu hoặc thay đổi lịch/điều kiện/phiên bản sau duyệt (APPROVAL_VERSION_MISMATCH) -> yêu cầu duyệt lại', {
+        code: camp.code,
+      });
+      await zaloRepo.updateCampaign(camp.id, { status: 'pending_approval' });
+      return;
     }
   } catch (err) {
     logWarn('Không xác minh được bản phê duyệt chiến dịch Zalo (fail-closed) -> tạm dừng', {
