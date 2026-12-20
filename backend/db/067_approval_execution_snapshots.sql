@@ -35,9 +35,19 @@ CREATE INDEX IF NOT EXISTS idx_approval_exec_snap_digest
 ALTER TABLE public.tasks
   ADD COLUMN IF NOT EXISTS output_mode TEXT NOT NULL DEFAULT '';
 
--- Browser job state-machine persistence support (F02 / R06)
+-- Immutable publish execution proof columns on social_posts (C01)
+ALTER TABLE public.social_posts
+  ADD COLUMN IF NOT EXISTS published_digest TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS published_approval_id UUID,
+  ADD COLUMN IF NOT EXISTS published_attempt INT NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS published_account_id UUID,
+  ADD COLUMN IF NOT EXISTS published_target_id TEXT NOT NULL DEFAULT '';
+
+-- Browser job state-machine & immutable proof persistence support (F02 / R06 / C01)
 ALTER TABLE public.social_browser_jobs
   ADD COLUMN IF NOT EXISTS claimed_digest TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS authorized_digest TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS approval_id UUID,
   ADD COLUMN IF NOT EXISTS authorized_at TIMESTAMPTZ,
   ADD COLUMN IF NOT EXISTS lease_state TEXT NOT NULL DEFAULT '',
   ADD COLUMN IF NOT EXISTS lease_expires_at TIMESTAMPTZ;

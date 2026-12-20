@@ -545,6 +545,9 @@ emailRouter.post('/campaigns', async (req, res, next) => {
       accounts: accountsForSnapshot,
       steps: body.steps.map((s, idx) => ({
         step_order: s.step_order ?? idx + 1,
+        delay_days: s.delay_days ?? 0,
+        delay_hours: s.delay_hours ?? 0,
+        condition: s.condition ?? 'all',
         subject: s.subject,
         variant_subject: s.variant_subject || '',
         body_html: s.body_html,
@@ -553,6 +556,10 @@ emailRouter.post('/campaigns', async (req, res, next) => {
       trackOpens: body.track_opens ?? true,
       trackClicks: body.track_clicks ?? true,
       trackingBaseUrl,
+      startTime: body.start_time,
+      endTime: body.end_time,
+      dailyLimit: body.daily_limit,
+      stopOnReply: body.stop_on_reply,
       scheduledAt: null,
     });
     const leak = detectInternalInstructionsInSnapshot(campSnapshot);

@@ -31,6 +31,7 @@ import {
   verifyExecutionApprovalBinding,
 } from '../src/policy/approvalBinding.js';
 import {
+  computeTaskOutputHash,
   resolveCeoTaskDecision,
   resolveReviewerVerdict,
   verifyTaskCompletionEvidence,
@@ -941,6 +942,7 @@ describe('SOCGO AI CEO 2.0 — Step 07/48: Phê duyệt đúng phiên bản & Ng
             {
               task_id: '11111111-1111-4111-8111-000000000002',
               decision: 'approve',
+              output_hash: computeTaskOutputHash(taskStates.get('11111111-1111-4111-8111-000000000002')!),
               reason: 'Thử nghiệm duyệt nhầm phiếu thiếu MP4',
             },
           ],

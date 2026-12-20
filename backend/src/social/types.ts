@@ -133,6 +133,11 @@ export interface SocialPost {
   published_url: string;
   permalink_url?: string;
   visibility_verified?: boolean;
+  published_digest?: string;
+  published_approval_id?: string | null;
+  published_attempt?: number;
+  published_account_id?: string | null;
+  published_target_id?: string;
   status: SocialPostStatus;
   content_version?: number;
   approval_id: string | null;

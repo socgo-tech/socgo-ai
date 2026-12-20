@@ -7,7 +7,7 @@ import { getPool } from '../db/pgClient.js';
 import type { Project, Task } from '../types.js';
 import { resolveGeminiApiKey } from '../routes/settings.js';
 import { uploadRefToPath } from '../utils/uploadRefs.js';
-import { taskRequiresActualPublish, verifyTaskCompletionEvidence } from '../policy/taskVerification.js';
+import { resolveTaskOutputMode, verifyTaskCompletionEvidence } from '../policy/taskVerification.js';
 import { loadServerTaskChannelEvidences } from '../policy/taskEvidenceLoader.js';
 
 export type AssetKind = 'video' | 'anh' | 'bai_viet' | 'kich_ban' | 'prompt';
@@ -442,9 +442,11 @@ export const assetRepo = {
   async saveFromApprovedTask(task: Task, project: Project | null, agentName: string): Promise<AssetRecord[]> {
     // Step 07.1 (F03 & F04): Never save uncompleted or evidence-failed outputs to shared Asset Library
     if (task.status !== 'COMPLETED') return [];
-    const channelCheck = taskRequiresActualPublish(task)
-      ? await loadServerTaskChannelEvidences(task.id)
-      : { evidences: [], expectedTargets: [], expectedTargetCount: 0, lookupError: false };
+    const outputMode = resolveTaskOutputMode(task);
+    const channelCheck =
+      outputMode !== 'draft_only'
+        ? await loadServerTaskChannelEvidences(task.id)
+        : { evidences: [], expectedTargets: [], expectedTargetCount: 0, lookupError: false };
     const evidence = verifyTaskCompletionEvidence(task, {
       channelEvidences: channelCheck.evidences,
       expectedTargets: channelCheck.expectedTargets,

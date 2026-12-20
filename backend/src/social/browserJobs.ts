@@ -45,6 +45,9 @@ export interface BrowserJob {
   error_msg: string;
   attempts: number;
   claimed_by: string;
+  claimed_digest?: string;
+  authorized_digest?: string;
+  approval_id?: string | null;
   started_at: string | null;
   finished_at: string | null;
   created_at: string;
@@ -429,10 +432,13 @@ export async function claimBrowserJob(
     if (browserPolicy.execution_mode === 'simulated') {
       return { wait_reason: `MÔ PHỎNG (${browserPolicy.trace_id}) — Không mở trình duyệt thật trong Sandbox/DRY_RUN.` };
     }
+    const leaseExpiresIso = new Date(Date.now() + RUNNING_TIMEOUT_MS).toISOString();
     const upd = await pool.query<BrowserJob>(
-      `UPDATE social_browser_jobs SET status='running', started_at=now(), attempts=attempts+1, claimed_by=$2, updated_at=now()
+      `UPDATE social_browser_jobs
+         SET status='running', started_at=now(), attempts=attempts+1, claimed_by=$2,
+             claimed_digest=$3, approval_id=$4, lease_state='CLAIMED', lease_expires_at=$5, updated_at=now()
        WHERE id=$1 AND status='queued' RETURNING *`,
-      [job.id, workerName]
+      [job.id, workerName, claimedDigest, post.approval_id ?? null, leaseExpiresIso]
     );
     if (!upd.rowCount) continue;
     const claimToken = issueBrowserJobLease(job.id, workerScope, claimedDigest, RUNNING_TIMEOUT_MS, upd.rows[0].attempts);
@@ -698,8 +704,9 @@ export async function finishBrowserJob(
 
   const status = result.ok ? (result.pending_review ? 'pending_review' : 'done') : 'failed';
   const upd = await pool.query(
-    `UPDATE social_browser_jobs SET status=$2, result_url=$3, error_msg=$4, screenshot_url=$5, finished_at=now(), updated_at=now()
-     WHERE id=$1 AND status='running' RETURNING *`,
+    `UPDATE social_browser_jobs
+        SET status=$2, result_url=$3, error_msg=$4, screenshot_url=$5, lease_state='CONSUMED', finished_at=now(), updated_at=now()
+      WHERE id=$1 AND status='running' RETURNING *`,
     [id, status, (result.url || '').slice(0, 500), result.ok ? '' : (result.error || 'Không rõ lỗi').slice(0, 1000), result.screenshot_url || '']
   );
   if (!upd.rowCount) {
@@ -1108,6 +1115,20 @@ export async function authorizeBrowserJob(
     lease.state = 'AUTHORIZED';
     lease.authorizedDigest = liveDigest;
     lease.authorizedAt = Date.now();
+    // C01: Persist real authorized_digest / claimed_digest / approval_id in DB so verification reads immutable proof!
+    await getPool()
+      .query(
+        `UPDATE social_browser_jobs
+            SET authorized_digest=$2,
+                claimed_digest=COALESCE(NULLIF(claimed_digest, ''), $2),
+                approval_id=COALESCE(approval_id, $3),
+                authorized_at=now(),
+                lease_state='AUTHORIZED',
+                updated_at=now()
+          WHERE id=$1 AND status='running'`,
+        [jobId, liveDigest, post?.approval_id ?? null],
+      )
+      .catch(() => undefined);
   } else {
     markBrowserJobLeaseDenied(
       jobId,

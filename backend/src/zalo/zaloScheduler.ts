@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { repo } from '../db/index.js';
 import { logInfo, logWarn } from '../utils/logger.js';
 import { broadcastRealtime } from '../utils/realtime.js';
@@ -6,8 +7,13 @@ import { readMediaMeta, resolveMediaRef } from './campaignMedia.js';
 import type { ZaloAccount, ZaloCampaign, ZaloCampaignTarget } from './types.js';
 import { zaloPersonalService } from './zaloPersonalService.js';
 import { getTodayVnDate, zaloRepo } from './zaloRepo.js';
-import { isEmergencyStopActive } from '../emergency/emergencyService.js';
+import { isEmergencyStopActive, readEmergencyStopState } from '../emergency/emergencyService.js';
 import { buildScheduledDelegationSubject, type ServerVerifiedSubject } from '../policy/policyEngine.js';
+import {
+  resolveStoredApprovalRecord,
+  verifyLocalFilesMatchSnapshot,
+} from '../policy/approvalBinding.js';
+import { computeZaloCampaignScheduleOptions } from '../policy/executionSnapshotBuilders.js';
 import { config } from '../config.js';
 
 let schedulerTimer: NodeJS.Timeout | null = null;
@@ -19,8 +25,12 @@ export function resetCampaignScheduleWait(campaignId: string): void {
   nextAllowedRunAt.delete(campaignId);
 }
 
-function isWithinVnSchedule(startTime: string, endTime: string): boolean {
-  const vnNow = new Date(Date.now() + 7 * 3600 * 1000);
+export function resetZaloAccountCooldowns(): void {
+  accountCooldownUntil.clear();
+}
+
+function isWithinVnSchedule(startTime: string, endTime: string, nowMs = Date.now()): boolean {
+  const vnNow = new Date(nowMs + 7 * 3600 * 1000);
   const hh = vnNow.getUTCHours();
   const mm = vnNow.getUTCMinutes();
   const curMin = hh * 60 + mm;
@@ -104,14 +114,35 @@ async function sendCampaignContent(
     approvalId?: string | null;
     entityType?: string;
     entityId?: string;
+    skipShortMessageDelay?: boolean;
   },
 ): Promise<{ firstMsgId: string | null; sentParts: Array<{ text: string; msgId: string | null }> }> {
-  if (await isEmergencyStopActive()) {
-    throw new Error('Đang bật Chế độ dừng khẩn cấp — chặn gửi tin nhắn Zalo.');
+  const emergencyRes = await readEmergencyStopState();
+  if (emergencyRes.state !== 'inactive') {
+    throw new Error('Đang bật hoặc không xác minh được Chế độ dừng khẩn cấp — chặn gửi tin nhắn Zalo.');
   }
-  const resolved = (Array.isArray(attachments) ? attachments : [])
-    .map((ref) => resolveMediaRef(ref))
-    .filter((p): p is string => Boolean(p));
+  // C02: NEVER silently drop missing approved attachments and fall back to text-only!
+  const rawAttachments = (Array.isArray(attachments) ? attachments : []).map((r) => String(r || '').trim()).filter(Boolean);
+  const resolved: string[] = [];
+  for (const ref of rawAttachments) {
+    const resolvedPath = resolveMediaRef(ref);
+    if (!resolvedPath || !fs.existsSync(resolvedPath) || !fs.statSync(resolvedPath).isFile()) {
+      throw new Error(
+        `Chặn gửi Zalo (MEDIA_FILE_UNVERIFIABLE): Tệp đính kèm đã duyệt "${ref}" không tồn tại hoặc không đọc được trên đĩa — tuyệt đối không tự chuyển sang gửi chỉ chữ.`,
+      );
+    }
+    resolved.push(resolvedPath);
+  }
+  // C02: Verify exact bytes on disk match approved snapshot BEFORE sending even Part 1 of a split message!
+  if (resolved.length > 0 && campaignAuth?.approvalId) {
+    const approvedRec = await resolveStoredApprovalRecord(campaignAuth.approvalId);
+    if (approvedRec?.snapshot) {
+      const match = verifyLocalFilesMatchSnapshot(approvedRec.snapshot, resolved);
+      if (!match.ok) {
+        throw new Error(`Chặn gửi Zalo (APPROVAL_VERSION_MISMATCH): ${match.reason}`);
+      }
+    }
+  }
   const videos = resolved.filter((p) => readMediaMeta(p).kind === 'video');
   const others = resolved.filter((p) => !videos.includes(p));
 
@@ -144,7 +175,9 @@ async function sendCampaignContent(
     const partMsgId = extractSentMsgId(sent?.res);
     if (!firstMsgId) firstMsgId = partMsgId;
     sentParts.push({ text: partText, msgId: partMsgId });
-    await sleepMs(shortMessageGapMs());
+    if (!campaignAuth?.skipShortMessageDelay) {
+      await sleepMs(shortMessageGapMs());
+    }
   }
 
   // Tin ngắn cuối cùng: gửi kèm ảnh/tệp (nếu có) và video (nếu có)
@@ -286,8 +319,12 @@ async function finalizeZaloCampaignTask(campId: string, accounts: ZaloAccount[])
   }
 }
 
-async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Promise<void> {
-  // 1. STRICT SAFETY: Campaign MUST have an approved approval record!
+async function processCampaign(
+  camp: ZaloCampaign,
+  accounts: ZaloAccount[],
+  opts?: { nowMs?: number; skipShortMessageDelay?: boolean },
+): Promise<void> {
+  // 1. STRICT SAFETY: Campaign MUST have an approved execution snapshot matching schedule, conditions & version (C03)!
   if (!camp.approval_id) {
     logWarn('Chiến dịch Zalo thiếu approval_id -> tự động tạm dừng', { code: camp.code });
     await zaloRepo.updateCampaign(camp.id, { status: 'pending_approval' });
@@ -303,6 +340,54 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
     return;
   }
 
+  try {
+    const approvedRec = await resolveStoredApprovalRecord(camp.approval_id);
+    if (
+      !approvedRec ||
+      approvedRec.status !== 'approved' ||
+      approvedRec.approval_id !== camp.approval_id ||
+      !approvedRec.snapshot ||
+      (approvedRec.entity_type && approvedRec.entity_type !== 'zalo_campaign') ||
+      (approvedRec.entity_id && approvedRec.entity_id !== camp.id)
+    ) {
+      logWarn('Chiến dịch Zalo thiếu/lệch bản ghi phê duyệt thực thi -> tạm dừng chờ duyệt lại', {
+        code: camp.code,
+        approvalId: camp.approval_id,
+      });
+      await zaloRepo.updateCampaign(camp.id, { status: 'pending_approval' });
+      return;
+    }
+    if (approvedRec.snapshot.publish_options) {
+      const currentSchedOpts = computeZaloCampaignScheduleOptions({
+        taskType: camp.task_type,
+        startTime: camp.start_time,
+        endTime: camp.end_time,
+        dailyLimit: camp.daily_limit,
+        minDelaySec: camp.min_delay_sec,
+        maxDelaySec: camp.max_delay_sec,
+        distributionMode: camp.distribution_mode,
+        approvedVersion: camp.approved_version,
+      });
+      const approvedOpts = approvedRec.snapshot.publish_options;
+      const drifted = Object.keys(currentSchedOpts).some(
+        (k) => approvedOpts[k] !== undefined && approvedOpts[k] !== currentSchedOpts[k],
+      );
+      if (drifted) {
+        logWarn('Chiến dịch Zalo bị thay đổi lịch/điều kiện/phiên bản sau duyệt (APPROVAL_VERSION_MISMATCH) -> yêu cầu duyệt lại', {
+          code: camp.code,
+        });
+        await zaloRepo.updateCampaign(camp.id, { status: 'pending_approval' });
+        return;
+      }
+    }
+  } catch (err) {
+    logWarn('Không xác minh được bản phê duyệt chiến dịch Zalo (fail-closed) -> tạm dừng', {
+      code: camp.code,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return;
+  }
+
   // 2. Check completion
   const targets: ZaloCampaignTarget[] = Array.isArray(camp.targets) ? camp.targets : [];
   if (targets.length === 0 || camp.sent_count >= targets.length) {
@@ -312,12 +397,13 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
     return;
   }
 
+  const effectiveNow = opts?.nowMs ?? Date.now();
   // 3. Respect random anti-ban delay between sends
   const waitUntil = nextAllowedRunAt.get(camp.id) || 0;
-  if (Date.now() < waitUntil) return;
+  if (effectiveNow < waitUntil) return;
 
   // 4. Respect 07:00 - 21:00 UTC+7 window
-  if (!isWithinVnSchedule(camp.start_time, camp.end_time)) {
+  if (!isWithinVnSchedule(camp.start_time, camp.end_time, effectiveNow)) {
     return;
   }
 
@@ -331,7 +417,7 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
   const eligible = pool.filter(
     (a) =>
       accountHasQuota(a, effType, camp.daily_limit) &&
-      (accountCooldownUntil.get(a.id) || 0) <= Date.now()
+      (accountCooldownUntil.get(a.id) || 0) <= effectiveNow
   );
 
   if (eligible.length === 0) {
@@ -488,6 +574,7 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
         // thành tin nhắn chat thật (hỗ trợ tách 2-3 tin ngắn). Chỉ ghi "thành công" khi Zalo xác nhận đã gửi tin.
         const { sentParts } = await sendCampaignContent(chosenAcc.id, resolvedUid, false, finalMsg, camp.attachments, {
           ...campAuth,
+          skipShortMessageDelay: opts?.skipShortMessageDelay,
           subject: buildScheduledDelegationSubject({
             serviceId: 'zalo_campaign_scheduler',
             companyId: camp.company_id || config.defaultCompanyId,
@@ -527,6 +614,7 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
         approvalId: camp.approval_id || null,
         entityType: 'zalo_campaign',
         entityId: camp.id,
+        skipShortMessageDelay: opts?.skipShortMessageDelay,
       });
       sendOk = true;
       logStatus = 'success';
@@ -553,6 +641,7 @@ async function processCampaign(camp: ZaloCampaign, accounts: ZaloAccount[]): Pro
         approvalId: camp.approval_id || null,
         entityType: 'zalo_campaign',
         entityId: camp.id,
+        skipShortMessageDelay: opts?.skipShortMessageDelay,
       });
       sendOk = true;
       logStatus = 'success';
@@ -628,12 +717,17 @@ export function isZaloDryRunMode(): boolean {
   return process.env.DRY_RUN === '1' || process.env.DRY_RUN === 'true' || process.env.NODE_ENV === 'test';
 }
 
-export async function triggerZaloSchedulerTick(): Promise<void> {
-  if (isZaloDryRunMode()) return;
+export async function triggerZaloSchedulerTick(opts?: {
+  allowSimulatedTick?: boolean;
+  nowMs?: number;
+  skipShortMessageDelay?: boolean;
+}): Promise<void> {
+  if (!opts?.allowSimulatedTick && isZaloDryRunMode()) return;
   if (ticking) return;
   ticking = true;
   try {
-    if (await isEmergencyStopActive()) return;
+    const emergencyRes = await readEmergencyStopState();
+    if (emergencyRes.state !== 'inactive') return;
     const globalPaused = await zaloRepo.getGlobalPaused();
     if (globalPaused) return;
 
@@ -644,7 +738,10 @@ export async function triggerZaloSchedulerTick(): Promise<void> {
     if (runningCampaigns.length === 0) return;
 
     for (const camp of runningCampaigns) {
-      await processCampaign(camp, accounts).catch((err) => {
+      await processCampaign(camp, accounts, {
+        nowMs: opts?.nowMs,
+        skipShortMessageDelay: opts?.skipShortMessageDelay,
+      }).catch((err) => {
         logWarn(`Lỗi xử lý chiến dịch Zalo ${camp.code}`, { err: String(err) });
       });
     }

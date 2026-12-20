@@ -38,6 +38,8 @@ export type VerificationReasonCode =
   | 'MISSING_VIDEO_MP4_EVIDENCE'
   | 'INVALID_VIDEO_MP4_FILE'
   | 'VIDEO_VERIFIER_UNAVAILABLE'
+  | 'MISSING_EXECUTION_DIGEST'
+  | 'MISSING_SCHEDULE_EVIDENCE'
   | 'SCHEDULE_NOT_PUBLISHED'
   | 'PUBLISH_UNVERIFIED_RECONCILIATION'
   | 'EVIDENCE_MISMATCH'
@@ -46,14 +48,17 @@ export type VerificationReasonCode =
   | 'INTERNAL_INSTRUCTIONS_LEAKED'
   | 'REVIEWER_VERDICT_INVALID'
   | 'REVIEWER_RUN_FAILED'
+  | 'OUTPUT_HASH_MISSING'
   | 'OUTPUT_VERSION_MISMATCH'
   | 'CEO_VERDICT_MISSING'
   | 'CEO_REWORK_LIMIT_EXCEEDED';
 
 export interface ExpectedPublishTarget {
+  approval_id?: string | null;
   task_id?: string | null;
   post_id?: string | null;
   run_id?: string | null;
+  attempt?: number | null;
   channel?: 'facebook' | 'youtube' | 'tiktok' | 'browser' | 'zalo' | 'email';
   account_id?: string | null;
   target_id?: string | null;
@@ -62,12 +67,16 @@ export interface ExpectedPublishTarget {
 
 export interface ChannelPublishEvidence {
   channel?: 'facebook' | 'youtube' | 'tiktok' | 'browser' | 'zalo' | 'email';
+  approval_id?: string | null;
   post_id?: string | null;
   task_id?: string | null;
   run_id?: string | null;
+  attempt?: number | null;
   account_id?: string | null;
   target_id?: string | null;
   content_digest?: string | null;
+  claimed_digest?: string | null;
+  scheduled_at?: string | null;
   status?:
     | 'draft'
     | 'pending_approval'
@@ -530,9 +539,66 @@ function isSimulatedExternalId(id?: string | null): boolean {
   return /^sim_/i.test(s) || /^simulated_/i.test(s);
 }
 
+/**
+ * Step 07.3/48 (C01): Validates that a Facebook URL points to a SPECIFIC published post/media permalink,
+ * explicitly REJECTING Facebook homepage (`https://www.facebook.com/`, `/home.php`) and bare page/group/profile roots!
+ */
+export function isValidFacebookPostUrl(rawUrl?: string | null): boolean {
+  const s = String(rawUrl || '').trim();
+  if (!s) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(s);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'https:') return false;
+  const host = parsed.hostname.toLowerCase();
+  if (!/^(www\.|m\.|mbasic\.|web\.)?facebook\.com$/.test(host)) return false;
+
+  const pathname = parsed.pathname.replace(/\/+$/, '') || '/';
+  const lowerPath = pathname.toLowerCase();
+
+  // Explicit reject of homepage / shell navigation paths
+  if (
+    lowerPath === '/' ||
+    lowerPath === '/home.php' ||
+    lowerPath === '/index.php' ||
+    lowerPath === '/login' ||
+    lowerPath === '/login.php' ||
+    lowerPath === '/watch' ||
+    lowerPath === '/marketplace' ||
+    lowerPath === '/notifications' ||
+    lowerPath === '/messages' ||
+    lowerPath === '/stories'
+  ) {
+    return false;
+  }
+
+  // Query-based permalinks: /permalink.php?story_fbid=...&id=... OR /story.php?story_fbid=...&id=... OR /photo.php?fbid=...
+  if (lowerPath === '/permalink.php' || lowerPath === '/story.php') {
+    return Boolean(parsed.searchParams.get('story_fbid') && parsed.searchParams.get('id'));
+  }
+  if (lowerPath === '/photo' || lowerPath === '/photo.php') {
+    return Boolean(parsed.searchParams.get('fbid'));
+  }
+
+  // Specific post / media / reel / share / composite Graph ID paths
+  if (/^\/[^/]+\/(posts|videos|photos)\/[^/]+/i.test(pathname)) return true;
+  if (/^\/groups\/[^/]+\/(posts|permalink)\/[^/]+/i.test(pathname)) return true;
+  if (/^\/(permalink|reel|videos)\/[^/]+/i.test(pathname)) return true;
+  if (/^\/share\/(p|v|r)\/[^/]+/i.test(pathname)) return true;
+  if (/^\/\d+_\d+$/.test(pathname)) return true;
+
+  // Bare page root (/socgo.official), bare group root (/groups/xyz), etc. -> NOT a published post permalink!
+  return false;
+}
+
+const IMAGE_EXT_RE = /\.(png|jpe?g|webp)(\?.*)?$/i;
+
 function verifySingleChannelEvidence(
   ev: ChannelPublishEvidence,
-  opts?: { uploadsDirOverride?: string; expectedTaskId?: string },
+  opts?: { uploadsDirOverride?: string; expectedTaskId?: string; requireImmutableDigest?: boolean },
 ): TaskEvidenceVerificationResult | null {
   if (opts?.expectedTaskId && ev.task_id && ev.task_id !== opts.expectedTaskId) {
     return {
@@ -592,16 +658,36 @@ function verifySingleChannelEvidence(
         message: 'Công việc đăng qua trình duyệt chưa ở trạng thái done.',
       };
     }
-    const validFbResultUrl = /^https:\/\/(www\.|m\.|mbasic\.|web\.)?facebook\.com\//i.test(url);
+    // C01: Browser MUST have persisted real claimed_digest / content_digest! Missing digest -> BLOCKED!
+    const browserDigest = String(ev.claimed_digest || ev.content_digest || '').trim();
+    if (!browserDigest) {
+      return {
+        passed: false,
+        reason_code: 'MISSING_EXECUTION_DIGEST',
+        recommended_status: 'BLOCKED',
+        needs_reconciliation: true,
+        message: 'Công việc trình duyệt thiếu claimed_digest thực tế — chặn nghiệm thu (BLOCKED) chờ đối soát.',
+      };
+    }
+    const validFbResultUrl = isValidFacebookPostUrl(url);
     const hasScreenshotRef = Boolean(String(ev.screenshot_url || '').trim());
 
+    if (url && !validFbResultUrl) {
+      return {
+        passed: false,
+        reason_code: 'PUBLISH_UNVERIFIED_RECONCILIATION',
+        recommended_status: 'BLOCKED',
+        needs_reconciliation: true,
+        message: `Đường dẫn kết quả Browser "${url}" không phải permalink bài viết Facebook hợp lệ (từ chối URL trang chủ/root trang).`,
+      };
+    }
     if (!validFbResultUrl && !hasScreenshotRef) {
       return {
         passed: false,
         reason_code: 'PUBLISH_UNVERIFIED_RECONCILIATION',
         recommended_status: 'BLOCKED',
         needs_reconciliation: true,
-        message: 'Công việc trình duyệt thiếu link Facebook kết quả và thiếu ảnh chụp xác minh.',
+        message: 'Công việc trình duyệt thiếu permalink bài viết Facebook hợp lệ và thiếu ảnh chụp xác minh.',
       };
     }
     // R03: Whenever screenshot_url is present (or used as sole proof), verify the actual image file on disk!
@@ -630,15 +716,25 @@ function verifySingleChannelEvidence(
     };
   }
 
+  if (opts?.requireImmutableDigest && !String(ev.content_digest || '').trim()) {
+    return {
+      passed: false,
+      reason_code: 'MISSING_EXECUTION_DIGEST',
+      recommended_status: 'BLOCKED',
+      needs_reconciliation: true,
+      message: 'Bằng chứng xuất bản thiếu digest nội dung thực thi bất biến (published_digest) — không tính lại từ caption hiện hành, giữ BLOCKED.',
+    };
+  }
+
   if (channel === 'facebook') {
-    const validFbLink = /^https:\/\/(www\.|m\.|mbasic\.|web\.)?facebook\.com\//i.test(url);
+    const validFbLink = isValidFacebookPostUrl(url);
     if (!ev.external_id || !validFbLink || ev.visibility_verified !== true) {
       return {
         passed: false,
         reason_code: 'PUBLISH_UNVERIFIED_RECONCILIATION',
         recommended_status: 'BLOCKED',
         needs_reconciliation: true,
-        message: 'Bài Facebook thiếu external_id thật, permalink Facebook hợp lệ hoặc visibility_verified=true — giữ chờ đối soát.',
+        message: 'Bài Facebook thiếu external_id thật, permalink bài viết Facebook hợp lệ (từ chối URL trang chủ/root) hoặc visibility_verified=true — giữ chờ đối soát.',
       };
     }
     return null;
@@ -716,7 +812,7 @@ export function verifyTaskCompletionEvidence(
     };
   }
 
-  // 1. R04 — Video / MP4 criterion: real playable video inspection via ffprobe + realpathSync symlink guard
+  // 1. R04 & C02 — Video / MP4 & ALL required output files verification (NEVER .some()!)
   if (taskRequiresVideoFile(task)) {
     const requireMp4 = taskRequiresMp4Specifically(task);
     const videoCandidates = outFiles.map((f) => String(f)).filter((f) => VIDEO_EXT_RE.test(f));
@@ -737,28 +833,94 @@ export function verifyTaskCompletionEvidence(
         expectedSha256: opts?.expectedVideoSha256,
       }),
     );
-    const hasValidVideo = inspections.some((r) => r.valid);
-    if (!hasValidVideo) {
-      // R04: If ffprobe verifier is missing -> BLOCKED (NEVER pass, never confuse with normal rework!)
-      if (inspections.some((r) => r.verifierUnavailable)) {
+    // C02: EVERY attached video file MUST pass ffprobe — NEVER pass just because 1 of N was valid!
+    const failedVideos = inspections.filter((r) => !r.valid);
+    if (failedVideos.length > 0) {
+      if (failedVideos.some((r) => r.verifierUnavailable)) {
         return {
           passed: false,
           reason_code: 'VIDEO_VERIFIER_UNAVAILABLE',
           recommended_status: 'BLOCKED',
           needs_reconciliation: true,
-          message: inspections.find((r) => r.verifierUnavailable)?.reason || 'Thiếu công cụ xác minh video ffprobe — BLOCKED.',
+          message: failedVideos.find((r) => r.verifierUnavailable)?.reason || 'Thiếu công cụ xác minh video ffprobe — BLOCKED.',
         };
       }
       return {
         passed: false,
         reason_code: 'INVALID_VIDEO_MP4_FILE',
         recommended_status: 'REWORK',
-        message: `Tệp video nộp lên không đạt kiểm tra phát được (ffprobe): ${inspections.map((i) => i.reason).join(' | ')}`,
+        message: `Một hoặc nhiều tệp video nộp lên không đạt kiểm tra phát được (ffprobe): ${failedVideos.map((i) => i.reason).join(' | ')}`,
       };
     }
   }
 
-  // 2. R03 — Structured Publish Mode Verification
+  // C02: Verify EVERY attached file in `output_files` exists on disk inside uploadsDir & is valid!
+  for (const rawRef of outFiles) {
+    const ref = String(rawRef || '').trim();
+    if (!ref) continue;
+    if (VIDEO_EXT_RE.test(ref)) {
+      // Already inspected above if taskRequiresVideoFile; inspect here too if non-video task attached a video file!
+      if (!taskRequiresVideoFile(task)) {
+        const vidRes = inspectRealVideoFile(ref, {
+          uploadsDir: opts?.uploadsDirOverride,
+          requireMp4Specifically: false,
+          ffprobePath: opts?.ffprobePath,
+        });
+        if (!vidRes.valid) {
+          return {
+            passed: false,
+            reason_code: vidRes.verifierUnavailable ? 'VIDEO_VERIFIER_UNAVAILABLE' : 'INVALID_VIDEO_MP4_FILE',
+            recommended_status: vidRes.verifierUnavailable ? 'BLOCKED' : 'REWORK',
+            ...(vidRes.verifierUnavailable ? { needs_reconciliation: true } : {}),
+            message: vidRes.reason,
+          };
+        }
+      }
+      continue;
+    }
+    if (IMAGE_EXT_RE.test(ref)) {
+      const imgRes = inspectRealScreenshotFile(ref, opts?.uploadsDirOverride);
+      if (!imgRes.valid) {
+        return {
+          passed: false,
+          reason_code: 'MISSING_OUTPUT_EVIDENCE',
+          recommended_status: 'REWORK',
+          message: `Tệp ảnh đầu ra "${ref}" không hợp lệ hoặc không tồn tại trên đĩa: ${imgRes.reason}`,
+        };
+      }
+      continue;
+    }
+    const { realPath, reason } = resolveUploadRealPath(ref, opts?.uploadsDirOverride);
+    if (!realPath) {
+      return {
+        passed: false,
+        reason_code: 'MISSING_OUTPUT_EVIDENCE',
+        recommended_status: 'REWORK',
+        message: `Tệp đầu ra "${ref}" không tồn tại hoặc không hợp lệ: ${reason || 'không xác minh được'}`,
+      };
+    }
+    let st: fs.Stats;
+    try {
+      st = fs.statSync(realPath);
+    } catch {
+      return {
+        passed: false,
+        reason_code: 'MISSING_OUTPUT_EVIDENCE',
+        recommended_status: 'REWORK',
+        message: `Không đọc được tệp đầu ra "${ref}".`,
+      };
+    }
+    if (!st.isFile() || st.size <= 0) {
+      return {
+        passed: false,
+        reason_code: 'MISSING_OUTPUT_EVIDENCE',
+        recommended_status: 'REWORK',
+        message: `Tệp đầu ra "${ref}" rỗng (0 byte) hoặc không phải tệp hợp lệ.`,
+      };
+    }
+  }
+
+  // 2. R03 & C01 — Structured Publish Mode Verification (draft_only vs schedule_only vs publish_real)
   const mode = resolveTaskOutputMode(task, opts?.outputMode);
   if (mode === 'publish_real') {
     if (opts?.evidenceLookupError) {
@@ -799,29 +961,36 @@ export function verifyTaskCompletionEvidence(
         reason_code: 'PUBLISH_UNVERIFIED_RECONCILIATION',
         recommended_status: 'BLOCKED',
         needs_reconciliation: true,
-        message: `Thiếu bằng chứng xuất bản cho toàn bộ đích bắt buộc (${evidences.length}/${requiredCount}) — giữ chờ đối soát.`,
+        message: `Thiếu bằng chứng xuất bản cho toàn bộ đích bắt buộc theo manifest đã duyệt (${evidences.length}/${requiredCount}) — giữ chờ đối soát.`,
       };
     }
 
-    // Verify EVERY single evidence record (including real screenshot file & channel proof)
+    const requireImmutableDigest = requiredTargets.some((t) => Boolean(t.content_digest));
+    // Verify EVERY single evidence record (including immutable digest, real screenshot & non-homepage URL)
     for (const ev of evidences) {
       const failure = verifySingleChannelEvidence(ev, {
         uploadsDirOverride: opts?.uploadsDirOverride,
         expectedTaskId: task.id,
+        requireImmutableDigest,
       });
       if (failure) return failure;
     }
 
-    // R03: Verify EVERY required expectedTarget is covered by a matching evidence record!
+    // R03 & C01: Verify EVERY required expectedTarget (from approved manifest!) matches approval_id, task, attempt, account, target & immutable digest!
     for (const req of requiredTargets) {
       const matched = evidences.find((ev) => {
+        if (req.approval_id && ev.approval_id !== req.approval_id) return false;
         if (req.task_id && ev.task_id && ev.task_id !== req.task_id) return false;
         if (req.post_id && ev.post_id !== req.post_id) return false;
         if (req.run_id && ev.run_id !== req.run_id) return false;
+        if (req.attempt !== undefined && req.attempt !== null && ev.attempt !== req.attempt) return false;
         if (req.channel && ev.channel !== req.channel) return false;
         if (req.account_id && ev.account_id !== req.account_id) return false;
         if (req.target_id && ev.target_id !== req.target_id) return false;
-        if (req.content_digest && ev.content_digest !== req.content_digest) return false;
+        if (req.content_digest) {
+          const evDigest = String(ev.content_digest || ev.claimed_digest || '').trim();
+          if (!evDigest || evDigest !== req.content_digest) return false;
+        }
         return true;
       });
       if (!matched) {
@@ -830,12 +999,12 @@ export function verifyTaskCompletionEvidence(
           reason_code: 'EVIDENCE_MISMATCH',
           recommended_status: 'BLOCKED',
           needs_reconciliation: true,
-          message: `Không tìm thấy bằng chứng khớp đầy đủ cho đích bắt buộc (channel=${req.channel || '*'}, post=${req.post_id || '*'}, account=${req.account_id || '*'}, target=${req.target_id || '*'}, digest=${req.content_digest || '*'}).`,
+          message: `Không tìm thấy bằng chứng khớp đầy đủ cho đích bắt buộc trong manifest đã duyệt (approval=${req.approval_id || '*'}, channel=${req.channel || '*'}, post=${req.post_id || '*'}, account=${req.account_id || '*'}, target=${req.target_id || '*'}, digest=${req.content_digest || '*'}).`,
         };
       }
     }
   } else if (mode === 'schedule_only') {
-    // Schedule-only tasks: still fail closed on DB error or failed/rejected posts if evidences were passed
+    // C01: Strict schedule_only verification — requires persisted scheduled DB record(s), NOT AI text alone!
     if (opts?.evidenceLookupError) {
       return {
         passed: false,
@@ -844,6 +1013,62 @@ export function verifyTaskCompletionEvidence(
         needs_reconciliation: true,
         message: 'Lỗi truy vấn trạng thái lịch đăng từ cơ sở dữ liệu — chặn đóng phiếu.',
       };
+    }
+    const evidences: ChannelPublishEvidence[] = Array.isArray(opts?.channelEvidences)
+      ? opts.channelEvidences
+      : opts?.channelEvidence
+      ? [opts.channelEvidence]
+      : [];
+    const requiredTargets = Array.isArray(opts?.expectedTargets) ? opts.expectedTargets : [];
+    const requiredCount = Math.max(opts?.expectedTargetCount || 0, requiredTargets.length, 1);
+
+    if (evidences.length < requiredCount) {
+      return {
+        passed: false,
+        reason_code: 'MISSING_SCHEDULE_EVIDENCE',
+        recommended_status: 'BLOCKED',
+        needs_reconciliation: true,
+        message: `Phiếu chế độ lên lịch (schedule_only) thiếu bản ghi lịch đã lưu trên máy chủ (${evidences.length}/${requiredCount}) — không chấp nhận chỉ văn bản AI báo "đã lên lịch".`,
+      };
+    }
+    for (const ev of evidences) {
+      if (ev.status !== 'scheduled' && ev.status !== 'published' && ev.status !== 'done') {
+        return {
+          passed: false,
+          reason_code: 'MISSING_SCHEDULE_EVIDENCE',
+          recommended_status: 'BLOCKED',
+          needs_reconciliation: true,
+          message: `Bản ghi lịch ở trạng thái "${ev.status || 'trống'}" (chưa được lên lịch hợp lệ).`,
+        };
+      }
+      if (ev.status === 'scheduled' && (!ev.scheduled_at || Number.isNaN(new Date(ev.scheduled_at).getTime()))) {
+        return {
+          passed: false,
+          reason_code: 'MISSING_SCHEDULE_EVIDENCE',
+          recommended_status: 'BLOCKED',
+          needs_reconciliation: true,
+          message: 'Bản ghi lịch thiếu thời gian dự kiến (scheduled_at) hợp lệ.',
+        };
+      }
+    }
+    for (const req of requiredTargets) {
+      const matched = evidences.find((ev) => {
+        if (req.approval_id && ev.approval_id && ev.approval_id !== req.approval_id) return false;
+        if (req.post_id && ev.post_id !== req.post_id) return false;
+        if (req.channel && ev.channel !== req.channel) return false;
+        if (req.account_id && ev.account_id !== req.account_id) return false;
+        if (req.target_id && ev.target_id !== req.target_id) return false;
+        return true;
+      });
+      if (!matched) {
+        return {
+          passed: false,
+          reason_code: 'EVIDENCE_MISMATCH',
+          recommended_status: 'BLOCKED',
+          needs_reconciliation: true,
+          message: `Thiếu bản ghi lịch khớp đích bắt buộc (channel=${req.channel || '*'}, post=${req.post_id || '*'}, target=${req.target_id || '*'}).`,
+        };
+      }
     }
   }
 
@@ -881,7 +1106,7 @@ export function resolveReviewerVerdict(
   },
 ): {
   pass: boolean;
-  reason_code: 'VERIFIED' | 'REVIEWER_VERDICT_INVALID' | 'REVIEWER_RUN_FAILED' | 'OUTPUT_VERSION_MISMATCH';
+  reason_code: 'VERIFIED' | 'REVIEWER_VERDICT_INVALID' | 'REVIEWER_RUN_FAILED' | 'OUTPUT_HASH_MISSING' | 'OUTPUT_VERSION_MISMATCH';
   note: string;
 } {
   if (meta?.timedOut) {
@@ -898,12 +1123,22 @@ export function resolveReviewerVerdict(
       note: 'Lượt chạy AI Reviewer gặp lỗi kỹ thuật (CLI/API failed) — không thể nghiệm thu ĐẠT.',
     };
   }
-  if (meta?.expectedOutputHash && meta.outputHash !== meta.expectedOutputHash) {
-    return {
-      pass: false,
-      reason_code: 'OUTPUT_VERSION_MISMATCH',
-      note: 'Kết luận AI Reviewer không khớp phiên bản đầu ra hiện hành của phiếu — cần kiểm tra lại.',
-    };
+  if (meta?.expectedOutputHash) {
+    const providedHash = String(meta.outputHash || '').trim();
+    if (!providedHash) {
+      return {
+        pass: false,
+        reason_code: 'OUTPUT_HASH_MISSING',
+        note: 'Kết luận AI Reviewer thiếu output_hash của phiên bản đầu ra — không chấp nhận nghiệm thu ĐẠT.',
+      };
+    }
+    if (providedHash !== meta.expectedOutputHash) {
+      return {
+        pass: false,
+        reason_code: 'OUTPUT_VERSION_MISMATCH',
+        note: 'Kết luận AI Reviewer không khớp phiên bản đầu ra hiện hành của phiếu — cần kiểm tra lại.',
+      };
+    }
   }
   if (!parsed || typeof parsed.pass !== 'boolean') {
     return {
@@ -944,6 +1179,7 @@ export function resolveCeoTaskDecision(params: {
     | 'CEO_VERDICT_MISSING'
     | 'CEO_REWORK_LIMIT_EXCEEDED'
     | 'REVIEWER_RUN_FAILED'
+    | 'OUTPUT_HASH_MISSING'
     | 'OUTPUT_VERSION_MISMATCH';
   note: string;
 } {
@@ -956,12 +1192,22 @@ export function resolveCeoTaskDecision(params: {
         : 'Lượt kiểm tra của AI CEO bị lỗi thực thi — giữ trạng thái BLOCKED, không tự đóng COMPLETED.',
     };
   }
-  if (params.expectedOutputHash && params.outputHash !== params.expectedOutputHash) {
-    return {
-      outcome: 'blocked',
-      reason_code: 'OUTPUT_VERSION_MISMATCH',
-      note: 'Quyết định của AI CEO không khớp phiên bản đầu ra hiện hành — giữ trạng thái BLOCKED.',
-    };
+  if (params.expectedOutputHash) {
+    const providedHash = String(params.outputHash || '').trim();
+    if (!providedHash) {
+      return {
+        outcome: 'blocked',
+        reason_code: 'OUTPUT_HASH_MISSING',
+        note: 'Quyết định của AI CEO thiếu output_hash phiên bản đầu ra — giữ trạng thái BLOCKED, không tự đóng COMPLETED.',
+      };
+    }
+    if (providedHash !== params.expectedOutputHash) {
+      return {
+        outcome: 'blocked',
+        reason_code: 'OUTPUT_VERSION_MISMATCH',
+        note: 'Quyết định của AI CEO không khớp phiên bản đầu ra hiện hành — giữ trạng thái BLOCKED.',
+      };
+    }
   }
   const maxRework = params.maxCeoRework ?? 1;
   if (params.decision !== 'approve' && params.decision !== 'rework') {

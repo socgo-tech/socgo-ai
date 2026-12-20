@@ -31,20 +31,53 @@ export function mediaKindOf(fileName: string): CampaignMediaKind {
   return 'file';
 }
 
-/** Đổi ref thành đường dẫn tuyệt đối an toàn (chỉ trong thư mục uploads hoặc repo). */
+/** Đổi ref thành đường dẫn tuyệt đối an toàn (chỉ trong thư mục uploads hoặc repo, chống symlink thoát thư mục). */
 export function resolveMediaRef(ref: string): string | null {
-  if (!ref) return null;
-  const roots = [config.uploadsDir, config.repoRootDir];
-  if (path.isAbsolute(ref)) {
-    // Chỉ cho phép tệp nằm trong thư mục uploads/dự án, không cho đọc tệp hệ thống
-    const abs = path.resolve(ref);
-    const inside = roots.some((r) => abs.startsWith(path.resolve(r) + path.sep));
-    return inside && fs.existsSync(abs) ? abs : null;
+  const raw = String(ref || '').trim();
+  if (!raw || raw.includes('\0') || raw.includes('..')) return null;
+  const clean = raw.split('?')[0].trim();
+  const uploadsRoot = path.resolve(config.uploadsDir);
+  const repoRoot = path.resolve(config.repoRootDir);
+  const roots = [uploadsRoot, repoRoot];
+  const realRoots = roots.map((r) => {
+    try {
+      return fs.realpathSync(r);
+    } catch {
+      return r;
+    }
+  });
+
+  const isInsideAllowedReal = (candidate: string): string | null => {
+    if (!fs.existsSync(candidate)) return null;
+    let realPath: string;
+    try {
+      realPath = fs.realpathSync(candidate);
+    } catch {
+      return null;
+    }
+    const inside = realRoots.some((rr) => realPath === rr || realPath.startsWith(rr + path.sep));
+    return inside ? realPath : null;
+  };
+
+  // 1. App virtual media URLs (/uploads/..., /api/uploads/..., /api/zalo-media/..., /api/social-media/...)
+  const mZalo = /^\/?api\/zalo-media\/(.+)$/.exec(clean);
+  if (mZalo) return isInsideAllowedReal(path.resolve(uploadsRoot, 'zalo', mZalo[1]));
+  const mSocial = /^\/?api\/social-media\/(.+)$/.exec(clean);
+  if (mSocial) return isInsideAllowedReal(path.resolve(uploadsRoot, 'social', mSocial[1]));
+  const mUploads = /^\/?(?:api\/)?uploads\/(.+)$/.exec(clean);
+  if (mUploads) return isInsideAllowedReal(path.resolve(uploadsRoot, mUploads[1]));
+
+  // 2. Real OS absolute path inside uploads or repo
+  if (path.isAbsolute(clean)) {
+    const abs = path.resolve(clean);
+    const hit = isInsideAllowedReal(abs);
+    if (hit) return hit;
   }
+
+  // 3. Relative path inside uploads or repo (e.g. "zalo/file.png")
   for (const root of roots) {
-    const abs = path.resolve(root, ref.replace(/^\/?uploads\//, ''));
-    if (!abs.startsWith(path.resolve(root) + path.sep)) continue;
-    if (fs.existsSync(abs)) return abs;
+    const hit = isInsideAllowedReal(path.resolve(root, clean.replace(/^\/+/, '')));
+    if (hit) return hit;
   }
   return null;
 }

@@ -473,6 +473,13 @@ zaloRouter.post('/campaigns', async (req, res, next) => {
         variantContent: body.variant_content,
         attachments: body.attachments || [],
         scheduleWindow: `${body.start_time}-${body.end_time}`,
+        startTime: body.start_time,
+        endTime: body.end_time,
+        dailyLimit: body.daily_limit,
+        minDelaySec: body.min_delay_sec,
+        maxDelaySec: body.max_delay_sec,
+        distributionMode: body.distribution_mode,
+        approvedVersion: 1,
       });
       const leak = detectInternalInstructionsInSnapshot(zaloCampSnapshot);
       if (!leak.clean) {
@@ -732,6 +739,13 @@ zaloRouter.patch('/campaigns/:id', async (req, res, next) => {
         variantContent: fields.variant_content ?? camp.variant_content,
         attachments: fields.attachments ?? camp.attachments ?? [],
         scheduleWindow: `${fields.start_time ?? camp.start_time}-${fields.end_time ?? camp.end_time}`,
+        startTime: fields.start_time ?? camp.start_time,
+        endTime: fields.end_time ?? camp.end_time,
+        dailyLimit: fields.daily_limit ?? camp.daily_limit,
+        minDelaySec: fields.min_delay_sec ?? camp.min_delay_sec,
+        maxDelaySec: fields.max_delay_sec ?? camp.max_delay_sec,
+        distributionMode: camp.distribution_mode,
+        approvedVersion: newVersion,
       });
       const leak = detectInternalInstructionsInSnapshot(reapprovalSnap);
       if (!leak.clean) {

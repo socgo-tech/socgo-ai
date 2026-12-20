@@ -216,7 +216,7 @@ export const workerApi = {
   },
 
   submitTaskOutput(taskId: string, payload: { text: string; files?: string[]; actor?: string; workerId?: string }) {
-    return req(`/worker/tasks/${taskId}/submit`, {
+    return req<{ data: unknown; output_hash?: string }>(`/worker/tasks/${taskId}/submit`, {
       method: 'POST',
       body: JSON.stringify(payload),
     });
@@ -229,6 +229,9 @@ export const workerApi = {
       note: string;
       actor?: string;
       requeueOnRework?: boolean;
+      output_hash?: string;
+      runOk?: boolean;
+      timedOut?: boolean;
       lesson?: { title: string; content: string; tags?: string[]; kind?: 'success' | 'error' | 'speed' };
     }
   ) {
@@ -445,6 +448,7 @@ export const workerApi = {
           ceo_rework_count?: number;
           output_text: string;
           output_files: string[];
+          output_hash?: string;
         }[];
         siblingTasks: {
           id: string;
@@ -465,7 +469,9 @@ export const workerApi = {
     groupKey: string;
     planCode: string | null;
     projectId: string | null;
-    decisions: { task_id: string; decision: 'approve' | 'rework'; reason?: string }[];
+    runOk?: boolean;
+    timedOut?: boolean;
+    decisions: { task_id: string; decision: 'approve' | 'rework'; reason?: string; output_hash?: string }[];
     director_report: string;
     retrospective?: {
       title: string;

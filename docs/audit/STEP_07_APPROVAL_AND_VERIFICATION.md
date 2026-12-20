@@ -215,6 +215,50 @@ Sau review độc lập trên commit Bước 07.1 (`a03be6c74ba6effb409d7aa7472a
 
 ---
 
-## 7. Quay lui an toàn & Kết luận
-- **Quay lui an toàn (bảo toàn `frontend/src/v2.css` và `PROMPT_CHAY_VA_PUSH.md`):** Dùng `git revert --no-commit <SHA>` hoặc tách nhánh từ mốc Bước 07.1 (`a03be6c74ba6effb409d7aa7472ad981e5b733bf`) hoặc Bước 06 (`482ff11618b9d77338e85a72218e9b8e0b8edb7c`). Tuyệt đối không dùng `git reset --hard`.
-- **Kết luận Bước 07.2/48:** **PASS** toàn bộ 6 hạng mục R01–R06, 8/8 ca tích hợp `IT-01..IT-08` (có PostgreSQL thật nhúng PGlite + `ffprobe` thật), hồi quy Vitest **113/113** ca thực thi, typecheck & build 3 khối Backend/Worker/Frontend; ghi nhận trung thực **6 ca `api.test.ts` `skipped`** (chưa nối PostgreSQL TCP ngoài) và **Docker Sandbox/Playwright E2E `BLOCKED`** (máy local thiếu Docker CLI). Giữ nguyên ở local chờ ChatGPT review độc lập.
+## 7. Gia cố Review Độc lập vòng 3 — Bước 07.3/48 (C01–C04)
+
+Tiếp tục từ commit Bước 07.2 (`33a2c036e4f1ee147f8f82d6962ee459056c08f3`), thực hiện theo đúng quy trình TDD (**15/15 ca tái hiện lỗi thất bại trước** → sửa triệt để C01–C04 → **15/15 PASS** và toàn bộ hồi quy B05–B07.3 **128/128 PASS**):
+
+### 7.1. Tóm tắt khắc phục C01–C04
+- **C01 — Bằng chứng xác minh bất biến:**
+  - Migration `067_approval_execution_snapshots.sql` bổ sung cột bất biến trên `social_posts` (`published_digest`, `published_approval_id`, `published_attempt`, `published_account_id`, `published_target_id`) và trên `social_browser_jobs` (`authorized_digest`, `approval_id`, cùng `claimed_digest`, `lease_state`, `lease_expires_at`).
+  - `facebookPublisher.ts`, `videoPublishers.ts` và `browserJobs.ts` (`claimBrowserJob`, `authorizeBrowserJob`, `finishBrowserJob`) lưu trực tiếp các bằng chứng bất biến này ngay tại thời điểm thực thi/claim/authorize.
+  - `taskEvidenceLoader.ts` **tuyệt đối không tính lại digest từ `post.caption` hiện hành**: đọc duy nhất `published_digest` / `claimed_digest` / `authorized_digest` đã lưu và dựng danh sách đích bắt buộc `expectedTargets` trực tiếp từ **manifest đã duyệt** (`approval_execution_snapshots`).
+  - `taskVerification.ts`: Browser thiếu `claimed_digest` → `BLOCKED` (`MISSING_EXECUTION_DIGEST`); thêm `isValidFacebookPostUrl()` từ chối tuyệt đối URL trang chủ Facebook (`https://www.facebook.com/`, `/home.php`) và root trang/nhóm; phân biệt rõ 3 chế độ `draft_only`, `schedule_only` (bắt buộc có bản ghi `scheduled` kèm `scheduled_at` lưu trên máy chủ, từ chối chỉ lời AI báo — `MISSING_SCHEDULE_EVIDENCE`), và `publish_real`.
+- **C02 — Xác minh đầu ra thực tế:**
+  - Tích hợp `output_hash` xuyên suốt luồng thật: `POST /api/worker/tasks/:id/submit` trả `output_hash`; `POST /api/worker/tasks/:id/review` & `POST /api/worker/ceo-review/claim` & `POST /api/worker/ceo-review/submit` bắt buộc khớp `output_hash` hiện hành (thiếu hash → `OUTPUT_HASH_MISSING`, phiên bản cũ → `OUTPUT_VERSION_MISMATCH`, không chấp nhận verdict đạt); đồng bộ ở `worker/src/api.ts` và tất cả call sites trong `worker/src/index.ts` (đồng thời bỏ nhánh mặc định `pass=true` còn sót trong `executeGeminiTextAndFinish`).
+  - `verifyTaskCompletionEvidence` kiểm tra **toàn bộ** tệp video bằng `ffprobe` và **toàn bộ** tệp đính kèm trong `output_files` (bỏ `.some()` — 1 MP4 đạt + 1 MP4 hỏng/thiếu phải FAIL).
+  - `zaloScheduler.ts` & `campaignMedia.ts`: **cấm tự hạ cấp sang gửi text-only** khi tệp đính kèm đã duyệt bị thiếu/hỏng (`MEDIA_FILE_UNVERIFIABLE`, 0 tin gửi đi) và đối chiếu byte tệp trước khi gửi phần tin đầu tiên; đồng thời sửa lỗi thật ở `campaignMedia.ts` (`resolveMediaRef`) khi nhận đường dẫn `/uploads/zalo/...`.
+- **C03 — Kiểm thử Scheduler thực tế & Khớp tuyệt đối `approval_id`:**
+  - Khóa cấu hình lịch, điều kiện gửi và phiên bản chiến dịch (`start_time`, `end_time`, `daily_limit`, `stop_on_reply`, `steps_schedule`, `min_delay_sec`, `max_delay_sec`, `distribution_mode`, `approved_version`) vào `publish_options` của snapshot cha ở `executionSnapshotBuilders.ts`, `emailRouter.ts`, `zaloRouter.ts`.
+  - Chạy trực tiếp tick Scheduler thật (`triggerEmailSchedulerTick`, `triggerZaloSchedulerTick`, `publishDuePosts`, `publishDue('youtube')`) với transport mô phỏng trong Sandbox (`0` gửi thật) cho đa tài khoản, đa người nhận, đa bước và đa kênh; sửa lịch/điều kiện/phiên bản sau duyệt lập tức tạm dừng về `pending_approval` với `0` lần gửi.
+  - `verifyExecutionApprovalBinding()` kiểm tra khớp tuyệt đối `params.approvalId === rec.approval_id` (`APPROVAL_ID_MISMATCH`).
+- **C04 — Khắc phục hồi quy bộ lọc chỉ dẫn nội bộ:**
+  - Khôi phục đầy đủ toàn bộ quy tắc từ Bước 07 + 07.1 + 07.2 trong `approvalBinding.ts` với ranh giới Unicode tiếng Việt an toàn: chặn `SYSTEM INSTRUCTION`, `SYSTEM PROMPT`, `QUY TẮC BẮT BUỘC`, `CHỈ DẪN NỘI BỘ`, `INTERNAL NOTE`, `[TODO]`, `[PLACEHOLDER]`, `[Tên Doanh Nghiệp]`, `[Điền link]`, `[Chèn ảnh]`, `AI Reviewer`, `AI Designer`, `AI Content`, `AI CEO giao`, `giao phòng Marketing`, `Đầu ra kỳ vọng`, `Tiêu chí nghiệm thu`, `Mục tiêu phiếu`, `Nhiệm vụ của bạn`, `KET_QUA:` (0 dương tính giả trên văn bản sạch), kiểm chứng trên Email, Zalo, Facebook, Browser, `POST /api/approvals` và Kho tài sản.
+
+### 7.2. Kết quả kiểm thử trung thực (PASS / MOCK / SKIPPED / BLOCKED)
+- **TDD trước sửa (`test/step07_3Hardening.test.ts`):** **15 failed / 15** (tái hiện 100% lỗi C01–C04).
+- **Sau sửa — Full Regression B05–B07.3 (`cd backend; npm test`):** **9/9 file PASS — `128 passed | 6 skipped (134)`, 0 failed**:
+  - **PASS (thực thi thật trên local):**
+    - `test/step07_3Hardening.test.ts`: **15/15 PASS** (`C01-1..C04-2`, gồm tick thật của Email/Zalo/Facebook/Video schedulers với transport mô phỏng & `ffprobe` 4.0.2 thật)
+    - `test/step07_2IntegrationAndVerification.test.ts`: **8/8 PASS** (gồm **PGlite** — PostgreSQL 19.0 WASM lưu đĩa kiểm thử SQL/UUID/migration 067/transaction/rollback/restart & **`ffprobe` 4.0.2 thật**)
+    - `test/step07_1ReviewFixes.test.ts`: **20/20 PASS**
+    - `test/step07ApprovalAndVerification.test.ts`: **7/7 PASS**
+    - `test/step06PolicyEngine.test.ts`: **21/21 PASS**
+    - `test/step05Sandbox.test.ts`: **16/16 PASS**
+    - `test/facebookMarketingManager.test.ts`: **25/25 PASS**
+    - `test/zaloPersonalize.test.ts`: **12/12 PASS**
+    - `test/api.test.ts`: **4/4 PASS** (Express & auth layer)
+  - **MOCK (có dùng transport/repo giả cô lập để không phát tác động ngoài):**
+    - Toàn bộ lời gọi SMTP, `zca-js`, Meta Graph API, YouTube Data API, TikTok API, Playwright CLI trong B05–B07.3 chạy qua Sandbox guard / adapter giả (`0` lời gọi thật ra ngoài); repo trong các ca scheduler/route unit dùng `vi.spyOn` trong bộ nhớ (riêng SQL/UUID/migration 067/transaction/rollback/restart chạy trực tiếp trên PGlite lưu đĩa).
+  - **SKIPPED:**
+    - `test/api.test.ts` **6 ca `skipped`** — yêu cầu **PostgreSQL 16 TCP server thực tế** cấu hình qua `DATABASE_URL` (phân biệt rõ: PGlite WASM đã kiểm chứng thực tế SQL/UUID/migration 067/transaction, nhưng chưa chạy trên daemon PostgreSQL 16 TCP server ngoài).
+  - **BLOCKED:**
+    - **Docker Sandbox & Playwright E2E tại `127.0.0.1:4100`:** `BLOCKED` do máy local không cài Docker CLI.
+- **Typecheck & Build cả 3 khối:** Backend **PASS**, Worker **PASS**, Frontend **PASS** (`vite build` 38.78s, 0 lỗi).
+
+---
+
+## 8. Quay lui an toàn & Kết luận
+- **Quay lui an toàn (bảo toàn `frontend/src/v2.css` và `PROMPT_CHAY_VA_PUSH.md`):** Dùng `git revert --no-commit <SHA>` hoặc tách nhánh từ mốc Bước 07.2 (`33a2c036e4f1ee147f8f82d6962ee459056c08f3`) hoặc Bước 06 (`482ff11618b9d77338e85a72218e9b8e0b8edb7c`). Tuyệt đối không dùng `git reset --hard`.
+- **Kết luận Bước 07.3/48:** **PASS** toàn bộ 4 hạng mục C01–C04 (TDD `15 failed` → `15 passed`), full regression B05–B07.3 **128/128** ca thực thi, typecheck & build 3 khối Backend/Worker/Frontend; ghi nhận trung thực **MOCK** (transport/repo cô lập), **6 ca `SKIPPED`** (PostgreSQL 16 TCP server thực tế — khác với PGlite nhúng đã PASS trong `IT-04`) và **Docker Sandbox/Playwright `BLOCKED`**. Dừng tại local chờ ChatGPT review độc lập trước khi triển khai B08.

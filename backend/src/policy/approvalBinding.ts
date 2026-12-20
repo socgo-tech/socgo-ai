@@ -123,6 +123,7 @@ export interface ApprovalVerificationResult {
     | 'APPROVAL_REQUIRED'
     | 'APPROVAL_REVOKED'
     | 'APPROVAL_SNAPSHOT_MISSING'
+    | 'APPROVAL_ID_MISMATCH'
     | 'APPROVAL_ENTITY_MISMATCH'
     | 'PLAN_APPROVAL_NOT_EXECUTION_APPROVAL'
     | 'APPROVAL_VERSION_MISMATCH'
@@ -510,13 +511,34 @@ export function diffExecutionSnapshots(
 }
 
 /**
- * Detects leaked internal AI/workflow prompt instructions inside outbound publishable content.
+ * Step 07.3/48 (C04): Restored full Step 07 + 07.1 + 07.2 internal instruction leak detector
+ * with Unicode-safe boundaries for Vietnamese diacritics.
  */
 const INTERNAL_INSTRUCTION_PATTERNS: Array<{ name: string; re: RegExp }> = [
-  { name: 'workflow_prompt_marker', re: /\b(đầu ra kỳ vọng|tiêu chí nghiệm thu|nhiệm vụ của bạn|chỉ dẫn hệ thống|system prompt|you are an ai|role:\s*ai)\b/i },
-  { name: 'agent_handoff_marker', re: /\b(phiếu\s+SG-\d+|giao\s+AI\s+(Content|Designer|Video|Marketing|Sales|Tech)|chuyển\s+CEO_REVIEW|chuyển\s+PENDING_APPROVAL)\b/i },
-  { name: 'json_verdict_marker', re: /\b(KET_QUA:\s*\{|"decision"\s*:\s*"(approve|rework)"|"pass"\s*:\s*(true|false))\b/i },
-  { name: 'internal_policy_note', re: /\b(không đăng bài thật|sandbox dry_run|bước\s*0[5-9]\/48|prompt\s+veo\s*3|prompt\s+tạo\s+ảnh)\b/i },
+  {
+    name: 'system_instruction',
+    re: /(?<![\p{L}\p{N}_])(SYSTEM\s+INSTRUCTION|SYSTEM\s+PROMPT|QUY\s+TẮC\s+BẮT\s+BUỘC|QUY\s+TAC\s+BAT\s+BUOC|CHỈ\s+DẪN\s+NỘI\s+BỘ|CHI\s+DAN\s+NOI\s+BO|CHỈ\s+DẪN\s+HỆ\s+THỐNG|CHI\s+DAN\s+HE\s+THONG|HƯỚNG\s+DẪN\s+NỘI\s+BỘ|HUONG\s+DAN\s+NOI\s+BO|INTERNAL\s+NOTE|YOU\s+ARE\s+AN\s+AI|ROLE\s*:\s*AI)(?![\p{L}\p{N}_])/iu,
+  },
+  {
+    name: 'workflow_prompt_marker',
+    re: /(?<![\p{L}\p{N}_])(Đầu\s+ra\s+kỳ\s+vọng|Dau\s+ra\s+ky\s+vong|Tiêu\s+chí\s+nghiệm\s+thu|Tieu\s+chi\s+nghiem\s+thu|Mục\s+tiêu\s+phiếu|Muc\s+tieu\s+phieu|Nhiệm\s+vụ\s+của\s+bạn|Nhiem\s+vu\s+cua\s+ban|Prompt\s+tạo\s+(?:ảnh|video)|Prompt\s+tao\s+(?:anh|video)|Prompt\s+Veo\s*\d*|KET_QUA\s*:)(?![\p{L}\p{N}_])/iu,
+  },
+  {
+    name: 'agent_handoff_marker',
+    re: /(?<![\p{L}\p{N}_])(AI\s+Designer|AI\s+Content|AI\s+Reviewer|AI\s+Video|AI\s+Marketing|AI\s+Sales|AI\s+Tech|AI\s+CEO\s+(?:giao|duyệt|kiểm\s+tra)|giao\s+(?:phòng\s+Marketing|AI\s+(?:Content|Designer|Video|Marketing|Sales|Tech|Reviewer))|chuyển\s+(?:sang\s+)?(?:CEO_REVIEW|PENDING_APPROVAL|REWORK)|phiếu\s+SG-\d+)(?![\p{L}\p{N}_])/iu,
+  },
+  {
+    name: 'placeholder_bracket',
+    re: /\[\s*(?:Tên\s+Doanh\s+Nghiệp|Ten\s+Doanh\s+Nghiep|Điền\s+link|Dien\s+link|Chèn\s+(?:ảnh|link|tên|sđt)|Chen\s+(?:anh|link|ten|sdt)|TODO(?:\s*:[^\]]*)?|PLACEHOLDER|INSERT\s+[^\]]+)\s*\]/iu,
+  },
+  {
+    name: 'json_verdict_marker',
+    re: /(?<![\p{L}\p{N}_])KET_QUA\s*:\s*\{|"decision"\s*:\s*"(approve|rework)"|"pass"\s*:\s*(true|false)/iu,
+  },
+  {
+    name: 'internal_policy_note',
+    re: /(?<![\p{L}\p{N}_])(không\s+đăng\s+bài\s+thật|khong\s+dang\s+bai\s+that|sandbox\s+dry_run|bước\s*0[5-9]\/48|buoc\s*0[5-9]\/48)(?![\p{L}\p{N}_])/iu,
+  },
 ];
 
 export function detectInternalInstructionsInContent(text: string): {
@@ -1202,6 +1224,20 @@ export function verifyExecutionApprovalBinding(params: {
       decision: 'REQUIRE_APPROVAL',
       reason_code: 'APPROVAL_SNAPSHOT_MISSING',
       message: 'Thiếu bản ghi phê duyệt phiên bản thực thi hợp lệ phía máy chủ — cần xác nhận phê duyệt trước khi chạy.',
+      current_digest: currentDigest,
+    };
+  }
+
+  // C03: Strict exact match on approval_id between request and verified approval record!
+  const requestedApprovalId = String(params.approvalId || '').trim();
+  const recordApprovalId = String(rec.approval_id || '').trim();
+  if (requestedApprovalId && recordApprovalId && requestedApprovalId !== recordApprovalId) {
+    return {
+      ok: false,
+      decision: 'REQUIRE_APPROVAL',
+      reason_code: 'APPROVAL_ID_MISMATCH',
+      message: `Mã phê duyệt yêu cầu ("${requestedApprovalId}") không khớp tuyệt đối với bản ghi đã xác minh ("${recordApprovalId}") — yêu cầu duyệt lại.`,
+      approved_digest: rec.digest,
       current_digest: currentDigest,
     };
   }

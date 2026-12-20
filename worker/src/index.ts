@@ -992,6 +992,7 @@ async function handleCeoBatchReview(): Promise<void> {
         return {
           task_id: t.id,
           decision: 'rework' as const,
+          output_hash: t.output_hash,
           reason:
             d?.reason ||
             'AI CEO không trả về kết luận nghiệm thu hợp lệ (thiếu quyết định hoặc sai cấu trúc JSON) — giữ phiếu chưa đạt.',
@@ -1000,6 +1001,7 @@ async function handleCeoBatchReview(): Promise<void> {
       return {
         task_id: t.id,
         decision: d.decision,
+        output_hash: t.output_hash,
         reason:
           d.reason ||
           (d.decision === 'approve'
@@ -1031,6 +1033,8 @@ async function handleCeoBatchReview(): Promise<void> {
       groupKey: batch.groupKey,
       planCode: batch.planCode,
       projectId: batch.project?.id || null,
+      runOk: runSucceeded,
+      timedOut: Boolean(res.timedOut),
       decisions: normalizedDecisions,
       director_report: parsed?.director_report || fallbackReport,
       retrospective: parsed?.retrospective || null,
@@ -1618,7 +1622,7 @@ async function runZaloCampaignTask(claimedData: ClaimedTaskPayload, taskDir: str
   // CHỈ đánh dấu hoàn thành khi chiến dịch đã thực sự gửi xong toàn bộ (status === 'completed').
   // Khi đang chạy (running), giữ phiếu ở IN_PROGRESS; zaloScheduler sẽ tự động chốt COMPLETED + báo cáo số liệu thực tế khi gửi đủ 100%!
   if (campaign.status === 'completed') {
-    await workerApi.submitTaskOutput(task.id, {
+    const submitted = await workerApi.submitTaskOutput(task.id, {
       text: summary,
       actor: task.assignee?.name || 'Zalo Engine',
       workerId,
@@ -1627,6 +1631,7 @@ async function runZaloCampaignTask(claimedData: ClaimedTaskPayload, taskDir: str
       pass: true,
       note: `Hoàn tất chiến dịch Zalo ${campaign.code} (${campaign.target_count}/${campaign.target_count} người nhận).`,
       actor: 'zalo-engine',
+      output_hash: submitted.output_hash,
     });
     log(`Phiếu Zalo ${task.code} -> ${campaign.code} đã completed -> COMPLETED`);
   } else {
@@ -1797,11 +1802,12 @@ async function runEmailCampaignTask(claimedData: ClaimedTaskPayload, taskDir: st
   ].join('\n');
   await workerApi.finishRun(run.id, { status: 'succeeded', output: summary });
   if (campaign.status === 'completed') {
-    await workerApi.submitTaskOutput(task.id, { text: summary, actor: task.assignee?.name || 'Email Engine', workerId });
+    const submitted = await workerApi.submitTaskOutput(task.id, { text: summary, actor: task.assignee?.name || 'Email Engine', workerId });
     await workerApi.reviewTask(task.id, {
       pass: true,
       note: `Hoàn tất chiến dịch Email ${campaign.code} (${recipients.length}/${recipients.length} người nhận).`,
       actor: 'email-engine',
+      output_hash: submitted.output_hash,
     });
     log(`Phiếu Email ${task.code} -> ${campaign.code} đã completed -> COMPLETED`);
   } else {
@@ -1862,7 +1868,7 @@ async function executeGeminiTextAndFinish(params: {
     ? `> *[Tự động chuyển sang AI Gemini vì ChatGPT gặp lỗi]*\n\n${gRes.text}`
     : gRes.text;
   await workerApi.finishRun(run.id, { status: 'succeeded', output: outText });
-  await workerApi.submitTaskOutput(task.id, {
+  const submitted = await workerApi.submitTaskOutput(task.id, {
     text: outText,
     files: [],
     actor: task.assignee?.name || `gemini (${aiConn.gemini_text_model})`,
@@ -1878,18 +1884,27 @@ async function executeGeminiTextAndFinish(params: {
       { model: reviewerCli === 'claude' ? workerConfig.reviewModel : undefined, maxTurns: 1 }
     );
     const parsedRev = extractJson<{ pass?: boolean; note?: string }>(revRes.stdout);
-    const pass = typeof parsedRev?.pass === 'boolean' ? parsedRev.pass : true;
+    const hasValidVerdict = typeof parsedRev?.pass === 'boolean';
+    const pass = Boolean(revRes.ok && !revRes.timedOut && hasValidVerdict && parsedRev?.pass === true);
     await workerApi.reviewTask(task.id, {
       pass,
-      note: parsedRev?.note || `Gemini (${aiConn.gemini_text_model}) đã hoàn thành đúng tiêu chí.`,
+      note:
+        parsedRev?.note ||
+        (pass
+          ? `Gemini (${aiConn.gemini_text_model}) đã hoàn thành đúng tiêu chí.`
+          : 'AI Reviewer không xác nhận đạt (lỗi thực thi hoặc thiếu kết luận boolean pass).'),
       actor: `AI Reviewer (${reviewerCli})`,
       requeueOnRework: true,
+      output_hash: submitted.output_hash,
+      runOk: revRes.ok,
+      timedOut: revRes.timedOut,
     });
   } else {
     await workerApi.reviewTask(task.id, {
       pass: true,
       note: `Gemini (${aiConn.gemini_text_model}) hoàn thành nội dung.`,
       actor: 'gemini-api',
+      output_hash: submitted.output_hash,
     });
   }
   log(`Phiếu ${task.code} -> Hoàn thành qua Gemini API (${execSec}s)`);
@@ -1943,7 +1958,7 @@ async function executeGeminiImageAndFinish(params: {
     .filter(Boolean)
     .join('\n');
   await workerApi.finishRun(run.id, { status: 'succeeded', output: outText });
-  await workerApi.submitTaskOutput(task.id, {
+  const submitted = await workerApi.submitTaskOutput(task.id, {
     text: outText,
     files: uploaded.map((u) => u.url),
     actor: task.assignee?.name || 'Gemini Design',
@@ -1953,6 +1968,7 @@ async function executeGeminiImageAndFinish(params: {
     pass: true,
     note: `Đã tạo ${uploaded.length} ảnh thiết kế bằng Gemini ${aiConn.gemini_image_model}.`,
     actor: 'gemini-image',
+    output_hash: submitted.output_hash,
   });
   log(`Phiếu ảnh ${task.code} -> Đã tạo ${uploaded.length} ảnh bằng Gemini!`);
   return true;
@@ -1996,7 +2012,7 @@ async function executeOpenAiImageAndFinish(params: {
     `- Tệp ảnh: ${uploaded.map((u) => u.name).join(', ')}`,
   ].join('\n');
   await workerApi.finishRun(run.id, { status: 'succeeded', output: outText });
-  await workerApi.submitTaskOutput(task.id, {
+  const submitted = await workerApi.submitTaskOutput(task.id, {
     text: outText,
     files: uploaded.map((u) => u.url),
     actor: task.assignee?.name || 'AI Designer',
@@ -2006,6 +2022,7 @@ async function executeOpenAiImageAndFinish(params: {
     pass: true,
     note: `Đã tạo ${uploaded.length} ảnh thiết kế thật bằng OpenAI Image (${imgRes.model || 'gpt-image-1'}).`,
     actor: 'openai-image',
+    output_hash: submitted.output_hash,
   });
   log(`Phiếu ảnh ${task.code} -> Đã tạo ${uploaded.length} ảnh thật bằng OpenAI Image!`);
   return true;
@@ -2077,7 +2094,7 @@ async function executeVideoWithFlowOrVeo(params: {
         `- Tệp đính kèm: ${uploaded.map((u) => u.name).join(', ')}`,
       ].join('\n');
       await workerApi.finishRun(run.id, { status: 'succeeded', output: summary });
-      await workerApi.submitTaskOutput(task.id, {
+      const submitted = await workerApi.submitTaskOutput(task.id, {
         text: summary,
         files: uploaded.map((u) => u.url),
         actor: task.assignee?.name || 'Gemini Veo',
@@ -2087,6 +2104,7 @@ async function executeVideoWithFlowOrVeo(params: {
         pass: true,
         note: `Đã dựng video MP4 bằng Gemini ${aiConn.gemini_video_model} và đính kèm kết quả.`,
         actor: 'gemini-veo',
+        output_hash: submitted.output_hash,
       });
       log(`Phiếu video ${task.code} -> Hoàn thành qua Gemini Veo!`);
       return true;
@@ -2780,7 +2798,7 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
       output: execResult.stdout,
     });
 
-    await workerApi.submitTaskOutput(task.id, {
+    const submitted = await workerApi.submitTaskOutput(task.id, {
       text: execResult.stdout || 'Đã hoàn thành và đính kèm tệp kết quả.',
       files: uploadedNames,
       actor: task.assignee?.name || executor,
@@ -2800,6 +2818,7 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
         note: `Tự nghiệm thu nhanh việc nhỏ đạt chuẩn (hoàn thành trong ${execSec}s).`,
         actor: 'Auto-Pass Fast Check',
         requeueOnRework: false,
+        output_hash: submitted.output_hash,
       });
       log(`Nghiệm thu nhanh (Auto-Pass) ${task.code}: ĐẠT -> CEO_REVIEW`, { execSec });
     } else {
@@ -2861,6 +2880,9 @@ async function runClaimedTask(claimedData: ClaimedTaskPayload): Promise<void> {
           note,
           actor: revActorLabel,
           requeueOnRework: true,
+          output_hash: submitted.output_hash,
+          runOk: revRes.ok,
+          timedOut: revRes.timedOut,
           // Tự học: gửi bài học cả khi đạt lẫn khi trượt (lỗi / chậm / kinh nghiệm)
           lesson:
             parsedRev?.lesson?.title && parsedRev?.lesson?.content

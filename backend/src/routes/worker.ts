@@ -26,8 +26,10 @@ import { buildCeoMemoryContext } from '../memory/ceoMemoryService.js';
 import { decideApproval } from './approvals.js';
 import { authorizeBrowserJob, claimBrowserJob, finishBrowserJob } from '../social/browserJobs.js';
 import {
+  computeTaskOutputHash,
   resolveCeoTaskDecision,
-  taskRequiresActualPublish,
+  resolveReviewerVerdict,
+  resolveTaskOutputMode,
   verifyTaskCompletionEvidence,
 } from '../policy/taskVerification.js';
 import { loadServerTaskChannelEvidences } from '../policy/taskEvidenceLoader.js';
@@ -302,6 +304,9 @@ const reviewSchema = z.object({
   note: z.string().optional().default(''),
   actor: z.string().optional().default('AI Reviewer'),
   requeueOnRework: z.boolean().optional().default(true),
+  output_hash: z.string().optional(),
+  runOk: z.boolean().optional(),
+  timedOut: z.boolean().optional(),
   lesson: z
     .object({
       title: z.string().min(1),
@@ -1064,7 +1069,8 @@ workerRouter.post('/tasks/:id/submit', async (req, res, next) => {
     });
 
     broadcastRealtime('tasks', 'UPDATE', task.id);
-    res.json({ data: updated });
+    const output_hash = computeTaskOutputHash(updated);
+    res.json({ data: updated, output_hash });
   } catch (err) {
     next(err);
   }
@@ -1080,10 +1086,44 @@ workerRouter.post('/tasks/:id/review', async (req, res, next) => {
     const maxRework = settings.max_rework ?? 2;
 
     if (body.pass) {
-      // Step 07.1 (F03 & F04): Shared authoritative evidence verification BEFORE advancing to CEO_REVIEW
-      const channelCheck = taskRequiresActualPublish(task)
-        ? await loadServerTaskChannelEvidences(task.id)
-        : { evidences: [], expectedTargets: [], expectedTargetCount: 0, lookupError: false };
+      // Step 07.3 (C02): Mandatory output_hash & Reviewer run-health verification BEFORE advancing to CEO_REVIEW
+      const expectedOutputHash = computeTaskOutputHash(task);
+      const verdictCheck = resolveReviewerVerdict(
+        { pass: body.pass, note: body.note },
+        {
+          runOk: body.runOk,
+          timedOut: body.timedOut,
+          outputHash: body.output_hash,
+          expectedOutputHash,
+        },
+      );
+      if (!verdictCheck.pass) {
+        const updated = await repo.updateTask(task.id, { status: 'BLOCKED' });
+        await repo.addTaskLog({
+          task_id: task.id,
+          actor: body.actor,
+          action: 'REVIEW_VERDICT_REJECTED',
+          note: `Chặn nghiệm thu ĐẠT (${verdictCheck.reason_code}): ${verdictCheck.note}`,
+        });
+        broadcastRealtime('tasks', 'UPDATE', task.id);
+        res.json({
+          data: updated,
+          verification: {
+            passed: false,
+            reason_code: verdictCheck.reason_code,
+            recommended_status: 'BLOCKED',
+            message: verdictCheck.note,
+          },
+        });
+        return;
+      }
+
+      // Step 07.1 & 07.3 (F03, F04, C01): Shared authoritative evidence verification BEFORE advancing to CEO_REVIEW
+      const outputMode = resolveTaskOutputMode(task);
+      const channelCheck =
+        outputMode !== 'draft_only'
+          ? await loadServerTaskChannelEvidences(task.id)
+          : { evidences: [], expectedTargets: [], expectedTargetCount: 0, lookupError: false };
       const evidence = verifyTaskCompletionEvidence(task, {
         channelEvidences: channelCheck.evidences,
         expectedTargets: channelCheck.expectedTargets,
@@ -2096,6 +2136,7 @@ workerRouter.post('/ceo-review/claim', async (_req, res, next) => {
         assignee_name: assignee?.name || 'AI',
         department_code: department?.code || null,
         department_name: department?.name || null,
+        output_hash: computeTaskOutputHash(t),
       };
     };
 
@@ -2125,12 +2166,15 @@ const ceoBatchSubmitSchema = z.object({
   groupKey: z.string().min(1),
   planCode: z.string().nullable().optional(),
   projectId: z.string().uuid().nullable().optional(),
+  runOk: z.boolean().optional(),
+  timedOut: z.boolean().optional(),
   decisions: z
     .array(
       z.object({
         task_id: z.string().uuid(),
         decision: z.enum(['approve', 'rework']),
         reason: z.string().optional().default(''),
+        output_hash: z.string().optional(),
       })
     )
     .default([]),
@@ -2226,12 +2270,17 @@ workerRouter.post('/ceo-review/submit', async (req, res, next) => {
       if (task.status !== 'CEO_REVIEW') continue;
 
       const ceoRework = task.ceo_rework_count ?? 0;
-      // Step 07/48: NEVER auto-pass when CEO verdict is missing/invalid or rework limit is exhausted!
+      const expectedOutputHash = computeTaskOutputHash(task);
+      // Step 07 & 07.3 (C02): Bind CEO verdict to exact current output_hash; reject missing/stale hash!
       const resolved = resolveCeoTaskDecision({
         decision: d.decision,
         reason: d.reason,
         ceoReworkCount: ceoRework,
         maxCeoRework: 1,
+        runOk: body.runOk,
+        timedOut: body.timedOut,
+        outputHash: d.output_hash,
+        expectedOutputHash: d.decision === 'approve' ? expectedOutputHash : undefined,
       });
 
       if (resolved.outcome === 'rework') {
@@ -2276,10 +2325,12 @@ workerRouter.post('/ceo-review/submit', async (req, res, next) => {
         });
         broadcastRealtime('approvals', 'INSERT', escalation.id);
       } else {
-        // Step 07.1 (F03 & F04): Shared authoritative evidence check (ALL linked posts/browser jobs, fail-closed on DB error!)
-        const channelCheck = taskRequiresActualPublish(task)
-          ? await loadServerTaskChannelEvidences(task.id)
-          : { evidences: [], expectedTargets: [], expectedTargetCount: 0, lookupError: false };
+        // Step 07.1 & 07.3 (F03, F04, C01): Shared authoritative evidence check (ALL linked posts/browser jobs, publish_real + schedule_only)
+        const outputMode = resolveTaskOutputMode(task);
+        const channelCheck =
+          outputMode !== 'draft_only'
+            ? await loadServerTaskChannelEvidences(task.id)
+            : { evidences: [], expectedTargets: [], expectedTargetCount: 0, lookupError: false };
         const evidence = verifyTaskCompletionEvidence(task, {
           channelEvidences: channelCheck.evidences,
           expectedTargets: channelCheck.expectedTargets,

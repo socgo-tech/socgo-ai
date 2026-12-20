@@ -848,6 +848,10 @@ describe('SOCGO AI CEO 2.0 — Step 07.2/48 Full Integration & Verification (IT-
           id UUID PRIMARY KEY,
           title TEXT NOT NULL DEFAULT ''
         );
+        CREATE TABLE public.social_posts (
+          id UUID PRIMARY KEY,
+          status TEXT NOT NULL DEFAULT 'draft'
+        );
         CREATE TABLE public.social_browser_jobs (
           id UUID PRIMARY KEY,
           post_id UUID NOT NULL,
@@ -860,6 +864,12 @@ describe('SOCGO AI CEO 2.0 — Step 07.2/48 Full Integration & Verification (IT-
         'utf8',
       );
       await pg.exec(migration067Sql);
+
+      // Verify C01 columns added cleanly by migration 067 on social_posts & social_browser_jobs
+      const colCheck = await pg.query<{ column_name: string }>(
+        `SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name='social_posts' AND column_name IN ('published_digest','published_approval_id','published_attempt')`,
+      );
+      expect(colCheck.rows.length).toBe(3);
 
       // Insert 2 real UUID rows into public.approvals
       await pg.query(
@@ -1091,7 +1101,7 @@ describe('SOCGO AI CEO 2.0 — Step 07.2/48 Full Integration & Verification (IT-
 
       const fakeShotRes = verifyTaskCompletionEvidence(simpleFbTask, {
         channelEvidences: [
-          { task_id: 'task_fb_simple', channel: 'browser', status: 'done', screenshot_url: '/uploads/does-not-exist.png' },
+          { task_id: 'task_fb_simple', channel: 'browser', status: 'done', claimed_digest: 'snap_it05_fake', screenshot_url: '/uploads/does-not-exist.png' },
         ],
         uploadsDirOverride: tmpUploads,
       });
@@ -1100,7 +1110,7 @@ describe('SOCGO AI CEO 2.0 — Step 07.2/48 Full Integration & Verification (IT-
 
       const realShotRes = verifyTaskCompletionEvidence(simpleFbTask, {
         channelEvidences: [
-          { task_id: 'task_fb_simple', channel: 'browser', status: 'done', screenshot_url: '/uploads/real-proof.png' },
+          { task_id: 'task_fb_simple', channel: 'browser', status: 'done', claimed_digest: 'snap_it05_real', screenshot_url: '/uploads/real-proof.png' },
         ],
         uploadsDirOverride: tmpUploads,
       });
@@ -1355,7 +1365,7 @@ describe('SOCGO AI CEO 2.0 — Step 07.2/48 Full Integration & Verification (IT-
             rowCount: 1,
           };
         }
-        if (q.includes('UPDATE social_browser_jobs')) {
+        if (q.includes('UPDATE social_browser_jobs') && q.includes('SET status=')) {
           dbMutations += 1;
           if (q.includes("status='pending_review'")) dbJobStatus = 'pending_review';
           else dbJobStatus = 'done';

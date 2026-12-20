@@ -15,9 +15,13 @@ import {
   syncAccountInboxReplies,
   type SyncedInboundItem,
 } from './emailService.js';
-import { deterministicEmailTrackingToken } from '../policy/executionSnapshotBuilders.js';
+import {
+  computeEmailCampaignScheduleOptions,
+  deterministicEmailTrackingToken,
+} from '../policy/executionSnapshotBuilders.js';
+import { resolveStoredApprovalRecord } from '../policy/approvalBinding.js';
 import type { EmailAccount, EmailCampaign, EmailCampaignStep } from './types.js';
-import { isEmergencyStopActive } from '../emergency/emergencyService.js';
+import { isEmergencyStopActive, readEmergencyStopState } from '../emergency/emergencyService.js';
 import { buildScheduledDelegationSubject } from '../policy/policyEngine.js';
 import { config } from '../config.js';
 
@@ -26,8 +30,12 @@ let ticking = false;
 let lastImapSyncAt = 0;
 const nextCampaignSendAt = new Map<string, number>();
 
-function isWithinSchedule(startTime: string, endTime: string): boolean {
-  const vnNow = new Date(Date.now() + 7 * 3600 * 1000);
+export function resetEmailCampaignScheduleWait(campaignId: string): void {
+  nextCampaignSendAt.delete(campaignId);
+}
+
+function isWithinSchedule(startTime: string, endTime: string, nowMs = Date.now()): boolean {
+  const vnNow = new Date(nowMs + 7 * 3600 * 1000);
   const curMin = vnNow.getUTCHours() * 60 + vnNow.getUTCMinutes();
   const parseHM = (s: string, fallback: number) => {
     const m = /^(\d{1,2}):(\d{2})$/.exec((s || '').trim());
@@ -210,9 +218,10 @@ async function processRunningCampaign(
   camp: EmailCampaign,
   accounts: EmailAccount[],
   trackingBaseUrl: string,
-  unsubscribedSet: Set<string>
+  unsubscribedSet: Set<string>,
+  nowMs = Date.now(),
 ): Promise<void> {
-  // 1. Strict CEO approval check
+  // 1. Strict CEO approval + schedule/conditions/version binding check (C03)
   if (!camp.approval_id) {
     await emailRepo.updateCampaign(camp.id, { status: 'pending_approval' });
     return;
@@ -223,11 +232,58 @@ async function processRunningCampaign(
     return;
   }
 
-  // 2. Respect schedule & delay between emails
-  if (!isWithinSchedule(camp.start_time, camp.end_time)) return;
-  if (Date.now() < (nextCampaignSendAt.get(camp.id) || 0)) return;
-
   const steps = [...(camp.steps || [])].sort((a, b) => a.step_order - b.step_order);
+  try {
+    const approvedRec = await resolveStoredApprovalRecord(camp.approval_id);
+    if (
+      !approvedRec ||
+      approvedRec.status !== 'approved' ||
+      approvedRec.approval_id !== camp.approval_id ||
+      !approvedRec.snapshot ||
+      (approvedRec.entity_type && approvedRec.entity_type !== 'email_campaign') ||
+      (approvedRec.entity_id && approvedRec.entity_id !== camp.id)
+    ) {
+      logWarn('Chiến dịch Email thiếu/lệch bản ghi phê duyệt thực thi -> tạm dừng chờ duyệt lại', {
+        code: camp.code,
+        approvalId: camp.approval_id,
+      });
+      await emailRepo.updateCampaign(camp.id, { status: 'pending_approval' });
+      return;
+    }
+    if (approvedRec.snapshot.publish_options) {
+      const currentSchedOpts = computeEmailCampaignScheduleOptions({
+        startTime: camp.start_time,
+        endTime: camp.end_time,
+        dailyLimit: camp.daily_limit,
+        trackOpens: camp.track_opens,
+        trackClicks: camp.track_clicks,
+        stopOnReply: camp.stop_on_reply,
+        steps,
+      });
+      const approvedOpts = approvedRec.snapshot.publish_options;
+      const drifted = Object.keys(currentSchedOpts).some(
+        (k) => approvedOpts[k] !== undefined && approvedOpts[k] !== currentSchedOpts[k],
+      );
+      if (drifted) {
+        logWarn('Chiến dịch Email bị thay đổi lịch/điều kiện sau khi duyệt (APPROVAL_VERSION_MISMATCH) -> yêu cầu duyệt lại', {
+          code: camp.code,
+        });
+        await emailRepo.updateCampaign(camp.id, { status: 'pending_approval' });
+        return;
+      }
+    }
+  } catch (err) {
+    logWarn('Không xác minh được bản phê duyệt chiến dịch Email (fail-closed) -> tạm dừng', {
+      code: camp.code,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return;
+  }
+
+  // 2. Respect schedule & delay between emails
+  if (!isWithinSchedule(camp.start_time, camp.end_time, nowMs)) return;
+  if (nowMs < (nextCampaignSendAt.get(camp.id) || 0)) return;
+
   if (steps.length === 0) {
     await emailRepo.updateCampaign(camp.id, { status: 'completed' });
     return;
@@ -297,8 +353,7 @@ async function processRunningCampaign(
     return;
   }
 
-  // Find due enrollments whose next_send_at <= now
-  const nowMs = Date.now();
+  // Find due enrollments whose next_send_at <= nowMs
   const due = activeEnrollments.filter((e) => new Date(e.next_send_at).getTime() <= nowMs);
   if (due.length === 0) return;
 
@@ -527,12 +582,17 @@ export function isEmailDryRunMode(): boolean {
   return process.env.DRY_RUN === '1' || process.env.DRY_RUN === 'true' || process.env.NODE_ENV === 'test';
 }
 
-export async function triggerEmailSchedulerTick(): Promise<void> {
-  if (isEmailDryRunMode()) return;
+export async function triggerEmailSchedulerTick(opts?: {
+  allowSimulatedTick?: boolean;
+  nowMs?: number;
+  skipImapSync?: boolean;
+}): Promise<void> {
+  if (!opts?.allowSimulatedTick && isEmailDryRunMode()) return;
   if (ticking) return;
   ticking = true;
   try {
-    if (await isEmergencyStopActive()) return;
+    const emergencyRes = await readEmergencyStopState();
+    if (emergencyRes.state !== 'inactive') return;
     const settings = await emailRepo.getEmailSettings();
     if (settings.email_global_paused) return;
 
@@ -547,8 +607,10 @@ export async function triggerEmailSchedulerTick(): Promise<void> {
       contacts.filter((c) => c.is_unsubscribed).map((c) => c.email.toLowerCase())
     );
 
+    const effectiveNow = opts?.nowMs ?? Date.now();
+
     // 1. Sync IMAP replies every 45s & trigger 100% Auto-Reply
-    if (Date.now() - lastImapSyncAt >= 45_000) {
+    if (!opts?.skipImapSync && Date.now() - lastImapSyncAt >= 45_000) {
       lastImapSyncAt = Date.now();
       for (const acc of accounts) {
         if (acc.status === 'active' && acc.enabled && acc.encrypted_credentials) {
@@ -563,7 +625,7 @@ export async function triggerEmailSchedulerTick(): Promise<void> {
     // 2. Process running drip campaigns
     const running = campaigns.filter((c) => c.status === 'running');
     for (const camp of running) {
-      await processRunningCampaign(camp, accounts, trackingBaseUrl, unsubscribedSet);
+      await processRunningCampaign(camp, accounts, trackingBaseUrl, unsubscribedSet, effectiveNow);
     }
   } catch (err) {
     logWarn('Lỗi vòng lặp Email Scheduler', {

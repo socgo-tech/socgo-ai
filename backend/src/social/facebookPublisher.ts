@@ -33,6 +33,7 @@ import {
   type ServerVerifiedSubject,
 } from '../policy/policyEngine.js';
 import {
+  computeExecutionSnapshotDigest,
   detectInternalInstructionsInSnapshot,
   resolveStoredApprovalRecord,
   verifyLocalFilesMatchSnapshot,
@@ -252,7 +253,13 @@ export async function publishToPage(
     approvedRecordOverride?: StoredApprovalRecord | null;
     enforceVersionBinding?: boolean;
   },
-): Promise<{ id: string; url: string; permalink_url: string; visibility_verified: boolean }> {
+): Promise<{
+  id: string;
+  url: string;
+  permalink_url: string;
+  visibility_verified: boolean;
+  executed_digest: string;
+}> {
   // Step 06 & 07/48: Backend Policy Engine + Version-Bound Approval + Caption Leak Check BEFORE Meta Graph API
   const emergencyRes = await readEmergencyStopState();
   const ownerCompanyId = String(acc.company_id || '').trim();
@@ -336,12 +343,14 @@ export async function publishToPage(
   if (guard.decision === 'BLOCKED') {
     throw new FacebookApiError(`Chặn đăng Facebook theo chính sách môi trường (${guard.reason}).`);
   }
+  const executedDigest = computeExecutionSnapshotDigest(currentSnapshot);
   if (guard.decision === 'SIMULATED') {
     return {
       id: `sim_fb_post_${guard.trace_id}`,
       url: '',
       permalink_url: '',
       visibility_verified: false,
+      executed_digest: executedDigest,
     };
   }
 
@@ -427,6 +436,7 @@ export async function publishToPage(
       url: result.permalink_url,
       permalink_url: result.permalink_url,
       visibility_verified: result.visibility_verified,
+      executed_digest: executedDigest,
     };
   } catch (err) {
     if (err instanceof FacebookGraphError) {
@@ -556,6 +566,11 @@ export async function executeLockedFacebookPublish(params: {
       permalink_url: out.permalink_url,
       visibility_verified: out.visibility_verified,
       external_id: out.id,
+      published_digest: out.executed_digest,
+      published_approval_id: post.approval_id ?? null,
+      published_attempt: attemptNo,
+      published_account_id: acc.id,
+      published_target_id: acc.platform_account_id || acc.id,
       error_msg: '',
       last_error_code: '',
       last_error_subcode: '',
@@ -903,7 +918,7 @@ export async function syncFacebookPagePosts(accountId: string, actorName = 'Dire
   return { total: items.length, inserted, updated, last_synced_at: syncedAt };
 }
 
-async function publishDuePosts(): Promise<void> {
+export async function publishDuePosts(): Promise<void> {
   lastTickAt = new Date().toISOString();
   if (workerPaused) return;
   if (await isEmergencyStopActive()) return;

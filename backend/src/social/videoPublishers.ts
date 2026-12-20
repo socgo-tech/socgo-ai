@@ -24,6 +24,7 @@ import {
   type ServerVerifiedSubject,
 } from '../policy/policyEngine.js';
 import {
+  computeExecutionSnapshotDigest,
   detectInternalInstructionsInSnapshot,
   resolveStoredApprovalRecord,
   verifyLocalFilesMatchSnapshot,
@@ -330,7 +331,7 @@ async function enforceVideoPublishPolicy(
     approvedRecordOverride?: StoredApprovalRecord | null;
     enforceVersionBinding?: boolean;
   },
-): Promise<PublishResult | null> {
+): Promise<{ simulated: PublishResult | null; executedDigest: string }> {
   const emergencyRes = await readEmergencyStopState();
   const ownerCompanyId = String(acc.company_id || '').trim();
   const channelTargetId = String(acc.platform_account_id || acc.id || '').trim();
@@ -411,12 +412,17 @@ async function enforceVideoPublishPolicy(
   if (guard.decision === 'BLOCKED') {
     throw new SocialApiError(`Chặn đăng ${platform} theo chính sách môi trường (${guard.reason}).`);
   }
+  const executedDigest = computeExecutionSnapshotDigest(currentSnapshot);
   if (guard.decision === 'SIMULATED') {
     return {
-      done: true,
-      external_id: `sim_${platform}_${guard.trace_id}`,
-      url: '',
-      note: `MÔ PHỎNG (${guard.trace_id}) — Không tải video thật lên ${platform}.`,
+      executedDigest,
+      simulated: {
+        done: true,
+        external_id: `sim_${platform}_${guard.trace_id}`,
+        url: '',
+        note: `MÔ PHỎNG (${guard.trace_id}) — Không tải video thật lên ${platform}.`,
+        executed_digest: executedDigest,
+      },
     };
   }
   // R05: Verify exact local video file bytes match the approved snapshot before real upload
@@ -425,7 +431,7 @@ async function enforceVideoPublishPolicy(
   if (!vidCheck.ok) {
     throw new SocialApiError(`Chặn đăng ${platform} (APPROVAL_VERSION_MISMATCH): ${vidCheck.reason}`);
   }
-  return null;
+  return { simulated: null, executedDigest };
 }
 
 export async function publishYouTube(
@@ -438,8 +444,9 @@ export async function publishYouTube(
     approvedRecordOverride?: StoredApprovalRecord | null;
   },
 ): Promise<PublishResult> {
-  const sim = await enforceVideoPublishPolicy('youtube', acc, post, policyContext);
-  if (sim) return sim;
+  const gate = await enforceVideoPublishPolicy('youtube', acc, post, policyContext);
+  if (gate.simulated) return gate.simulated;
+  const executedDigest = gate.executedDigest;
   const file = pickVideo(post);
   const token = await ytAccessToken(acc);
   const size = fs.statSync(file).size;
@@ -487,6 +494,7 @@ export async function publishYouTube(
     done: true,
     external_id: id,
     url: isShort ? `https://www.youtube.com/shorts/${id}` : `https://www.youtube.com/watch?v=${id}`,
+    executed_digest: executedDigest,
     note:
       privacy === 'private' && post.privacy !== 'private'
         ? 'YouTube để video ở chế độ Riêng tư vì ứng dụng chưa được Google kiểm duyệt. Vào YouTube Studio đổi sang Công khai, hoặc gửi đơn kiểm duyệt ứng dụng.'
@@ -625,8 +633,9 @@ export async function publishTikTok(
     approvedRecordOverride?: StoredApprovalRecord | null;
   },
 ): Promise<PublishResult> {
-  const sim = await enforceVideoPublishPolicy('tiktok', acc, post, policyContext);
-  if (sim) return sim;
+  const gate = await enforceVideoPublishPolicy('tiktok', acc, post, policyContext);
+  if (gate.simulated) return gate.simulated;
+  const executedDigest = gate.executedDigest;
   const file = pickVideo(post);
   const token = await ttAccessToken(acc);
   const creator = await ttApi(token, `${TT}/post/publish/creator_info/query/`, {});
@@ -679,6 +688,7 @@ export async function publishTikTok(
     done: false,
     external_id: `tt:${publishId}`,
     url: '',
+    executed_digest: executedDigest,
     note:
       privacy !== want
         ? 'Ứng dụng TikTok chưa được kiểm duyệt nên bài đăng ở chế độ Chỉ mình tôi. Vào TikTok đổi sang Công khai, hoặc gửi kiểm duyệt ứng dụng.'
@@ -746,6 +756,7 @@ interface PublishResult {
   external_id: string;
   url: string;
   note: string;
+  executed_digest?: string;
 }
 
 function isAuto(acc: SocialAccount | undefined, platform: SocialPlatform): acc is SocialAccount {
@@ -754,7 +765,7 @@ function isAuto(acc: SocialAccount | undefined, platform: SocialPlatform): acc i
   );
 }
 
-async function publishDue(platform: VideoPlatform): Promise<void> {
+export async function publishDue(platform: VideoPlatform): Promise<void> {
   if (await isEmergencyStopActive()) return;
   const [posts, accounts] = await Promise.all([socialRepo.listPosts(platform), socialRepo.listAccounts(platform)]);
   const accMap = new Map(accounts.map((a) => [a.id, a]));
@@ -806,6 +817,11 @@ async function publishDue(platform: VideoPlatform): Promise<void> {
         published_at: new Date().toISOString(),
         published_url: out.url,
         external_id: out.external_id,
+        published_digest: out.executed_digest || '',
+        published_approval_id: post.approval_id ?? null,
+        published_attempt: (post.attempt_count || 0) + 1,
+        published_account_id: acc.id,
+        published_target_id: String(acc.platform_account_id || acc.id),
         error_msg: out.note,
       });
       await socialRepo.updateAccount(acc.id, { posted_today: postedToday + 1, last_posted_date: today, status: 'active' });

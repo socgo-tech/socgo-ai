@@ -79,10 +79,35 @@ export function buildEmailChildExecutionSnapshot(params: {
   });
 }
 
+export function computeEmailCampaignScheduleOptions(params: {
+  startTime?: string;
+  endTime?: string;
+  dailyLimit?: number;
+  trackOpens?: boolean;
+  trackClicks?: boolean;
+  stopOnReply?: boolean;
+  steps?: Pick<EmailCampaignStep, 'step_order' | 'delay_days' | 'delay_hours' | 'condition'>[];
+}): Record<string, string | number | boolean | null> {
+  const stepsSchedule = [...(params.steps || [])]
+    .sort((a, b) => (a.step_order ?? 0) - (b.step_order ?? 0))
+    .map((s) => `${s.step_order}:${s.delay_days ?? 0}d:${s.delay_hours ?? 0}h:${s.condition || 'all'}`)
+    .join(';');
+  return {
+    start_time: String(params.startTime || '07:00').trim(),
+    end_time: String(params.endTime || '21:00').trim(),
+    daily_limit: Number(params.dailyLimit ?? 50),
+    track_opens: Boolean(params.trackOpens ?? true),
+    track_clicks: Boolean(params.trackClicks ?? true),
+    stop_on_reply: Boolean(params.stopOnReply ?? true),
+    steps_schedule: stepsSchedule,
+  };
+}
+
 export function buildEmailCampaignApprovalSnapshot(params: {
   campaignId: string;
   accounts: Pick<EmailAccount, 'id' | 'email' | 'signature_html'>[];
-  steps: Pick<EmailCampaignStep, 'step_order' | 'subject' | 'variant_subject' | 'body_html'>[];
+  steps: (Pick<EmailCampaignStep, 'step_order' | 'subject' | 'variant_subject' | 'body_html'> &
+    Partial<Pick<EmailCampaignStep, 'delay_days' | 'delay_hours' | 'condition'>>)[];
   targets: Array<{
     email: string;
     name?: string;
@@ -93,6 +118,10 @@ export function buildEmailCampaignApprovalSnapshot(params: {
   trackOpens: boolean;
   trackClicks: boolean;
   trackingBaseUrl: string;
+  startTime?: string;
+  endTime?: string;
+  dailyLimit?: number;
+  stopOnReply?: boolean;
   scheduledAt?: string | null;
   allowedMediaRoots?: string[];
 }): ApprovalExecutionSnapshot {
@@ -167,6 +196,21 @@ export function buildEmailCampaignApprovalSnapshot(params: {
     .map((s) => `[Bước ${s.step_order}] ${s.subject}\n${stripHtmlToText(s.body_html)}`)
     .join('\n\n---\n\n');
 
+  const scheduleOptions = computeEmailCampaignScheduleOptions({
+    startTime: params.startTime,
+    endTime: params.endTime,
+    dailyLimit: params.dailyLimit,
+    trackOpens: params.trackOpens,
+    trackClicks: params.trackClicks,
+    stopOnReply: params.stopOnReply,
+    steps: params.steps.map((s) => ({
+      step_order: s.step_order,
+      delay_days: s.delay_days ?? 0,
+      delay_hours: s.delay_hours ?? 0,
+      condition: s.condition ?? 'all',
+    })),
+  });
+
   return buildExecutionSnapshot({
     action: 'email.campaign_send',
     channel: 'email',
@@ -178,6 +222,7 @@ export function buildEmailCampaignApprovalSnapshot(params: {
     emailSubject: combinedSubjects,
     emailText: combinedText,
     emailHtml: combinedHtml,
+    publishOptions: scheduleOptions,
     mediaRefs: [],
     scheduledAt: params.scheduledAt ?? null,
     allowedMediaRoots: params.allowedMediaRoots,
@@ -214,6 +259,36 @@ export function buildZaloChildExecutionSnapshot(params: {
   });
 }
 
+export function computeZaloCampaignScheduleOptions(params: {
+  taskType: ZaloCampaign['task_type'];
+  startTime?: string;
+  endTime?: string;
+  scheduleWindow?: string | null;
+  dailyLimit?: number;
+  minDelaySec?: number;
+  maxDelaySec?: number;
+  distributionMode?: string;
+  approvedVersion?: number;
+}): Record<string, string | number | boolean | null> {
+  let start = String(params.startTime || '').trim();
+  let end = String(params.endTime || '').trim();
+  if ((!start || !end) && params.scheduleWindow) {
+    const [s, e] = String(params.scheduleWindow).split('-');
+    if (!start && s) start = s.trim();
+    if (!end && e) end = e.trim();
+  }
+  return {
+    task_type: params.taskType,
+    start_time: start || '07:00',
+    end_time: end || '21:00',
+    daily_limit: Number(params.dailyLimit ?? 30),
+    min_delay_sec: Number(params.minDelaySec ?? 25),
+    max_delay_sec: Number(params.maxDelaySec ?? 60),
+    distribution_mode: String(params.distributionMode || 'rotate').trim(),
+    approved_version: Number(params.approvedVersion ?? 1),
+  };
+}
+
 export function buildZaloCampaignApprovalSnapshot(params: {
   campaignId: string;
   taskType: ZaloCampaign['task_type'];
@@ -223,6 +298,13 @@ export function buildZaloCampaignApprovalSnapshot(params: {
   variantContent?: string;
   attachments?: string[];
   scheduleWindow?: string | null;
+  startTime?: string;
+  endTime?: string;
+  dailyLimit?: number;
+  minDelaySec?: number;
+  maxDelaySec?: number;
+  distributionMode?: string;
+  approvedVersion?: number;
   allowedMediaRoots?: string[];
 }): ApprovalExecutionSnapshot {
   const rawAttachments = Array.isArray(params.attachments) ? params.attachments : [];
@@ -367,6 +449,18 @@ export function buildZaloCampaignApprovalSnapshot(params: {
       ? 'zalo.group_message'
       : 'zalo.campaign_send';
 
+  const scheduleOptions = computeZaloCampaignScheduleOptions({
+    taskType: params.taskType,
+    startTime: params.startTime,
+    endTime: params.endTime,
+    scheduleWindow: params.scheduleWindow,
+    dailyLimit: params.dailyLimit,
+    minDelaySec: params.minDelaySec,
+    maxDelaySec: params.maxDelaySec,
+    distributionMode: params.distributionMode,
+    approvedVersion: params.approvedVersion,
+  });
+
   return buildExecutionSnapshot({
     action: parentAction,
     channel: 'zalo',
@@ -376,8 +470,9 @@ export function buildZaloCampaignApprovalSnapshot(params: {
     allowedSenderAccountIds: accountIds,
     targetIds: allTargetIds,
     contentText: params.messageContent,
+    publishOptions: scheduleOptions,
     mediaRefs: resolvedPaths,
-    scheduledAt: params.scheduleWindow ?? null,
+    scheduledAt: params.scheduleWindow ?? `${scheduleOptions.start_time}-${scheduleOptions.end_time}`,
     allowedMediaRoots: params.allowedMediaRoots,
     childPayloads,
   });

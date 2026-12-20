@@ -12,7 +12,7 @@ import { broadcastRealtime } from '../utils/realtime.js';
 import { invalidateAgentScoreCache } from '../utils/agentScoring.js';
 import { isEmergencyStopActive } from '../emergency/emergencyService.js';
 import { evaluateExecutionPolicy } from '../policy/policyEngine.js';
-import { taskRequiresActualPublish, verifyTaskCompletionEvidence } from '../policy/taskVerification.js';
+import { resolveTaskOutputMode, verifyTaskCompletionEvidence } from '../policy/taskVerification.js';
 import { loadServerTaskChannelEvidences } from '../policy/taskEvidenceLoader.js';
 
 export const tasksRouter = Router();
@@ -621,10 +621,12 @@ tasksRouter.post('/:id/review', async (req, res, next) => {
         );
       }
 
-      // Step 07.2 (R03 & R04): Shared authoritative evidence check (real ffprobe video, ALL expected targets, real screenshot, no internal leak)
-      const channelCheck = taskRequiresActualPublish(current)
-        ? await loadServerTaskChannelEvidences(current.id)
-        : { evidences: [], expectedTargets: [], expectedTargetCount: 0, lookupError: false };
+      // Step 07.2 & 07.3 (R03, R04, C01): Shared authoritative evidence check (real ffprobe video, ALL expected targets, real screenshot, schedule_only, no internal leak)
+      const outputMode = resolveTaskOutputMode(current);
+      const channelCheck =
+        outputMode !== 'draft_only'
+          ? await loadServerTaskChannelEvidences(current.id)
+          : { evidences: [], expectedTargets: [], expectedTargetCount: 0, lookupError: false };
       const evidence = verifyTaskCompletionEvidence(current, {
         channelEvidences: channelCheck.evidences,
         expectedTargets: channelCheck.expectedTargets,
