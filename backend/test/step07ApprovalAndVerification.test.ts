@@ -919,6 +919,9 @@ describe('SOCGO AI CEO 2.0 — Step 07/48: Phê duyệt đúng phiên bản & Ng
       return next;
     });
     const addLogSpy = vi.spyOn(repo, 'addTaskLog').mockResolvedValue({} as never);
+    const listRunsSpy = vi.spyOn(repo, 'listTaskRuns').mockResolvedValue([
+      { id: 'run_v06', attempt: 1, status: 'succeeded' } as never,
+    ]);
     const getSettingsSpy = vi.spyOn(repo, 'getSettings').mockResolvedValue({} as never);
     const createApprSpy = vi.spyOn(repo, 'createApproval').mockResolvedValue({ id: 'appr_esc_01' } as never);
     const listPostsSpy = vi.spyOn(socialRepo, 'listPosts').mockResolvedValue([]);
@@ -944,6 +947,8 @@ describe('SOCGO AI CEO 2.0 — Step 07/48: Phê duyệt đúng phiên bản & Ng
               task_id: '11111111-1111-4111-8111-000000000002',
               decision: 'approve',
               output_hash: computeTaskOutputHash(taskStates.get('11111111-1111-4111-8111-000000000002')!),
+              run_id: 'run_v06',
+              attempt: 1,
               reason: 'Thử nghiệm duyệt nhầm phiếu thiếu MP4',
             },
           ],
@@ -961,6 +966,7 @@ describe('SOCGO AI CEO 2.0 — Step 07/48: Phê duyệt đúng phiên bản & Ng
       getTaskSpy.mockRestore();
       updTaskSpy.mockRestore();
       addLogSpy.mockRestore();
+      listRunsSpy.mockRestore();
       getSettingsSpy.mockRestore();
       createApprSpy.mockRestore();
       listPostsSpy.mockRestore();

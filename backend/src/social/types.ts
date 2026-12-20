@@ -138,6 +138,10 @@ export interface SocialPost {
   published_attempt?: number;
   published_account_id?: string | null;
   published_target_id?: string;
+  scheduled_digest?: string;
+  scheduled_approval_id?: string | null;
+  scheduled_account_id?: string | null;
+  scheduled_target_id?: string;
   status: SocialPostStatus;
   content_version?: number;
   approval_id: string | null;

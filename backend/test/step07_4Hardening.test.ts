@@ -569,7 +569,7 @@ describe('SOCGO AI CEO 2.0 — Step 07.4/48 Hardening & Regression Tests (D01–
       approval_id: 'appr_s1',
       account_id: 'acc_s1',
       target_id: '103234235617073',
-      content_digest: 'snap_sched_v1',
+      scheduled_digest: 'snap_sched_v1',
       status: 'scheduled' as const,
       scheduled_at: approvedTime,
     };
@@ -592,7 +592,7 @@ describe('SOCGO AI CEO 2.0 — Step 07.4/48 Hardening & Regression Tests (D01–
     // Wrong version digest -> BLOCKED!
     const wrongDigest = verifyTaskCompletionEvidence(task, {
       expectedTargets: expected,
-      channelEvidences: [{ ...baseEv, content_digest: 'snap_sched_TAMPERED' }],
+      channelEvidences: [{ ...baseEv, scheduled_digest: 'snap_sched_TAMPERED' }],
     });
     expect(wrongDigest.passed).toBe(false);
 

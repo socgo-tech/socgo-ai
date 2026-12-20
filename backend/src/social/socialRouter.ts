@@ -39,11 +39,13 @@ import type { SocialPlatform, SocialPostEditEntry } from './types.js';
 import {
   detectInternalInstructionsInSnapshot,
   formatApprovalExecutionPreview,
+  resolveStoredApprovalRecord,
   saveAndPersistApprovalSnapshot,
 } from '../policy/approvalBinding.js';
 import { buildSocialBatchApprovalSnapshot } from '../policy/executionSnapshotBuilders.js';
 import {
   buildExpectedTargetsFromExecutionSnapshot,
+  extractScheduleProofForPost,
   saveAndPersistTaskExecutionManifest,
 } from '../policy/taskEvidenceLoader.js';
 import { computeTaskOutputHash, resolveTaskOutputMode } from '../policy/taskVerification.js';
@@ -779,12 +781,33 @@ socialRouter.post('/posts/:id/approve', async (req, res, next) => {
         ? req.body.scheduled_at.trim()
         : post.scheduled_at;
     const nextStatus = scheduledAt ? 'scheduled' : 'approved';
+    let schedProofPatch: Partial<import('./types.js').SocialPost> = {};
+    if (nextStatus === 'scheduled' && post.approval_id) {
+      const approvedRec = await resolveStoredApprovalRecord(post.approval_id).catch(() => null);
+      if (approvedRec?.status === 'approved' && approvedRec.snapshot) {
+        const snapTime = approvedRec.snapshot.scheduled_at;
+        const timesMatch =
+          !snapTime ||
+          (Boolean(scheduledAt) && new Date(snapTime).getTime() === new Date(scheduledAt!).getTime());
+        if (timesMatch) {
+          const acc = post.account_id ? await socialRepo.getAccount(post.account_id).catch(() => undefined) : undefined;
+          const proof = extractScheduleProofForPost({ post, approvedRecord: approvedRec, account: acc });
+          schedProofPatch = {
+            scheduled_digest: proof.scheduled_digest,
+            scheduled_approval_id: proof.scheduled_approval_id,
+            scheduled_account_id: proof.scheduled_account_id,
+            scheduled_target_id: proof.scheduled_target_id,
+          };
+        }
+      }
+    }
     const updated = await socialRepo.updatePost(post.id, {
       status: nextStatus,
       scheduled_at: scheduledAt || null,
       approved_by: actor.name,
       approved_at: new Date().toISOString(),
       error_msg: '',
+      ...schedProofPatch,
     });
     await socialRepo.writeAuditLog({
       actor_id: actor.id,
@@ -810,6 +833,10 @@ socialRouter.post('/posts/:id/reject', async (req, res, next) => {
     const updated = await socialRepo.updatePost(post.id, {
       status: 'rejected',
       error_msg: reason || 'Bị từ chối bởi quản trị viên.',
+      scheduled_digest: '',
+      scheduled_approval_id: null,
+      scheduled_account_id: null,
+      scheduled_target_id: '',
     });
     await socialRepo.writeAuditLog({
       actor_id: actor.id,
@@ -834,7 +861,13 @@ socialRouter.post('/posts/:id/cancel', async (req, res, next) => {
     if (['published', 'publishing'].includes(post.status)) {
       throw new AppError('Không thể hủy bài đang đăng hoặc đã đăng.', 400, 'INVALID_STATE');
     }
-    const updated = await socialRepo.updatePost(post.id, { status: 'cancelled' });
+    const updated = await socialRepo.updatePost(post.id, {
+      status: 'cancelled',
+      scheduled_digest: '',
+      scheduled_approval_id: null,
+      scheduled_account_id: null,
+      scheduled_target_id: '',
+    });
     await socialRepo.writeAuditLog({
       actor_id: actor.id,
       actor_name: actor.name,
@@ -1197,7 +1230,7 @@ socialRouter.patch('/posts/:id', async (req, res, next) => {
   try {
     const existing = await socialRepo.getPost(req.params.id);
     const patch = { ...(req.body || {}) };
-    const contentFields = ['title', 'caption', 'hashtags', 'media_urls', 'content_type'] as const;
+    const contentFields = ['title', 'caption', 'hashtags', 'media_urls', 'content_type', 'scheduled_at'] as const;
     const isContentChanged = contentFields.some(
       (f) => patch[f] !== undefined && JSON.stringify(patch[f]) !== JSON.stringify(existing[f]),
     );
@@ -1213,12 +1246,16 @@ socialRouter.patch('/posts/:id', async (req, res, next) => {
         to_version: nextVer,
         previous_status: existing.status,
         new_status: 'pending_approval',
-        reason: 'Sửa nội dung sau khi duyệt — bắt buộc phê duyệt lại',
+        reason: 'Sửa nội dung hoặc lịch đăng sau khi duyệt — bắt buộc phê duyệt lại',
       };
       patch.status = 'pending_approval';
       patch.content_version = nextVer;
       patch.approved_by = null;
       patch.approved_at = null;
+      patch.scheduled_digest = '';
+      patch.scheduled_approval_id = null;
+      patch.scheduled_account_id = null;
+      patch.scheduled_target_id = '';
       patch.edit_history = [...(existing.edit_history || []), entry];
 
       await socialRepo.writeAuditLog({

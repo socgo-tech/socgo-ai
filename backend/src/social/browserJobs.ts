@@ -23,6 +23,7 @@ import {
   type StoredApprovalRecord,
 } from '../policy/approvalBinding.js';
 import { buildBrowserJobExecutionSnapshot } from '../policy/executionSnapshotBuilders.js';
+import { doesFacebookPermalinkMatchTarget } from '../policy/taskVerification.js';
 import type { VerifiedWorkerScope } from '../middleware/workerAuth.js';
 
 const COMPANY = config.defaultCompanyId;
@@ -702,12 +703,32 @@ export async function finishBrowserJob(
     return { accepted: true, reason_code: 'NEED_LOGIN_REQUEUED', message: 'Đã ghi nhận yêu cầu đăng nhập lại.', http_status: 200 };
   }
 
-  const status = result.ok ? (result.pending_review ? 'pending_review' : 'done') : 'failed';
+  // Hotfix B07.4a (H03): Verify reported permalink strictly matches the authorized target (Group A vs Group B / Page / Profile)!
+  // If wrong target or unverifiable URL -> mark `pending_review` (RECONCILIATION_REQUIRED), NEVER `done` & NEVER auto-retry!
+  let targetMismatchReason: string | null = null;
+  if (result.ok && !result.pending_review) {
+    const expectedTarget = String(job.target_url || job.target_id || '').trim();
+    const targetCheck = doesFacebookPermalinkMatchTarget(result.url, expectedTarget);
+    if (!targetCheck.matched) {
+      targetMismatchReason = targetCheck.reason;
+    }
+  }
+
+  const status = result.ok
+    ? result.pending_review || targetMismatchReason
+      ? 'pending_review'
+      : 'done'
+    : 'failed';
+  const errorToStore = targetMismatchReason
+    ? targetMismatchReason.slice(0, 1000)
+    : result.ok
+      ? ''
+      : (result.error || 'Không rõ lỗi').slice(0, 1000);
   const upd = await pool.query(
     `UPDATE social_browser_jobs
         SET status=$2, result_url=$3, error_msg=$4, screenshot_url=$5, lease_state='CONSUMED', finished_at=now(), updated_at=now()
       WHERE id=$1 AND status='running' RETURNING *`,
-    [id, status, (result.url || '').slice(0, 500), result.ok ? '' : (result.error || 'Không rõ lỗi').slice(0, 1000), result.screenshot_url || '']
+    [id, status, (result.url || '').slice(0, 500), errorToStore, result.screenshot_url || '']
   );
   if (!upd.rowCount) {
     return {
@@ -715,6 +736,17 @@ export async function finishBrowserJob(
       reason_code: 'JOB_RESULT_REJECTED',
       message: 'Công việc đã được đóng bởi một tiến trình khác trước đó.',
       http_status: 409,
+    };
+  }
+  if (targetMismatchReason) {
+    await refreshPostFromJobs(job.post_id).catch(() => undefined);
+    broadcastRealtime('social_browser_jobs', 'UPDATE', id);
+    return {
+      accepted: true,
+      needs_reconciliation: true,
+      reason_code: 'RECONCILIATION_REQUIRED',
+      message: targetMismatchReason,
+      http_status: 200,
     };
   }
   nextAllowedAt = Date.now() + MIN_GAP_MS + Math.floor(Math.random() * (MAX_GAP_MS - MIN_GAP_MS));

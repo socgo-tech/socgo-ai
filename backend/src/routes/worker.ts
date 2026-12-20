@@ -7,7 +7,7 @@ import { config } from '../config.js';
 import { crmRepo } from '../crm/crmRepo.js';
 import { repo } from '../db/index.js';
 import { getPool } from '../db/pgClient.js';
-import type { Approval, KnowledgeItem, PlanPayload, Task, TaskLog, TaskRun, TaskStatus } from '../types.js';
+import type { Approval, KnowledgeItem, PlanPayload, Task, TaskLog, TaskStatus } from '../types.js';
 import { AppError } from '../utils/errors.js';
 import {
   classifyTaskRouting,
@@ -32,7 +32,10 @@ import {
   resolveTaskOutputMode,
   verifyTaskCompletionEvidence,
 } from '../policy/taskVerification.js';
-import { loadServerTaskChannelEvidences } from '../policy/taskEvidenceLoader.js';
+import {
+  loadTaskChannelEvidencesForGate,
+  resolveLatestTaskRunBinding,
+} from '../policy/taskEvidenceLoader.js';
 import { isFlowRunnerOnline, resolveGeminiApiKey, resolveOpenAiApiKey } from './settings.js';
 import { getAllAgentScores, invalidateAgentScoreCache } from '../utils/agentScoring.js';
 import { recurringRepo } from '../recurring/recurringRepo.js';
@@ -318,42 +321,6 @@ const reviewSchema = z.object({
     })
     .optional(),
 });
-
-/**
- * Step 07.4/48 (D02-5): Resolves the latest authoritative execution run for a task so
- * Reviewer and AI CEO verdicts are cryptographically bound to the exact latest succeeded run_id/attempt.
- */
-async function resolveLatestTaskRunBinding(taskId: string): Promise<{
-  hasRuns: boolean;
-  validSucceededRun: boolean;
-  latestRunId?: string;
-  latestAttempt?: number;
-}> {
-  let runs: TaskRun[] | null = null;
-  try {
-    runs = await repo.listTaskRuns(taskId);
-  } catch {
-    runs = null;
-  }
-  if (!runs || runs.length === 0) {
-    return { hasRuns: false, validSucceededRun: true };
-  }
-  const sorted = [...runs].sort((a, b) => {
-    const da = Number(b.attempt || 0) - Number(a.attempt || 0);
-    if (da !== 0) return da;
-    return String(b.finished_at || b.started_at || '').localeCompare(String(a.finished_at || a.started_at || ''));
-  });
-  const newest = sorted[0];
-  if (newest.status !== 'succeeded') {
-    return { hasRuns: true, validSucceededRun: false };
-  }
-  return {
-    hasRuns: true,
-    validSucceededRun: true,
-    latestRunId: newest.id,
-    latestAttempt: newest.attempt,
-  };
-}
 
 /**
  * Tự học (anh Hải 12/12): mỗi lỗi / mỗi lần chậm / mỗi kinh nghiệm tốt thành bài học của đúng AI + phòng + loại việc,
@@ -1131,13 +1098,34 @@ workerRouter.post('/tasks/:id/review', async (req, res, next) => {
     const maxRework = settings.max_rework ?? 2;
 
     if (body.pass) {
-      // Step 07.3 & 07.4 (C02 & D02-5): Mandatory output_hash, runOk=true, AND latest succeeded run_id/attempt verification!
+      // Step 07.3, 07.4 & 07.4a (C02, D02-5, H04): Fail-closed on DB error OR missing verified succeeded run_id/attempt!
       const expectedOutputHash = computeTaskOutputHash(task);
       const runBinding = await resolveLatestTaskRunBinding(task.id);
+      if (!runBinding.ok) {
+        const updated = await repo.updateTask(task.id, { status: 'BLOCKED' });
+        await repo.addTaskLog({
+          task_id: task.id,
+          actor: body.actor,
+          action: 'REVIEW_VERDICT_REJECTED',
+          note: `Chặn nghiệm thu ĐẠT (${runBinding.reason_code || 'RUN_LOOKUP_ERROR'}): ${runBinding.message || 'Không xác minh được lượt thực thi hợp lệ.'}`,
+        });
+        broadcastRealtime('tasks', 'UPDATE', task.id);
+        res.json({
+          data: updated,
+          verification: {
+            passed: false,
+            reason_code: runBinding.reason_code || 'RUN_LOOKUP_ERROR',
+            recommended_status: 'BLOCKED',
+            message: runBinding.message || 'Không xác minh được lượt thực thi hợp lệ.',
+          },
+        });
+        return;
+      }
+
       const verdictCheck = resolveReviewerVerdict(
         { pass: body.pass, note: body.note },
         {
-          runOk: runBinding.validSucceededRun ? body.runOk : false,
+          runOk: body.runOk,
           requireRunOk: true,
           timedOut: body.timedOut,
           outputHash: body.output_hash,
@@ -1169,24 +1157,16 @@ workerRouter.post('/tasks/:id/review', async (req, res, next) => {
         return;
       }
 
-      // Step 07.1, 07.3 & 07.4 (F03, F04, C01, D01): Shared authoritative evidence verification BEFORE advancing to CEO_REVIEW
+      // Step 07.1, 07.3, 07.4 & 07.4a (H02): Shared authoritative evidence verification + approved manifest output_mode lock
       const outputMode = resolveTaskOutputMode(task);
-      const channelCheck =
-        outputMode !== 'draft_only'
-          ? await loadServerTaskChannelEvidences(task.id)
-          : {
-              evidences: [],
-              expectedTargets: [],
-              expectedTargetCount: 0,
-              lookupError: false,
-              missingApprovalManifest: false,
-            };
+      const channelCheck = await loadTaskChannelEvidencesForGate(task.id, outputMode);
       const evidence = verifyTaskCompletionEvidence(task, {
         channelEvidences: channelCheck.evidences,
         expectedTargets: channelCheck.expectedTargets,
         expectedTargetCount: channelCheck.expectedTargetCount,
         evidenceLookupError: channelCheck.lookupError,
         missingApprovalManifest: channelCheck.missingApprovalManifest,
+        manifestOutputMode: channelCheck.manifestOutputMode,
       });
       if (!evidence.passed) {
         const nextStatus: TaskStatus = evidence.recommended_status === 'BLOCKED' ? 'BLOCKED' : 'REWORK';
@@ -2343,13 +2323,40 @@ workerRouter.post('/ceo-review/submit', async (req, res, next) => {
       const ceoRework = task.ceo_rework_count ?? 0;
       const expectedOutputHash = computeTaskOutputHash(task);
       const runBinding = d.decision === 'approve' ? await resolveLatestTaskRunBinding(task.id) : null;
-      // Step 07, 07.3 & 07.4 (C02 & D02-5): Bind CEO approve verdict to runOk=true, exact output_hash, AND latest succeeded run_id/attempt!
+      if (d.decision === 'approve' && (!runBinding || !runBinding.ok)) {
+        reworkCount += 1;
+        const rc = runBinding?.reason_code || 'RUN_LOOKUP_ERROR';
+        const msg = runBinding?.message || 'Chưa xác minh được lượt thực thi hợp lệ (run_id, attempt) — giữ BLOCKED.';
+        await repo.updateTask(task.id, {
+          status: 'BLOCKED',
+          ceo_review_note: `[${rc}] ${msg}`,
+        });
+        await repo.addTaskLog({
+          task_id: task.id,
+          actor: 'AI CEO',
+          action: 'CEO_REVIEW_BLOCKED',
+          note: `Chặn đóng phiếu COMPLETED (${rc}): ${msg}`,
+        });
+        const escalation = await repo.createApproval({
+          project_id: task.project_id,
+          task_id: task.id,
+          title: `Cần Giám đốc kiểm tra: ${task.code} – ${task.title}`.slice(0, 180),
+          content: `Phiếu ${task.code} chưa xác minh được lượt thực thi (${rc}):\n${msg}`,
+          plan_version: ceoRework + 1,
+          level: 'yellow',
+        });
+        broadcastRealtime('approvals', 'INSERT', escalation.id);
+        broadcastRealtime('tasks', 'UPDATE', task.id);
+        continue;
+      }
+
+      // Step 07, 07.3, 07.4 & 07.4a (C02, D02-5, H04): Bind CEO approve verdict to runOk=true, exact output_hash, AND verified latest succeeded run_id/attempt!
       const resolved = resolveCeoTaskDecision({
         decision: d.decision,
         reason: d.reason,
         ceoReworkCount: ceoRework,
         maxCeoRework: 1,
-        runOk: d.decision === 'approve' ? (runBinding?.validSucceededRun ? body.runOk : false) : body.runOk,
+        runOk: body.runOk,
         requireRunOk: d.decision === 'approve',
         timedOut: body.timedOut,
         outputHash: d.output_hash,
@@ -2402,24 +2409,16 @@ workerRouter.post('/ceo-review/submit', async (req, res, next) => {
         });
         broadcastRealtime('approvals', 'INSERT', escalation.id);
       } else {
-        // Step 07.1, 07.3 & 07.4 (F03, F04, C01, D01): Shared authoritative evidence check (ALL linked posts/browser jobs, publish_real + schedule_only)
+        // Step 07.1, 07.3, 07.4 & 07.4a (H02): Shared authoritative evidence check + approved manifest output_mode lock
         const outputMode = resolveTaskOutputMode(task);
-        const channelCheck =
-          outputMode !== 'draft_only'
-            ? await loadServerTaskChannelEvidences(task.id)
-            : {
-                evidences: [],
-                expectedTargets: [],
-                expectedTargetCount: 0,
-                lookupError: false,
-                missingApprovalManifest: false,
-              };
+        const channelCheck = await loadTaskChannelEvidencesForGate(task.id, outputMode);
         const evidence = verifyTaskCompletionEvidence(task, {
           channelEvidences: channelCheck.evidences,
           expectedTargets: channelCheck.expectedTargets,
           expectedTargetCount: channelCheck.expectedTargetCount,
           evidenceLookupError: channelCheck.lookupError,
           missingApprovalManifest: channelCheck.missingApprovalManifest,
+          manifestOutputMode: channelCheck.manifestOutputMode,
         });
         if (!evidence.passed) {
           reworkCount += 1;

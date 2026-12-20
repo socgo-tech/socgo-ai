@@ -12,8 +12,12 @@ import { broadcastRealtime } from '../utils/realtime.js';
 import { invalidateAgentScoreCache } from '../utils/agentScoring.js';
 import { isEmergencyStopActive } from '../emergency/emergencyService.js';
 import { evaluateExecutionPolicy } from '../policy/policyEngine.js';
-import { resolveTaskOutputMode, verifyTaskCompletionEvidence } from '../policy/taskVerification.js';
-import { loadServerTaskChannelEvidences } from '../policy/taskEvidenceLoader.js';
+import { outputModeRank, resolveTaskOutputMode, verifyTaskCompletionEvidence } from '../policy/taskVerification.js';
+import {
+  loadTaskChannelEvidencesForGate,
+  loadTaskExecutionManifests,
+} from '../policy/taskEvidenceLoader.js';
+import { resolveStoredApprovalRecord } from '../policy/approvalBinding.js';
 
 export const tasksRouter = Router();
 
@@ -476,7 +480,49 @@ tasksRouter.patch('/:id', async (req, res, next) => {
     }
     if (body.output_text !== undefined) patch.output_text = body.output_text;
     if (body.output_files !== undefined) patch.output_files = body.output_files;
-    if (body.output_mode !== undefined) patch.output_mode = body.output_mode;
+    if (body.output_mode !== undefined) {
+      // Hotfix B07.4a (H02): Forbid changing output_mode to weaken/bypass approved verification conditions!
+      const currentMode = resolveTaskOutputMode(current);
+      const isDowngrade = outputModeRank(body.output_mode) < outputModeRank(currentMode);
+      const manifests = await loadTaskExecutionManifests(current.id);
+      let hasApprovedManifest = false;
+      for (const m of manifests) {
+        const appr = await resolveStoredApprovalRecord(m.approval_id);
+        if (appr?.status === 'approved') {
+          hasApprovedManifest = true;
+          if (outputModeRank(body.output_mode) < outputModeRank(m.output_mode)) {
+            throw new AppError(
+              `Không được hạ output_mode ("${m.output_mode}" -> "${body.output_mode}") để bỏ qua điều kiện nghiệm thu đã được phê duyệt.`,
+              409,
+              'OUTPUT_MODE_LOCKED_BY_APPROVAL',
+            );
+          }
+        }
+      }
+      if (isDowngrade) {
+        if (hasApprovedManifest) {
+          throw new AppError(
+            'Không được thay đổi output_mode để bỏ qua điều kiện nghiệm thu đã được phê duyệt.',
+            409,
+            'OUTPUT_MODE_LOCKED_BY_APPROVAL',
+          );
+        }
+        let taskApprovals: Awaited<ReturnType<typeof repo.listApprovals>> = [];
+        try {
+          taskApprovals = await repo.listApprovals({ taskId: current.id });
+        } catch (err) {
+          if (config.databaseUrl) throw err;
+        }
+        if (taskApprovals.some((a) => a.status === 'approved')) {
+          throw new AppError(
+            'Không được thay đổi output_mode để hạ điều kiện nghiệm thu của phiếu đã được phê duyệt.',
+            409,
+            'OUTPUT_MODE_LOCKED_BY_APPROVAL',
+          );
+        }
+      }
+      patch.output_mode = body.output_mode;
+    }
     if (body.input_files !== undefined) patch.input_files = body.input_files;
     if (body.task_category !== undefined) patch.task_category = body.task_category;
     if (body.executor !== undefined) patch.executor = body.executor;
@@ -636,18 +682,16 @@ tasksRouter.post('/:id/review', async (req, res, next) => {
         );
       }
 
-      // Step 07.2 & 07.3 (R03, R04, C01): Shared authoritative evidence check (real ffprobe video, ALL expected targets, real screenshot, schedule_only, no internal leak)
+      // Step 07.2, 07.3 & 07.4a (R03, R04, C01, H02): Always check approved task manifests even if task.output_mode was tampered!
       const outputMode = resolveTaskOutputMode(current);
-      const channelCheck =
-        outputMode !== 'draft_only'
-          ? await loadServerTaskChannelEvidences(current.id)
-          : { evidences: [], expectedTargets: [], expectedTargetCount: 0, lookupError: false, missingApprovalManifest: false };
+      const channelCheck = await loadTaskChannelEvidencesForGate(current.id, outputMode);
       const evidence = verifyTaskCompletionEvidence(current, {
         channelEvidences: channelCheck.evidences,
         expectedTargets: channelCheck.expectedTargets,
         expectedTargetCount: channelCheck.expectedTargetCount,
         evidenceLookupError: channelCheck.lookupError,
         missingApprovalManifest: channelCheck.missingApprovalManifest,
+        manifestOutputMode: channelCheck.manifestOutputMode,
       });
       if (!evidence.passed) {
         throw new AppError(

@@ -510,6 +510,7 @@ describe('SOCGO AI CEO 2.0 — Step 07.3/48 Hardening & Regression Tests (C01–
             post_id: 'post_sched_1',
             account_id: 'acc_1',
             target_id: '103234235617073',
+            scheduled_digest: 'snap_c01_sched',
             status: 'scheduled',
             scheduled_at: '2026-12-25T19:00:00+07:00',
           },
@@ -529,6 +530,7 @@ describe('SOCGO AI CEO 2.0 — Step 07.3/48 Hardening & Regression Tests (C01–
             post_id: 'post_sched_1',
             account_id: 'acc_1',
             target_id: '103234235617073',
+            scheduled_digest: 'snap_c01_sched',
             status: 'scheduled',
             scheduled_at: '2026-12-25T19:00:00+07:00',
           },
@@ -573,6 +575,9 @@ describe('SOCGO AI CEO 2.0 — Step 07.3/48 Hardening & Regression Tests (C01–
       return curTask;
     });
     const addLogSpy = vi.spyOn(repo, 'addTaskLog').mockResolvedValue({} as never);
+    const listRunsSpy = vi.spyOn(repo, 'listTaskRuns').mockResolvedValue([
+      { id: 'run_c021', attempt: 1, status: 'succeeded' } as never,
+    ]);
     const getSettingsSpy = vi.spyOn(repo, 'getSettings').mockResolvedValue({ max_rework: 2 } as never);
 
     try {
@@ -602,7 +607,7 @@ describe('SOCGO AI CEO 2.0 — Step 07.3/48 Hardening & Regression Tests (C01–
         .post(`/api/worker/tasks/${taskId}/review`)
         .set('x-worker-token', 'synthetic-vps-c02-1')
         .set('x-socgo-env', 'sandbox')
-        .send({ pass: true, note: 'Verdict bản cũ', output_hash: hashV1, runOk: true });
+        .send({ pass: true, note: 'Verdict bản cũ', output_hash: hashV1, runOk: true, run_id: 'run_c021', attempt: 1 });
       expect(revStaleHash.body.verification?.passed).toBe(false);
       expect(revStaleHash.body.verification?.reason_code).toBe('OUTPUT_VERSION_MISMATCH');
       expect(curTask.status).not.toBe('CEO_REVIEW');
@@ -614,13 +619,14 @@ describe('SOCGO AI CEO 2.0 — Step 07.3/48 Hardening & Regression Tests (C01–
         .post(`/api/worker/tasks/${taskId}/review`)
         .set('x-worker-token', 'synthetic-vps-c02-1')
         .set('x-socgo-env', 'sandbox')
-        .send({ pass: true, note: 'Khớp đúng phiên bản V2', output_hash: hashV2, runOk: true });
+        .send({ pass: true, note: 'Khớp đúng phiên bản V2', output_hash: hashV2, runOk: true, run_id: 'run_c021', attempt: 1 });
       expect(revExact.status).toBe(200);
       expect(curTask.status).toBe('CEO_REVIEW');
     } finally {
       getTaskSpy.mockRestore();
       updTaskSpy.mockRestore();
       addLogSpy.mockRestore();
+      listRunsSpy.mockRestore();
       getSettingsSpy.mockRestore();
       (config as { workerToken: string }).workerToken = prevWorkerToken;
       if (prevEnv === undefined) delete process.env.SOCGO_ENV;
@@ -667,6 +673,9 @@ describe('SOCGO AI CEO 2.0 — Step 07.3/48 Hardening & Regression Tests (C01–
       return curTask;
     });
     const addLogSpy = vi.spyOn(repo, 'addTaskLog').mockResolvedValue({} as never);
+    const listRunsSpy = vi.spyOn(repo, 'listTaskRuns').mockResolvedValue([
+      { id: 'run_c022', attempt: 1, status: 'succeeded' } as never,
+    ]);
     const getSettingsSpy = vi.spyOn(repo, 'getSettings').mockResolvedValue({} as never);
     const createApprSpy = vi.spyOn(repo, 'createApproval').mockResolvedValue({ id: 'appr_c02_esc' } as never);
     const createCeoMsgSpy = vi.spyOn(repo, 'createCeoMessage').mockResolvedValue({ id: 'msg_c02' } as never);
@@ -712,7 +721,7 @@ describe('SOCGO AI CEO 2.0 — Step 07.3/48 Hardening & Regression Tests (C01–
           planCode: 'KH-C02',
           projectId: projId,
           runOk: true,
-          decisions: [{ task_id: taskId, decision: 'approve', reason: 'Hash cũ', output_hash: claimedHash }],
+          decisions: [{ task_id: taskId, decision: 'approve', reason: 'Hash cũ', output_hash: claimedHash, run_id: 'run_c022', attempt: 1 }],
           director_report: 'Báo cáo',
         });
       expect(staleRes.body.approvedCount).toBe(0);
@@ -730,13 +739,14 @@ describe('SOCGO AI CEO 2.0 — Step 07.3/48 Hardening & Regression Tests (C01–
           planCode: 'KH-C02',
           projectId: projId,
           runOk: true,
-          decisions: [{ task_id: taskId, decision: 'approve', reason: 'Đạt chuẩn', output_hash: freshHash }],
+          decisions: [{ task_id: taskId, decision: 'approve', reason: 'Đạt chuẩn', output_hash: freshHash, run_id: 'run_c022', attempt: 1 }],
           director_report: 'Báo cáo',
         });
       expect(okRes.status).toBe(200);
       expect(okRes.body.approvedCount).toBe(1);
       expect(curTask.status).toBe('COMPLETED');
     } finally {
+      listRunsSpy.mockRestore();
       listTasksSpy.mockRestore();
       listAgentsSpy.mockRestore();
       listDeptSpy.mockRestore();

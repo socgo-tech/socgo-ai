@@ -52,13 +52,17 @@ CREATE TABLE IF NOT EXISTS public.task_execution_manifests (
 CREATE INDEX IF NOT EXISTS idx_task_exec_manifest_lookup
   ON public.task_execution_manifests (company_id, task_id, created_at DESC);
 
--- Immutable publish execution proof columns on social_posts (C01)
+-- Immutable publish & schedule execution proof columns on social_posts (C01 / B07.4a)
 ALTER TABLE public.social_posts
   ADD COLUMN IF NOT EXISTS published_digest TEXT NOT NULL DEFAULT '',
   ADD COLUMN IF NOT EXISTS published_approval_id UUID,
   ADD COLUMN IF NOT EXISTS published_attempt INT NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS published_account_id UUID,
-  ADD COLUMN IF NOT EXISTS published_target_id TEXT NOT NULL DEFAULT '';
+  ADD COLUMN IF NOT EXISTS published_target_id TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS scheduled_digest TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS scheduled_approval_id UUID,
+  ADD COLUMN IF NOT EXISTS scheduled_account_id UUID,
+  ADD COLUMN IF NOT EXISTS scheduled_target_id TEXT NOT NULL DEFAULT '';
 
 -- Browser job state-machine & immutable proof persistence support (F02 / R06 / C01)
 ALTER TABLE public.social_browser_jobs

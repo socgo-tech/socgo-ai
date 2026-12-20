@@ -31,6 +31,7 @@ import {
 import type { SideEffectChannel } from '../sandbox/executionGuard.js';
 import {
   buildExpectedTargetsFromExecutionSnapshot,
+  extractScheduleProofForPost,
   saveAndPersistTaskExecutionManifest,
 } from '../policy/taskEvidenceLoader.js';
 import { computeTaskOutputHash, resolveTaskOutputMode } from '../policy/taskVerification.js';
@@ -751,8 +752,38 @@ export async function decideApproval(
           : body.status === 'changes_requested'
           ? 'draft'
           : 'rejected';
+      const approvedSnapRec =
+        body.status === 'approved'
+          ? await resolveStoredApprovalRecord(existing.id).catch(() => null)
+          : null;
+      const socialAccounts =
+        body.status === 'approved'
+          ? await socialRepo.listAccounts().catch(() => [])
+          : [];
+      const accountsById = new Map(socialAccounts.map((a) => [a.id, a]));
       for (const sp of linkedSocialPosts) {
-        await socialRepo.updatePost(sp.id, { status: nextPostStatus });
+        if (body.status === 'approved') {
+          const proof = extractScheduleProofForPost({
+            post: sp,
+            approvedRecord: approvedSnapRec,
+            account: sp.account_id ? accountsById.get(sp.account_id) : undefined,
+          });
+          await socialRepo.updatePost(sp.id, {
+            status: nextPostStatus,
+            scheduled_digest: proof.scheduled_digest,
+            scheduled_approval_id: proof.scheduled_approval_id,
+            scheduled_account_id: proof.scheduled_account_id,
+            scheduled_target_id: proof.scheduled_target_id,
+          });
+        } else {
+          await socialRepo.updatePost(sp.id, {
+            status: nextPostStatus,
+            scheduled_digest: '',
+            scheduled_approval_id: null,
+            scheduled_account_id: null,
+            scheduled_target_id: '',
+          });
+        }
       }
       broadcastRealtime('social_posts', 'UPDATE');
     }

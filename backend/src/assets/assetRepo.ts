@@ -8,7 +8,10 @@ import type { Project, Task } from '../types.js';
 import { resolveGeminiApiKey } from '../routes/settings.js';
 import { uploadRefToPath } from '../utils/uploadRefs.js';
 import { resolveTaskOutputMode, verifyTaskCompletionEvidence } from '../policy/taskVerification.js';
-import { loadServerTaskChannelEvidences } from '../policy/taskEvidenceLoader.js';
+import {
+  loadTaskChannelEvidencesForGate,
+  resolveLatestTaskRunBinding,
+} from '../policy/taskEvidenceLoader.js';
 
 export type AssetKind = 'video' | 'anh' | 'bai_viet' | 'kich_ban' | 'prompt';
 
@@ -440,19 +443,19 @@ export const assetRepo = {
    * Tự lưu mọi file (video/ảnh) và nội dung đầu ra khi phiếu được nghiệm thu Đạt. Không lưu trùng nhờ SHA-256.
    */
   async saveFromApprovedTask(task: Task, project: Project | null, agentName: string): Promise<AssetRecord[]> {
-    // Step 07.1 (F03 & F04): Never save uncompleted or evidence-failed outputs to shared Asset Library
+    // Step 07.1 & Hotfix 07.4a (F03, F04, H02, H04): Never save uncompleted, unverified-run, or evidence-failed outputs to Asset Library
     if (task.status !== 'COMPLETED') return [];
+    const runBinding = await resolveLatestTaskRunBinding(task.id);
+    if (!runBinding.ok) return [];
     const outputMode = resolveTaskOutputMode(task);
-    const channelCheck =
-      outputMode !== 'draft_only'
-        ? await loadServerTaskChannelEvidences(task.id)
-        : { evidences: [], expectedTargets: [], expectedTargetCount: 0, lookupError: false, missingApprovalManifest: false };
+    const channelCheck = await loadTaskChannelEvidencesForGate(task.id, outputMode);
     const evidence = verifyTaskCompletionEvidence(task, {
       channelEvidences: channelCheck.evidences,
       expectedTargets: channelCheck.expectedTargets,
       expectedTargetCount: channelCheck.expectedTargetCount,
       evidenceLookupError: channelCheck.lookupError,
       missingApprovalManifest: channelCheck.missingApprovalManifest,
+      manifestOutputMode: channelCheck.manifestOutputMode,
     });
     if (!evidence.passed) return [];
 

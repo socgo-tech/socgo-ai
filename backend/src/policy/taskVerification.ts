@@ -51,6 +51,8 @@ export type VerificationReasonCode =
   | 'INTERNAL_INSTRUCTIONS_LEAKED'
   | 'REVIEWER_VERDICT_INVALID'
   | 'REVIEWER_RUN_FAILED'
+  | 'RUN_LOOKUP_ERROR'
+  | 'MISSING_VALID_TASK_RUN'
   | 'RUN_ATTEMPT_MISMATCH'
   | 'OUTPUT_HASH_MISSING'
   | 'OUTPUT_VERSION_MISMATCH'
@@ -80,6 +82,7 @@ export interface ChannelPublishEvidence {
   account_id?: string | null;
   target_id?: string | null;
   content_digest?: string | null;
+  scheduled_digest?: string | null;
   claimed_digest?: string | null;
   authorized_digest?: string | null;
   scheduled_at?: string | null;
@@ -141,8 +144,28 @@ export function taskRequiresMp4Specifically(
   return /\bmp4\b/.test(hay);
 }
 
+const OUTPUT_MODE_RANK: Record<TaskOutputMode, number> = {
+  draft_only: 0,
+  schedule_only: 1,
+  publish_real: 2,
+};
+
+export function outputModeRank(mode: TaskOutputMode): number {
+  return OUTPUT_MODE_RANK[mode] ?? 2;
+}
+
+export function stricterOutputMode(
+  a: TaskOutputMode,
+  b?: TaskOutputMode | null,
+): TaskOutputMode {
+  if (!b) return a;
+  return outputModeRank(b) > outputModeRank(a) ? b : a;
+}
+
 /**
- * R03/D01: Structured task output mode resolution (`draft_only` | `schedule_only` | `publish_real`).
+ * R03, D01 & H02: Structured task output mode resolution (`draft_only` | `schedule_only` | `publish_real`).
+ * - Recognizes scheduling tasks like "Lên lịch bài Fanpage" / "Lên lịch đăng bài" -> `schedule_only`.
+ * - NEVER silently defaults to `draft_only` when task metadata is missing/empty OR when publish tools are attached!
  */
 export function resolveTaskOutputMode(
   task: Pick<Task, 'title' | 'goal' | 'expected_output' | 'acceptance_criteria' | 'tools' | 'output_mode'> & {
@@ -155,16 +178,28 @@ export function resolveTaskOutputMode(
     return task.output_mode;
   }
 
-  const hay = normVi(`${task.title || ''} ${task.goal || ''} ${task.expected_output || ''} ${task.acceptance_criteria || ''}`);
-  if (/\b(chi len lich|chi dat lich|schedule only|schedule_only)\b/.test(hay)) {
-    return 'schedule_only';
+  const hay = normVi(
+    `${task.title || ''} ${task.goal || ''} ${task.expected_output || ''} ${task.acceptance_criteria || ''}`,
+  ).trim();
+  const tools = Array.isArray(task.tools) ? task.tools.map((t) => String(t || '').toLowerCase().trim()) : [];
+  const hasPublishTool = tools.some((t) => PUBLISH_TOOLS.has(t));
+
+  // H02: Missing all task metadata -> fail-closed (NEVER default to draft_only when data is missing!)
+  if (!hay) {
+    return 'publish_real';
   }
+
   if (/\b(chi viet nhap|chi tao ban nhap|chi soan noi dung|soan nhap|draft only|draft_only)\b/.test(hay)) {
     return 'draft_only';
   }
 
-  const tools = Array.isArray(task.tools) ? task.tools.map((t) => String(t || '').toLowerCase().trim()) : [];
-  const hasPublishTool = tools.some((t) => PUBLISH_TOOLS.has(t));
+  // H02: Recognize scheduling tasks ("Lên lịch bài Fanpage", "Lên lịch đăng bài", "Đặt lịch...", "Hẹn giờ...")
+  const asksSchedule = /\b(len lich|dat lich|hen gio|hen lich|schedule|schedule_only)\b/.test(hay);
+  const asksImmediatePublish = /\b(dang ngay|publish now|publish_real|dang bai that|xuat ban ngay)\b/.test(hay);
+  if (asksSchedule && !asksImmediatePublish) {
+    return 'schedule_only';
+  }
+
   const asksPublish = /\b(dang bai|dang facebook|dang fanpage|dang len|xuat ban|publish|dang video len youtube|dang video len tiktok|dang nhom|post to facebook|post to page)\b/.test(
     hay,
   );
@@ -173,7 +208,7 @@ export function resolveTaskOutputMode(
     !hasPublishTool &&
     !/\b(dang bai that|xuat ban len|dang len fanpage|dang len page|publish)\b/.test(hay);
 
-  if (!pureDrafting && (asksPublish || (hasPublishTool && /\b(dang|publish|xuat ban|post)\b/.test(hay)))) {
+  if (!pureDrafting && (asksPublish || hasPublishTool)) {
     return 'publish_real';
   }
   return 'draft_only';
@@ -965,6 +1000,128 @@ export function isValidTikTokVideoUrl(rawUrl?: string | null, expectedVideoId?: 
   return true;
 }
 
+/**
+ * Hotfix B07.4a (H03): Strictly verifies that a Facebook post permalink belongs to the EXACT
+ * approved target (Group A vs Group B, Page A vs Page B, Profile ID A vs Profile ID B).
+ * Unverifiable opaque URLs (e.g. `/share/p/...` or `/reel/...` without target owner) return `matched: false`
+ * so the job/task stays in reconciliation (`pending_review` / `BLOCKED`) and NEVER passes or auto-retries!
+ */
+export function doesFacebookPermalinkMatchTarget(
+  resultUrl?: string | null,
+  expectedTarget?: string | null,
+): { matched: boolean; reason: string } {
+  const rawUrl = String(resultUrl || '').trim();
+  const rawTarget = String(expectedTarget || '').trim();
+  if (!rawUrl || !isValidFacebookPostUrl(rawUrl)) {
+    return { matched: false, reason: 'Permalink bài viết Facebook không hợp lệ hoặc bị trống.' };
+  }
+  if (!rawTarget) {
+    return { matched: false, reason: 'Thiếu thông tin đích đăng (target) đã phê duyệt để đối chiếu.' };
+  }
+
+  let resParsed: URL;
+  try {
+    resParsed = new URL(rawUrl);
+  } catch {
+    return { matched: false, reason: 'Không phân tích được URL kết quả Facebook.' };
+  }
+  const resPath = resParsed.pathname.replace(/\/+$/, '') || '/';
+  const resLowerPath = resPath.toLowerCase();
+
+  const mResGroup = /^\/groups\/([^/]+)\/(?:posts|permalink)\/[^/]+/i.exec(resPath);
+  const resGroup = mResGroup ? mResGroup[1].toLowerCase() : null;
+
+  let resOwner: string | null = null;
+  if (!resGroup) {
+    if (resLowerPath === '/permalink.php' || resLowerPath === '/story.php') {
+      resOwner = String(resParsed.searchParams.get('id') || '').trim().toLowerCase() || null;
+    } else {
+      const mOwnerPath = /^\/([^/]+)\/(?:posts|videos|photos)\/[^/]+/i.exec(resPath);
+      const mComposite = /^\/(\d+)_\d+$/.exec(resPath);
+      if (mOwnerPath && mOwnerPath[1].toLowerCase() !== 'groups') {
+        resOwner = mOwnerPath[1].toLowerCase();
+      } else if (mComposite) {
+        resOwner = mComposite[1].toLowerCase();
+      }
+    }
+  }
+
+  if (/^https?:\/\//i.test(rawTarget)) {
+    let tgtParsed: URL;
+    try {
+      tgtParsed = new URL(rawTarget);
+    } catch {
+      return { matched: false, reason: `Đích Facebook "${rawTarget}" không hợp lệ.` };
+    }
+    const tgtPath = tgtParsed.pathname.replace(/\/+$/, '') || '/';
+    const tgtLowerPath = tgtPath.toLowerCase();
+
+    const mTgtGroup = /^\/groups\/([^/]+)/i.exec(tgtPath);
+    if (mTgtGroup) {
+      const expectedGroup = mTgtGroup[1].toLowerCase();
+      if (!resGroup) {
+        return {
+          matched: false,
+          reason: `Permalink "${rawUrl}" không xác minh được thuộc đúng nhóm Facebook đã duyệt (/groups/${expectedGroup}) — giữ chờ đối soát.`,
+        };
+      }
+      if (resGroup !== expectedGroup) {
+        return {
+          matched: false,
+          reason: `Permalink thuộc nhóm "/groups/${resGroup}", KHÔNG khớp nhóm đã phê duyệt "/groups/${expectedGroup}" — chặn nghiệm thu chờ đối soát.`,
+        };
+      }
+      return { matched: true, reason: `Permalink khớp đúng nhóm Facebook /groups/${expectedGroup}.` };
+    }
+
+    if (tgtLowerPath === '/profile.php') {
+      const expectedId = String(tgtParsed.searchParams.get('id') || '').trim().toLowerCase();
+      if (!expectedId) {
+        return { matched: false, reason: 'URL trang cá nhân đích thiếu tham số id.' };
+      }
+      if (resGroup || !resOwner || resOwner !== expectedId) {
+        return {
+          matched: false,
+          reason: `Permalink "${rawUrl}" không khớp tài khoản Facebook đích (id=${expectedId}) — giữ chờ đối soát.`,
+        };
+      }
+      return { matched: true, reason: `Permalink khớp đúng tài khoản Facebook id=${expectedId}.` };
+    }
+
+    const mTgtOwner = /^\/([^/]+)$/.exec(tgtPath);
+    if (
+      mTgtOwner &&
+      !['groups', 'watch', 'share', 'reel', 'permalink', 'permalink.php', 'story.php'].includes(
+        mTgtOwner[1].toLowerCase(),
+      )
+    ) {
+      const expectedOwner = mTgtOwner[1].toLowerCase();
+      if (resGroup || !resOwner || resOwner !== expectedOwner) {
+        return {
+          matched: false,
+          reason: `Permalink "${rawUrl}" không khớp trang/tài khoản đích "/${expectedOwner}" — giữ chờ đối soát.`,
+        };
+      }
+      return { matched: true, reason: `Permalink khớp đúng trang/tài khoản /${expectedOwner}.` };
+    }
+
+    return { matched: false, reason: `Không xác định được đích cụ thể từ URL "${rawTarget}" — giữ chờ đối soát.` };
+  }
+
+  if (/^\d+$/.test(rawTarget)) {
+    const expId = rawTarget.toLowerCase();
+    if (resGroup === expId || resOwner === expId) {
+      return { matched: true, reason: `Permalink khớp đúng ID đích ${expId}.` };
+    }
+    return {
+      matched: false,
+      reason: `Permalink "${rawUrl}" không khớp ID đích đã duyệt (${expId}) — giữ chờ đối soát.`,
+    };
+  }
+
+  return { matched: false, reason: `Không thể đối chiếu permalink "${rawUrl}" với đích "${rawTarget}" — giữ chờ đối soát.` };
+}
+
 function verifySingleChannelEvidence(
   ev: ChannelPublishEvidence,
   opts?: { uploadsDirOverride?: string; expectedTaskId?: string; ffprobePath?: string },
@@ -1089,6 +1246,17 @@ function verifySingleChannelEvidence(
           : 'Công việc trình duyệt thiếu permalink bài viết Facebook hợp lệ — không nghiệm thu chỉ dựa vào screenshot.',
       };
     }
+    // H03: Verify permalink strictly belongs to the EXACT approved target (Group A vs Group B / Page / Profile)!
+    const targetMatch = doesFacebookPermalinkMatchTarget(url, ev.target_id);
+    if (!targetMatch.matched) {
+      return {
+        passed: false,
+        reason_code: 'EVIDENCE_MISMATCH',
+        recommended_status: 'BLOCKED',
+        needs_reconciliation: true,
+        message: targetMatch.reason,
+      };
+    }
     // If screenshot_url is provided, decode it with real decoder (reject fake 32B PNG / corrupt JPEG!)
     if (String(ev.screenshot_url || '').trim()) {
       const shotCheck = inspectRealScreenshotFile(ev.screenshot_url!, opts?.uploadsDirOverride, opts?.ffprobePath);
@@ -1193,6 +1361,7 @@ export function verifyTaskCompletionEvidence(
     expectedTargetCount?: number;
     evidenceLookupError?: boolean;
     missingApprovalManifest?: boolean;
+    manifestOutputMode?: TaskOutputMode | null;
     outputMode?: TaskOutputMode;
     uploadsDirOverride?: string;
     ffprobePath?: string;
@@ -1318,8 +1487,9 @@ export function verifyTaskCompletionEvidence(
     }
   }
 
-  // 2. R03, C01 & D01 — Structured Publish Mode Verification (draft_only vs schedule_only vs publish_real)
-  const mode = resolveTaskOutputMode(task, opts?.outputMode);
+  // 2. R03, C01, D01 & H02 — Structured Publish Mode Verification (draft_only vs schedule_only vs publish_real)
+  // H02: Approved manifest's output_mode can NEVER be downgraded by a weaker task.output_mode!
+  const mode = stricterOutputMode(resolveTaskOutputMode(task, opts?.outputMode), opts?.manifestOutputMode);
   if (mode === 'publish_real') {
     if (opts?.evidenceLookupError) {
       return {
@@ -1393,6 +1563,10 @@ export function verifyTaskCompletionEvidence(
         if (req.channel && ev.channel !== req.channel) return false;
         if (req.account_id && ev.account_id !== req.account_id) return false;
         if (req.target_id && ev.target_id !== req.target_id) return false;
+        if (req.target_id && ev.channel === 'browser') {
+          const evUrl = String(ev.permalink_url || ev.result_url || '').trim();
+          if (!doesFacebookPermalinkMatchTarget(evUrl, req.target_id).matched) return false;
+        }
         if (req.content_digest) {
           const evDigest = String(
             ev.channel === 'browser' ? ev.authorized_digest || '' : ev.content_digest || '',
@@ -1468,14 +1642,26 @@ export function verifyTaskCompletionEvidence(
           message: `Bản ghi lịch ở trạng thái "${ev.status || 'trống'}" (chưa được lên lịch hợp lệ).`,
         };
       }
-      if (ev.status === 'scheduled' && (!ev.scheduled_at || Number.isNaN(new Date(ev.scheduled_at).getTime()))) {
-        return {
-          passed: false,
-          reason_code: 'MISSING_SCHEDULE_EVIDENCE',
-          recommended_status: 'BLOCKED',
-          needs_reconciliation: true,
-          message: 'Bản ghi lịch thiếu thời gian dự kiến (scheduled_at) hợp lệ.',
-        };
+      if (ev.status === 'scheduled') {
+        if (!ev.scheduled_at || Number.isNaN(new Date(ev.scheduled_at).getTime())) {
+          return {
+            passed: false,
+            reason_code: 'MISSING_SCHEDULE_EVIDENCE',
+            recommended_status: 'BLOCKED',
+            needs_reconciliation: true,
+            message: 'Bản ghi lịch thiếu thời gian dự kiến (scheduled_at) hợp lệ.',
+          };
+        }
+        // H01: Unpublished scheduled post MUST carry its own immutable `scheduled_digest` — NEVER reuse `published_digest`!
+        if (!String(ev.scheduled_digest || '').trim()) {
+          return {
+            passed: false,
+            reason_code: 'MISSING_SCHEDULE_EVIDENCE',
+            recommended_status: 'BLOCKED',
+            needs_reconciliation: true,
+            message: 'Bản ghi đặt lịch thiếu scheduled_digest đúng phiên bản (không dùng published_digest cho bài chưa đăng) — giữ BLOCKED.',
+          };
+        }
       }
     }
     for (const req of requiredTargets) {
@@ -1487,7 +1673,15 @@ export function verifyTaskCompletionEvidence(
         if (req.account_id && ev.account_id !== req.account_id) return false;
         if (req.target_id && ev.target_id !== req.target_id) return false;
         if (req.content_digest) {
-          const evDigest = String(ev.content_digest || '').trim();
+          // H01: Strictly match `scheduled_digest` for scheduled posts (NEVER `published_digest`),
+          // `authorized_digest` for done browser posts, and `content_digest` ONLY for published posts!
+          const evDigest = String(
+            ev.status === 'scheduled'
+              ? ev.scheduled_digest || ''
+              : ev.channel === 'browser'
+                ? ev.authorized_digest || ''
+                : ev.content_digest || '',
+          ).trim();
           if (!evDigest || evDigest !== req.content_digest) return false;
         }
         if (req.scheduled_at) {

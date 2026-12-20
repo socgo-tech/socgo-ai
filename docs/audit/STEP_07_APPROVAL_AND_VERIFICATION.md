@@ -322,6 +322,36 @@ Sau đánh giá độc lập bản B07.3 (`36069f97716bfb9267c3071111da125e89a8e
 
 ---
 
-## 9. Quay lui an toàn & Kết luận
-- **Quay lui an toàn (bảo toàn `frontend/src/v2.css` và `PROMPT_CHAY_VA_PUSH.md`):** Dùng `git revert --no-commit <SHA>` hoặc tách nhánh từ mốc Bước 07.3 (`36069f97716bfb9267c3071111da125e89a8e5b1`) hoặc Bước 06 (`482ff11618b9d77338e85a72218e9b8e0b8edb7c`). Tuyệt đối không dùng `git reset --hard`.
-- **Kết luận Bước 07.4/48:** **PASS** toàn bộ 3 nhóm D01–D03 (TDD `12 failed | 2 passed` → `15 passed`), full regression B05–B07.4 **143/143** ca thực thi, typecheck & build 3 khối Backend/Worker/Frontend; ghi nhận trung thực **MOCK** (transport/repo cô lập), **6 ca `SKIPPED`** (PostgreSQL 16 TCP server thực tế — phân biệt rõ với PGlite WASM nhúng đã PASS trong `IT-04` & `D01-6`) và **Docker Sandbox/Playwright `BLOCKED`**. Dừng tại local chờ ChatGPT review độc lập trước khi triển khai B08.
+## 9. Hotfix Bước 07.4a/48 (4 điểm lỗi ChatGPT tái hiện từ commit `76c5cbc`)
+
+Tiếp tục trực tiếp từ commit `76c5cbcf81bf8158be7201c67cbc2179093354d7`, không mở rộng phạm vi và không thay đổi kiến trúc B07.4, xử lý trọn vẹn 4 lỗi theo TDD (`backend/test/step07_4aHotfix.test.ts`: **7 failed → 7 passed**):
+
+1. **Xác minh lịch đăng (`H01-1`, `H01-2`):**
+   - Bổ sung 4 cột bằng chứng đặt lịch bất biến `scheduled_digest`, `scheduled_approval_id`, `scheduled_account_id`, `scheduled_target_id` trên `public.social_posts` ([067_approval_execution_snapshots.sql](file:///d:/SocgoAI/socgo-ai/backend/db/067_approval_execution_snapshots.sql), `social/types.ts`).
+   - Lưu ngay `scheduled_digest` đúng phiên bản khi bài chuyển `scheduled` sau phê duyệt (`approvals.ts` `decideApproval`, `socialRouter.ts` `POST /posts/:id/approve`) và xóa sạch khi bài bị sửa nội dung/lịch đăng (`PATCH /posts/:id`), từ chối hoặc hủy.
+   - Tách bạch tuyệt đối `scheduled_digest` vs `published_digest` trong `taskEvidenceLoader.ts` và `taskVerification.ts` — cấm dùng `published_digest` để nghiệm thu bài `status='scheduled'` chưa đăng. Đã kiểm thử xuyên suốt `POST /api/social/posts` → `decideApproval` → **PGlite SQL DB** → `loadServerTaskChannelEvidences` → `verifyTaskCompletionEvidence` (`H01-1`).
+2. **Kiểm soát `output_mode` (`H02-1`, `H02-2`):**
+   - `resolveTaskOutputMode` nhận diện chính xác `"Lên lịch bài Fanpage"`, `"Lên lịch đăng bài"`, `"Đặt lịch..."`, `"Hẹn giờ..."` → `'schedule_only'`.
+   - Không tự chuyển về `'draft_only'` khi thiếu/trống dữ liệu phiếu hoặc khi phiếu có công cụ đăng bài (`facebook`/`tiktok`/`youtube`/`browser`/`social`/`fanpage`).
+   - Khóa chống hạ `output_mode` sau phê duyệt ở cả 2 lớp: `PATCH /api/tasks/:id` trả `409 OUTPUT_MODE_LOCKED_BY_APPROVAL`, và mọi cổng nghiệm thu (`tasks.ts`, `worker.ts`, `assetRepo.ts`) đều gọi `loadTaskChannelEvidencesForGate` + `stricterOutputMode(..., manifestOutputMode)` nên kể cả khi DB bị sửa trực tiếp về `draft_only`, manifest đã duyệt vẫn buộc nghiệm thu đủ điều kiện.
+3. **Xác minh đúng đích đăng Browser (`H03-1`, `H03-2`):**
+   - Bổ sung `doesFacebookPermalinkMatchTarget` đối chiếu chính xác nhóm (`/groups/<id>`), trang (`/<page>`), tài khoản (`profile.php?id=...`) hoặc ID đích.
+   - Manifest duyệt nhóm A nhưng permalink thuộc nhóm B (hoặc URL mờ `/share/p/...` không xác minh được đích) bị chặn `BLOCKED` (`EVIDENCE_MISMATCH`, `needs_reconciliation: true`) ở verifier VÀ bị chặn ngay trong `finishBrowserJob` (chuyển `'pending_review'`, `RECONCILIATION_REQUIRED`, cấm đánh dấu `'done'` và bị chặn bởi `retryBrowserJob`).
+4. **Xử lý lỗi truy vấn lượt thực thi (`H04-1`):**
+   - Chuyển `resolveLatestTaskRunBinding` sang `taskEvidenceLoader.ts` với cơ chế fail-closed tuyệt đối: lỗi DB từ `repo.listTaskRuns` trả `ok: false, lookupError: true, reason_code: 'RUN_LOOKUP_ERROR'`; danh sách rỗng hoặc lượt mới nhất không phải `succeeded` (hoặc thiếu `id`/`attempt >= 1`) trả `ok: false, reason_code: 'MISSING_VALID_TASK_RUN'`.
+   - Cả 3 cổng Reviewer (`POST /api/worker/tasks/:id/review`), AI CEO (`POST /api/worker/ceo-review/submit`) và Kho tài sản (`assetRepo.saveFromApprovedTask`) đều chặn `BLOCKED` / `0` tài sản lưu khi chưa xác minh được `run_id` và `attempt`.
+
+### Bằng chứng kiểm thử B07.4a (PASS / MOCK / SKIPPED / BLOCKED)
+- **TDD RED → GREEN (`backend/test/step07_4aHotfix.test.ts`):** `7 failed (7)` trước khi sửa → **`7 passed (7)`** sau khi sửa.
+- **Full Regression B05–B07.4a (`backend`: `npm test`):** **`11/11` test files PASS — `150 passed | 6 skipped (156)` — `0 failed`** (`44.73s`):
+  - **PASS (`150` ca):** `step07_4aHotfix` (7, gồm PGlite SQL E2E `H01-1`), `step07_4Hardening` (15, gồm PGlite SQL `D01-6` + `ffprobe` ảnh `D02-1`), `step07_3Hardening` (15), `step07_2IntegrationAndVerification` (8, gồm PGlite SQL `IT-04` + `ffprobe` MP4 `IT-06`), `step07_1ReviewFixes` (20), `step07ApprovalAndVerification` (7), `step06PolicyEngine` (21), `step05Sandbox` (16), `facebookMarketingManager` (25), `zaloPersonalize` (12), `api.test.ts` (4).
+  - **MOCK:** Toàn bộ transport ngoài chạy qua Sandbox guard / adapter giả (`0` tác động thật ra ngoài); SQL thật chạy trên PGlite WASM lưu đĩa (`IT-04`, `D01-6`, `H01-1`).
+  - **SKIPPED (`6` ca):** `api.test.ts` yêu cầu PostgreSQL 16 TCP server thực tế (`DATABASE_URL`).
+  - **BLOCKED:** Docker Sandbox & Playwright E2E tại `127.0.0.1:4100` (máy local thiếu Docker CLI).
+- **Build & Typecheck 3 khối:** Backend **PASS** · Worker **PASS** · Frontend **PASS** (`vite build` 10.96s, 0 lỗi).
+
+---
+
+## 10. Quay lui an toàn & Kết luận
+- **Quay lui an toàn (bảo toàn `frontend/src/v2.css` và `PROMPT_CHAY_VA_PUSH.md`):** Dùng `git revert --no-commit <SHA>` hoặc tách nhánh từ mốc Bước 07.4 (`76c5cbcf81bf8158be7201c67cbc2179093354d7`) hoặc Bước 06 (`482ff11618b9d77338e85a72218e9b8e0b8edb7c`). Tuyệt đối không dùng `git reset --hard`.
+- **Kết luận Hotfix Bước 07.4a/48:** **PASS** toàn bộ 4 lỗi (TDD `7 failed` → `7 passed`), full regression B05–B07.4a **150/150** ca thực thi, typecheck & build 3 khối Backend/Worker/Frontend; ghi nhận trung thực **MOCK**, **6 ca `SKIPPED`** (PostgreSQL 16 TCP server) và **Docker Sandbox/Playwright `BLOCKED`**. Dừng tại local chờ ChatGPT review độc lập.
