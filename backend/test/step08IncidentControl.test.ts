@@ -79,6 +79,7 @@ import type { Task, TaskRun } from '../src/types.js';
 const MIGRATION_067_PATH = path.resolve(__dirname, '../db/067_approval_execution_snapshots.sql');
 const MIGRATION_068_PATH = path.resolve(__dirname, '../db/068_idempotency_quota_incidents.sql');
 const MIGRATION_069_PATH = path.resolve(__dirname, '../db/069_step08_1_hardening.sql');
+const MIGRATION_070_PATH = path.resolve(__dirname, '../db/070_step08_2_hardening.sql');
 
 /**
  * Creates a real PGlite-backed pg.Pool shim with serialized connection mutex so concurrent
@@ -89,6 +90,14 @@ async function createPglitePoolHarness(pgDir: string) {
   const pg = new PGlite(pgDir);
 
   await pg.exec(`
+    CREATE TABLE IF NOT EXISTS public.company_settings (
+      company_id UUID PRIMARY KEY,
+      email_global_paused BOOLEAN NOT NULL DEFAULT FALSE,
+      email_tracking_base_url TEXT NOT NULL DEFAULT '',
+      zalo_global_paused BOOLEAN NOT NULL DEFAULT FALSE,
+      emergency_stop BOOLEAN NOT NULL DEFAULT FALSE,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
     CREATE TABLE IF NOT EXISTS public.approvals (
       id UUID PRIMARY KEY,
       company_id UUID NOT NULL,
@@ -166,6 +175,7 @@ async function createPglitePoolHarness(pgDir: string) {
   await pg.exec(fs.readFileSync(MIGRATION_067_PATH, 'utf8'));
   await pg.exec(fs.readFileSync(MIGRATION_068_PATH, 'utf8'));
   await pg.exec(fs.readFileSync(MIGRATION_069_PATH, 'utf8'));
+  await pg.exec(fs.readFileSync(MIGRATION_070_PATH, 'utf8'));
 
   // Serialize transactional connections (equivalent to pg.Pool max=1) so BEGIN/COMMIT never interleave
   let queue = Promise.resolve();
@@ -1181,7 +1191,7 @@ describe('SOCGO AI CEO 2.0 — Step 08/48 (Idempotency, Quota, Incidents, Reconc
         evidence: {
           evidence_type: 'provider_dashboard_check',
           provider_check_ref: 'zalo-thread-uid_stale_01-verified-absent',
-          checked_at: '2026-12-20T10:05:00Z',
+          checked_at: new Date(Date.now() + 2000).toISOString(),
         },
       });
       const authGrant = await authorizeIncidentRetry({
@@ -1700,7 +1710,7 @@ describe('SOCGO AI CEO 2.0 — Step 08/48 (Idempotency, Quota, Incidents, Reconc
           evidence: {
             evidence_type: 'provider_dashboard_check',
             provider_check_ref: 'fb-page-103234235617073-feed-checked-absent',
-            checked_at: '2026-12-20T10:10:00Z',
+            checked_at: new Date(Date.now() + 2000).toISOString(),
           },
         });
       expect(recRes.status).toBe(200);
@@ -1790,7 +1800,7 @@ describe('SOCGO AI CEO 2.0 — Step 08/48 (Idempotency, Quota, Incidents, Reconc
           evidence: {
             evidence_type: 'provider_delivery_log',
             provider_check_ref: 'smtp-sent-folder-verified-123',
-            checked_at: '2026-12-20T10:15:00Z',
+            checked_at: new Date(Date.now() + 2000).toISOString(),
           },
         });
       expect(recSentRes.status).toBe(200);

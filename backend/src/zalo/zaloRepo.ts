@@ -37,14 +37,22 @@ class ZaloRepository {
 
   // ---- Global Pause Flag ----
   async getGlobalPaused(): Promise<boolean> {
-    const cid = await this.ensureCompanyId();
-    const sb = this.getClient();
-    const { data } = await sb
-      .from('company_settings')
-      .select('zalo_global_paused')
-      .eq('company_id', cid)
-      .maybeSingle();
-    return Boolean(data?.zalo_global_paused);
+    try {
+      const res = await getPool().query<{ zalo_global_paused?: boolean }>(
+        `SELECT zalo_global_paused
+           FROM public.company_settings
+          WHERE company_id = $1
+          LIMIT 1`,
+        [this.companyId],
+      );
+      return Boolean(res.rows[0]?.zalo_global_paused);
+    } catch (err) {
+      throw new AppError(
+        `Không xác minh được trạng thái tạm dừng kênh Zalo (PAUSE_STATE_UNVERIFIED): ${err instanceof Error ? err.message : String(err)}`,
+        503,
+        'PAUSE_STATE_UNVERIFIED',
+      );
+    }
   }
 
   async setGlobalPaused(paused: boolean): Promise<boolean> {

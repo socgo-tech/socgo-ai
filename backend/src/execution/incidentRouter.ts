@@ -71,6 +71,7 @@ const evidenceSchema = z.object({
   checked_at: z.string().trim().min(10).max(80),
   summary: z.string().trim().max(500).optional(),
   provider_status: z.string().trim().max(120).optional(),
+  verification_source: z.enum(['provider_api_verified', 'manual_director_attestation']).optional(),
 });
 
 const reconcileSchema = z.object({

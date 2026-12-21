@@ -14,11 +14,14 @@ import {
   buildExecutionSnapshot,
   computeExecutionSnapshotDigest,
   detectInternalInstructionsInSnapshot,
+  isUuidString,
   resolveStoredApprovalRecord,
   type StoredApprovalRecord,
 } from '../policy/approvalBinding.js';
 import {
+  mergeStrictQuotaRules,
   runControlledExternalExecution,
+  type ExecutionMode,
   type ExecutionQuotaRules,
 } from '../execution/idempotencyEngine.js';
 import { readEmergencyStopState, type EmergencyStopState } from '../emergency/emergencyService.js';
@@ -247,13 +250,35 @@ export async function sendAccountEmail(params: {
       retryGrantId?: string;
       retryGrantToken?: string;
       allowAuthorizedRetry?: boolean;
+      expectedIdempotencyId?: string;
+      expectedIdempotencyKey?: string;
+      expectedSourceAttemptNo?: number;
+      executionModeOverride?: ExecutionMode;
       transportOverride?: (mail: Record<string, unknown>) => Promise<{ messageId?: string }>;
     };
   };
 }): Promise<{ messageId: string }> {
+  const isTestEnv = Boolean(process.env.VITEST) || process.env.NODE_ENV === 'test';
+  const readLiveEmailPausedFailClosed = async (): Promise<boolean> => {
+    try {
+      const s = await emailRepo.getEmailSettings();
+      return Boolean(s.email_global_paused);
+    } catch (err) {
+      if (!config.databaseUrl && isTestEnv && /DATABASE_URL/i.test(String(err))) {
+        return false;
+      }
+      throw new AppError(
+        `Chặn gửi email (PAUSE_STATE_UNVERIFIED): Không xác minh được trạng thái tạm dừng kênh Email (${err instanceof Error ? err.message : String(err)}).`,
+        503,
+        'PAUSE_STATE_UNVERIFIED',
+      );
+    }
+  };
+
   // Step 06 & 07.1/48: Backend Policy Engine + MANDATORY Version-Bound Approval + Leak Check BEFORE SMTP
   const emergencyState: EmergencyStopState =
-    params.policyContext?.emergencyStopStateOverride ?? (await readEmergencyStopState()).state;
+    (isTestEnv ? params.policyContext?.emergencyStopStateOverride : undefined) ??
+    (await readEmergencyStopState()).state;
 
   const accountCompanyId = String(params.account?.company_id || '').trim();
   const emailAccStatus = String(params.account?.status || '').toLowerCase();
@@ -276,9 +301,8 @@ export async function sendAccountEmail(params: {
       'PERMISSION_REVOKED',
     );
   }
-  // B08.1: Enforce live channel-level pause across ALL entry points (manual, scheduler, auto-reply, retry!)
-  const emailGlobalSettings = await emailRepo.getEmailSettings().catch(() => null);
-  if (emailGlobalSettings?.email_global_paused) {
+  // B08.2 (F05): Fail-closed live channel-level pause check across ALL entry points (manual, scheduler, auto-reply, retry!)
+  if (await readLiveEmailPausedFailClosed()) {
     throw new AppError(
       'Chặn gửi email (CHANNEL_PAUSED): Kênh Email đang ở trạng thái tạm dừng toàn cục.',
       409,
@@ -399,18 +423,18 @@ export async function sendAccountEmail(params: {
       ? `${params.policyContext.entityType || 'email'}:${params.policyContext.entityId}:to:${params.to.toLowerCase()}`
       : `direct_email:${params.to.toLowerCase()}:${approvalDigest.slice(0, 16)}`);
 
-  // B08.1: Never let callers bypass account daily quota by omitting `executionControl.quota`!
+  // B08.2 (F08): Server-authoritative daily quota — callers can ONLY tighten, NEVER raise or bypass (especially 0!)
   const derivedAccountLimit =
     typeof params.account.daily_limit === 'number' && Number.isFinite(params.account.daily_limit)
       ? params.account.daily_limit
       : undefined;
-  const effectiveQuota: ExecutionQuotaRules | undefined =
-    execCtrl?.quota || derivedAccountLimit !== undefined
-      ? {
-          ...(derivedAccountLimit !== undefined ? { accountDailyLimit: derivedAccountLimit } : {}),
-          ...(execCtrl?.quota || {}),
-        }
-      : undefined;
+  const effectiveQuota = mergeStrictQuotaRules(
+    derivedAccountLimit !== undefined ? { accountDailyLimit: derivedAccountLimit } : undefined,
+    execCtrl?.quota,
+  );
+  const effectiveExecMode: ExecutionMode | undefined =
+    execCtrl?.executionModeOverride ??
+    (guard.decision === 'SIMULATED' && !execCtrl?.transportOverride ? 'simulated' : undefined);
 
   return runControlledExternalExecution<{ messageId: string }>({
     companyId: accountCompanyId,
@@ -430,16 +454,52 @@ export async function sendAccountEmail(params: {
     retryGrantId: execCtrl?.retryGrantId,
     retryGrantToken: execCtrl?.retryGrantToken,
     allowAuthorizedRetry: execCtrl?.allowAuthorizedRetry,
-    emergencyStopStateOverride: params.policyContext?.emergencyStopStateOverride,
+    expectedIdempotencyId: execCtrl?.expectedIdempotencyId,
+    expectedIdempotencyKey: execCtrl?.expectedIdempotencyKey,
+    expectedSourceAttemptNo: execCtrl?.expectedSourceAttemptNo,
+    executionModeOverride: effectiveExecMode,
+    retryContext: {
+      to: params.to.toLowerCase(),
+      subject: params.subject,
+      html: params.html,
+      text: params.text ?? '',
+      mediaRefs: params.mediaRefs || [],
+      action,
+      scheduledAt: params.policyContext?.scheduledAt ?? null,
+    },
+    emergencyStopStateOverride: isTestEnv ? params.policyContext?.emergencyStopStateOverride : undefined,
     reverifyBeforeSend: async () => {
-      const liveSet = await emailRepo.getEmailSettings().catch(() => null);
-      if (liveSet?.email_global_paused) {
+      if (await readLiveEmailPausedFailClosed()) {
         return {
           ok: false,
           code: 'CHANNEL_PAUSED',
           message: 'Kênh Email vừa chuyển sang tạm dừng ngay trước lúc gửi.',
           statusCode: 409,
         };
+      }
+      if (!isTestEnv || isUuidString(params.account.id)) {
+        const liveAcc = await emailRepo.getAccount(params.account.id);
+        const st = String(liveAcc?.status || '').toLowerCase();
+        if (!liveAcc || liveAcc.company_id !== accountCompanyId || ['disabled', 'error', 'paused'].includes(st)) {
+          return {
+            ok: false,
+            code: 'ACCOUNT_PAUSED',
+            message: `Tài khoản Email đã thay đổi trạng thái (${st || 'missing'}) ngay trước lúc gửi.`,
+            statusCode: 403,
+          };
+        }
+      }
+      const apprId = params.policyContext?.approvalId;
+      if (apprId && !params.policyContext?.approvedRecordOverride) {
+        const liveAppr = await resolveStoredApprovalRecord(apprId);
+        if (!liveAppr || liveAppr.status !== 'approved' || liveAppr.digest !== approvalDigest) {
+          return {
+            ok: false,
+            code: 'APPROVAL_VERSION_MISMATCH',
+            message: 'Phê duyệt Email đã bị thu hồi hoặc không còn khớp phiên bản ngay trước lúc gửi.',
+            statusCode: 403,
+          };
+        }
       }
       return { ok: true };
     },

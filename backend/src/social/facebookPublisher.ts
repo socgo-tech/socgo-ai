@@ -35,12 +35,15 @@ import {
 import {
   computeExecutionSnapshotDigest,
   detectInternalInstructionsInSnapshot,
+  isUuidString,
   resolveStoredApprovalRecord,
   verifyLocalFilesMatchSnapshot,
   type StoredApprovalRecord,
 } from '../policy/approvalBinding.js';
 import {
+  mergeStrictQuotaRules,
   runControlledExternalExecution,
+  type ExecutionMode,
   type ExecutionQuotaRules,
 } from '../execution/idempotencyEngine.js';
 import { buildFacebookPostExecutionSnapshot } from '../policy/executionSnapshotBuilders.js';
@@ -268,6 +271,10 @@ export async function publishToPage(
       retryGrantId?: string;
       retryGrantToken?: string;
       allowAuthorizedRetry?: boolean;
+      expectedIdempotencyId?: string;
+      expectedIdempotencyKey?: string;
+      expectedSourceAttemptNo?: number;
+      executionModeOverride?: ExecutionMode;
       runMockAdapter?: boolean;
     };
   },
@@ -382,13 +389,15 @@ export async function publishToPage(
     typeof acc.daily_post_limit === 'number' && Number.isFinite(acc.daily_post_limit)
       ? acc.daily_post_limit
       : undefined;
-  const effectiveQuota: ExecutionQuotaRules | undefined =
-    execCtrl?.quota || derivedAccountLimit !== undefined
-      ? {
-          ...(derivedAccountLimit !== undefined ? { accountDailyLimit: derivedAccountLimit } : {}),
-          ...(execCtrl?.quota || {}),
-        }
-      : undefined;
+  const effectiveQuota = mergeStrictQuotaRules(
+    derivedAccountLimit !== undefined ? { accountDailyLimit: derivedAccountLimit } : undefined,
+    execCtrl?.quota,
+  );
+  const isTestEnv = Boolean(process.env.VITEST) || process.env.NODE_ENV === 'test';
+  const effectiveExecMode: ExecutionMode | undefined =
+    execCtrl?.executionModeOverride ??
+    (guard.decision === 'SIMULATED' && !execCtrl?.runMockAdapter ? 'simulated' : undefined);
+  const effectiveApprovalId = policyContext?.approvalId ?? post.approval_id ?? null;
 
   return runControlledExternalExecution({
     companyId: ownerCompanyId,
@@ -397,7 +406,7 @@ export async function publishToPage(
     senderAccountId: acc.id,
     targetId: pageTargetId,
     taskId: post.source_task_id ?? null,
-    approvalId: policyContext?.approvalId ?? post.approval_id ?? null,
+    approvalId: effectiveApprovalId,
     approvalDigest: executedDigest,
     entityType: 'social_post',
     entityId: post.id,
@@ -408,15 +417,61 @@ export async function publishToPage(
     retryGrantId: execCtrl?.retryGrantId,
     retryGrantToken: execCtrl?.retryGrantToken,
     allowAuthorizedRetry: execCtrl?.allowAuthorizedRetry,
-    emergencyStopStateOverride: emergencyRes.state,
+    expectedIdempotencyId: execCtrl?.expectedIdempotencyId,
+    expectedIdempotencyKey: execCtrl?.expectedIdempotencyKey,
+    expectedSourceAttemptNo: execCtrl?.expectedSourceAttemptNo,
+    executionModeOverride: effectiveExecMode,
+    // B08.2 (F02): NEVER pass captured `emergencyRes.state` as override! Runner MUST read LIVE emergency state!
     reverifyBeforeSend: async () => {
-      if (isFacebookWorkerPaused() || acc.connection_status === 'PAUSED' || acc.enabled === false) {
+      if (isFacebookWorkerPaused()) {
         return {
           ok: false,
           code: 'CHANNEL_PAUSED',
-          message: 'Kênh/Fanpage Facebook vừa chuyển sang trạng thái tạm dừng ngay trước lúc đăng.',
+          message: 'Facebook Publishing Worker đang tạm dừng ngay trước lúc đăng.',
           statusCode: 409,
         };
+      }
+      // Reload LIVE account & post from DB (always in prod; and in tests for UUID entities!)
+      let liveAcc = acc;
+      let livePost = post;
+      if (!isTestEnv || isUuidString(acc.id)) {
+        liveAcc = await socialRepo.getAccount(acc.id);
+      }
+      if (!liveAcc || liveAcc.enabled === false || liveAcc.connection_status === 'PAUSED' || liveAcc.status === 'restricted') {
+        return {
+          ok: false,
+          code: 'ACCOUNT_PAUSED',
+          message: 'Fanpage Facebook vừa chuyển sang trạng thái tạm dừng hoặc bị tắt ngay trước lúc đăng.',
+          statusCode: 409,
+        };
+      }
+      if (!isTestEnv || isUuidString(post.id)) {
+        livePost = await socialRepo.getPost(post.id);
+        const liveSnap = buildFacebookPostExecutionSnapshot({
+          accountId: liveAcc.id,
+          pageId: String(liveAcc.platform_account_id || liveAcc.id).trim(),
+          post: livePost,
+        });
+        const liveDigest = computeExecutionSnapshotDigest(liveSnap);
+        if (liveDigest !== executedDigest) {
+          return {
+            ok: false,
+            code: 'APPROVAL_VERSION_MISMATCH',
+            message: 'Nội dung/tệp bài đăng Facebook đã bị thay đổi sau khi giữ slot — chặn đăng (fail-closed).',
+            statusCode: 403,
+          };
+        }
+      }
+      if (effectiveApprovalId && !policyContext?.approvedRecordOverride) {
+        const liveAppr = await resolveStoredApprovalRecord(effectiveApprovalId);
+        if (!liveAppr || liveAppr.status !== 'approved' || liveAppr.digest !== executedDigest) {
+          return {
+            ok: false,
+            code: 'APPROVAL_VERSION_MISMATCH',
+            message: 'Phê duyệt bài đăng Facebook đã bị thu hồi hoặc lệch phiên bản ngay trước lúc đăng.',
+            statusCode: 403,
+          };
+        }
       }
       return { ok: true };
     },

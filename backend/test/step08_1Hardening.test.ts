@@ -68,11 +68,20 @@ import type { FacebookGraphClient } from '../src/social/facebookGraphClient.js';
 const MIGRATION_067 = path.resolve(__dirname, '../db/067_approval_execution_snapshots.sql');
 const MIGRATION_068 = path.resolve(__dirname, '../db/068_idempotency_quota_incidents.sql');
 const MIGRATION_069 = path.resolve(__dirname, '../db/069_step08_1_hardening.sql');
+const MIGRATION_070 = path.resolve(__dirname, '../db/070_step08_2_hardening.sql');
 
 async function createPgliteHarness(pgDir: string) {
   const { PGlite } = await import('@electric-sql/pglite');
   const pg = new PGlite(pgDir);
   await pg.exec(`
+    CREATE TABLE IF NOT EXISTS public.company_settings (
+      company_id UUID PRIMARY KEY,
+      email_global_paused BOOLEAN NOT NULL DEFAULT FALSE,
+      email_tracking_base_url TEXT NOT NULL DEFAULT '',
+      zalo_global_paused BOOLEAN NOT NULL DEFAULT FALSE,
+      emergency_stop BOOLEAN NOT NULL DEFAULT FALSE,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
     CREATE TABLE IF NOT EXISTS public.approvals (
       id UUID PRIMARY KEY,
       company_id UUID NOT NULL,
@@ -151,6 +160,9 @@ async function createPgliteHarness(pgDir: string) {
   if (fs.existsSync(MIGRATION_069)) {
     await pg.exec(fs.readFileSync(MIGRATION_069, 'utf8'));
   }
+  if (fs.existsSync(MIGRATION_070)) {
+    await pg.exec(fs.readFileSync(MIGRATION_070, 'utf8'));
+  }
 
   let queue = Promise.resolve();
   const acquireLock = (): Promise<() => void> => {
@@ -192,14 +204,18 @@ async function createPgliteHarness(pgDir: string) {
 const VALID_NOT_SENT_PROOF = {
   evidence_type: 'provider_delivery_log' as const,
   provider_check_ref: 'smtp-log-2026-12-21-001',
-  checked_at: '2026-12-21T02:00:00Z',
+  get checked_at() {
+    return new Date(Date.now() + 2000).toISOString();
+  },
   summary: 'Kiểm tra SMTP/Provider sent logs xác nhận không có message-id xuất đi.',
 };
 
 const VALID_SENT_PROOF = {
   evidence_type: 'provider_message_id' as const,
   provider_check_ref: 'fb-graph-post-103234235617073_999',
-  checked_at: '2026-12-21T02:05:00Z',
+  get checked_at() {
+    return new Date(Date.now() + 2000).toISOString();
+  },
   summary: 'Xác minh bài viết đã hiển thị trên Fanpage.',
 };
 

@@ -161,7 +161,10 @@ export async function handleAutoReplyForInbound(
           businessRunKey: `email_auto_reply:${thread.id}:msg:${inbound.messageId || inbound.fromEmail}`,
           workerId: 'email-auto-reply',
           quota: {
-            accountDailyLimit: account.daily_limit || 50,
+            accountDailyLimit:
+              typeof account.daily_limit === 'number' && Number.isFinite(account.daily_limit)
+                ? account.daily_limit
+                : 0,
           },
         },
       },

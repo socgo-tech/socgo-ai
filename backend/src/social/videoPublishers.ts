@@ -26,13 +26,16 @@ import {
 import {
   computeExecutionSnapshotDigest,
   detectInternalInstructionsInSnapshot,
+  isUuidString,
   resolveStoredApprovalRecord,
   verifyLocalFilesMatchSnapshot,
   type StoredApprovalRecord,
 } from '../policy/approvalBinding.js';
 import { buildVideoPostExecutionSnapshot } from '../policy/executionSnapshotBuilders.js';
 import {
+  mergeStrictQuotaRules,
   runControlledExternalExecution,
+  type ExecutionMode,
   type ExecutionQuotaRules,
 } from '../execution/idempotencyEngine.js';
 import { decideSideEffect } from '../sandbox/executionGuard.js';
@@ -438,6 +441,58 @@ async function enforceVideoPublishPolicy(
   return { simulated: null, executedDigest };
 }
 
+async function reverifyVideoLiveBeforeSend(params: {
+  platform: 'youtube' | 'tiktok';
+  acc: SocialAccount;
+  post: SocialPost;
+  executedDigest: string;
+  approvalId?: string | null;
+  hasApprovedOverride?: boolean;
+}): Promise<{ ok: true } | { ok: false; code: string; message: string; statusCode?: number }> {
+  const isTestEnv = Boolean(process.env.VITEST) || process.env.NODE_ENV === 'test';
+  let liveAcc = params.acc;
+  if (!isTestEnv || isUuidString(params.acc.id)) {
+    liveAcc = await socialRepo.getAccount(params.acc.id);
+  }
+  if (!liveAcc || liveAcc.enabled === false || liveAcc.status === 'restricted' || liveAcc.connection_status === 'PAUSED') {
+    return {
+      ok: false,
+      code: 'ACCOUNT_PAUSED',
+      message: `Tài khoản ${params.platform} đang tạm dừng hoặc bị tắt ngay trước lúc tải video.`,
+      statusCode: 409,
+    };
+  }
+  if (!isTestEnv || isUuidString(params.post.id)) {
+    const livePost = await socialRepo.getPost(params.post.id);
+    const liveSnap = buildVideoPostExecutionSnapshot({
+      platform: params.platform,
+      accountId: liveAcc.id,
+      channelId: String(liveAcc.platform_account_id || liveAcc.id),
+      post: livePost,
+    });
+    if (computeExecutionSnapshotDigest(liveSnap) !== params.executedDigest) {
+      return {
+        ok: false,
+        code: 'APPROVAL_VERSION_MISMATCH',
+        message: `Bài đăng ${params.platform} đã bị thay đổi sau khi giữ slot — chặn tải lên.`,
+        statusCode: 403,
+      };
+    }
+  }
+  if (params.approvalId && !params.hasApprovedOverride) {
+    const liveAppr = await resolveStoredApprovalRecord(params.approvalId);
+    if (!liveAppr || liveAppr.status !== 'approved' || liveAppr.digest !== params.executedDigest) {
+      return {
+        ok: false,
+        code: 'APPROVAL_VERSION_MISMATCH',
+        message: `Phê duyệt ${params.platform} đã bị thu hồi hoặc lệch phiên bản ngay trước lúc tải lên.`,
+        statusCode: 403,
+      };
+    }
+  }
+  return { ok: true };
+}
+
 export async function publishYouTube(
   acc: SocialAccount,
   post: SocialPost,
@@ -454,6 +509,10 @@ export async function publishYouTube(
       retryGrantId?: string;
       retryGrantToken?: string;
       allowAuthorizedRetry?: boolean;
+      expectedIdempotencyId?: string;
+      expectedIdempotencyKey?: string;
+      expectedSourceAttemptNo?: number;
+      executionModeOverride?: ExecutionMode;
       uploadOverride?: () => Promise<PublishResult>;
     };
   },
@@ -466,13 +525,11 @@ export async function publishYouTube(
     typeof acc.daily_post_limit === 'number' && Number.isFinite(acc.daily_post_limit)
       ? acc.daily_post_limit
       : undefined;
-  const effectiveQuota: ExecutionQuotaRules | undefined =
-    execCtrl?.quota || derivedAccountLimit !== undefined
-      ? {
-          ...(derivedAccountLimit !== undefined ? { accountDailyLimit: derivedAccountLimit } : {}),
-          ...(execCtrl?.quota || {}),
-        }
-      : undefined;
+  const effectiveQuota = mergeStrictQuotaRules(
+    derivedAccountLimit !== undefined ? { accountDailyLimit: derivedAccountLimit } : undefined,
+    execCtrl?.quota,
+  );
+  const effectiveApprovalId = policyContext?.approvalId ?? post.approval_id ?? null;
 
   return runControlledExternalExecution<PublishResult>({
     companyId: acc.company_id || config.defaultCompanyId,
@@ -481,7 +538,7 @@ export async function publishYouTube(
     senderAccountId: acc.id,
     targetId: String(acc.platform_account_id || acc.id),
     taskId: post.source_task_id ?? null,
-    approvalId: policyContext?.approvalId ?? post.approval_id ?? null,
+    approvalId: effectiveApprovalId,
     approvalDigest: executedDigest,
     entityType: 'social_post',
     entityId: post.id,
@@ -492,6 +549,20 @@ export async function publishYouTube(
     retryGrantId: execCtrl?.retryGrantId,
     retryGrantToken: execCtrl?.retryGrantToken,
     allowAuthorizedRetry: execCtrl?.allowAuthorizedRetry,
+    expectedIdempotencyId: execCtrl?.expectedIdempotencyId,
+    expectedIdempotencyKey: execCtrl?.expectedIdempotencyKey,
+    expectedSourceAttemptNo: execCtrl?.expectedSourceAttemptNo,
+    executionModeOverride:
+      execCtrl?.executionModeOverride ?? (gate.simulated && !execCtrl?.uploadOverride ? 'simulated' : undefined),
+    reverifyBeforeSend: () =>
+      reverifyVideoLiveBeforeSend({
+        platform: 'youtube',
+        acc,
+        post,
+        executedDigest,
+        approvalId: effectiveApprovalId,
+        hasApprovedOverride: Boolean(policyContext?.approvedRecordOverride),
+      }),
     fromCachedResult: (cached, rec) => ({
       done: cached.done !== false,
       external_id: String(cached.external_id || rec.external_id || ''),
@@ -704,6 +775,10 @@ export async function publishTikTok(
       retryGrantId?: string;
       retryGrantToken?: string;
       allowAuthorizedRetry?: boolean;
+      expectedIdempotencyId?: string;
+      expectedIdempotencyKey?: string;
+      expectedSourceAttemptNo?: number;
+      executionModeOverride?: ExecutionMode;
       uploadOverride?: () => Promise<PublishResult>;
     };
   },
@@ -716,13 +791,11 @@ export async function publishTikTok(
     typeof acc.daily_post_limit === 'number' && Number.isFinite(acc.daily_post_limit)
       ? acc.daily_post_limit
       : undefined;
-  const effectiveQuota: ExecutionQuotaRules | undefined =
-    execCtrl?.quota || derivedAccountLimit !== undefined
-      ? {
-          ...(derivedAccountLimit !== undefined ? { accountDailyLimit: derivedAccountLimit } : {}),
-          ...(execCtrl?.quota || {}),
-        }
-      : undefined;
+  const effectiveQuota = mergeStrictQuotaRules(
+    derivedAccountLimit !== undefined ? { accountDailyLimit: derivedAccountLimit } : undefined,
+    execCtrl?.quota,
+  );
+  const effectiveApprovalId = policyContext?.approvalId ?? post.approval_id ?? null;
 
   return runControlledExternalExecution<PublishResult>({
     companyId: acc.company_id || config.defaultCompanyId,
@@ -731,7 +804,7 @@ export async function publishTikTok(
     senderAccountId: acc.id,
     targetId: String(acc.platform_account_id || acc.id),
     taskId: post.source_task_id ?? null,
-    approvalId: policyContext?.approvalId ?? post.approval_id ?? null,
+    approvalId: effectiveApprovalId,
     approvalDigest: executedDigest,
     entityType: 'social_post',
     entityId: post.id,
@@ -742,6 +815,20 @@ export async function publishTikTok(
     retryGrantId: execCtrl?.retryGrantId,
     retryGrantToken: execCtrl?.retryGrantToken,
     allowAuthorizedRetry: execCtrl?.allowAuthorizedRetry,
+    expectedIdempotencyId: execCtrl?.expectedIdempotencyId,
+    expectedIdempotencyKey: execCtrl?.expectedIdempotencyKey,
+    expectedSourceAttemptNo: execCtrl?.expectedSourceAttemptNo,
+    executionModeOverride:
+      execCtrl?.executionModeOverride ?? (gate.simulated && !execCtrl?.uploadOverride ? 'simulated' : undefined),
+    reverifyBeforeSend: () =>
+      reverifyVideoLiveBeforeSend({
+        platform: 'tiktok',
+        acc,
+        post,
+        executedDigest,
+        approvalId: effectiveApprovalId,
+        hasApprovedOverride: Boolean(policyContext?.approvedRecordOverride),
+      }),
     fromCachedResult: (cached, rec) => ({
       done: Boolean(cached.done),
       external_id: String(cached.external_id || rec.external_id || ''),
@@ -877,7 +964,7 @@ async function refreshTikTokStats(acc: SocialAccount, posts: SocialPost[]): Prom
 }
 
 // ---------------------------------------------------------------- bộ đăng chung
-interface PublishResult {
+export interface PublishResult {
   done: boolean; // false = nền tảng còn xử lý (TikTok)
   external_id: string;
   url: string;

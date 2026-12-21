@@ -1,4 +1,4 @@
-import { pgDb, type PgClient } from '../db/pgClient.js';
+import { getPool, pgDb, type PgClient } from '../db/pgClient.js';
 import { config } from '../config.js';
 import { AppError } from '../utils/errors.js';
 import { decryptSessionData, encryptSessionData } from '../zalo/crypto.js';
@@ -50,17 +50,26 @@ class EmailRepository {
 
   // ---- Global Flags & Tracking URL ----
   async getEmailSettings(): Promise<{ email_global_paused: boolean; email_tracking_base_url: string }> {
-    const res = await this.db()
-      .from('company_settings')
-      .select('email_global_paused, email_tracking_base_url')
-      .eq('company_id', this.companyId)
-      .maybeSingle();
-    if (res.error) return { email_global_paused: false, email_tracking_base_url: '' };
-    return {
-      email_global_paused: Boolean((res.data as { email_global_paused?: boolean } | null)?.email_global_paused),
-      email_tracking_base_url:
-        ((res.data as { email_tracking_base_url?: string } | null)?.email_tracking_base_url || '').trim(),
-    };
+    try {
+      const res = await getPool().query<{ email_global_paused?: boolean; email_tracking_base_url?: string }>(
+        `SELECT email_global_paused, email_tracking_base_url
+           FROM public.company_settings
+          WHERE company_id = $1
+          LIMIT 1`,
+        [this.companyId],
+      );
+      const row = res.rows[0] || null;
+      return {
+        email_global_paused: Boolean(row?.email_global_paused),
+        email_tracking_base_url: String(row?.email_tracking_base_url || '').trim(),
+      };
+    } catch (err) {
+      throw new AppError(
+        `Không xác minh được trạng thái tạm dừng kênh Email (PAUSE_STATE_UNVERIFIED): ${err instanceof Error ? err.message : String(err)}`,
+        503,
+        'PAUSE_STATE_UNVERIFIED',
+      );
+    }
   }
 
   async setEmailSettings(patch: {

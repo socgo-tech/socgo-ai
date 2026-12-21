@@ -25,9 +25,10 @@ import {
 import { buildBrowserJobExecutionSnapshot } from '../policy/executionSnapshotBuilders.js';
 import { doesFacebookPermalinkMatchTarget } from '../policy/taskVerification.js';
 import {
-  acquireExecutionSlot,
+  acquireExecutionSlotInPgTx,
   buildServerIdempotencyKey,
-  completeExecutionSlot,
+  completeExecutionSlotInPgTx,
+  hashExecutionToken,
 } from '../execution/idempotencyEngine.js';
 import { recordExecutionIncident } from '../execution/incidentService.js';
 import type { VerifiedWorkerScope } from '../middleware/workerAuth.js';
@@ -67,6 +68,8 @@ export interface BrowserJob {
   idempotency_key?: string;
   idempotency_record_id?: string | null;
   execution_token?: string;
+  execution_token_hash?: string;
+  pending_retry_grant_id?: string | null;
   started_at: string | null;
   finished_at: string | null;
   created_at: string;
@@ -387,23 +390,68 @@ export async function claimBrowserJob(
   );
   for (const j of stale.rows) {
     await refreshPostFromJobs(j.post_id).catch(() => undefined);
-    await recordExecutionIncident({
-      companyId: COMPANY,
-      idempotencyKey: j.idempotency_key || `browser_job:${j.id}`,
-      channel: 'browser',
-      action: 'facebook.browser_post',
-      approvalId: j.approval_id ?? null,
-      entityType: 'social_browser_job',
-      entityId: j.id,
-      senderAccountId: j.account_id || '',
-      targetId: j.target_url || j.target_id || '',
-      attemptNo: j.attempts || 1,
-      executionState: 'pending_reconciliation',
-      severity: 'high',
-      reasonCode: 'BROWSER_JOB_STALE_TIMEOUT',
-      summary: j.error_msg || 'Job trình duyệt quá thời gian không thấy kết quả — chuyển đối soát.',
-      evidence: { post_id: j.post_id, claimed_digest: j.claimed_digest || '', authorized_digest: j.authorized_digest || '' },
-    }).catch(() => undefined);
+    // Sync linked execution ledger & record durable incident/outbox (NEVER swallow silently!)
+    if (j.idempotency_key && (j.execution_token_hash || j.execution_token)) {
+      const staleClient = await pool.connect();
+      try {
+        await staleClient.query('BEGIN');
+        await completeExecutionSlotInPgTx(staleClient, {
+          companyId: COMPANY,
+          idempotencyKey: j.idempotency_key,
+          executionToken: j.execution_token || '',
+          executionTokenHash: j.execution_token_hash || (j.execution_token ? hashExecutionToken(j.execution_token) : ''),
+          status: 'unknown_result',
+          errorCode: 'BROWSER_JOB_STALE_TIMEOUT',
+          errorMessage: j.error_msg || 'Job trình duyệt quá thời gian không thấy kết quả — chuyển đối soát.',
+          evidence: { post_id: j.post_id, claimed_digest: j.claimed_digest || '', authorized_digest: j.authorized_digest || '' },
+        });
+        await staleClient.query('COMMIT');
+      } catch (err) {
+        await staleClient.query('ROLLBACK').catch(() => undefined);
+        await recordExecutionIncident({
+          companyId: COMPANY,
+          idempotencyKey: j.idempotency_key || `browser_job:${j.id}`,
+          channel: 'browser',
+          action: 'facebook.browser_post',
+          approvalId: j.approval_id ?? null,
+          entityType: 'social_browser_job',
+          entityId: j.id,
+          senderAccountId: j.account_id || '',
+          targetId: j.target_url || j.target_id || '',
+          attemptNo: j.attempts || 1,
+          executionState: 'pending_reconciliation',
+          severity: 'high',
+          reasonCode: 'BROWSER_JOB_STALE_TIMEOUT',
+          summary: j.error_msg || 'Job trình duyệt quá thời gian không thấy kết quả — chuyển đối soát.',
+          evidence: {
+            post_id: j.post_id,
+            claimed_digest: j.claimed_digest || '',
+            authorized_digest: j.authorized_digest || '',
+            sync_err: err instanceof Error ? err.message : String(err),
+          },
+        });
+      } finally {
+        staleClient.release();
+      }
+    } else {
+      await recordExecutionIncident({
+        companyId: COMPANY,
+        idempotencyKey: j.idempotency_key || `browser_job:${j.id}`,
+        channel: 'browser',
+        action: 'facebook.browser_post',
+        approvalId: j.approval_id ?? null,
+        entityType: 'social_browser_job',
+        entityId: j.id,
+        senderAccountId: j.account_id || '',
+        targetId: j.target_url || j.target_id || '',
+        attemptNo: j.attempts || 1,
+        executionState: 'pending_reconciliation',
+        severity: 'high',
+        reasonCode: 'BROWSER_JOB_STALE_TIMEOUT',
+        summary: j.error_msg || 'Job trình duyệt quá thời gian không thấy kết quả — chuyển đối soát.',
+        evidence: { post_id: j.post_id, claimed_digest: j.claimed_digest || '', authorized_digest: j.authorized_digest || '' },
+      });
+    }
   }
 
   const running = await pool.query(`SELECT 1 FROM social_browser_jobs WHERE company_id=$1 AND status='running' LIMIT 1`, [COMPANY]);
@@ -685,28 +733,50 @@ export async function finishBrowserJob(
     }
     if (job.lease_state === 'EXPIRED' || dbLeaseExpired) {
       const expMsg = 'Lượt giao việc (DB lease) đã quá hạn — chuyển đối soát (RECONCILIATION_REQUIRED), không tự đăng lại.';
-      const expUpd = await pool.query(
-        `UPDATE social_browser_jobs
-            SET status='pending_review', lease_state='EXPIRED', error_msg=$2, finished_at=now(), updated_at=now()
-          WHERE id=$1 AND company_id=$3 AND status='running'
-            AND claim_token_hash=$4 AND lease_owner_scope=$5
-            AND lease_attempt=attempts AND COALESCE(lease_generation, 0)=$6
-          RETURNING id`,
-        [id, expMsg, COMPANY, dbClaimTokenHash, workerScope.serviceScope, Number(job.lease_generation || 0)],
-      );
-      if (expUpd.rowCount) {
-        await refreshPostFromJobs(job.post_id).catch(() => undefined);
-        if (job.execution_token && job.idempotency_key) {
-          await completeExecutionSlot({
+      const expClient = await pool.connect();
+      let jobUpdated = false;
+      try {
+        await expClient.query('BEGIN');
+        const expUpd = await expClient.query(
+          `UPDATE social_browser_jobs
+              SET status='pending_review', lease_state='EXPIRED', error_msg=$2, finished_at=now(), updated_at=now()
+            WHERE id=$1 AND company_id=$3 AND status='running'
+              AND claim_token_hash=$4 AND lease_owner_scope=$5
+              AND lease_attempt=attempts AND COALESCE(lease_generation, 0)=$6
+            RETURNING id`,
+          [id, expMsg, COMPANY, dbClaimTokenHash, workerScope.serviceScope, Number(job.lease_generation || 0)],
+        );
+        jobUpdated = Boolean(expUpd.rowCount);
+        const tokenHash =
+          job.execution_token_hash || (job.execution_token ? hashExecutionToken(job.execution_token) : '');
+        if (jobUpdated && job.idempotency_key && tokenHash) {
+          await completeExecutionSlotInPgTx(expClient, {
             companyId: COMPANY,
             idempotencyKey: job.idempotency_key,
-            executionToken: job.execution_token,
+            executionToken: job.execution_token || '',
+            executionTokenHash: tokenHash,
             status: 'pending_reconciliation',
             errorCode: 'BROWSER_LEASE_EXPIRED',
             errorMessage: expMsg,
             evidence: { post_id: job.post_id, result_url: result.url || '' },
           });
-        } else {
+        }
+        await expClient.query('COMMIT');
+      } catch (err) {
+        await expClient.query('ROLLBACK').catch(() => undefined);
+        return {
+          accepted: false,
+          reason_code: 'EXECUTION_DB_ERROR',
+          message: `Lỗi DB khi chốt trạng thái lease quá hạn (${err instanceof Error ? err.message : String(err)}).`,
+          http_status: 503,
+        };
+      } finally {
+        expClient.release();
+      }
+      if (jobUpdated) {
+        await refreshPostFromJobs(job.post_id).catch(() => undefined);
+        const hasTokenHash = Boolean(job.execution_token_hash || job.execution_token);
+        if (!job.idempotency_key || !hasTokenHash) {
           await recordExecutionIncident({
             companyId: COMPANY,
             idempotencyKey: job.idempotency_key || `browser_job:${job.id}`,
@@ -875,8 +945,7 @@ export async function finishBrowserJob(
   }
   lastSeen = Date.now();
 
-  // F02 item 8 & B08.1 (Section 6): ANY non-ok failure after authorization (including racing pre-authorize error!)
-  // -> mark reconciliation (pending_review) + sync ledger as unknown_result, NEVER silently requeue/fail!
+  // F02 item 8 + F06: ANY non-ok failure after authorization -> SINGLE PG TX updating BOTH ledger (unknown_result + incident) AND job (pending_review)!
   const uncertainAfterAuth =
     wasAuthorized &&
     !result.ok &&
@@ -885,8 +954,34 @@ export async function finishBrowserJob(
     const reconMsg =
       result.error ||
       'Kết quả đăng không chắc chắn sau khi đã cấp quyền chạy trình duyệt — chuyển đối soát (RECONCILIATION_REQUIRED), không tự xếp hàng đăng lại.';
-    const upd = useDbLease
-      ? await pool.query(
+    if (useDbLease) {
+      const txClient = await pool.connect();
+      try {
+        await txClient.query('BEGIN');
+        const tokenHash =
+          job.execution_token_hash || (job.execution_token ? hashExecutionToken(job.execution_token) : '');
+        if (job.idempotency_key && tokenHash) {
+          const comp = await completeExecutionSlotInPgTx(txClient, {
+            companyId: COMPANY,
+            idempotencyKey: job.idempotency_key,
+            executionToken: job.execution_token || '',
+            executionTokenHash: tokenHash,
+            status: 'unknown_result',
+            errorCode: 'BROWSER_UNCERTAIN_SIDE_EFFECT',
+            errorMessage: reconMsg,
+            evidence: { post_id: job.post_id, screenshot_url: result.screenshot_url || '', error: result.error || '' },
+          });
+          if (!comp.applied && !comp.incidentId) {
+            await txClient.query('ROLLBACK');
+            return {
+              accepted: false,
+              reason_code: 'EXECUTION_COMPLETION_REJECTED_STALE',
+              message: 'Ledger thực thi không còn thuộc lượt Worker hiện tại — từ chối cập nhật kết quả.',
+              http_status: 409,
+            };
+          }
+        }
+        const upd = await txClient.query(
           `UPDATE social_browser_jobs SET status='pending_review', lease_state='CONSUMED', error_msg=$2, screenshot_url=$3, finished_at=now(), updated_at=now()
            WHERE id=$1 AND company_id=$5 AND status='running' AND claim_token_hash=$4
              AND lease_owner_scope=$6 AND lease_attempt=attempts AND COALESCE(lease_generation, 0)=$7
@@ -901,53 +996,48 @@ export async function finishBrowserJob(
             workerScope.serviceScope,
             Number(job.lease_generation || 0),
           ],
-        )
-      : await pool.query(
-          `UPDATE social_browser_jobs SET status='pending_review', error_msg=$2, screenshot_url=$3, finished_at=now(), updated_at=now()
-           WHERE id=$1 AND status='running' RETURNING *`,
-          [id, reconMsg.slice(0, 1000), result.screenshot_url || ''],
         );
-    if (!upd.rowCount) {
-      return {
-        accepted: false,
-        reason_code: 'JOB_RESULT_REJECTED',
-        message: 'Công việc đã được đóng hoặc hết hạn lease trước đó trong cơ sở dữ liệu.',
-        http_status: 409,
-      };
+        if (!upd.rowCount) {
+          await txClient.query('ROLLBACK');
+          return {
+            accepted: false,
+            reason_code: 'JOB_RESULT_REJECTED',
+            message: 'Công việc đã được đóng hoặc hết hạn lease trước đó trong cơ sở dữ liệu.',
+            http_status: 409,
+          };
+        }
+        await txClient.query('COMMIT');
+      } catch (err) {
+        await txClient.query('ROLLBACK').catch(() => undefined);
+        return {
+          accepted: false,
+          reason_code: 'EXECUTION_DB_ERROR',
+          message: `Lỗi cơ sở dữ liệu khi ghi nhận trạng thái chờ đối soát (${err instanceof Error ? err.message : String(err)}).`,
+          http_status: 503,
+        };
+      } finally {
+        txClient.release();
+      }
+    } else {
+      const upd = await pool.query(
+        `UPDATE social_browser_jobs SET status='pending_review', error_msg=$2, screenshot_url=$3, finished_at=now(), updated_at=now()
+         WHERE id=$1 AND status='running' RETURNING *`,
+        [id, reconMsg.slice(0, 1000), result.screenshot_url || ''],
+      );
+      if (!upd.rowCount) {
+        return {
+          accepted: false,
+          reason_code: 'JOB_RESULT_REJECTED',
+          message: 'Công việc đã được đóng hoặc hết hạn lease trước đó trong cơ sở dữ liệu.',
+          http_status: 409,
+        };
+      }
     }
     if (result.need_login && job.account_id) {
       await socialRepo.updateAccount(job.account_id, { status: 'needs_auth' }).catch(() => undefined);
       lastNeedLogin = new Date().toISOString();
     }
     await refreshPostFromJobs(job.post_id).catch(() => undefined);
-    if (useDbLease && job.execution_token && job.idempotency_key) {
-      await completeExecutionSlot({
-        companyId: COMPANY,
-        idempotencyKey: job.idempotency_key,
-        executionToken: job.execution_token,
-        status: 'unknown_result',
-        errorCode: 'BROWSER_UNCERTAIN_SIDE_EFFECT',
-        errorMessage: reconMsg,
-        evidence: { post_id: job.post_id, screenshot_url: result.screenshot_url || '', error: result.error || '' },
-      });
-    } else if (config.databaseUrl) {
-      await recordExecutionIncident({
-        companyId: COMPANY,
-        idempotencyKey: job.idempotency_key || `browser_job:${job.id}`,
-        channel: 'browser',
-        action: 'facebook.browser_post',
-        approvalId: job.approval_id ?? null,
-        entityType: 'social_browser_job',
-        entityId: job.id,
-        senderAccountId: job.account_id || '',
-        targetId: job.target_url || job.target_id || '',
-        attemptNo: job.attempts || 1,
-        executionState: 'unknown_result',
-        reasonCode: 'BROWSER_UNCERTAIN_SIDE_EFFECT',
-        summary: reconMsg,
-        evidence: { post_id: job.post_id, screenshot_url: result.screenshot_url || '', error: result.error || '' },
-      });
-    }
     broadcastRealtime('social_browser_jobs', 'UPDATE', id);
     return {
       accepted: true,
@@ -959,16 +1049,33 @@ export async function finishBrowserJob(
   }
 
   if (result.need_login) {
-    const upd = await pool.query(
-      `UPDATE social_browser_jobs SET status='queued', started_at=NULL, error_msg=$2, screenshot_url=$3, updated_at=now()
-       WHERE id=$1 AND status='running' RETURNING *`,
-      [id, result.error || 'Facebook yêu cầu đăng nhập lại.', result.screenshot_url || '']
-    );
+    const upd = useDbLease
+      ? await pool.query(
+          `UPDATE social_browser_jobs SET status='queued', started_at=NULL, lease_state='CONSUMED', error_msg=$2, screenshot_url=$3, updated_at=now()
+           WHERE id=$1 AND company_id=$4 AND status='running' AND lease_state='CLAIMED'
+             AND claim_token_hash=$5 AND lease_owner_scope=$6 AND lease_attempt=attempts
+             AND COALESCE(lease_generation, 0)=$7 AND (lease_expires_at IS NULL OR lease_expires_at > now())
+           RETURNING *`,
+          [
+            id,
+            result.error || 'Facebook yêu cầu đăng nhập lại.',
+            result.screenshot_url || '',
+            COMPANY,
+            dbClaimTokenHash,
+            workerScope.serviceScope,
+            Number(job.lease_generation || 0),
+          ],
+        )
+      : await pool.query(
+          `UPDATE social_browser_jobs SET status='queued', started_at=NULL, error_msg=$2, screenshot_url=$3, updated_at=now()
+           WHERE id=$1 AND status='running' RETURNING *`,
+          [id, result.error || 'Facebook yêu cầu đăng nhập lại.', result.screenshot_url || ''],
+        );
     if (!upd.rowCount) {
       return {
         accepted: false,
         reason_code: 'JOB_RESULT_REJECTED',
-        message: 'Công việc đã được đóng trước đó trong cơ sở dữ liệu.',
+        message: 'Công việc đã được đóng hoặc đã chuyển sang AUTHORIZED trong cơ sở dữ liệu.',
         http_status: 409,
       };
     }
@@ -981,7 +1088,6 @@ export async function finishBrowserJob(
   }
 
   // Hotfix B07.4a (H03): Verify reported permalink strictly matches the authorized target (Group A vs Group B / Page / Profile)!
-  // If wrong target or unverifiable URL -> mark `pending_review` (RECONCILIATION_REQUIRED), NEVER `done` & NEVER auto-retry!
   let targetMismatchReason: string | null = null;
   if (result.ok && !result.pending_review) {
     const expectedTarget = String(job.target_url || job.target_id || '').trim();
@@ -1001,15 +1107,90 @@ export async function finishBrowserJob(
     : result.ok
       ? ''
       : (result.error || 'Không rõ lỗi').slice(0, 1000);
-  const upd = useDbLease
-    ? await pool.query(
+
+  // CRITICAL F06 FIX: Execute ledger completion FIRST and check `comp.applied` inside the EXACT SAME PG transaction
+  // as the `social_browser_jobs` CAS update! NEVER mark job='done' or refresh post when ledger is stale/unknown/failed!
+  if (useDbLease) {
+    const txClient = await pool.connect();
+    try {
+      await txClient.query('BEGIN');
+      const tokenHash =
+        job.execution_token_hash || (job.execution_token ? hashExecutionToken(job.execution_token) : '');
+
+      if (wasAuthorized) {
+        if (!job.idempotency_key || !tokenHash) {
+          await txClient.query('ROLLBACK');
+          return {
+            accepted: false,
+            reason_code: 'EXECUTION_COMPLETION_REJECTED_STALE',
+            message: 'Thiếu liên kết ledger/token hash cho job trình duyệt đã cấp quyền — từ chối xác nhận thành công.',
+            http_status: 409,
+          };
+        }
+        const ledgerTargetStatus = targetMismatchReason
+          ? 'pending_reconciliation'
+          : status === 'done'
+            ? 'succeeded'
+            : 'pending_reconciliation';
+        const comp = await completeExecutionSlotInPgTx(txClient, {
+          companyId: COMPANY,
+          idempotencyKey: job.idempotency_key,
+          executionToken: job.execution_token || '',
+          executionTokenHash: tokenHash,
+          status: ledgerTargetStatus,
+          resultUrl: (result.url || '').slice(0, 500),
+          resultPayload: {
+            job_id: job.id,
+            status,
+            result_url: result.url || '',
+            screenshot_url: result.screenshot_url || '',
+          },
+          errorCode: targetMismatchReason
+            ? 'BROWSER_TARGET_MISMATCH'
+            : status === 'done'
+              ? ''
+              : 'BROWSER_RESULT_PENDING_REVIEW',
+          errorMessage: errorToStore,
+          evidence: targetMismatchReason
+            ? { post_id: job.post_id, result_url: result.url || '', expected_target: job.target_url || job.target_id || '' }
+            : { job_id: job.id, post_id: job.post_id, result_url: result.url || '' },
+        });
+
+        if (!comp.applied) {
+          // If ledger expired just now, commit the expiry->unknown_result transition and mark job pending_review (NEVER done!)
+          if (comp.incidentId) {
+            await txClient.query(
+              `UPDATE social_browser_jobs
+                  SET status='pending_review', lease_state='EXPIRED', error_msg=$2, finished_at=now(), updated_at=now()
+                WHERE id=$1 AND company_id=$3 AND status='running'`,
+              [id, 'Lease ledger đã hết hạn trước khi chốt kết quả — chuyển đối soát.', COMPANY],
+            );
+            await txClient.query('COMMIT');
+          } else {
+            await txClient.query('ROLLBACK');
+          }
+          return {
+            accepted: false,
+            needs_reconciliation: true,
+            reason_code: 'EXECUTION_COMPLETION_REJECTED_STALE',
+            message: 'Ledger thực thi đã bị thu hồi, quá hạn hoặc thuộc lượt khác — từ chối ghi nhận đăng thành công và không cập nhật bài viết.',
+            http_status: 409,
+          };
+        }
+      }
+
+      // CAS job update inside the SAME transaction! (Pre-authorize failure restricted strictly to lease_state='CLAIMED'!)
+      const upd = await txClient.query(
         `UPDATE social_browser_jobs
             SET status=$2, result_url=$3, error_msg=$4, screenshot_url=$5, lease_state='CONSUMED', finished_at=now(), updated_at=now()
           WHERE id=$1 AND company_id=$8 AND status='running' AND claim_token_hash=$6
             AND lease_owner_scope=$9 AND lease_attempt=attempts AND COALESCE(lease_generation, 0)=$10
             AND lease_state <> 'CONSUMED'
             AND (lease_expires_at IS NULL OR lease_expires_at > now())
-            AND ($7::boolean = FALSE OR (lease_state='AUTHORIZED' AND authorized_digest=$11))
+            AND (
+              ($7::boolean = TRUE AND lease_state='AUTHORIZED' AND authorized_digest=$11)
+              OR ($7::boolean = FALSE AND lease_state='CLAIMED')
+            )
           RETURNING *`,
         [
           id,
@@ -1018,57 +1199,53 @@ export async function finishBrowserJob(
           errorToStore,
           result.screenshot_url || '',
           dbClaimTokenHash,
-          Boolean(result.ok),
+          Boolean(wasAuthorized),
           COMPANY,
           workerScope.serviceScope,
           Number(job.lease_generation || 0),
           String(authOpts?.payloadDigest || job.authorized_digest || ''),
         ],
-      )
-    : await pool.query(
-        `UPDATE social_browser_jobs
-            SET status=$2, result_url=$3, error_msg=$4, screenshot_url=$5, lease_state='CONSUMED', finished_at=now(), updated_at=now()
-          WHERE id=$1 AND status='running' RETURNING *`,
-        [id, status, (result.url || '').slice(0, 500), errorToStore, result.screenshot_url || ''],
       );
-  if (!upd.rowCount) {
-    return {
-      accepted: false,
-      reason_code: 'JOB_RESULT_REJECTED',
-      message: 'Công việc đã được đóng, hết hạn lease hoặc không khớp CAS trong cơ sở dữ liệu.',
-      http_status: 409,
-    };
+      if (!upd.rowCount) {
+        await txClient.query('ROLLBACK');
+        return {
+          accepted: false,
+          reason_code: 'JOB_RESULT_REJECTED',
+          message: 'Công việc đã được đóng, hết hạn lease hoặc không khớp CAS trong cơ sở dữ liệu.',
+          http_status: 409,
+        };
+      }
+      await txClient.query('COMMIT');
+    } catch (err) {
+      await txClient.query('ROLLBACK').catch(() => undefined);
+      return {
+        accepted: false,
+        reason_code: 'EXECUTION_DB_ERROR',
+        message: `Lỗi cơ sở dữ liệu khi chốt kết quả Browser & Ledger (${err instanceof Error ? err.message : String(err)}).`,
+        http_status: 503,
+      };
+    } finally {
+      txClient.release();
+    }
+  } else {
+    const upd = await pool.query(
+      `UPDATE social_browser_jobs
+          SET status=$2, result_url=$3, error_msg=$4, screenshot_url=$5, lease_state='CONSUMED', finished_at=now(), updated_at=now()
+        WHERE id=$1 AND status='running' RETURNING *`,
+      [id, status, (result.url || '').slice(0, 500), errorToStore, result.screenshot_url || ''],
+    );
+    if (!upd.rowCount) {
+      return {
+        accepted: false,
+        reason_code: 'JOB_RESULT_REJECTED',
+        message: 'Công việc đã được đóng trước đó trong cơ sở dữ liệu.',
+        http_status: 409,
+      };
+    }
   }
+
   if (targetMismatchReason) {
     await refreshPostFromJobs(job.post_id).catch(() => undefined);
-    if (useDbLease && job.execution_token && job.idempotency_key) {
-      await completeExecutionSlot({
-        companyId: COMPANY,
-        idempotencyKey: job.idempotency_key,
-        executionToken: job.execution_token,
-        status: 'pending_reconciliation',
-        errorCode: 'BROWSER_TARGET_MISMATCH',
-        errorMessage: targetMismatchReason,
-        evidence: { post_id: job.post_id, result_url: result.url || '', expected_target: job.target_url || job.target_id || '' },
-      });
-    } else if (config.databaseUrl) {
-      await recordExecutionIncident({
-        companyId: COMPANY,
-        idempotencyKey: job.idempotency_key || `browser_job:${job.id}`,
-        channel: 'browser',
-        action: 'facebook.browser_post',
-        approvalId: job.approval_id ?? null,
-        entityType: 'social_browser_job',
-        entityId: job.id,
-        senderAccountId: job.account_id || '',
-        targetId: job.target_url || job.target_id || '',
-        attemptNo: job.attempts || 1,
-        executionState: 'pending_reconciliation',
-        reasonCode: 'BROWSER_TARGET_MISMATCH',
-        summary: targetMismatchReason,
-        evidence: { post_id: job.post_id, result_url: result.url || '', expected_target: job.target_url || job.target_id || '' },
-      });
-    }
     broadcastRealtime('social_browser_jobs', 'UPDATE', id);
     return {
       accepted: true,
@@ -1078,21 +1255,9 @@ export async function finishBrowserJob(
       http_status: 200,
     };
   }
-  // Synchronize PostgreSQL idempotency ledger when Browser job succeeded or pending_review
-  if (useDbLease && job.execution_token && job.idempotency_key) {
-    await completeExecutionSlot({
-      companyId: COMPANY,
-      idempotencyKey: job.idempotency_key,
-      executionToken: job.execution_token,
-      status: status === 'done' ? 'succeeded' : 'pending_reconciliation',
-      resultUrl: (result.url || '').slice(0, 500),
-      resultPayload: { job_id: job.id, status, result_url: result.url || '', screenshot_url: result.screenshot_url || '' },
-      errorCode: status === 'done' ? '' : 'BROWSER_RESULT_PENDING_REVIEW',
-      errorMessage: errorToStore,
-    });
-  }
+
   nextAllowedAt = Date.now() + MIN_GAP_MS + Math.floor(Math.random() * (MAX_GAP_MS - MIN_GAP_MS));
-  if (result.ok && job.account_id) {
+  if (result.ok && status === 'done' && job.account_id) {
     const acc = await socialRepo.getAccount(job.account_id).catch(() => null);
     if (acc) {
       const today = vnToday();
@@ -1587,135 +1752,163 @@ export async function authorizeBrowserJob(
     }
   }
 
-  // F02 item 3 + D02-3 + B08.1 (Section 6): ONLY execution_mode === 'real' with decision === 'ALLOW'
-  // AND ledger+quota acquisition AND durable DB CAS persistence grants Browser execution!
+  // F02 item 3 + D02-3 + F06: Single-TX atomic ledger+quota+retry-grant acquisition + hashed execution token + AUTHORIZED CAS!
   const allowed = policy.decision === 'ALLOW' && policy.execution_mode === 'real';
   if (allowed) {
-    let ledgerRecordId: string | null = null;
-    let ledgerExecToken = '';
-    let ledgerIdemKey = job.idempotency_key || '';
     if (useDbLease) {
-      const slot = await acquireExecutionSlot({
-        companyId: COMPANY,
-        action: 'facebook.browser_post',
-        channel: 'browser',
-        senderAccountId: job.account_id || '',
-        targetId: targetVal,
-        taskId: post?.source_task_id ?? null,
-        approvalId: post?.approval_id ?? null,
-        approvalDigest: liveDigest,
-        entityType: 'social_browser_job',
-        entityId: job.id,
-        businessRunKey: `browser_job:${job.id}`,
-        workerId: workerScope.serviceScope,
-        leaseTtlMs: RUNNING_TIMEOUT_MS,
-        quota:
-          typeof acc?.daily_post_limit === 'number' && Number.isFinite(acc.daily_post_limit)
-            ? { accountDailyLimit: acc.daily_post_limit }
-            : undefined,
-      });
-      if (!slot.acquired) {
-        await denyLease(slot.reason_code);
+      let pendingDeny: {
+        denyCode: string;
+        reason_code: string;
+        message: string;
+      } | null = null;
+      const txClient = await getPool().connect();
+      try {
+        await txClient.query('BEGIN');
+        // Final live Emergency Stop check right inside the authorization transaction
+        const liveEmerg = await readEmergencyStopState();
+        if (liveEmerg.state !== 'inactive') {
+          await txClient.query('ROLLBACK');
+          const code = liveEmerg.state === 'active' ? 'EMERGENCY_STOP_ACTIVE' : 'EMERGENCY_STATE_UNVERIFIED';
+          pendingDeny = {
+            denyCode: code,
+            reason_code: code,
+            message: 'Dừng khẩn cấp hoặc lỗi xác minh dừng khẩn cấp ngay trước khi cấp quyền trình duyệt.',
+          };
+        } else {
+          const slot = await acquireExecutionSlotInPgTx(txClient, {
+            companyId: COMPANY,
+            action: 'facebook.browser_post',
+            channel: 'browser',
+            senderAccountId: job.account_id || '',
+            targetId: targetVal,
+            taskId: post?.source_task_id ?? null,
+            approvalId: post?.approval_id ?? null,
+            approvalDigest: liveDigest,
+            entityType: 'social_browser_job',
+            entityId: job.id,
+            businessRunKey: `browser_job:${job.id}`,
+            workerId: workerScope.serviceScope,
+            leaseTtlMs: RUNNING_TIMEOUT_MS,
+            retryGrantId: job.pending_retry_grant_id || undefined,
+            executionModeOverride: 'real',
+            quota:
+              typeof acc?.daily_post_limit === 'number' && Number.isFinite(acc.daily_post_limit)
+                ? { accountDailyLimit: acc.daily_post_limit }
+                : undefined,
+          });
+          if (!slot.acquired) {
+            await txClient.query('ROLLBACK');
+            pendingDeny = {
+              denyCode: slot.reason_code,
+              reason_code: slot.reason_code,
+              message: slot.message,
+            };
+          } else {
+            // Store ONLY SHA-256 hash (`execution_token_hash`), NEVER plaintext `execution_token` in social_browser_jobs!
+            const execTokenHash = hashExecutionToken(slot.executionToken);
+            const upd = await txClient.query(
+              `UPDATE social_browser_jobs
+                  SET authorized_digest=$2,
+                      claimed_digest=COALESCE(NULLIF(claimed_digest, ''), $2),
+                      approval_id=COALESCE(approval_id, $3),
+                      idempotency_key=$5,
+                      idempotency_record_id=$6,
+                      execution_token='',
+                      execution_token_hash=$7,
+                      pending_retry_grant_id=NULL,
+                      authorized_at=now(),
+                      lease_state='AUTHORIZED',
+                      updated_at=now()
+                WHERE id=$1 AND company_id=$8 AND status='running' AND lease_state='AUTHORIZING'
+                  AND claim_token_hash=$4 AND lease_owner_scope=$9
+                  AND lease_attempt=attempts AND COALESCE(lease_generation, 0)=$10
+                  AND (lease_expires_at IS NULL OR lease_expires_at > now())
+                RETURNING id`,
+              [
+                jobId,
+                liveDigest,
+                post?.approval_id ?? null,
+                dbTokenHash,
+                slot.record.idempotency_key,
+                slot.record.id,
+                execTokenHash,
+                COMPANY,
+                workerScope.serviceScope,
+                Number(job.lease_generation || 0),
+              ],
+            );
+            if (!upd.rowCount) {
+              await txClient.query('ROLLBACK');
+              pendingDeny = {
+                denyCode: 'AUTHORIZATION_PERSIST_FAILED',
+                reason_code: 'POLICY_LOOKUP_ERROR',
+                message: 'Không lưu được xác minh quyền (authorized_digest) xuống cơ sở dữ liệu — rollback nguyên tử và chặn đăng trình duyệt.',
+              };
+            } else {
+              await txClient.query('COMMIT');
+            }
+          }
+        }
+      } catch {
+        await txClient.query('ROLLBACK').catch(() => undefined);
+        pendingDeny = {
+          denyCode: 'AUTHORIZATION_PERSIST_FAILED',
+          reason_code: 'POLICY_LOOKUP_ERROR',
+          message: 'Lỗi cơ sở dữ liệu khi cấp quyền trình duyệt — rollback nguyên tử cả ledger và hạn mức (fail-closed).',
+        };
+      } finally {
+        // CRITICAL: Always release txClient BEFORE calling denyLease() to prevent connection-pool deadlock!
+        txClient.release();
+      }
+      if (pendingDeny) {
+        await denyLease(pendingDeny.denyCode);
         return {
           allowed: false,
           decision: 'DENY',
-          reason_code: slot.reason_code,
-          message: slot.message,
+          reason_code: pendingDeny.reason_code,
+          message: pendingDeny.message,
           execution_mode: 'blocked',
         };
       }
-      ledgerRecordId = slot.record.id;
-      ledgerExecToken = slot.executionToken;
-      ledgerIdemKey = slot.record.idempotency_key;
-    }
-
-    try {
-      const upd = useDbLease
-        ? await getPool().query(
-            `UPDATE social_browser_jobs
-                SET authorized_digest=$2,
-                    claimed_digest=COALESCE(NULLIF(claimed_digest, ''), $2),
-                    approval_id=COALESCE(approval_id, $3),
-                    idempotency_key=$5,
-                    idempotency_record_id=$6,
-                    execution_token=$7,
-                    authorized_at=now(),
-                    lease_state='AUTHORIZED',
-                    updated_at=now()
-              WHERE id=$1 AND company_id=$8 AND status='running' AND lease_state='AUTHORIZING'
-                AND claim_token_hash=$4 AND lease_owner_scope=$9
-                AND lease_attempt=attempts AND COALESCE(lease_generation, 0)=$10
-                AND (lease_expires_at IS NULL OR lease_expires_at > now())
-              RETURNING id`,
-            [
-              jobId,
-              liveDigest,
-              post?.approval_id ?? null,
-              dbTokenHash,
-              ledgerIdemKey,
-              ledgerRecordId,
-              ledgerExecToken,
-              COMPANY,
-              workerScope.serviceScope,
-              Number(job.lease_generation || 0),
-            ],
-          )
-        : await getPool().query(
-            `UPDATE social_browser_jobs
-                SET authorized_digest=$2,
-                    claimed_digest=COALESCE(NULLIF(claimed_digest, ''), $2),
-                    approval_id=COALESCE(approval_id, $3),
-                    authorized_at=now(),
-                    lease_state='AUTHORIZED',
-                    updated_at=now()
-              WHERE id=$1 AND status='running'
-              RETURNING id`,
-            [jobId, liveDigest, post?.approval_id ?? null],
-          );
-      if (!upd || (typeof upd.rowCount === 'number' && upd.rowCount === 0)) {
-        if (useDbLease && ledgerExecToken && ledgerIdemKey) {
-          await completeExecutionSlot({
-            companyId: COMPANY,
-            idempotencyKey: ledgerIdemKey,
-            executionToken: ledgerExecToken,
-            status: 'failed_no_side_effect',
-            errorCode: 'AUTHORIZATION_PERSIST_FAILED',
-            errorMessage: 'Không ghi được trạng thái AUTHORIZED vào social_browser_jobs trước khi chạy trình duyệt.',
-          }).catch(() => undefined);
+    } else {
+      try {
+        const upd = await getPool().query(
+          `UPDATE social_browser_jobs
+              SET authorized_digest=$2,
+                  claimed_digest=COALESCE(NULLIF(claimed_digest, ''), $2),
+                  approval_id=COALESCE(approval_id, $3),
+                  authorized_at=now(),
+                  lease_state='AUTHORIZED',
+                  updated_at=now()
+            WHERE id=$1 AND status='running'
+            RETURNING id`,
+          [jobId, liveDigest, post?.approval_id ?? null],
+        );
+        if (!upd || (typeof upd.rowCount === 'number' && upd.rowCount === 0)) {
+          await denyLease('AUTHORIZATION_PERSIST_FAILED');
+          return {
+            allowed: false,
+            decision: 'DENY',
+            reason_code: 'POLICY_LOOKUP_ERROR',
+            message: 'Không lưu được xác minh quyền (authorized_digest) xuống cơ sở dữ liệu — chặn đăng trình duyệt (fail-closed).',
+            execution_mode: 'blocked',
+          };
         }
+      } catch {
         await denyLease('AUTHORIZATION_PERSIST_FAILED');
         return {
           allowed: false,
           decision: 'DENY',
           reason_code: 'POLICY_LOOKUP_ERROR',
-          message: 'Không lưu được xác minh quyền (authorized_digest) xuống cơ sở dữ liệu — chặn đăng trình duyệt (fail-closed).',
+          message: 'Lỗi cơ sở dữ liệu khi lưu authorized_digest — chặn đăng trình duyệt (fail-closed).',
           execution_mode: 'blocked',
         };
       }
-    } catch {
-      if (useDbLease && ledgerExecToken && ledgerIdemKey) {
-        await completeExecutionSlot({
-          companyId: COMPANY,
-          idempotencyKey: ledgerIdemKey,
-          executionToken: ledgerExecToken,
-          status: 'failed_no_side_effect',
-          errorCode: 'AUTHORIZATION_PERSIST_FAILED',
-          errorMessage: 'Lỗi DB khi lưu trạng thái AUTHORIZED trước khi chạy trình duyệt.',
-        }).catch(() => undefined);
+      if (lease) {
+        lease.state = 'AUTHORIZED';
+        lease.authorizedDigest = liveDigest;
+        lease.authorizedAt = Date.now();
       }
-      await denyLease('AUTHORIZATION_PERSIST_FAILED');
-      return {
-        allowed: false,
-        decision: 'DENY',
-        reason_code: 'POLICY_LOOKUP_ERROR',
-        message: 'Lỗi cơ sở dữ liệu khi lưu authorized_digest — chặn đăng trình duyệt (fail-closed).',
-        execution_mode: 'blocked',
-      };
-    }
-    if (!useDbLease && lease) {
-      lease.state = 'AUTHORIZED';
-      lease.authorizedDigest = liveDigest;
-      lease.authorizedAt = Date.now();
     }
   } else {
     await denyLease(
