@@ -14,7 +14,11 @@ import { logInfo, logWarn } from '../utils/logger.js';
 import { broadcastRealtime } from '../utils/realtime.js';
 import { socialRepo } from './socialRepo.js';
 import type { SocialAccount, SocialPost } from './types.js';
-import { isEmergencyStopActive, readEmergencyStopState } from '../emergency/emergencyService.js';
+import {
+  isEmergencyStopActive,
+  readEmergencyStopState,
+  readEmergencyStopStateWithClient,
+} from '../emergency/emergencyService.js';
 import { evaluateExecutionPolicy } from '../policy/policyEngine.js';
 import {
   computeExecutionSnapshotDigest,
@@ -69,7 +73,10 @@ export interface BrowserJob {
   idempotency_record_id?: string | null;
   execution_token?: string;
   execution_token_hash?: string;
+  execution_generation?: number;
   pending_retry_grant_id?: string | null;
+  consumed_retry_grant_id?: string | null;
+  consumed_retry_incident_id?: string | null;
   started_at: string | null;
   finished_at: string | null;
   created_at: string;
@@ -381,77 +388,91 @@ export async function claimBrowserJob(
     return { wait_reason: 'Đang bật Chế độ dừng khẩn cấp.' };
   }
   const pool = getPool();
-  // D02-6 & B08.3: việc chạy quá lâu (máy tắt hoặc trình duyệt đóng giữa chừng) -> chuyển pending_review + tạo sự cố đối soát, CẤM tự đăng lại!
-  const stale = await pool.query<BrowserJob>(
-    `UPDATE social_browser_jobs SET status='pending_review', lease_state='EXPIRED', finished_at=now(), updated_at=now(),
-       error_msg='Quá thời gian không thấy kết quả (máy tắt hoặc trình duyệt bị đóng). Chuyển chờ đối soát thủ công, không tự đăng lại.'
-     WHERE company_id=$1 AND status='running' AND started_at < now() - ($2 || ' milliseconds')::interval RETURNING *`,
-    [COMPANY, String(RUNNING_TIMEOUT_MS)]
-  );
-  for (const j of stale.rows) {
-    await refreshPostFromJobs(j.post_id).catch(() => undefined);
-    // Sync linked execution ledger & record durable incident/outbox (NEVER swallow silently!)
-    if (j.idempotency_key && (j.execution_token_hash || j.execution_token)) {
-      const staleClient = await pool.connect();
-      try {
-        await staleClient.query('BEGIN');
-        await completeExecutionSlotInPgTx(staleClient, {
-          companyId: COMPANY,
-          idempotencyKey: j.idempotency_key,
-          executionToken: j.execution_token || '',
-          executionTokenHash: j.execution_token_hash || (j.execution_token ? hashExecutionToken(j.execution_token) : ''),
-          status: 'unknown_result',
-          errorCode: 'BROWSER_JOB_STALE_TIMEOUT',
-          errorMessage: j.error_msg || 'Job trình duyệt quá thời gian không thấy kết quả — chuyển đối soát.',
-          evidence: { post_id: j.post_id, claimed_digest: j.claimed_digest || '', authorized_digest: j.authorized_digest || '' },
-        });
-        await staleClient.query('COMMIT');
-      } catch (err) {
-        await staleClient.query('ROLLBACK').catch(() => undefined);
-        await recordExecutionIncident({
-          companyId: COMPANY,
-          idempotencyKey: j.idempotency_key || `browser_job:${j.id}`,
-          channel: 'browser',
-          action: 'facebook.browser_post',
-          approvalId: j.approval_id ?? null,
-          entityType: 'social_browser_job',
-          entityId: j.id,
-          senderAccountId: j.account_id || '',
-          targetId: j.target_url || j.target_id || '',
-          attemptNo: j.attempts || 1,
-          executionState: 'pending_reconciliation',
-          severity: 'high',
-          reasonCode: 'BROWSER_JOB_STALE_TIMEOUT',
-          summary: j.error_msg || 'Job trình duyệt quá thời gian không thấy kết quả — chuyển đối soát.',
-          evidence: {
-            post_id: j.post_id,
-            claimed_digest: j.claimed_digest || '',
-            authorized_digest: j.authorized_digest || '',
-            sync_err: err instanceof Error ? err.message : String(err),
-          },
-        });
-      } finally {
-        staleClient.release();
+  // D02-6, B08.3 & G05: Atomic single-TX stale-claim sweep (job + ledger + incident in ONE TX, zero nested pool acquires!)
+  const stalePostIds: string[] = [];
+  const staleFallbackIncidents: Array<{ job: BrowserJob; syncErr?: string }> = [];
+  if (typeof pool.connect === 'function') {
+    const staleClient = await pool.connect();
+    try {
+      await staleClient.query('BEGIN');
+      const stale = await staleClient.query<BrowserJob>(
+        `SELECT * FROM social_browser_jobs
+          WHERE company_id=$1 AND status='running' AND started_at < clock_timestamp() - ($2 || ' milliseconds')::interval
+          FOR UPDATE SKIP LOCKED`,
+        [COMPANY, String(RUNNING_TIMEOUT_MS)],
+      );
+      for (const j of stale.rows) {
+        const errMsg =
+          'Quá thời gian không thấy kết quả (máy tắt hoặc trình duyệt bị đóng). Chuyển chờ đối soát thủ công, không tự đăng lại.';
+        await staleClient.query(
+          `UPDATE social_browser_jobs
+              SET status='pending_review', lease_state='EXPIRED', finished_at=clock_timestamp(),
+                  updated_at=clock_timestamp(), error_msg=$2
+            WHERE id=$1 AND company_id=$3 AND status='running'`,
+          [j.id, errMsg, COMPANY],
+        );
+        stalePostIds.push(j.post_id);
+        const tokenHash = j.execution_token_hash || (j.execution_token ? hashExecutionToken(j.execution_token) : '');
+        if (j.idempotency_key && tokenHash) {
+          await completeExecutionSlotInPgTx(staleClient, {
+            companyId: COMPANY,
+            idempotencyKey: j.idempotency_key,
+            executionToken: j.execution_token || '',
+            executionTokenHash: tokenHash,
+            executionGeneration: j.execution_generation || undefined,
+            executionMode: 'real',
+            status: 'unknown_result',
+            errorCode: 'BROWSER_JOB_STALE_TIMEOUT',
+            errorMessage: errMsg,
+            evidence: { post_id: j.post_id, claimed_digest: j.claimed_digest || '', authorized_digest: j.authorized_digest || '' },
+          });
+        } else {
+          staleFallbackIncidents.push({ job: { ...j, error_msg: errMsg } });
+        }
       }
-    } else {
-      await recordExecutionIncident({
-        companyId: COMPANY,
-        idempotencyKey: j.idempotency_key || `browser_job:${j.id}`,
-        channel: 'browser',
-        action: 'facebook.browser_post',
-        approvalId: j.approval_id ?? null,
-        entityType: 'social_browser_job',
-        entityId: j.id,
-        senderAccountId: j.account_id || '',
-        targetId: j.target_url || j.target_id || '',
-        attemptNo: j.attempts || 1,
-        executionState: 'pending_reconciliation',
-        severity: 'high',
-        reasonCode: 'BROWSER_JOB_STALE_TIMEOUT',
-        summary: j.error_msg || 'Job trình duyệt quá thời gian không thấy kết quả — chuyển đối soát.',
-        evidence: { post_id: j.post_id, claimed_digest: j.claimed_digest || '', authorized_digest: j.authorized_digest || '' },
-      });
+      await staleClient.query('COMMIT');
+    } catch (err) {
+      await staleClient.query('ROLLBACK').catch(() => undefined);
+      logWarn('Stale browser sweep TX lỗi (rollback sạch)', { err: err instanceof Error ? err.message : String(err) });
+    } finally {
+      staleClient.release();
     }
+  } else {
+    // Query-only unit-test mock pool fallback (never reached on real pg.Pool)
+    const stale = await pool.query<BrowserJob>(
+      `UPDATE social_browser_jobs SET status='pending_review', lease_state='EXPIRED', finished_at=now(), updated_at=now(),
+         error_msg='Quá thời gian không thấy kết quả (máy tắt hoặc trình duyệt bị đóng). Chuyển chờ đối soát thủ công, không tự đăng lại.'
+       WHERE company_id=$1 AND status='running' AND started_at < now() - ($2 || ' milliseconds')::interval RETURNING *`,
+      [COMPANY, String(RUNNING_TIMEOUT_MS)],
+    );
+    for (const j of stale.rows || []) {
+      stalePostIds.push(j.post_id);
+      staleFallbackIncidents.push({ job: j });
+    }
+  }
+  // Safe post-release updates (ZERO chance of pool.max=1 deadlock!)
+  for (const postId of stalePostIds) {
+    await refreshPostFromJobs(postId).catch(() => undefined);
+  }
+  for (const item of staleFallbackIncidents) {
+    const j = item.job;
+    await recordExecutionIncident({
+      companyId: COMPANY,
+      idempotencyKey: j.idempotency_key || `browser_job:${j.id}`,
+      channel: 'browser',
+      action: 'facebook.browser_post',
+      approvalId: j.approval_id ?? null,
+      entityType: 'social_browser_job',
+      entityId: j.id,
+      senderAccountId: j.account_id || '',
+      targetId: j.target_url || j.target_id || '',
+      attemptNo: j.attempts || 1,
+      executionState: 'pending_reconciliation',
+      severity: 'high',
+      reasonCode: 'BROWSER_JOB_STALE_TIMEOUT',
+      summary: j.error_msg || 'Job trình duyệt quá thời gian không thấy kết quả — chuyển đối soát.',
+      evidence: { post_id: j.post_id, claimed_digest: j.claimed_digest || '', authorized_digest: j.authorized_digest || '' },
+    });
   }
 
   const running = await pool.query(`SELECT 1 FROM social_browser_jobs WHERE company_id=$1 AND status='running' LIMIT 1`, [COMPANY]);
@@ -537,24 +558,29 @@ export async function claimBrowserJob(
     }
     const claimToken = `lease_${crypto.randomBytes(24).toString('hex')}`;
     const claimTokenHash = hashBrowserClaimToken(claimToken);
-    const idempotencyKey = buildServerIdempotencyKey({
-      companyId: COMPANY,
-      action: 'facebook.browser_post',
-      channel: 'browser',
-      senderAccountId: acc.id,
-      targetId: targetUrl,
-      approvalId: post.approval_id ?? null,
-      approvalDigest: claimedDigest,
-      businessRunKey: `browser_job:${job.id}`,
-    });
+    const idempotencyKey =
+      job.idempotency_key ||
+      buildServerIdempotencyKey(
+        {
+          companyId: COMPANY,
+          action: 'facebook.browser_post',
+          channel: 'browser',
+          senderAccountId: acc.id,
+          targetId: targetUrl,
+          approvalId: post.approval_id ?? null,
+          approvalDigest: claimedDigest,
+          businessRunKey: `browser_job:${job.id}`,
+        },
+        'real',
+      );
     const upd = await pool.query<BrowserJob>(
       `UPDATE social_browser_jobs
-         SET status='running', started_at=now(), attempts=attempts+1, claimed_by=$2,
+         SET status='running', started_at=clock_timestamp(), attempts=attempts+1, claimed_by=$2,
              claimed_digest=$3, approval_id=$4, lease_state='CLAIMED',
-             lease_expires_at=now() + ($5 || ' milliseconds')::interval,
+             lease_expires_at=clock_timestamp() + ($5 || ' milliseconds')::interval,
              claim_token_hash=$6, lease_owner_scope=$7, lease_company_id=$8,
              lease_attempt=attempts+1, lease_generation=COALESCE(lease_generation, 0)+1,
-             lease_denied_reason='', idempotency_key=$9, updated_at=now()
+             lease_denied_reason='', idempotency_key=COALESCE(NULLIF(idempotency_key, ''), $9), updated_at=clock_timestamp()
        WHERE id=$1 AND company_id=$10 AND status='queued' RETURNING *`,
       [
         job.id,
@@ -709,7 +735,7 @@ export async function finishBrowserJob(
     if (job.lease_expires_at) {
       try {
         const expCheck = await pool.query<{ expired: boolean }>(
-          `SELECT (lease_expires_at IS NOT NULL AND lease_expires_at <= now()) AS expired
+          `SELECT (lease_expires_at IS NOT NULL AND lease_expires_at <= clock_timestamp()) AS expired
              FROM social_browser_jobs WHERE id=$1 AND company_id=$2`,
           [id, COMPANY],
         );
@@ -737,24 +763,36 @@ export async function finishBrowserJob(
       let jobUpdated = false;
       try {
         await expClient.query('BEGIN');
-        const expUpd = await expClient.query(
-          `UPDATE social_browser_jobs
-              SET status='pending_review', lease_state='EXPIRED', error_msg=$2, finished_at=now(), updated_at=now()
-            WHERE id=$1 AND company_id=$3 AND status='running'
-              AND claim_token_hash=$4 AND lease_owner_scope=$5
-              AND lease_attempt=attempts AND COALESCE(lease_generation, 0)=$6
-            RETURNING id`,
-          [id, expMsg, COMPANY, dbClaimTokenHash, workerScope.serviceScope, Number(job.lease_generation || 0)],
-        );
-        jobUpdated = Boolean(expUpd.rowCount);
         const tokenHash =
           job.execution_token_hash || (job.execution_token ? hashExecutionToken(job.execution_token) : '');
+        const expUpd = await expClient.query(
+          `UPDATE social_browser_jobs
+              SET status='pending_review', lease_state='EXPIRED', error_msg=$2, finished_at=clock_timestamp(), updated_at=clock_timestamp()
+            WHERE id=$1 AND company_id=$3 AND status='running' AND lease_state <> 'CONSUMED'
+              AND claim_token_hash=$4 AND lease_owner_scope=$5
+              AND lease_attempt=attempts AND COALESCE(lease_generation, 0)=$6
+              AND (lease_state <> 'AUTHORIZED' OR authorized_digest=$7)
+            RETURNING id`,
+          [
+            id,
+            expMsg,
+            COMPANY,
+            dbClaimTokenHash,
+            workerScope.serviceScope,
+            Number(job.lease_generation || 0),
+            String(job.authorized_digest || ''),
+          ],
+        );
+        jobUpdated = Boolean(expUpd.rowCount);
         if (jobUpdated && job.idempotency_key && tokenHash) {
           await completeExecutionSlotInPgTx(expClient, {
             companyId: COMPANY,
             idempotencyKey: job.idempotency_key,
             executionToken: job.execution_token || '',
             executionTokenHash: tokenHash,
+            executionGeneration: job.execution_generation || undefined,
+            workerId: workerScope.serviceScope,
+            executionMode: 'real',
             status: 'pending_reconciliation',
             errorCode: 'BROWSER_LEASE_EXPIRED',
             errorMessage: expMsg,
@@ -966,6 +1004,9 @@ export async function finishBrowserJob(
             idempotencyKey: job.idempotency_key,
             executionToken: job.execution_token || '',
             executionTokenHash: tokenHash,
+            executionGeneration: job.execution_generation || undefined,
+            workerId: workerScope.serviceScope,
+            executionMode: 'real',
             status: 'unknown_result',
             errorCode: 'BROWSER_UNCERTAIN_SIDE_EFFECT',
             errorMessage: reconMsg,
@@ -982,10 +1023,10 @@ export async function finishBrowserJob(
           }
         }
         const upd = await txClient.query(
-          `UPDATE social_browser_jobs SET status='pending_review', lease_state='CONSUMED', error_msg=$2, screenshot_url=$3, finished_at=now(), updated_at=now()
+          `UPDATE social_browser_jobs SET status='pending_review', lease_state='CONSUMED', error_msg=$2, screenshot_url=$3, finished_at=clock_timestamp(), updated_at=clock_timestamp()
            WHERE id=$1 AND company_id=$5 AND status='running' AND claim_token_hash=$4
              AND lease_owner_scope=$6 AND lease_attempt=attempts AND COALESCE(lease_generation, 0)=$7
-             AND lease_state='AUTHORIZED' AND (lease_expires_at IS NULL OR lease_expires_at > now())
+             AND lease_state='AUTHORIZED' AND (lease_expires_at IS NULL OR lease_expires_at > clock_timestamp())
            RETURNING *`,
           [
             id,
@@ -1137,6 +1178,9 @@ export async function finishBrowserJob(
           idempotencyKey: job.idempotency_key,
           executionToken: job.execution_token || '',
           executionTokenHash: tokenHash,
+          executionGeneration: job.execution_generation || undefined,
+          workerId: workerScope.serviceScope,
+          executionMode: 'real',
           status: ledgerTargetStatus,
           resultUrl: (result.url || '').slice(0, 500),
           resultPayload: {
@@ -1161,7 +1205,7 @@ export async function finishBrowserJob(
           if (comp.incidentId) {
             await txClient.query(
               `UPDATE social_browser_jobs
-                  SET status='pending_review', lease_state='EXPIRED', error_msg=$2, finished_at=now(), updated_at=now()
+                  SET status='pending_review', lease_state='EXPIRED', error_msg=$2, finished_at=clock_timestamp(), updated_at=clock_timestamp()
                 WHERE id=$1 AND company_id=$3 AND status='running'`,
               [id, 'Lease ledger đã hết hạn trước khi chốt kết quả — chuyển đối soát.', COMPANY],
             );
@@ -1182,11 +1226,11 @@ export async function finishBrowserJob(
       // CAS job update inside the SAME transaction! (Pre-authorize failure restricted strictly to lease_state='CLAIMED'!)
       const upd = await txClient.query(
         `UPDATE social_browser_jobs
-            SET status=$2, result_url=$3, error_msg=$4, screenshot_url=$5, lease_state='CONSUMED', finished_at=now(), updated_at=now()
+            SET status=$2, result_url=$3, error_msg=$4, screenshot_url=$5, lease_state='CONSUMED', finished_at=clock_timestamp(), updated_at=clock_timestamp()
           WHERE id=$1 AND company_id=$8 AND status='running' AND claim_token_hash=$6
             AND lease_owner_scope=$9 AND lease_attempt=attempts AND COALESCE(lease_generation, 0)=$10
             AND lease_state <> 'CONSUMED'
-            AND (lease_expires_at IS NULL OR lease_expires_at > now())
+            AND (lease_expires_at IS NULL OR lease_expires_at > clock_timestamp())
             AND (
               ($7::boolean = TRUE AND lease_state='AUTHORIZED' AND authorized_digest=$11)
               OR ($7::boolean = FALSE AND lease_state='CLAIMED')
@@ -1215,6 +1259,35 @@ export async function finishBrowserJob(
           http_status: 409,
         };
       }
+
+      // G05: When a retried Browser job succeeds (`status='done'`), atomically resolve the original incident + audit in the SAME TX!
+      if (wasAuthorized && status === 'done' && job.consumed_retry_incident_id) {
+        await txClient.query(
+          `UPDATE public.execution_incidents
+              SET incident_status='resolved', execution_state='succeeded', updated_at=clock_timestamp()
+            WHERE company_id=$1 AND id=$2 AND incident_status='retry_approved'`,
+          [COMPANY, job.consumed_retry_incident_id],
+        );
+        await txClient.query(
+          `INSERT INTO public.execution_incident_audit_logs
+            (company_id, incident_id, actor_id, actor_name, actor_role, action, previous_status, next_status, note, metadata)
+           VALUES ($1,$2,$3,$4,'worker','retry_executed','retry_approved','resolved',$5,$6::jsonb)`,
+          [
+            COMPANY,
+            job.consumed_retry_incident_id,
+            workerScope.serviceScope,
+            workerScope.serviceScope,
+            'Browser Worker hoàn tất đăng lại thành công với đúng quyền retry dùng một lần.',
+            JSON.stringify({
+              browser_job_id: job.id,
+              retry_grant_id: job.consumed_retry_grant_id || '',
+              attempt_no: job.attempts,
+              result_url: (result.url || '').slice(0, 500),
+            }),
+          ],
+        );
+      }
+
       await txClient.query('COMMIT');
     } catch (err) {
       await txClient.query('ROLLBACK').catch(() => undefined);
@@ -1533,14 +1606,14 @@ export async function authorizeBrowserJob(
         execution_mode: 'blocked',
       };
     }
-    // Atomic DB lock transition CLAIMED -> AUTHORIZING (full CAS including company, owner, attempt, generation & expiry!)
+    // Atomic DB lock transition CLAIMED -> AUTHORIZING (full CAS including company, owner, attempt, generation & clock_timestamp expiry!)
     const lockRes = await getPool().query<{ id: string }>(
       `UPDATE social_browser_jobs
-          SET lease_state='AUTHORIZING', updated_at=now()
+          SET lease_state='AUTHORIZING', updated_at=clock_timestamp()
         WHERE id=$1 AND company_id=$4 AND status='running' AND lease_state='CLAIMED'
           AND claim_token_hash=$2 AND lease_owner_scope=$3 AND lease_attempt=attempts
           AND COALESCE(lease_generation, 0)=$5
-          AND (lease_expires_at IS NULL OR lease_expires_at > now())
+          AND (lease_expires_at IS NULL OR lease_expires_at > clock_timestamp())
         RETURNING id`,
       [jobId, dbTokenHash, workerScope.serviceScope, COMPANY, Number(job.lease_generation || 0)],
     );
@@ -1764,8 +1837,8 @@ export async function authorizeBrowserJob(
       const txClient = await getPool().connect();
       try {
         await txClient.query('BEGIN');
-        // Final live Emergency Stop check right inside the authorization transaction
-        const liveEmerg = await readEmergencyStopState();
+        // G05: Read LIVE Emergency Stop directly on `txClient` (NEVER calls `getPool().query()` -> 0 pool=1 deadlock!)
+        const liveEmerg = await readEmergencyStopStateWithClient(txClient);
         if (liveEmerg.state !== 'inactive') {
           await txClient.query('ROLLBACK');
           const code = liveEmerg.state === 'active' ? 'EMERGENCY_STOP_ACTIVE' : 'EMERGENCY_STATE_UNVERIFIED';
@@ -1790,6 +1863,8 @@ export async function authorizeBrowserJob(
             workerId: workerScope.serviceScope,
             leaseTtlMs: RUNNING_TIMEOUT_MS,
             retryGrantId: job.pending_retry_grant_id || undefined,
+            expectedIdempotencyId: job.pending_retry_grant_id ? job.idempotency_record_id || undefined : undefined,
+            expectedIdempotencyKey: job.pending_retry_grant_id ? job.idempotency_key || undefined : undefined,
             executionModeOverride: 'real',
             quota:
               typeof acc?.daily_post_limit === 'number' && Number.isFinite(acc.daily_post_limit)
@@ -1804,7 +1879,7 @@ export async function authorizeBrowserJob(
               message: slot.message,
             };
           } else {
-            // Store ONLY SHA-256 hash (`execution_token_hash`), NEVER plaintext `execution_token` in social_browser_jobs!
+            // Store ONLY SHA-256 hash (`execution_token_hash`) + execution_generation + consumed retry linkage in ONE TX!
             const execTokenHash = hashExecutionToken(slot.executionToken);
             const upd = await txClient.query(
               `UPDATE social_browser_jobs
@@ -1815,14 +1890,17 @@ export async function authorizeBrowserJob(
                       idempotency_record_id=$6,
                       execution_token='',
                       execution_token_hash=$7,
+                      execution_generation=$11,
                       pending_retry_grant_id=NULL,
-                      authorized_at=now(),
+                      consumed_retry_grant_id=$12,
+                      consumed_retry_incident_id=$13,
+                      authorized_at=clock_timestamp(),
                       lease_state='AUTHORIZED',
-                      updated_at=now()
+                      updated_at=clock_timestamp()
                 WHERE id=$1 AND company_id=$8 AND status='running' AND lease_state='AUTHORIZING'
                   AND claim_token_hash=$4 AND lease_owner_scope=$9
                   AND lease_attempt=attempts AND COALESCE(lease_generation, 0)=$10
-                  AND (lease_expires_at IS NULL OR lease_expires_at > now())
+                  AND (lease_expires_at IS NULL OR lease_expires_at > clock_timestamp())
                 RETURNING id`,
               [
                 jobId,
@@ -1835,6 +1913,9 @@ export async function authorizeBrowserJob(
                 COMPANY,
                 workerScope.serviceScope,
                 Number(job.lease_generation || 0),
+                slot.record.execution_generation,
+                slot.consumedGrantId ?? null,
+                slot.consumedIncidentId ?? null,
               ],
             );
             if (!upd.rowCount) {

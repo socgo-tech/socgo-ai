@@ -71,7 +71,8 @@ const evidenceSchema = z.object({
   checked_at: z.string().trim().min(10).max(80),
   summary: z.string().trim().max(500).optional(),
   provider_status: z.string().trim().max(120).optional(),
-  verification_source: z.enum(['provider_api_verified', 'manual_director_attestation']).optional(),
+  // G07: External HTTP requests can ONLY submit manual attestation (any `provider_api_verified` attempt is rejected!)
+  verification_source: z.string().trim().max(80).optional(),
 });
 
 const reconcileSchema = z.object({
@@ -86,13 +87,29 @@ incidentRouter.post('/:id/reconcile', async (req, res, next) => {
   try {
     const actor = requireScopedDirector(req);
     const body = reconcileSchema.parse(req.body || {});
+    if (body.evidence?.verification_source && body.evidence.verification_source !== 'manual_director_attestation') {
+      throw new AppError(
+        'Yêu cầu đối soát từ client không được tự nâng cấp verification_source thành provider_api_verified — chỉ chấp nhận manual_director_attestation.',
+        400,
+        'PROVIDER_VERIFICATION_NOT_ALLOWED_FROM_CLIENT',
+      );
+    }
     const out = await reconcileIncident({
       companyId: actor.companyId,
       incidentId: req.params.id,
       actor,
       decision: body.decision,
       note: body.note,
-      evidence: body.evidence,
+      evidence: body.evidence
+        ? {
+            evidence_type: body.evidence.evidence_type,
+            provider_check_ref: body.evidence.provider_check_ref,
+            checked_at: body.evidence.checked_at,
+            summary: body.evidence.summary,
+            provider_status: body.evidence.provider_status,
+            verification_source: 'manual_director_attestation',
+          }
+        : undefined,
       externalId: body.external_id,
       resultUrl: body.result_url,
     });

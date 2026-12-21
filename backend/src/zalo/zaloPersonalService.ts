@@ -18,7 +18,9 @@ import {
   detectInternalInstructionsInSnapshot,
   isUuidString,
   resolveStoredApprovalRecord,
+  verifyExecutionApprovalBinding,
   verifyLocalFilesMatchSnapshot,
+  type ApprovalExecutionSnapshot,
   type StoredApprovalRecord,
 } from '../policy/approvalBinding.js';
 import {
@@ -1663,7 +1665,10 @@ class ZaloPersonalService {
     accountId: string;
     companyId: string;
     approvalId?: string | null;
-    approvalDigest: string;
+    currentSnapshot: ApprovalExecutionSnapshot;
+    accountActionKey: 'friend' | 'group' | 'stranger';
+    entityType?: string;
+    entityId?: string;
     hasApprovedOverride?: boolean;
     hasVerifiedAccountOverride?: boolean;
   }): Promise<{ ok: true } | { ok: false; code: string; message: string; statusCode?: number }> {
@@ -1687,14 +1692,43 @@ class ZaloPersonalService {
           statusCode: 403,
         };
       }
-    }
-    if (params.approvalId && !params.hasApprovedOverride) {
-      const liveAppr = await resolveStoredApprovalRecord(params.approvalId);
-      if (!liveAppr || liveAppr.status !== 'approved' || liveAppr.digest !== params.approvalDigest) {
+      // G06: Catch mid-flight per-action daily quota drop to 0 or invalid number after acquire!
+      const liveLimits = liveAcc as {
+        daily_stranger_limit?: number;
+        daily_friend_limit?: number;
+        daily_group_post_limit?: number;
+      };
+      const liveActionLimit =
+        params.accountActionKey === 'friend'
+          ? liveLimits.daily_friend_limit
+          : params.accountActionKey === 'group'
+            ? liveLimits.daily_group_post_limit
+            : liveLimits.daily_stranger_limit;
+      if (typeof liveActionLimit === 'number' && (!Number.isFinite(liveActionLimit) || liveActionLimit <= 0)) {
         return {
           ok: false,
-          code: 'APPROVAL_VERSION_MISMATCH',
-          message: 'Phê duyệt Zalo đã bị thu hồi hoặc lệch phiên bản ngay trước lúc gửi.',
+          code: liveActionLimit === 0 ? 'ACCOUNT_DAILY_QUOTA_EXCEEDED' : 'INVALID_QUOTA_CONFIG',
+          message: `Hạn mức ngày Zalo (${params.accountActionKey}) vừa giảm xuống ${liveActionLimit} ngay trước lúc gửi.`,
+          statusCode: 429,
+        };
+      }
+    }
+    // G04: Reuse canonical Parent/Child approval verifier (supports standalone AND campaign batch child digests!)
+    if (params.approvalId && !params.hasApprovedOverride) {
+      const liveAppr = await resolveStoredApprovalRecord(params.approvalId);
+      const bind = verifyExecutionApprovalBinding({
+        approvalId: params.approvalId,
+        companyId: params.companyId,
+        currentSnapshot: params.currentSnapshot,
+        approvedRecordOverride: liveAppr,
+        expectedEntityType: params.entityType,
+        expectedEntityId: params.entityId,
+      });
+      if (!bind.ok) {
+        return {
+          ok: false,
+          code: bind.reason_code,
+          message: `Phê duyệt Zalo không còn hợp lệ ngay trước lúc gửi (${bind.reason_code}): ${bind.message}`,
           statusCode: 403,
         };
       }
@@ -1813,7 +1847,10 @@ class ZaloPersonalService {
           accountId,
           companyId,
           approvalId: opts.policyContext?.approvalId,
-          approvalDigest,
+          currentSnapshot: gate.snapshot,
+          accountActionKey: gate.accountActionKey,
+          entityType: opts.policyContext?.entityType,
+          entityId: opts.policyContext?.entityId,
           hasApprovedOverride: Boolean(opts.policyContext?.approvedRecordOverride),
           hasVerifiedAccountOverride: opts.policyContext?.verifiedAccountOverride !== undefined,
         }),
@@ -1989,7 +2026,10 @@ class ZaloPersonalService {
           accountId,
           companyId,
           approvalId: opts.policyContext?.approvalId,
-          approvalDigest,
+          currentSnapshot: gate.snapshot,
+          accountActionKey: gate.accountActionKey,
+          entityType: opts.policyContext?.entityType,
+          entityId: opts.policyContext?.entityId,
           hasApprovedOverride: Boolean(opts.policyContext?.approvedRecordOverride),
           hasVerifiedAccountOverride: opts.policyContext?.verifiedAccountOverride !== undefined,
         }),
@@ -2032,8 +2072,10 @@ class ZaloPersonalService {
           this.videoUploadCache.set(cacheKey, cached);
         }
 
-        // B08.2 (F02): Re-fence multi-stage boundary right before final sendVideo dispatch!
-        await verifyDispatchFence();
+        // B08.3 (G04): Re-fence multi-stage boundary right before final sendVideo dispatch!
+        // Because `uploadAttachment` already crossed the outbound boundary, pass `priorOutboundStepSent: true`
+        // so any fence trip holds `unknown_result` (NEVER marks failed_no_side_effect or refunds quota!).
+        await verifyDispatchFence({ priorOutboundStepSent: true });
 
         try {
           const res = await Promise.race([
@@ -2179,7 +2221,10 @@ class ZaloPersonalService {
           accountId,
           companyId,
           approvalId: params.policyContext?.approvalId,
-          approvalDigest,
+          currentSnapshot: gate.snapshot,
+          accountActionKey: gate.accountActionKey,
+          entityType: params.policyContext?.entityType,
+          entityId: params.policyContext?.entityId,
           hasApprovedOverride: Boolean(params.policyContext?.approvedRecordOverride),
           hasVerifiedAccountOverride: params.policyContext?.verifiedAccountOverride !== undefined,
         }),

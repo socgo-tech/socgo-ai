@@ -44,6 +44,7 @@ import type { FacebookGraphClient } from '../social/facebookGraphClient.js';
 import { publishTikTok, publishYouTube, type PublishResult } from '../social/videoPublishers.js';
 import {
   assertStorageAvailable,
+  buildCanonicalOccurrenceKey,
   getExecutionIdempotencyRecord,
   hashGrantToken,
   memoryExecutionControlStore,
@@ -56,6 +57,7 @@ import {
   type ExecutionLifecycleState,
   type ExecutionMode,
   type ExecutionRetryGrantRecord,
+  type LedgerExecutionMode,
   type MemoryIncidentAuditEntry,
   type MemoryIncidentEntry,
 } from './idempotencyEngine.js';
@@ -93,8 +95,90 @@ export interface ReconciliationEvidenceInput {
   checked_at: string;
   summary?: string;
   provider_status?: string;
-  /** Distinguishes server-verified provider API query vs manual Director attestation (default: manual_director_attestation) */
+  /** Client-supplied values are NEVER allowed to elevate to `provider_api_verified` (G07)! */
   verification_source?: 'provider_api_verified' | 'manual_director_attestation';
+}
+
+const SERVER_PROVIDER_PROOF_BRAND = Symbol('SocgoServerVerifiedProviderProof');
+
+/**
+ * G07: Unforgeable server-produced provider verification proof — ONLY created by server-side
+ * provider lookup/audit adapters and cryptographically bound to company, incident, provider,
+ * account, target, occurrence, attempt, timestamp, and provider status.
+ */
+export interface ServerVerifiedProviderProof {
+  readonly [SERVER_PROVIDER_PROOF_BRAND]: true;
+  readonly company_id: string;
+  readonly incident_id: string;
+  readonly channel: ExecutionChannel;
+  readonly sender_account_id: string;
+  readonly target_id: string;
+  readonly canonical_occurrence_key: string;
+  readonly source_attempt_no: number;
+  readonly evidence_type: ReconciliationEvidenceType;
+  readonly provider_check_ref: string;
+  readonly checked_at: string;
+  readonly provider_status: string;
+  readonly summary: string;
+  readonly external_id: string;
+  readonly result_url: string;
+  readonly evidence_digest: string;
+}
+
+export function createServerVerifiedProviderProof(input: {
+  companyId: string;
+  incidentId: string;
+  channel: ExecutionChannel;
+  senderAccountId: string;
+  targetId: string;
+  canonicalOccurrenceKey?: string;
+  sourceAttemptNo: number;
+  evidenceType: ReconciliationEvidenceType;
+  providerCheckRef: string;
+  checkedAt: string;
+  providerStatus: string;
+  summary?: string;
+  externalId?: string;
+  resultUrl?: string;
+}): ServerVerifiedProviderProof {
+  const cleanRef = redactSensitiveString(String(input.providerCheckRef || '').trim());
+  const cleanStatus = String(input.providerStatus || '').trim();
+  const cleanCheckedAt = String(input.checkedAt || '').trim();
+  const digestPayload = JSON.stringify({
+    v: '2026.08.3.proof',
+    company_id: input.companyId,
+    incident_id: input.incidentId,
+    channel: input.channel,
+    sender_account_id: input.senderAccountId,
+    target_id: input.targetId,
+    canonical_occurrence_key: input.canonicalOccurrenceKey || '',
+    source_attempt_no: input.sourceAttemptNo,
+    evidence_type: input.evidenceType,
+    provider_check_ref: cleanRef,
+    checked_at: cleanCheckedAt,
+    provider_status: cleanStatus,
+    external_id: input.externalId || '',
+    result_url: input.resultUrl || '',
+  });
+  const evidenceDigest = `ev_${crypto.createHash('sha256').update(digestPayload, 'utf8').digest('hex')}`;
+  return Object.freeze({
+    [SERVER_PROVIDER_PROOF_BRAND]: true as const,
+    company_id: input.companyId,
+    incident_id: input.incidentId,
+    channel: input.channel,
+    sender_account_id: input.senderAccountId,
+    target_id: input.targetId,
+    canonical_occurrence_key: input.canonicalOccurrenceKey || '',
+    source_attempt_no: input.sourceAttemptNo,
+    evidence_type: input.evidenceType,
+    provider_check_ref: cleanRef,
+    checked_at: cleanCheckedAt,
+    provider_status: cleanStatus,
+    summary: redactSensitiveString(String(input.summary || '').trim()),
+    external_id: redactSensitiveString(String(input.externalId || '').trim()),
+    result_url: redactSensitiveString(String(input.resultUrl || '').trim()),
+    evidence_digest: evidenceDigest,
+  });
 }
 
 export interface ExecutionIncidentRecord extends MemoryIncidentEntry {}
@@ -211,6 +295,8 @@ export function toPublicIncidentDto(inc: ExecutionIncidentRecord): ExecutionInci
     reconciliation_evidence_type: inc.reconciliation_evidence_type || '',
     reconciliation_evidence_ref: redactSensitiveString(inc.reconciliation_evidence_ref || ''),
     reconciliation_evidence_json: redactRecord(inc.reconciliation_evidence_json),
+    reconciliation_evidence_digest: inc.reconciliation_evidence_digest || '',
+    canonical_occurrence_key: maskBusinessRunKeyForDto(inc.channel, inc.canonical_occurrence_key || ''),
     verification_source: inc.verification_source || '',
     source_approval_digest: inc.source_approval_digest || '',
     reconciled_by_id: inc.reconciled_by_id,
@@ -258,19 +344,64 @@ function validateReconciliationEvidence(
   evidence?: ReconciliationEvidenceInput | null,
   externalId?: string,
   resultUrl?: string,
-  opts?: { incidentCreatedAt?: string; nowMs?: number },
-): { type: string; ref: string; verificationSource: string; json: Record<string, unknown> } {
+  opts?: {
+    incidentCreatedAt?: string;
+    nowMs?: number;
+    incident?: Pick<
+      ExecutionIncidentRecord,
+      'id' | 'company_id' | 'channel' | 'sender_account_id' | 'target_id' | 'attempt_no' | 'canonical_occurrence_key'
+    >;
+    serverProviderProof?: ServerVerifiedProviderProof | null;
+  },
+): {
+  type: string;
+  ref: string;
+  verificationSource: 'director_cancel' | 'manual_director_attestation' | 'provider_api_verified';
+  evidenceDigest: string;
+  json: Record<string, unknown>;
+} {
   if (decision === 'cancel') {
-    return { type: 'director_cancel', ref: '', verificationSource: 'director_cancel', json: {} };
+    return {
+      type: 'director_cancel',
+      ref: '',
+      verificationSource: 'director_cancel',
+      evidenceDigest: '',
+      json: {},
+    };
   }
-  if (!evidence || typeof evidence !== 'object') {
+
+  // G07: NEVER trust client-supplied `verification_source === 'provider_api_verified'`!
+  const hasTrustedServerProof = Boolean(
+    opts?.serverProviderProof &&
+      typeof opts.serverProviderProof === 'object' &&
+      opts.serverProviderProof[SERVER_PROVIDER_PROOF_BRAND] === true,
+  );
+  if (evidence?.verification_source === 'provider_api_verified' && !hasTrustedServerProof) {
+    throw new AppError(
+      'Client không được tự gán verification_source="provider_api_verified" (PROVIDER_VERIFICATION_NOT_ALLOWED_FROM_CLIENT) — chỉ bằng chứng do server xác minh trực tiếp từ nhà cung cấp mới được gán mức này.',
+      400,
+      'PROVIDER_VERIFICATION_NOT_ALLOWED_FROM_CLIENT',
+    );
+  }
+
+  const effectiveEv: ReconciliationEvidenceInput | null | undefined = hasTrustedServerProof
+    ? {
+        evidence_type: opts!.serverProviderProof!.evidence_type,
+        provider_check_ref: opts!.serverProviderProof!.provider_check_ref,
+        checked_at: opts!.serverProviderProof!.checked_at,
+        summary: opts!.serverProviderProof!.summary,
+        provider_status: opts!.serverProviderProof!.provider_status,
+      }
+    : evidence;
+
+  if (!effectiveEv || typeof effectiveEv !== 'object') {
     throw new AppError(
       'Bắt buộc cung cấp bằng chứng đối soát từ nhà cung cấp (evidence_type, provider_check_ref, checked_at) — không chấp nhận chỉ ghi chú chữ.',
       400,
       'RECONCILIATION_PROOF_REQUIRED',
     );
   }
-  const evType = String(evidence.evidence_type || '').trim();
+  const evType = String(effectiveEv.evidence_type || '').trim();
   if (!(RECONCILIATION_EVIDENCE_TYPES as readonly string[]).includes(evType)) {
     throw new AppError(
       `Loại bằng chứng đối soát "${evType}" không hợp lệ (chấp nhận: ${RECONCILIATION_EVIDENCE_TYPES.join(', ')}).`,
@@ -278,7 +409,7 @@ function validateReconciliationEvidence(
       'RECONCILIATION_PROOF_REQUIRED',
     );
   }
-  const ref = redactSensitiveString(String(evidence.provider_check_ref || '').trim());
+  const ref = redactSensitiveString(String(effectiveEv.provider_check_ref || '').trim());
   if (ref.length < 3 || TRIVIAL_REF_PLACEHOLDERS.has(ref.toLowerCase())) {
     throw new AppError(
       'Thiếu mã tham chiếu/log xác minh cụ thể từ nhà cung cấp (provider_check_ref không được là chuỗi chung chung).',
@@ -286,7 +417,7 @@ function validateReconciliationEvidence(
       'RECONCILIATION_PROOF_INVALID',
     );
   }
-  const checkedAt = String(evidence.checked_at || '').trim();
+  const checkedAt = String(effectiveEv.checked_at || '').trim();
   const checkedAtMs = checkedAt ? new Date(checkedAt).getTime() : NaN;
   if (!checkedAt || Number.isNaN(checkedAtMs)) {
     throw new AppError(
@@ -296,7 +427,7 @@ function validateReconciliationEvidence(
     );
   }
 
-  // F09: Enforce causal freshness — proof CANNOT predate the incident/attempt and CANNOT be far in the future!
+  // F09/G07: Enforce causal freshness — proof CANNOT predate the incident/attempt and CANNOT be far in the future!
   const nowMs = opts?.nowMs ?? Date.now();
   if (opts?.incidentCreatedAt) {
     const incCreatedMs = new Date(opts.incidentCreatedAt).getTime();
@@ -316,15 +447,15 @@ function validateReconciliationEvidence(
     );
   }
 
-  // F09: Enforce consistency between reported provider_status and reconciliation decision!
-  const provStatus = String(evidence.provider_status || '').trim().toLowerCase();
+  // F09/G07: Enforce consistency between reported provider_status and reconciliation decision!
+  const provStatus = String(effectiveEv.provider_status || '').trim().toLowerCase();
   if (provStatus) {
     if (
       decision === 'confirmed_not_sent' &&
       /\b(delivered|sent|published|succeeded|success|live|posted)\b/i.test(provStatus)
     ) {
       throw new AppError(
-        `Trạng thái nhà cung cấp "${evidence.provider_status}" mâu thuẫn với quyết định confirmed_not_sent.`,
+        `Trạng thái nhà cung cấp "${effectiveEv.provider_status}" mâu thuẫn với quyết định confirmed_not_sent.`,
         400,
         'RECONCILIATION_PROOF_INVALID',
       );
@@ -334,14 +465,17 @@ function validateReconciliationEvidence(
       /\b(not_found|absent|missing|404|bounced|failed|rejected|unsent|not_sent)\b/i.test(provStatus)
     ) {
       throw new AppError(
-        `Trạng thái nhà cung cấp "${evidence.provider_status}" mâu thuẫn với quyết định confirmed_sent.`,
+        `Trạng thái nhà cung cấp "${effectiveEv.provider_status}" mâu thuẫn với quyết định confirmed_sent.`,
         400,
         'RECONCILIATION_PROOF_INVALID',
       );
     }
   }
 
-  if (decision === 'confirmed_sent' && !String(externalId || '').trim() && !String(resultUrl || '').trim() && ref.length < 5) {
+  const effExternalId = hasTrustedServerProof ? opts!.serverProviderProof!.external_id || externalId : externalId;
+  const effResultUrl = hasTrustedServerProof ? opts!.serverProviderProof!.result_url || resultUrl : resultUrl;
+
+  if (decision === 'confirmed_sent' && !String(effExternalId || '').trim() && !String(effResultUrl || '').trim() && ref.length < 5) {
     throw new AppError(
       'Xác nhận đã gửi thành công cần mã external_id, link kết quả hoặc mã tham chiếu nhà cung cấp cụ thể.',
       400,
@@ -349,25 +483,52 @@ function validateReconciliationEvidence(
     );
   }
 
-  const verificationSource =
-    evidence.verification_source === 'provider_api_verified'
-      ? 'provider_api_verified'
-      : 'manual_director_attestation';
+  // G07: Verify server-produced proof strictly binds to THIS exact incident/company/channel/account/target/attempt!
+  if (hasTrustedServerProof && opts?.incident) {
+    const sp = opts.serverProviderProof!;
+    const inc = opts.incident;
+    if (
+      sp.company_id !== inc.company_id ||
+      sp.incident_id !== inc.id ||
+      sp.channel !== inc.channel ||
+      sp.sender_account_id !== inc.sender_account_id ||
+      sp.target_id !== inc.target_id ||
+      sp.source_attempt_no !== inc.attempt_no ||
+      (inc.canonical_occurrence_key && sp.canonical_occurrence_key && sp.canonical_occurrence_key !== inc.canonical_occurrence_key)
+    ) {
+      throw new AppError(
+        'Bằng chứng xác minh từ nhà cung cấp không khớp đúng sự cố/kênh/tài khoản/đích/lượt thực thi (RECONCILIATION_PROOF_BINDING_MISMATCH).',
+        400,
+        'RECONCILIATION_PROOF_INVALID',
+      );
+    }
+  }
+
+  const verificationSource = hasTrustedServerProof ? 'provider_api_verified' : 'manual_director_attestation';
+  const confidence = hasTrustedServerProof ? 'server_verified_provider_api' : 'manual_human_attestation';
+
+  const canonicalEvidence = redactRecord({
+    evidence_type: evType,
+    provider_check_ref: ref,
+    checked_at: checkedAt,
+    verification_source: verificationSource,
+    confidence,
+    summary: effectiveEv.summary || '',
+    provider_status: effectiveEv.provider_status || '',
+    ...(effExternalId ? { verified_external_id: effExternalId } : {}),
+    ...(effResultUrl ? { verified_result_url: effResultUrl } : {}),
+  });
+  const evidenceDigest =
+    hasTrustedServerProof && opts?.serverProviderProof?.evidence_digest
+      ? opts.serverProviderProof.evidence_digest
+      : `ev_${crypto.createHash('sha256').update(JSON.stringify(canonicalEvidence), 'utf8').digest('hex')}`;
 
   return {
     type: evType,
     ref: ref.slice(0, 300),
     verificationSource,
-    json: redactRecord({
-      evidence_type: evType,
-      provider_check_ref: ref,
-      checked_at: checkedAt,
-      verification_source: verificationSource,
-      summary: evidence.summary || '',
-      provider_status: evidence.provider_status || '',
-      ...(externalId ? { verified_external_id: externalId } : {}),
-      ...(resultUrl ? { verified_result_url: resultUrl } : {}),
-    }),
+    evidenceDigest,
+    json: { ...canonicalEvidence, evidence_digest: evidenceDigest },
   };
 }
 
@@ -392,7 +553,13 @@ function normalizeIncidentRow(r: Record<string, unknown>): ExecutionIncidentReco
     target_id: String(r.target_id || ''),
     attempt_no: Number(r.attempt_no || 1),
     execution_state: r.execution_state as ExecutionLifecycleState,
-    execution_mode: (String(r.execution_mode || 'real') === 'simulated' ? 'simulated' : 'real') as ExecutionMode,
+    execution_mode: (
+      String(r.execution_mode || 'real') === 'simulated'
+        ? 'simulated'
+        : String(r.execution_mode || 'real') === 'legacy_unknown'
+          ? 'legacy_unknown'
+          : 'real'
+    ) as LedgerExecutionMode,
     incident_status: r.incident_status as IncidentStatus,
     severity: (r.severity as ExecutionIncidentRecord['severity']) || 'high',
     reason_code: String(r.reason_code || ''),
@@ -407,6 +574,8 @@ function normalizeIncidentRow(r: Record<string, unknown>): ExecutionIncidentReco
       r.reconciliation_evidence_json && typeof r.reconciliation_evidence_json === 'object'
         ? (r.reconciliation_evidence_json as Record<string, unknown>)
         : {},
+    reconciliation_evidence_digest: String(r.reconciliation_evidence_digest || ''),
+    canonical_occurrence_key: String(r.canonical_occurrence_key || ''),
     verification_source: String(r.verification_source || ''),
     source_approval_digest: String(r.source_approval_digest || ''),
     reconciled_by_id: String(r.reconciled_by_id || ''),
@@ -584,6 +753,9 @@ async function rebuildLiveCurrentSnapshotForIncident(
 
   if (inc.channel === 'email' && idem?.retry_context_json && Object.keys(idem.retry_context_json).length > 0) {
     const ctx = idem.retry_context_json;
+    if (!ctx.to || !ctx.html) {
+      return { snapshot: null };
+    }
     if (inc.sender_account_id && (!isTestEnv || isUuidString(inc.sender_account_id))) {
       const acc = await emailRepo.getAccount(inc.sender_account_id);
       const st = String(acc?.status || '').toLowerCase();
@@ -592,6 +764,21 @@ async function rebuildLiveCurrentSnapshotForIncident(
           snapshot: null,
           accountPaused: true,
           pauseReason: `Tài khoản Email đang tạm dừng hoặc bị vô hiệu hóa (${st || 'missing'}).`,
+        };
+      }
+    }
+    // G04: Check LIVE campaign state when retrying an email campaign send!
+    if (inc.entity_type === 'email_campaign' && inc.entity_id && (!isTestEnv || isUuidString(inc.entity_id))) {
+      const liveCamp = await emailRepo.getCampaign(inc.entity_id);
+      if (
+        !liveCamp ||
+        ['paused', 'cancelled', 'pending_approval', 'draft'].includes(String(liveCamp.status || '').toLowerCase()) ||
+        (inc.approval_id && liveCamp.approval_id && liveCamp.approval_id !== inc.approval_id)
+      ) {
+        return {
+          snapshot: null,
+          accountPaused: true,
+          pauseReason: `Chiến dịch Email đang ở trạng thái "${liveCamp?.status || 'missing'}" hoặc đã thay đổi phê duyệt — chặn thực thi lại.`,
         };
       }
     }
@@ -622,6 +809,21 @@ async function rebuildLiveCurrentSnapshotForIncident(
           snapshot: null,
           accountPaused: true,
           pauseReason: `Tài khoản Zalo đang tạm dừng hoặc bị vô hiệu hóa (${st || 'missing'}).`,
+        };
+      }
+    }
+    // G04: Check LIVE campaign state when retrying a Zalo campaign send!
+    if (inc.entity_type === 'zalo_campaign' && inc.entity_id && (!isTestEnv || isUuidString(inc.entity_id))) {
+      const liveCamp = await zaloRepo.getCampaign(inc.entity_id);
+      if (
+        !liveCamp ||
+        ['paused', 'cancelled', 'pending_approval', 'draft'].includes(String(liveCamp.status || '').toLowerCase()) ||
+        (inc.approval_id && liveCamp.approval_id && liveCamp.approval_id !== inc.approval_id)
+      ) {
+        return {
+          snapshot: null,
+          accountPaused: true,
+          pauseReason: `Chiến dịch Zalo đang ở trạng thái "${liveCamp?.status || 'missing'}" hoặc đã thay đổi phê duyệt — chặn thực thi lại.`,
         };
       }
     }
@@ -762,6 +964,8 @@ export async function recordExecutionIncident(input: {
     reconciliation_evidence_type: '',
     reconciliation_evidence_ref: '',
     reconciliation_evidence_json: {},
+    reconciliation_evidence_digest: '',
+    canonical_occurrence_key: '',
     verification_source: '',
     source_approval_digest: String(input.sourceApprovalDigest || ''),
     reconciled_by_id: '',
@@ -969,6 +1173,8 @@ export async function reconcileIncident(params: {
   decision: 'confirmed_sent' | 'confirmed_not_sent' | 'cancel';
   note: string;
   evidence?: ReconciliationEvidenceInput | null;
+  /** G07: ONLY server-produced branded proof may elevate verification_source to `provider_api_verified`! */
+  serverProviderProof?: ServerVerifiedProviderProof | null;
   externalId?: string;
   resultUrl?: string;
 }): Promise<{ incident: ExecutionIncidentRecord; audit_log: ExecutionIncidentAuditRecord }> {
@@ -977,9 +1183,12 @@ export async function reconcileIncident(params: {
   if (!note) {
     throw new AppError('Vui lòng ghi rõ ghi chú xác minh đối soát.', 400, 'RECONCILE_NOTE_REQUIRED');
   }
-  validateReconciliationEvidence(params.decision, params.evidence, params.externalId, params.resultUrl);
-  const safeExtId = redactSensitiveString(String(params.externalId || '').trim());
-  const safeResUrl = redactSensitiveString(String(params.resultUrl || '').trim());
+  validateReconciliationEvidence(params.decision, params.evidence, params.externalId, params.resultUrl, {
+    serverProviderProof: params.serverProviderProof,
+  });
+  const safeExtId = redactSensitiveString(String(params.serverProviderProof?.external_id || params.externalId || '').trim());
+  const safeResUrl = redactSensitiveString(String(params.serverProviderProof?.result_url || params.resultUrl || '').trim());
+  const currentExecMode = resolveCurrentExecutionMode();
 
   const nextIncidentStatus: IncidentStatus =
     params.decision === 'confirmed_sent'
@@ -1005,7 +1214,7 @@ export async function reconcileIncident(params: {
     const client: PoolClient = await getPool().connect();
     try {
       await client.query('BEGIN');
-      const nowRes = await client.query<{ db_now: string | Date }>(`SELECT NOW() AS db_now`);
+      const nowRes = await client.query<{ db_now: string | Date }>(`SELECT clock_timestamp() AS db_now`);
       const nowMs =
         nowRes.rows[0]?.db_now instanceof Date
           ? nowRes.rows[0].db_now.getTime()
@@ -1026,18 +1235,41 @@ export async function reconcileIncident(params: {
         throw new AppError(`Sự cố đã đóng (${cur.incident_status}), không thể đối soát lại.`, 409, 'INVALID_STATE');
       }
 
+      // G02 & G07: Strict execution_mode guard — Sandbox/DRY_RUN MUST NEVER reconcile or cancel a real incident!
+      if (currentExecMode === 'simulated' && cur.execution_mode !== 'simulated') {
+        await client.query('ROLLBACK');
+        throw new AppError(
+          'Môi trường mô phỏng/Sandbox không được phép đối soát hoặc hủy sự cố vận hành thực tế (SIMULATION_CANNOT_MUTATE_REAL_INCIDENT).',
+          409,
+          'SIMULATION_CANNOT_MUTATE_REAL_INCIDENT',
+        );
+      }
+      if (currentExecMode === 'real' && cur.execution_mode === 'simulated') {
+        await client.query('ROLLBACK');
+        throw new AppError(
+          'Môi trường thực tế không được dùng sự cố mô phỏng làm đối soát thật (SIMULATED_INCIDENT_MODE_MISMATCH).',
+          409,
+          'SIMULATED_INCIDENT_MODE_MISMATCH',
+        );
+      }
+
       const validatedProof = validateReconciliationEvidence(
         params.decision,
         params.evidence,
         params.externalId,
         params.resultUrl,
-        { incidentCreatedAt: cur.created_at, nowMs },
+        {
+          incidentCreatedAt: cur.created_at,
+          nowMs,
+          incident: cur,
+          serverProviderProof: params.serverProviderProof,
+        },
       );
 
-      // Lock corresponding ledger row & enforce attempt-level fencing (old incident CANNOT mutate new attempt!)
+      // Lock corresponding ledger row & enforce attempt-level + mode fencing (old incident CANNOT mutate new attempt!)
       if (cur.idempotency_key) {
         const lSel = await client.query<Record<string, unknown>>(
-          `SELECT id, status, attempt_no, is_cancelled, reconciled_status
+          `SELECT id, status, attempt_no, is_cancelled, reconciled_status, execution_mode
              FROM public.execution_idempotency_records
             WHERE company_id=$1 AND idempotency_key=$2
             FOR UPDATE`,
@@ -1045,6 +1277,15 @@ export async function reconcileIncident(params: {
         );
         const ledger = lSel.rows[0];
         if (ledger) {
+          const ledgerMode = String(ledger.execution_mode || 'real');
+          if (currentExecMode === 'simulated' && ledgerMode !== 'simulated') {
+            await client.query('ROLLBACK');
+            throw new AppError(
+              'Môi trường mô phỏng không được phép tác động ledger thực tế (SIMULATION_CANNOT_MUTATE_REAL_INCIDENT).',
+              409,
+              'SIMULATION_CANNOT_MUTATE_REAL_INCIDENT',
+            );
+          }
           if (Boolean(ledger.is_cancelled) || String(ledger.reconciled_status || '') === 'cancelled') {
             await client.query('ROLLBACK');
             throw new AppError('Lệnh thực thi đã bị hủy vĩnh viễn — không thể đối soát lại.', 409, 'EXECUTION_CANCELLED');
@@ -1083,7 +1324,8 @@ export async function reconcileIncident(params: {
                 reconciliation_evidence_type=$9,
                 reconciliation_evidence_ref=$10,
                 reconciliation_evidence_json=$11::jsonb,
-                verification_source=$12,
+                reconciliation_evidence_digest=$12,
+                verification_source=$13,
                 updated_at=NOW()
           WHERE id=$1
           RETURNING *`,
@@ -1099,6 +1341,7 @@ export async function reconcileIncident(params: {
           validatedProof.type,
           validatedProof.ref,
           JSON.stringify(validatedProof.json),
+          validatedProof.evidenceDigest,
           validatedProof.verificationSource,
         ],
       );
@@ -1245,12 +1488,31 @@ export async function reconcileIncident(params: {
   if (['reconciled_sent', 'resolved', 'cancelled'].includes(cur.incident_status)) {
     throw new AppError(`Sự cố đã đóng (${cur.incident_status}), không thể đối soát lại.`, 409, 'INVALID_STATE');
   }
+  if (currentExecMode === 'simulated' && cur.execution_mode !== 'simulated') {
+    throw new AppError(
+      'Môi trường mô phỏng/Sandbox không được phép đối soát hoặc hủy sự cố vận hành thực tế (SIMULATION_CANNOT_MUTATE_REAL_INCIDENT).',
+      409,
+      'SIMULATION_CANNOT_MUTATE_REAL_INCIDENT',
+    );
+  }
+  if (currentExecMode === 'real' && cur.execution_mode === 'simulated') {
+    throw new AppError(
+      'Môi trường thực tế không được dùng sự cố mô phỏng làm đối soát thật.',
+      409,
+      'SIMULATED_INCIDENT_MODE_MISMATCH',
+    );
+  }
   const validatedProof = validateReconciliationEvidence(
     params.decision,
     params.evidence,
     params.externalId,
     params.resultUrl,
-    { incidentCreatedAt: cur.created_at, nowMs },
+    {
+      incidentCreatedAt: cur.created_at,
+      nowMs,
+      incident: cur,
+      serverProviderProof: params.serverProviderProof,
+    },
   );
   const rec = cur.idempotency_key
     ? memoryExecutionControlStore.records.get(
@@ -1280,6 +1542,7 @@ export async function reconcileIncident(params: {
   cur.reconciliation_evidence_type = validatedProof.type;
   cur.reconciliation_evidence_ref = validatedProof.ref;
   cur.reconciliation_evidence_json = validatedProof.json;
+  cur.reconciliation_evidence_digest = validatedProof.evidenceDigest;
   cur.verification_source = validatedProof.verificationSource;
   cur.evidence_json = redactRecord({
     ...cur.evidence_json,
@@ -1373,6 +1636,23 @@ export async function authorizeIncidentRetry(params: {
   const detail = await getIncidentDetailInternal(params.companyId, params.incidentId);
   const inc = detail.incident;
   const idem = detail.idempotency_record;
+  const currentExecMode = resolveCurrentExecutionMode();
+
+  // G02: Strict mode guard on retry authorization
+  if (currentExecMode === 'simulated' && (inc.execution_mode !== 'simulated' || (idem && idem.execution_mode !== 'simulated'))) {
+    throw new AppError(
+      'Môi trường mô phỏng/Sandbox không được phép cấp quyền thực thi lại cho sự cố vận hành thực tế (SIMULATION_CANNOT_MUTATE_REAL_INCIDENT).',
+      409,
+      'SIMULATION_CANNOT_MUTATE_REAL_INCIDENT',
+    );
+  }
+  if (currentExecMode === 'real' && (inc.execution_mode === 'simulated' || idem?.execution_mode === 'simulated')) {
+    throw new AppError(
+      'Không được cấp quyền thực thi thật từ sự cố mô phỏng (SIMULATED_INCIDENT_MODE_MISMATCH).',
+      409,
+      'SIMULATED_INCIDENT_MODE_MISMATCH',
+    );
+  }
 
   if (idem?.is_cancelled || inc.incident_status === 'cancelled') {
     throw new AppError('Sự cố đã bị hủy vĩnh viễn — không được phép cấp quyền thực thi lại.', 409, 'EXECUTION_CANCELLED');
@@ -1509,7 +1789,7 @@ export async function authorizeIncidentRetry(params: {
     const client = await getPool().connect();
     try {
       await client.query('BEGIN');
-      const nowRes = await client.query<{ db_now: string | Date }>(`SELECT NOW() AS db_now`);
+      const nowRes = await client.query<{ db_now: string | Date }>(`SELECT clock_timestamp() AS db_now`);
       const nowMs =
         nowRes.rows[0]?.db_now instanceof Date
           ? nowRes.rows[0].db_now.getTime()
@@ -1536,7 +1816,13 @@ export async function authorizeIncidentRetry(params: {
       let idempotencyId = inc.idempotency_id;
       let approvalDigest = inc.source_approval_digest || idem?.approval_digest || '';
       let sourceExecGen = idem?.execution_generation || 1;
-      let grantExecMode: ExecutionMode = inc.execution_mode || idem?.execution_mode || 'real';
+      let grantExecMode: ExecutionMode =
+        (inc.execution_mode === 'simulated' || idem?.execution_mode === 'simulated') ? 'simulated' : 'real';
+      let grantCanonKey = idem?.canonical_occurrence_key || inc.canonical_occurrence_key || '';
+      let grantChannel = idem?.channel || inc.channel;
+      let grantAction = idem?.action || inc.action;
+      let grantTarget = idem?.target_id || inc.target_id;
+      let grantSender = idem?.sender_account_id || inc.sender_account_id;
       if (inc.idempotency_key) {
         const lRes = await client.query<{
           id: string;
@@ -1544,8 +1830,14 @@ export async function authorizeIncidentRetry(params: {
           approval_digest: string;
           execution_generation: number;
           execution_mode: string;
+          canonical_occurrence_key: string;
+          channel: string;
+          action: string;
+          target_id: string;
+          sender_account_id: string;
         }>(
-          `SELECT id, attempt_no, approval_digest, execution_generation, execution_mode
+          `SELECT id, attempt_no, approval_digest, execution_generation, execution_mode,
+                  canonical_occurrence_key, channel, action, target_id, sender_account_id
              FROM public.execution_idempotency_records
             WHERE company_id=$1 AND idempotency_key=$2 FOR UPDATE`,
           [params.companyId, inc.idempotency_key],
@@ -1558,6 +1850,11 @@ export async function authorizeIncidentRetry(params: {
         approvalDigest = lRes.rows[0].approval_digest || approvalDigest;
         sourceExecGen = Number(lRes.rows[0].execution_generation || 1);
         grantExecMode = lRes.rows[0].execution_mode === 'simulated' ? 'simulated' : 'real';
+        grantCanonKey = lRes.rows[0].canonical_occurrence_key || grantCanonKey;
+        grantChannel = (lRes.rows[0].channel as ExecutionChannel) || grantChannel;
+        grantAction = lRes.rows[0].action || grantAction;
+        grantTarget = lRes.rows[0].target_id || grantTarget;
+        grantSender = lRes.rows[0].sender_account_id || grantSender;
 
         await client.query(
           `UPDATE public.execution_retry_grants SET status='revoked'
@@ -1583,9 +1880,10 @@ export async function authorizeIncidentRetry(params: {
       const grantIns = await client.query<{ id: string }>(
         `INSERT INTO public.execution_retry_grants
           (company_id, incident_id, idempotency_id, idempotency_key, source_attempt_no,
-           source_execution_generation, execution_mode, approval_id, approval_digest,
+           source_execution_generation, execution_mode, canonical_occurrence_key, channel,
+           action, target_id, sender_account_id, approval_id, approval_digest,
            grant_token_hash, status, authorized_by_id, authorized_by_name, expires_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'active',$11,$12,$13)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,'active',$16,$17,$18)
          RETURNING id`,
         [
           params.companyId,
@@ -1595,6 +1893,11 @@ export async function authorizeIncidentRetry(params: {
           inc.attempt_no,
           sourceExecGen,
           grantExecMode,
+          grantCanonKey,
+          grantChannel,
+          grantAction,
+          grantTarget,
+          grantSender,
           isUuidString(inc.approval_id) ? inc.approval_id : null,
           approvalDigest,
           grantTokenHash,
@@ -1667,6 +1970,8 @@ export async function authorizeIncidentRetry(params: {
   }
 
   const grantId = crypto.randomUUID();
+  const memGrantMode: ExecutionMode =
+    rec?.execution_mode === 'simulated' || cur.execution_mode === 'simulated' ? 'simulated' : 'real';
   memoryExecutionControlStore.retryGrants.set(grantId, {
     id: grantId,
     company_id: params.companyId,
@@ -1675,7 +1980,22 @@ export async function authorizeIncidentRetry(params: {
     idempotency_key: cur.idempotency_key,
     source_attempt_no: cur.attempt_no,
     source_execution_generation: rec?.execution_generation || 1,
-    execution_mode: rec?.execution_mode || cur.execution_mode || 'real',
+    execution_mode: memGrantMode,
+    canonical_occurrence_key:
+      rec?.canonical_occurrence_key ||
+      cur.canonical_occurrence_key ||
+      buildCanonicalOccurrenceKey({
+        companyId: params.companyId,
+        action: rec?.action || cur.action,
+        channel: rec?.channel || cur.channel,
+        senderAccountId: rec?.sender_account_id || cur.sender_account_id,
+        targetId: rec?.target_id || cur.target_id,
+        businessRunKey: rec?.business_run_key || cur.idempotency_key,
+      }),
+    channel: rec?.channel || cur.channel,
+    action: rec?.action || cur.action,
+    target_id: rec?.target_id || cur.target_id,
+    sender_account_id: rec?.sender_account_id || cur.sender_account_id,
     approval_id: cur.approval_id,
     approval_digest: rec?.approval_digest || cur.source_approval_digest || '',
     grant_token_hash: grantTokenHash,
@@ -1684,6 +2004,7 @@ export async function authorizeIncidentRetry(params: {
     authorized_by_name: params.actor.name,
     consumed_at: null,
     consumed_attempt_no: null,
+    consumed_generation: null,
     consumed_by_worker: '',
     expires_at: expIso,
     created_at: nowIso,
@@ -1768,9 +2089,9 @@ export async function executeAuthorizedIncidentRetry(params: {
     const gRes = await getPool().query<Record<string, unknown>>(
       `SELECT * FROM public.execution_retry_grants
         WHERE company_id=$1 AND incident_id=$2 AND idempotency_id=$3 AND idempotency_key=$4
-          AND source_attempt_no=$5 AND status='active' AND expires_at > NOW()
+          AND source_attempt_no=$5 AND source_execution_generation=$6 AND status='active' AND expires_at > clock_timestamp()
         ORDER BY created_at DESC LIMIT 1`,
-      [params.companyId, inc.id, idem.id, idem.idempotency_key, inc.attempt_no],
+      [params.companyId, inc.id, idem.id, idem.idempotency_key, inc.attempt_no, idem.execution_generation],
     );
     activeGrant = gRes.rows[0] ? normalizeRetryGrantRow(gRes.rows[0]) : null;
   } else {
@@ -1797,16 +2118,26 @@ export async function executeAuthorizedIncidentRetry(params: {
     );
   }
 
-  // CRITICAL F07 FIX: Environment mode segregation — Sandbox/DRY_RUN MUST NEVER consume real grants or resolve real incidents!
+  // CRITICAL F07/G02 FIX: Bidirectional execution mode segregation!
   const currentExecMode = resolveCurrentExecutionMode();
   if (
-    (inc.execution_mode === 'real' || idem.execution_mode === 'real' || activeGrant.execution_mode === 'real') &&
+    (inc.execution_mode !== 'simulated' || idem.execution_mode !== 'simulated' || activeGrant.execution_mode === 'real') &&
     currentExecMode === 'simulated'
   ) {
     throw new AppError(
       'Chặn thực thi lại (SIMULATION_CANNOT_RESOLVE_REAL_INCIDENT): Môi trường Sandbox/DRY_RUN không được phép tiêu thụ quyền retry thật hoặc đóng sự cố vận hành thực tế.',
       409,
       'SIMULATION_CANNOT_RESOLVE_REAL_INCIDENT',
+    );
+  }
+  if (
+    (inc.execution_mode === 'simulated' || idem.execution_mode === 'simulated' || activeGrant.execution_mode === 'simulated') &&
+    currentExecMode === 'real'
+  ) {
+    throw new AppError(
+      'Chặn thực thi lại (SIMULATED_INCIDENT_MODE_MISMATCH): Sự cố mô phỏng không được phép kích hoạt thực thi thật.',
+      409,
+      'SIMULATED_INCIDENT_MODE_MISMATCH',
     );
   }
 
@@ -1967,6 +2298,9 @@ export async function executeAuthorizedIncidentRetry(params: {
       html: String(ctx.html),
       text: typeof ctx.text === 'string' ? ctx.text : undefined,
       mediaRefs: Array.isArray(ctx.mediaRefs) ? ctx.mediaRefs.map(String) : undefined,
+      inReplyTo: typeof ctx.inReplyTo === 'string' && ctx.inReplyTo ? ctx.inReplyTo : undefined,
+      references: Array.isArray(ctx.references) ? ctx.references.map(String) : undefined,
+      messageId: typeof ctx.messageId === 'string' && ctx.messageId ? ctx.messageId : undefined,
       policyContext: {
         entryPoint: 'retry',
         action: (String(ctx.action || inc.action || 'email.campaign_send') as 'email.manual_send' | 'email.campaign_send' | 'email.auto_reply'),
@@ -2041,28 +2375,50 @@ export async function executeAuthorizedIncidentRetry(params: {
     );
   }
 
-  // CRITICAL F03 & F07 POST-DISPATCH VERIFICATION:
+  // CRITICAL F03/G03 & F07 POST-DISPATCH VERIFICATION:
   const updatedLedger = await getExecutionIdempotencyRecord(params.companyId, idem.idempotency_key);
   let grantStatusAfter = '';
+  let grantConsumedAttempt: number | null = null;
+  let grantConsumedGen: number | null = null;
   if (mode === 'postgres') {
-    const gCheck = await getPool().query<{ status: string }>(
-      `SELECT status FROM public.execution_retry_grants WHERE id=$1 LIMIT 1`,
+    const gCheck = await getPool().query<{
+      status: string;
+      consumed_attempt_no: number | null;
+      consumed_generation: number | null;
+    }>(
+      `SELECT status, consumed_attempt_no, consumed_generation FROM public.execution_retry_grants WHERE id=$1 LIMIT 1`,
       [activeGrant.id],
     );
     grantStatusAfter = String(gCheck.rows[0]?.status || '');
+    grantConsumedAttempt =
+      gCheck.rows[0]?.consumed_attempt_no !== null && gCheck.rows[0]?.consumed_attempt_no !== undefined
+        ? Number(gCheck.rows[0].consumed_attempt_no)
+        : null;
+    grantConsumedGen =
+      gCheck.rows[0]?.consumed_generation !== null && gCheck.rows[0]?.consumed_generation !== undefined
+        ? Number(gCheck.rows[0].consumed_generation)
+        : null;
   } else {
-    grantStatusAfter = memoryExecutionControlStore.retryGrants.get(activeGrant.id)?.status || '';
+    const mg = memoryExecutionControlStore.retryGrants.get(activeGrant.id);
+    grantStatusAfter = mg?.status || '';
+    grantConsumedAttempt = mg?.consumed_attempt_no ?? null;
+    grantConsumedGen = mg?.consumed_generation ?? null;
   }
 
   if (
     grantStatusAfter !== 'consumed' ||
     !updatedLedger ||
     updatedLedger.id !== idem.id ||
-    updatedLedger.attempt_no <= inc.attempt_no ||
+    updatedLedger.idempotency_key !== idem.idempotency_key ||
+    updatedLedger.attempt_no !== inc.attempt_no + 1 ||
+    grantConsumedAttempt !== updatedLedger.attempt_no ||
+    updatedLedger.execution_generation !== activeGrant.source_execution_generation + 1 ||
+    (grantConsumedGen !== null && grantConsumedGen !== updatedLedger.execution_generation) ||
+    updatedLedger.execution_mode !== currentExecMode ||
     updatedLedger.status !== 'succeeded'
   ) {
     throw new AppError(
-      `Thực thi lại chưa được xác nhận hoàn tất trên ledger/grant (grant=${grantStatusAfter || 'missing'}, ledger=${updatedLedger?.status || 'missing'}, attempt=${updatedLedger?.attempt_no ?? 0}) — KHÔNG đánh dấu sự cố đã xử lý.`,
+      `Thực thi lại chưa được xác nhận hoàn tất đúng lượt/thế hệ/chế độ trên ledger/grant (grant=${grantStatusAfter || 'missing'}, consumedAttempt=${grantConsumedAttempt}, ledger=${updatedLedger?.status || 'missing'}, attempt=${updatedLedger?.attempt_no ?? 0}, gen=${updatedLedger?.execution_generation ?? 0}) — KHÔNG đánh dấu sự cố đã xử lý.`,
       409,
       'RETRY_POST_DISPATCH_UNCONFIRMED',
     );

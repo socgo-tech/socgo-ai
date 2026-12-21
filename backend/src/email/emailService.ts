@@ -16,6 +16,7 @@ import {
   detectInternalInstructionsInSnapshot,
   isUuidString,
   resolveStoredApprovalRecord,
+  verifyExecutionApprovalBinding,
   type StoredApprovalRecord,
 } from '../policy/approvalBinding.js';
 import {
@@ -436,6 +437,8 @@ export async function sendAccountEmail(params: {
     execCtrl?.executionModeOverride ??
     (guard.decision === 'SIMULATED' && !execCtrl?.transportOverride ? 'simulated' : undefined);
 
+  let liveAccountForSend = params.account;
+
   return runControlledExternalExecution<{ messageId: string }>({
     companyId: accountCompanyId,
     action,
@@ -466,6 +469,9 @@ export async function sendAccountEmail(params: {
       mediaRefs: params.mediaRefs || [],
       action,
       scheduledAt: params.policyContext?.scheduledAt ?? null,
+      ...(params.inReplyTo ? { inReplyTo: params.inReplyTo } : {}),
+      ...(params.references && params.references.length > 0 ? { references: params.references } : {}),
+      ...(params.messageId ? { messageId: params.messageId } : {}),
     },
     emergencyStopStateOverride: isTestEnv ? params.policyContext?.emergencyStopStateOverride : undefined,
     reverifyBeforeSend: async () => {
@@ -488,15 +494,34 @@ export async function sendAccountEmail(params: {
             statusCode: 403,
           };
         }
+        // G06: Catch mid-flight quota decrease to 0 or invalid number after acquire!
+        if (typeof liveAcc.daily_limit === 'number' && (!Number.isFinite(liveAcc.daily_limit) || liveAcc.daily_limit <= 0)) {
+          return {
+            ok: false,
+            code: liveAcc.daily_limit === 0 ? 'ACCOUNT_DAILY_QUOTA_EXCEEDED' : 'INVALID_QUOTA_CONFIG',
+            message: `Giới hạn gửi ngày của tài khoản Email vừa bị giảm xuống ${liveAcc.daily_limit} ngay trước lúc gửi.`,
+            statusCode: 429,
+          };
+        }
+        liveAccountForSend = liveAcc;
       }
+      // G04: Reuse canonical Parent/Child approval verifier (supports standalone AND campaign batch child digests!)
       const apprId = params.policyContext?.approvalId;
       if (apprId && !params.policyContext?.approvedRecordOverride) {
         const liveAppr = await resolveStoredApprovalRecord(apprId);
-        if (!liveAppr || liveAppr.status !== 'approved' || liveAppr.digest !== approvalDigest) {
+        const bind = verifyExecutionApprovalBinding({
+          approvalId: apprId,
+          companyId: accountCompanyId,
+          currentSnapshot,
+          approvedRecordOverride: liveAppr,
+          expectedEntityType: params.policyContext?.entityType,
+          expectedEntityId: params.policyContext?.entityId,
+        });
+        if (!bind.ok) {
           return {
             ok: false,
-            code: 'APPROVAL_VERSION_MISMATCH',
-            message: 'Phê duyệt Email đã bị thu hồi hoặc không còn khớp phiên bản ngay trước lúc gửi.',
+            code: bind.reason_code,
+            message: `Phê duyệt Email không còn hợp lệ ngay trước lúc gửi (${bind.reason_code}): ${bind.message}`,
             statusCode: 403,
           };
         }
@@ -516,27 +541,29 @@ export async function sendAccountEmail(params: {
       }
       if (execCtrl?.transportOverride) {
         const out = await execCtrl.transportOverride({
-          from: params.account.email,
+          from: liveAccountForSend.email,
           to: params.to,
           subject: params.subject,
           html: params.html,
+          ...(params.inReplyTo ? { inReplyTo: params.inReplyTo } : {}),
+          ...(params.references ? { references: params.references } : {}),
         });
         return { messageId: out?.messageId || params.messageId || `<sim_ctrl_${Date.now()}@sandbox.local>` };
       }
 
-      const creds = emailRepo.getDecryptedCredentials(params.account);
+      const creds = emailRepo.getDecryptedCredentials(liveAccountForSend);
       if (!creds?.password) {
         throw new AppError(
-          `Tài khoản ${params.account.email} chưa có mật khẩu ứng dụng (App Password).`,
+          `Tài khoản ${liveAccountForSend.email} chưa có mật khẩu ứng dụng (App Password).`,
           400,
           'EMAIL_CREDENTIALS_MISSING'
         );
       }
 
       const transporter = nodemailer.createTransport({
-        host: params.account.smtp_host,
-        port: params.account.smtp_port,
-        secure: params.account.smtp_secure,
+        host: liveAccountForSend.smtp_host,
+        port: liveAccountForSend.smtp_port,
+        secure: liveAccountForSend.smtp_secure,
         auth: {
           user: creds.email,
           pass: creds.password,
@@ -551,7 +578,7 @@ export async function sendAccountEmail(params: {
         `<socgo.${Date.now()}.${crypto.randomBytes(5).toString('hex')}@${domain}>`;
 
       const info = await transporter.sendMail({
-        from: `"${params.account.display_name || 'SocGO AI'}" <${creds.email}>`,
+        from: `"${liveAccountForSend.display_name || 'SocGO AI'}" <${creds.email}>`,
         to: params.to,
         subject: params.subject,
         html: params.html,

@@ -69,6 +69,7 @@ const MIGRATION_067 = path.resolve(__dirname, '../db/067_approval_execution_snap
 const MIGRATION_068 = path.resolve(__dirname, '../db/068_idempotency_quota_incidents.sql');
 const MIGRATION_069 = path.resolve(__dirname, '../db/069_step08_1_hardening.sql');
 const MIGRATION_070 = path.resolve(__dirname, '../db/070_step08_2_hardening.sql');
+const MIGRATION_071 = path.resolve(__dirname, '../db/071_step08_3_hardening.sql');
 
 async function createPgliteHarness(pgDir: string) {
   const { PGlite } = await import('@electric-sql/pglite');
@@ -163,6 +164,14 @@ async function createPgliteHarness(pgDir: string) {
   if (fs.existsSync(MIGRATION_070)) {
     await pg.exec(fs.readFileSync(MIGRATION_070, 'utf8'));
   }
+  if (fs.existsSync(MIGRATION_071)) {
+    await pg.exec(fs.readFileSync(MIGRATION_071, 'utf8'));
+  }
+  await pg.query(
+    `INSERT INTO public.company_settings (company_id, email_global_paused, zalo_global_paused, emergency_stop)
+     VALUES ($1, FALSE, FALSE, FALSE) ON CONFLICT (company_id) DO NOTHING`,
+    [config.defaultCompanyId],
+  );
 
   let queue = Promise.resolve();
   const acquireLock = (): Promise<() => void> => {
@@ -1230,7 +1239,7 @@ describe('SOCGO AI CEO 2.0 — Step 08.1/48 Hardening (R01–R19)', () => {
       poolSpy.mockReturnValue({
         ...harness.pool,
         query: async (sql: string, params?: unknown[]) => {
-          if (throwOnExpiry && /lease_expires_at\s*<=\s*now\(\)/i.test(sql)) {
+          if (throwOnExpiry && /lease_expires_at\s*<=\s*(?:now|clock_timestamp)\(\)/i.test(sql)) {
             throw new Error('DB_READ_FAILURE_SIMULATED');
           }
           return origQuery(sql, params);

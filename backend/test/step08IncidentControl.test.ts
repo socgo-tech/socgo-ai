@@ -80,6 +80,7 @@ const MIGRATION_067_PATH = path.resolve(__dirname, '../db/067_approval_execution
 const MIGRATION_068_PATH = path.resolve(__dirname, '../db/068_idempotency_quota_incidents.sql');
 const MIGRATION_069_PATH = path.resolve(__dirname, '../db/069_step08_1_hardening.sql');
 const MIGRATION_070_PATH = path.resolve(__dirname, '../db/070_step08_2_hardening.sql');
+const MIGRATION_071_PATH = path.resolve(__dirname, '../db/071_step08_3_hardening.sql');
 
 /**
  * Creates a real PGlite-backed pg.Pool shim with serialized connection mutex so concurrent
@@ -176,6 +177,12 @@ async function createPglitePoolHarness(pgDir: string) {
   await pg.exec(fs.readFileSync(MIGRATION_068_PATH, 'utf8'));
   await pg.exec(fs.readFileSync(MIGRATION_069_PATH, 'utf8'));
   await pg.exec(fs.readFileSync(MIGRATION_070_PATH, 'utf8'));
+  await pg.exec(fs.readFileSync(MIGRATION_071_PATH, 'utf8'));
+  await pg.query(
+    `INSERT INTO public.company_settings (company_id, email_global_paused, zalo_global_paused, emergency_stop)
+     VALUES ($1, FALSE, FALSE, FALSE) ON CONFLICT (company_id) DO NOTHING`,
+    [config.defaultCompanyId],
+  );
 
   // Serialize transactional connections (equivalent to pg.Pool max=1) so BEGIN/COMMIT never interleave
   let queue = Promise.resolve();

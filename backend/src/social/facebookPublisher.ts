@@ -37,6 +37,7 @@ import {
   detectInternalInstructionsInSnapshot,
   isUuidString,
   resolveStoredApprovalRecord,
+  verifyExecutionApprovalBinding,
   verifyLocalFilesMatchSnapshot,
   type StoredApprovalRecord,
 } from '../policy/approvalBinding.js';
@@ -399,6 +400,8 @@ export async function publishToPage(
     (guard.decision === 'SIMULATED' && !execCtrl?.runMockAdapter ? 'simulated' : undefined);
   const effectiveApprovalId = policyContext?.approvalId ?? post.approval_id ?? null;
 
+  let liveAccountForSend = acc;
+
   return runControlledExternalExecution({
     companyId: ownerCompanyId,
     action: 'facebook.publish_page',
@@ -445,6 +448,16 @@ export async function publishToPage(
           statusCode: 409,
         };
       }
+      // G06: Catch mid-flight daily_post_limit drop to 0 or invalid number after acquire!
+      if (typeof liveAcc.daily_post_limit === 'number' && (!Number.isFinite(liveAcc.daily_post_limit) || liveAcc.daily_post_limit <= 0)) {
+        return {
+          ok: false,
+          code: liveAcc.daily_post_limit === 0 ? 'ACCOUNT_DAILY_QUOTA_EXCEEDED' : 'INVALID_QUOTA_CONFIG',
+          message: `Hạn mức bài đăng ngày của Fanpage vừa bị giảm xuống ${liveAcc.daily_post_limit} ngay trước lúc đăng.`,
+          statusCode: 429,
+        };
+      }
+      liveAccountForSend = liveAcc;
       if (!isTestEnv || isUuidString(post.id)) {
         livePost = await socialRepo.getPost(post.id);
         const liveSnap = buildFacebookPostExecutionSnapshot({
@@ -462,13 +475,22 @@ export async function publishToPage(
           };
         }
       }
+      // G04: Reuse canonical Parent/Child approval verifier (supports standalone AND multi-platform social batch!)
       if (effectiveApprovalId && !policyContext?.approvedRecordOverride) {
         const liveAppr = await resolveStoredApprovalRecord(effectiveApprovalId);
-        if (!liveAppr || liveAppr.status !== 'approved' || liveAppr.digest !== executedDigest) {
+        const bind = verifyExecutionApprovalBinding({
+          approvalId: effectiveApprovalId,
+          companyId: ownerCompanyId,
+          currentSnapshot,
+          approvedRecordOverride: liveAppr,
+          expectedEntityType: 'social_post',
+          expectedEntityId: post.id,
+        });
+        if (!bind.ok) {
           return {
             ok: false,
-            code: 'APPROVAL_VERSION_MISMATCH',
-            message: 'Phê duyệt bài đăng Facebook đã bị thu hồi hoặc lệch phiên bản ngay trước lúc đăng.',
+            code: bind.reason_code,
+            message: `Phê duyệt bài đăng Facebook không còn hợp lệ ngay trước lúc đăng (${bind.reason_code}): ${bind.message}`,
             statusCode: 403,
           };
         }
@@ -497,13 +519,13 @@ export async function publishToPage(
           executed_digest: executedDigest,
         };
       }
-      const token = clientOverride ? 'override_token' : getDecryptedPageToken(acc);
-      const pageId = String(acc.platform_account_id || '').trim();
+      const token = clientOverride ? 'override_token' : getDecryptedPageToken(liveAccountForSend);
+      const pageId = String(liveAccountForSend.platform_account_id || '').trim();
       if (!pageId) {
         throw new FacebookApiError('Page chưa có Page ID. Hãy cấu hình kết nối Facebook API.');
       }
 
-      const version = normalizeGraphApiVersion(acc.graph_api_version);
+      const version = normalizeGraphApiVersion(liveAccountForSend.graph_api_version);
       const client = clientOverride ?? new FacebookGraphClient({ graphApiVersion: version });
       const message = buildMessage(post);
       const localUploadDir = path.resolve(config.uploadsDir);

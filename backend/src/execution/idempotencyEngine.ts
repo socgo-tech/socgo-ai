@@ -36,6 +36,9 @@ import { redactRecord, redactSensitiveString } from './redaction.js';
 export type ExecutionChannel = 'email' | 'zalo' | 'facebook' | 'youtube' | 'tiktok' | 'browser';
 
 export type ExecutionMode = 'real' | 'simulated';
+export type LedgerExecutionMode = ExecutionMode | 'legacy_unknown';
+
+export const ENGINE_SCHEMA_COMPAT_VERSION = 3;
 
 export type ExecutionLifecycleState =
   | 'not_executed'
@@ -71,8 +74,11 @@ export interface ExecutionIdempotencyRecord {
   entity_id: string;
   business_run_key: string;
   logical_occurrence_key: string;
+  canonical_occurrence_key: string;
+  legacy_quarantine_reason: string;
+  schema_compat_version: number;
   status: ExecutionLifecycleState;
-  execution_mode: ExecutionMode;
+  execution_mode: LedgerExecutionMode;
   execution_token: string;
   execution_token_hash: string;
   execution_generation: number;
@@ -113,6 +119,11 @@ export interface ExecutionRetryGrantRecord {
   source_attempt_no: number;
   source_execution_generation: number;
   execution_mode: ExecutionMode;
+  canonical_occurrence_key: string;
+  channel: string;
+  action: string;
+  target_id: string;
+  sender_account_id: string;
   approval_id: string | null;
   approval_digest: string;
   grant_token_hash: string;
@@ -121,6 +132,7 @@ export interface ExecutionRetryGrantRecord {
   authorized_by_name: string;
   consumed_at: string | null;
   consumed_attempt_no: number | null;
+  consumed_generation: number | null;
   consumed_by_worker: string;
   expires_at: string;
   created_at: string;
@@ -244,6 +256,7 @@ export interface ServerIdempotencyKeyInput {
   approvalId?: string | null;
   approvalDigest?: string | null;
   businessRunKey: string;
+  executionMode?: ExecutionMode;
 }
 
 const TRACKING_QUERY_PARAMS = new Set([
@@ -313,10 +326,21 @@ export function normalizeTargetIdForKey(
 }
 
 /**
- * B08.2 (F04): Stable logical occurrence identity — completely INDEPENDENT of `senderAccountId`,
- * `approvalId`, `approvalDigest`, `workerId`, `attemptNo`, `entrypoint`, and wall-clock timestamps.
- * Ensures swapping sender account or re-approving with drifted digest on the SAME occurrence
- * ALWAYS collides on the existing ledger row (blocking pending UNKNOWN / SUCCEEDED duplicates!).
+ * B08.3 (G01): Canonical logical occurrence identity — 1-for-1 equivalent to SQL
+ * `public.socgo_compute_canonical_occurrence_key(...)` in Migration 071.
+ * Completely INDEPENDENT of `senderAccountId`, `approvalId`, `approvalDigest`, `workerId`, `attemptNo`,
+ * and case differences in `action`/`businessRunKey`.
+ */
+export function buildCanonicalOccurrenceKey(input: ServerIdempotencyKeyInput): string {
+  const channel = String(input.channel || '').trim().toLowerCase() as ExecutionChannel;
+  const action = String(input.action || '').trim().toLowerCase();
+  const normalizedTarget = normalizeTargetIdForKey(channel, input.targetId, action);
+  const occurrence = String(input.businessRunKey || '').trim().toLowerCase();
+  return `canon:v3:${channel}:${action}:${occurrence}:${normalizedTarget}`;
+}
+
+/**
+ * B08.2 (F04): Legacy v2 logical occurrence key (retained for dual-lookup against B08.2 rows).
  */
 export function buildLogicalOccurrenceKey(input: ServerIdempotencyKeyInput): string {
   const channel = String(input.channel || '').trim().toLowerCase() as ExecutionChannel;
@@ -380,14 +404,8 @@ export function buildLegacyB081IdempotencyKey(input: ServerIdempotencyKeyInput):
   return `idem_${crypto.createHash('sha256').update(canonical, 'utf8').digest('hex')}`;
 }
 
-/**
- * B08.2 (F04): Deterministic server-generated primary idempotency key derived from stable logical occurrence
- * (`company_id`, `channel`, `action`, safely normalized `target_id`, `business_run_key`).
- * Excludes `sender_account_id`, `approval_id`, `approval_digest`, `workerId`, `attemptNo`, and wall-clock time
- * so swapping sender account or re-approving with drifted digest on the SAME occurrence NEVER bypasses the ledger!
- * (Immutable approved payload binding is stored & enforced separately on the ledger + retry grant.)
- */
-export function buildServerIdempotencyKey(input: ServerIdempotencyKeyInput): string {
+/** Exact B08.2 (`v: '2026.08.3'`) key formula for seamless upgrade dual-lookup. */
+export function buildLegacyB082IdempotencyKey(input: ServerIdempotencyKeyInput): string {
   const channel = String(input.channel || '').trim().toLowerCase() as ExecutionChannel;
   const action = String(input.action || '').trim();
   const canonical = JSON.stringify({
@@ -401,12 +419,40 @@ export function buildServerIdempotencyKey(input: ServerIdempotencyKeyInput): str
   return `idem_${crypto.createHash('sha256').update(canonical, 'utf8').digest('hex')}`;
 }
 
+/**
+ * B08.3 (G01, G02): Deterministic mode-scoped & case-normalized server idempotency key (`v: '2026.08.4'`).
+ * - Strictly separates `'real'` and `'simulated'` namespaces so simulation results NEVER satisfy or collide
+ *   with real executions.
+ * - Normalizes `action` and `business_run_key` casing so casing drift NEVER bypasses deduplication.
+ * - Excludes `sender_account_id`, `approval_id`, `approval_digest`, `workerId`, `attemptNo`, and wall-clock time.
+ */
+export function buildServerIdempotencyKey(
+  input: ServerIdempotencyKeyInput,
+  modeOverride?: ExecutionMode,
+): string {
+  const channel = String(input.channel || '').trim().toLowerCase() as ExecutionChannel;
+  const action = String(input.action || '').trim().toLowerCase();
+  const execMode = resolveCurrentExecutionMode(modeOverride ?? input.executionMode);
+  const canonical = JSON.stringify({
+    v: '2026.08.4',
+    company_id: String(input.companyId || '').trim(),
+    execution_mode: execMode,
+    action,
+    channel,
+    target_id: normalizeTargetIdForKey(channel, input.targetId, action),
+    business_run_key: String(input.businessRunKey || '').trim().toLowerCase(),
+  });
+  return `idem_${crypto.createHash('sha256').update(canonical, 'utf8').digest('hex')}`;
+}
+
 export function hashExecutionToken(rawToken: string): string {
   return crypto.createHash('sha256').update(String(rawToken || ''), 'utf8').digest('hex');
 }
 
 export function resolveCurrentExecutionMode(override?: ExecutionMode): ExecutionMode {
-  if (override === 'real' || override === 'simulated') return override;
+  const isTestEnv = Boolean(process.env.VITEST) || process.env.NODE_ENV === 'test';
+  // G02: Mode authority comes strictly from server environment policy — overrides allowed ONLY in isolated tests!
+  if (isTestEnv && (override === 'real' || override === 'simulated')) return override;
   const rawEnv = String(process.env.SOCGO_ENV || '').trim().toLowerCase();
   const isDry =
     String(process.env.DRY_RUN || '').trim().toLowerCase() === 'true' ||
@@ -559,6 +605,7 @@ export type AcquireSlotResult =
       record: ExecutionIdempotencyRecord;
       executionToken: string;
       consumedGrantId?: string;
+      consumedIncidentId?: string;
     }
   | {
       acquired: false;
@@ -584,6 +631,8 @@ export interface CompleteSlotParams {
   executionTokenHash?: string;
   executionGeneration?: number;
   workerId?: string;
+  /** Optional execution mode pin — prevents cross-mode completion */
+  executionMode?: ExecutionMode;
   status: 'succeeded' | 'failed_no_side_effect' | 'unknown_result' | 'pending_reconciliation';
   externalId?: string;
   resultUrl?: string;
@@ -623,8 +672,17 @@ function normalizeDbRow(r: Record<string, unknown>): ExecutionIdempotencyRecord 
     entity_id: String(r.entity_id || ''),
     business_run_key: String(r.business_run_key || ''),
     logical_occurrence_key: String(r.logical_occurrence_key || r.business_run_key || ''),
+    canonical_occurrence_key: String(r.canonical_occurrence_key || ''),
+    legacy_quarantine_reason: String(r.legacy_quarantine_reason || ''),
+    schema_compat_version: Number(r.schema_compat_version ?? ENGINE_SCHEMA_COMPAT_VERSION),
     status: r.status as ExecutionLifecycleState,
-    execution_mode: (String(r.execution_mode || 'real') === 'simulated' ? 'simulated' : 'real') as ExecutionMode,
+    execution_mode: (
+      String(r.execution_mode || 'real') === 'simulated'
+        ? 'simulated'
+        : String(r.execution_mode || 'real') === 'legacy_unknown'
+          ? 'legacy_unknown'
+          : 'real'
+    ) as LedgerExecutionMode,
     execution_token: String(r.execution_token || ''),
     execution_token_hash: String(r.execution_token_hash || ''),
     execution_generation: Number(r.execution_generation || 1),
@@ -681,6 +739,11 @@ export function normalizeRetryGrantRow(r: Record<string, unknown>): ExecutionRet
     source_attempt_no: Number(r.source_attempt_no || 1),
     source_execution_generation: Number(r.source_execution_generation || 1),
     execution_mode: (String(r.execution_mode || 'real') === 'simulated' ? 'simulated' : 'real') as ExecutionMode,
+    canonical_occurrence_key: String(r.canonical_occurrence_key || ''),
+    channel: String(r.channel || ''),
+    action: String(r.action || ''),
+    target_id: String(r.target_id || ''),
+    sender_account_id: String(r.sender_account_id || ''),
     approval_id: r.approval_id ? String(r.approval_id) : null,
     approval_digest: String(r.approval_digest || ''),
     grant_token_hash: String(r.grant_token_hash || ''),
@@ -689,6 +752,7 @@ export function normalizeRetryGrantRow(r: Record<string, unknown>): ExecutionRet
     authorized_by_name: String(r.authorized_by_name || ''),
     consumed_at: toIso(r.consumed_at),
     consumed_attempt_no: r.consumed_attempt_no !== null && r.consumed_attempt_no !== undefined ? Number(r.consumed_attempt_no) : null,
+    consumed_generation: r.consumed_generation !== null && r.consumed_generation !== undefined ? Number(r.consumed_generation) : null,
     consumed_by_worker: String(r.consumed_by_worker || ''),
     expires_at: toIso(r.expires_at) || new Date().toISOString(),
     created_at: toIso(r.created_at) || new Date().toISOString(),
@@ -719,7 +783,7 @@ export interface MemoryIncidentEntry {
   target_id: string;
   attempt_no: number;
   execution_state: ExecutionLifecycleState;
-  execution_mode: ExecutionMode;
+  execution_mode: LedgerExecutionMode;
   incident_status: 'open' | 'reconciled_sent' | 'reconciled_not_sent' | 'retry_approved' | 'resolved' | 'cancelled';
   severity: 'low' | 'medium' | 'high' | 'critical';
   reason_code: string;
@@ -728,6 +792,8 @@ export interface MemoryIncidentEntry {
   reconciliation_evidence_type: string;
   reconciliation_evidence_ref: string;
   reconciliation_evidence_json: Record<string, unknown>;
+  reconciliation_evidence_digest: string;
+  canonical_occurrence_key: string;
   verification_source: string;
   source_approval_digest: string;
   reconciled_by_id: string;
@@ -785,13 +851,14 @@ class MemoryExecutionControlStore {
 export const memoryExecutionControlStore = new MemoryExecutionControlStore();
 
 // =============================================================================
-// POSTGRESQL CLOCK HELPER
+// POSTGRESQL CLOCK HELPER (G04: Uses `clock_timestamp()` — fresh post-lock DB wall time!)
 // =============================================================================
 async function resolvePgNowMs(client: PoolClient, overrideNowMs?: number): Promise<{ nowMs: number; nowIso: string }> {
-  if (typeof overrideNowMs === 'number' && Number.isFinite(overrideNowMs)) {
+  const isTestEnv = Boolean(process.env.VITEST) || process.env.NODE_ENV === 'test';
+  if (isTestEnv && typeof overrideNowMs === 'number' && Number.isFinite(overrideNowMs)) {
     return { nowMs: overrideNowMs, nowIso: new Date(overrideNowMs).toISOString() };
   }
-  const r = await client.query<{ db_now: string | Date }>(`SELECT NOW() AS db_now`);
+  const r = await client.query<{ db_now: string | Date }>(`SELECT clock_timestamp() AS db_now`);
   const raw = r.rows[0]?.db_now;
   const d = raw instanceof Date ? raw : new Date(String(raw || Date.now()));
   return { nowMs: d.getTime(), nowIso: d.toISOString() };
@@ -818,6 +885,7 @@ async function reserveQuotaInPgTx(
     attemptNo: number;
     channel: ExecutionChannel;
     senderAccountId: string;
+    executionMode: ExecutionMode;
     quota?: ExecutionQuotaRules;
     nowMs: number;
     nowIso: string;
@@ -835,11 +903,14 @@ async function reserveQuotaInPgTx(
   if (!q) return { ok: true, charged: false, dayWindow: '', costVnd: 0 };
   validateQuotaRules(q);
 
+  const modePrefix = args.executionMode === 'simulated' ? 'sim::' : '';
   const dayWindow = vnDayWindowKey(args.nowMs);
   const monthWindow = vnMonthWindowKey(args.nowMs);
-  const accScopeKey = `${args.channel}:${args.senderAccountId}`;
-  const accActionScopeKey = q.accountActionKey ? `${args.channel}:${args.senderAccountId}:${q.accountActionKey}` : '';
-  const campScopeKey = q.campaignId ? `${args.channel}:${q.campaignId}` : '';
+  const companyScopeKey = `${modePrefix}company`;
+  const channelScopeKey = `${modePrefix}${args.channel}`;
+  const accScopeKey = `${modePrefix}${args.channel}:${args.senderAccountId}`;
+  const accActionScopeKey = q.accountActionKey ? `${modePrefix}${args.channel}:${args.senderAccountId}:${q.accountActionKey}` : '';
+  const campScopeKey = q.campaignId ? `${modePrefix}${args.channel}:${q.campaignId}` : '';
   const costVnd = Math.max(0, Math.round(q.estimatedCostVnd || 0));
 
   const hasCompanyDaily = typeof q.companyDailyLimit === 'number' && Number.isFinite(q.companyDailyLimit) && q.companyDailyLimit >= 0;
@@ -924,11 +995,11 @@ async function reserveQuotaInPgTx(
   };
 
   if (hasCompanyDaily) {
-    const chk = await checkDaily('company', 'company', q.companyDailyLimit!, 'COMPANY_DAILY_QUOTA_EXCEEDED', 'Doanh nghiệp');
+    const chk = await checkDaily('company', companyScopeKey, q.companyDailyLimit!, 'COMPANY_DAILY_QUOTA_EXCEEDED', 'Doanh nghiệp');
     if (!chk.ok) return chk;
   }
   if (hasChannelDaily) {
-    const chk = await checkDaily('channel', args.channel, q.channelDailyLimit!, 'CHANNEL_DAILY_QUOTA_EXCEEDED', `Kênh ${args.channel}`);
+    const chk = await checkDaily('channel', channelScopeKey, q.channelDailyLimit!, 'CHANNEL_DAILY_QUOTA_EXCEEDED', `Kênh ${args.channel}`);
     if (!chk.ok) return chk;
   }
   if (hasAccountDaily) {
@@ -936,14 +1007,65 @@ async function reserveQuotaInPgTx(
     if (!chk.ok) return chk;
   }
   if (hasAccountActionDaily) {
-    const chk = await checkDaily(
-      'account_action',
-      accActionScopeKey,
-      q.accountActionDailyLimit!,
-      'ACCOUNT_DAILY_QUOTA_EXCEEDED',
-      `Tài khoản ${accActionScopeKey}`,
+    // G06: Preserve same-day pre-upgrade legacy `account` counter carryover!
+    // Any unmapped `account` count not backed by `account_action` counters conservatively counts toward the action limit
+    // until the next VN day window so scope upgrades NEVER allow extra sends on the same day.
+    let legacyCarryover = 0;
+    const parentRes = await client.query<{ used_count: number }>(
+      `SELECT used_count FROM public.execution_quota_counters
+        WHERE company_id=$1 AND scope_type='account' AND scope_key=$2 AND window_key=$3
+        FOR UPDATE`,
+      [args.companyId, accScopeKey, dayWindow],
     );
-    if (!chk.ok) return chk;
+    const parentAcctUsed = Number(parentRes.rows[0]?.used_count || 0);
+    if (parentAcctUsed > 0) {
+      const subSumRes = await client.query<{ total: string | number }>(
+        `SELECT COALESCE(SUM(used_count), 0) AS total
+           FROM public.execution_quota_counters
+          WHERE company_id=$1 AND scope_type='account_action' AND scope_key LIKE $2 AND window_key=$3`,
+        [args.companyId, `${accScopeKey}:%`, dayWindow],
+      );
+      const mappedActionSum = Number(subSumRes.rows[0]?.total || 0);
+      legacyCarryover = Math.max(0, parentAcctUsed - mappedActionSum);
+    }
+
+    if (q.accountActionDailyLimit! <= 0) {
+      return {
+        ok: false,
+        outcome: 'QUOTA_EXCEEDED',
+        reason_code: 'ACCOUNT_DAILY_QUOTA_EXCEEDED',
+        message: `Tài khoản ${accActionScopeKey} có giới hạn ngày = 0 — chặn thực thi.`,
+      };
+    }
+    await client.query(
+      `INSERT INTO public.execution_quota_counters (company_id, scope_type, scope_key, window_key, used_count, used_budget_vnd)
+       VALUES ($1, 'account_action', $2, $3, 0, 0)
+       ON CONFLICT (company_id, scope_type, scope_key, window_key) DO NOTHING`,
+      [args.companyId, accActionScopeKey, dayWindow],
+    );
+    const r = await client.query<{ used_count: number }>(
+      `SELECT used_count FROM public.execution_quota_counters
+        WHERE company_id=$1 AND scope_type='account_action' AND scope_key=$2 AND window_key=$3
+        FOR UPDATE`,
+      [args.companyId, accActionScopeKey, dayWindow],
+    );
+    const used = Number(r.rows[0]?.used_count || 0);
+    const effectiveUsed = used + legacyCarryover;
+    if (effectiveUsed >= q.accountActionDailyLimit!) {
+      return {
+        ok: false,
+        outcome: 'QUOTA_EXCEEDED',
+        reason_code: 'ACCOUNT_DAILY_QUOTA_EXCEEDED',
+        message: `Tài khoản ${accActionScopeKey} đã chạm hạn mức ngày (${effectiveUsed}/${q.accountActionDailyLimit!}${legacyCarryover > 0 ? `, gồm ${legacyCarryover} lượt từ bộ đếm tài khoản cũ cùng ngày` : ''}).`,
+      };
+    }
+    planned.push({
+      scopeType: 'account_action',
+      scopeKey: accActionScopeKey,
+      windowKey: dayWindow,
+      amountCount: 1,
+      amountBudgetVnd: 0,
+    });
   }
   if (hasCampaignDaily) {
     const chk = await checkDaily('campaign', campScopeKey, q.campaignDailyLimit!, 'CAMPAIGN_DAILY_QUOTA_EXCEEDED', `Chiến dịch ${campScopeKey}`);
@@ -961,15 +1083,15 @@ async function reserveQuotaInPgTx(
     }
     await client.query(
       `INSERT INTO public.execution_quota_counters (company_id, scope_type, scope_key, window_key, used_count, used_budget_vnd)
-       VALUES ($1, 'budget', 'company', $2, 0, 0)
+       VALUES ($1, 'budget', $2, $3, 0, 0)
        ON CONFLICT (company_id, scope_type, scope_key, window_key) DO NOTHING`,
-      [args.companyId, monthWindow],
+      [args.companyId, companyScopeKey, monthWindow],
     );
     const bRes = await client.query<{ used_budget_vnd: string | number }>(
       `SELECT used_budget_vnd FROM public.execution_quota_counters
-        WHERE company_id=$1 AND scope_type='budget' AND scope_key='company' AND window_key=$2
+        WHERE company_id=$1 AND scope_type='budget' AND scope_key=$2 AND window_key=$3
         FOR UPDATE`,
-      [args.companyId, monthWindow],
+      [args.companyId, companyScopeKey, monthWindow],
     );
     const usedVnd = Number(bRes.rows[0]?.used_budget_vnd || 0);
     if (usedVnd + costVnd > q.monthlyBudgetVnd!) {
@@ -982,7 +1104,7 @@ async function reserveQuotaInPgTx(
     }
     planned.push({
       scopeType: 'budget',
-      scopeKey: 'company',
+      scopeKey: companyScopeKey,
       windowKey: monthWindow,
       amountCount: 1,
       amountBudgetVnd: costVnd,
@@ -1131,6 +1253,7 @@ function reserveQuotaInMemory(args: {
   attemptNo: number;
   channel: ExecutionChannel;
   senderAccountId: string;
+  executionMode: ExecutionMode;
   quota?: ExecutionQuotaRules;
   nowMs: number;
 }):
@@ -1145,11 +1268,14 @@ function reserveQuotaInMemory(args: {
   if (!q) return { ok: true, charged: false, dayWindow: '', costVnd: 0 };
   validateQuotaRules(q);
 
+  const modePrefix = args.executionMode === 'simulated' ? 'sim::' : '';
   const dayWindow = vnDayWindowKey(args.nowMs);
   const monthWindow = vnMonthWindowKey(args.nowMs);
-  const accScopeKey = `${args.channel}:${args.senderAccountId}`;
-  const accActionScopeKey = q.accountActionKey ? `${args.channel}:${args.senderAccountId}:${q.accountActionKey}` : '';
-  const campScopeKey = q.campaignId ? `${args.channel}:${q.campaignId}` : '';
+  const companyScopeKey = `${modePrefix}company`;
+  const channelScopeKey = `${modePrefix}${args.channel}`;
+  const accScopeKey = `${modePrefix}${args.channel}:${args.senderAccountId}`;
+  const accActionScopeKey = q.accountActionKey ? `${modePrefix}${args.channel}:${args.senderAccountId}:${q.accountActionKey}` : '';
+  const campScopeKey = q.campaignId ? `${modePrefix}${args.channel}:${q.campaignId}` : '';
   const costVnd = Math.max(0, Math.round(q.estimatedCostVnd || 0));
 
   const hasCompanyDaily = typeof q.companyDailyLimit === 'number' && Number.isFinite(q.companyDailyLimit) && q.companyDailyLimit >= 0;
@@ -1215,11 +1341,11 @@ function reserveQuotaInMemory(args: {
   };
 
   if (hasCompanyDaily) {
-    const chk = checkDaily('company', 'company', q.companyDailyLimit!, 'COMPANY_DAILY_QUOTA_EXCEEDED', 'Doanh nghiệp');
+    const chk = checkDaily('company', companyScopeKey, q.companyDailyLimit!, 'COMPANY_DAILY_QUOTA_EXCEEDED', 'Doanh nghiệp');
     if (!chk.ok) return chk;
   }
   if (hasChannelDaily) {
-    const chk = checkDaily('channel', args.channel, q.channelDailyLimit!, 'CHANNEL_DAILY_QUOTA_EXCEEDED', `Kênh ${args.channel}`);
+    const chk = checkDaily('channel', channelScopeKey, q.channelDailyLimit!, 'CHANNEL_DAILY_QUOTA_EXCEEDED', `Kênh ${args.channel}`);
     if (!chk.ok) return chk;
   }
   if (hasAccountDaily) {
@@ -1227,14 +1353,36 @@ function reserveQuotaInMemory(args: {
     if (!chk.ok) return chk;
   }
   if (hasAccountActionDaily) {
-    const chk = checkDaily(
-      'account_action',
-      accActionScopeKey,
-      q.accountActionDailyLimit!,
-      'ACCOUNT_DAILY_QUOTA_EXCEEDED',
-      `Tài khoản ${accActionScopeKey}`,
+    if (q.accountActionDailyLimit! <= 0) {
+      return {
+        ok: false,
+        outcome: 'QUOTA_EXCEEDED',
+        reason_code: 'ACCOUNT_DAILY_QUOTA_EXCEEDED',
+        message: `Tài khoản ${accActionScopeKey} có giới hạn ngày = 0 — chặn thực thi.`,
+      };
+    }
+    const parentAcct = memoryExecutionControlStore.quotas.get(
+      memoryExecutionControlStore.quotaKey(args.companyId, 'account', accScopeKey, dayWindow),
     );
-    if (!chk.ok) return chk;
+    let mappedActionSum = 0;
+    const prefix = `${args.companyId}::account_action::${accScopeKey}:`;
+    const suffix = `::${dayWindow}`;
+    for (const [k, v] of memoryExecutionControlStore.quotas.entries()) {
+      if (k.startsWith(prefix) && k.endsWith(suffix)) mappedActionSum += v.used_count;
+    }
+    const legacyCarryover = Math.max(0, (parentAcct?.used_count || 0) - mappedActionSum);
+    const curKey = memoryExecutionControlStore.quotaKey(args.companyId, 'account_action', accActionScopeKey, dayWindow);
+    const cur = memoryExecutionControlStore.quotas.get(curKey) || { used_count: 0, used_budget_vnd: 0, last_executed_at: null };
+    const effectiveUsed = cur.used_count + legacyCarryover;
+    if (effectiveUsed >= q.accountActionDailyLimit!) {
+      return {
+        ok: false,
+        outcome: 'QUOTA_EXCEEDED',
+        reason_code: 'ACCOUNT_DAILY_QUOTA_EXCEEDED',
+        message: `Tài khoản ${accActionScopeKey} đã chạm hạn mức ngày (${effectiveUsed}/${q.accountActionDailyLimit!}).`,
+      };
+    }
+    planned.push({ scopeType: 'account_action', scopeKey: accActionScopeKey, windowKey: dayWindow, amountCount: 1, amountBudgetVnd: 0 });
   }
   if (hasCampaignDaily) {
     const chk = checkDaily('campaign', campScopeKey, q.campaignDailyLimit!, 'CAMPAIGN_DAILY_QUOTA_EXCEEDED', `Chiến dịch ${campScopeKey}`);
@@ -1242,7 +1390,7 @@ function reserveQuotaInMemory(args: {
   }
 
   if (hasBudget) {
-    const bKey = memoryExecutionControlStore.quotaKey(args.companyId, 'budget', 'company', monthWindow);
+    const bKey = memoryExecutionControlStore.quotaKey(args.companyId, 'budget', companyScopeKey, monthWindow);
     const bCur = memoryExecutionControlStore.quotas.get(bKey) || { used_count: 0, used_budget_vnd: 0, last_executed_at: null };
     if (q.monthlyBudgetVnd! <= 0 || bCur.used_budget_vnd + costVnd > q.monthlyBudgetVnd!) {
       return {
@@ -1252,7 +1400,7 @@ function reserveQuotaInMemory(args: {
         message: `Vượt ngân sách tháng đã cấu hình (${bCur.used_budget_vnd + costVnd} / ${q.monthlyBudgetVnd} VND).`,
       };
     }
-    planned.push({ scopeType: 'budget', scopeKey: 'company', windowKey: monthWindow, amountCount: 1, amountBudgetVnd: costVnd });
+    planned.push({ scopeType: 'budget', scopeKey: companyScopeKey, windowKey: monthWindow, amountCount: 1, amountBudgetVnd: costVnd });
   }
 
   if (hasCooldown) {
@@ -1389,8 +1537,9 @@ async function openIncidentInPgTx(
     `INSERT INTO public.execution_incidents
       (company_id, idempotency_id, idempotency_key, channel, action, task_id, approval_id,
        entity_type, entity_id, sender_account_id, target_id, attempt_no, execution_state,
-       execution_mode, incident_status, severity, reason_code, summary, evidence_json, source_approval_digest)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'open',$15,$16,$17,$18::jsonb,$19)
+       execution_mode, incident_status, severity, reason_code, summary, evidence_json,
+       source_approval_digest, canonical_occurrence_key)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'open',$15,$16,$17,$18::jsonb,$19,$20)
      RETURNING id`,
     [
       args.rec.company_id,
@@ -1412,6 +1561,7 @@ async function openIncidentInPgTx(
       safeSummary,
       JSON.stringify(safeEvidence),
       args.rec.approval_digest,
+      args.rec.canonical_occurrence_key || '',
     ],
   );
   const incidentId = ins.rows[0].id;
@@ -1486,6 +1636,8 @@ function openIncidentInMemory(args: {
     reconciliation_evidence_type: '',
     reconciliation_evidence_ref: '',
     reconciliation_evidence_json: {},
+    reconciliation_evidence_digest: '',
+    canonical_occurrence_key: args.rec.canonical_occurrence_key || '',
     verification_source: '',
     source_approval_digest: args.rec.approval_digest,
     reconciled_by_id: '',
@@ -1548,21 +1700,35 @@ export async function acquireExecutionSlotInPgTx(
 ): Promise<AcquireSlotResult> {
   validateQuotaRules(params.quota);
 
-  const idempotencyKey = buildServerIdempotencyKey(params);
+  const currentExecMode = resolveCurrentExecutionMode(params.executionModeOverride);
+  const idempotencyKey = buildServerIdempotencyKey(params, currentExecMode);
   const legacyB080Key = buildLegacyB080IdempotencyKey(params);
   const legacyB081Key = buildLegacyB081IdempotencyKey(params);
+  const legacyB082Key = buildLegacyB082IdempotencyKey(params);
+  const canonicalOccurrenceKey = buildCanonicalOccurrenceKey(params);
   const logicalOccurrenceKey = buildLogicalOccurrenceKey(params);
   const legacySqlOccurrenceKey = buildLegacySqlLogicalOccurrenceKey(params);
 
   const candidateKeys = Array.from(
     new Set(
-      [params.expectedIdempotencyKey, idempotencyKey, legacyB080Key, legacyB081Key].filter(
+      [params.expectedIdempotencyKey, idempotencyKey, legacyB082Key, legacyB080Key, legacyB081Key].filter(
         (v): v is string => Boolean(v && v.trim()),
       ),
     ),
   );
   const candidateOccurrences = Array.from(
-    new Set([logicalOccurrenceKey, legacySqlOccurrenceKey].filter(Boolean)),
+    new Set(
+      [
+        canonicalOccurrenceKey,
+        logicalOccurrenceKey,
+        legacySqlOccurrenceKey,
+        String(params.businessRunKey || '').trim(),
+        String(params.businessRunKey || '').trim().toLowerCase(),
+      ].filter(Boolean),
+    ),
+  );
+  const candidateAliases = Array.from(
+    new Set([...candidateKeys, `${canonicalOccurrenceKey}::${currentExecMode}`]),
   );
 
   const leaseTtlMs = Math.max(5_000, params.leaseTtlMs ?? 120_000);
@@ -1570,13 +1736,36 @@ export async function acquireExecutionSlotInPgTx(
   const executionTokenHash = hashExecutionToken(executionToken);
   const safeRetryCtx = redactRecord(params.retryContext);
   const normalizedTarget = normalizeTargetIdForKey(params.channel, params.targetId, params.action);
-  const currentExecMode = resolveCurrentExecutionMode(params.executionModeOverride);
   const isRetryRequest = Boolean(params.retryGrantId || params.retryGrantToken || params.allowAuthorizedRetry);
 
   const { nowMs, nowIso } = await resolvePgNowMs(client, params.quota?.nowMs);
   const leaseExpIso = new Date(nowMs + leaseTtlMs).toISOString();
 
-  // 1) Look up ANY existing record matching primary key, legacy B08.0/B08.1 keys, aliases, or logical_occurrence_key!
+  // 0) G02: Fail-closed quarantine check for ambiguous pre-upgrade `legacy_unknown` rows on REAL execution!
+  if (currentExecMode === 'real') {
+    const legUnk = await client.query<Record<string, unknown>>(
+      `SELECT * FROM public.execution_idempotency_records
+        WHERE company_id=$1
+          AND execution_mode='legacy_unknown'
+          AND (canonical_occurrence_key=$2 OR idempotency_key = ANY($3::text[]))
+        ORDER BY created_at ASC
+        LIMIT 1
+        FOR UPDATE`,
+      [params.companyId, canonicalOccurrenceKey, candidateKeys],
+    );
+    if (legUnk.rows[0]) {
+      return {
+        acquired: false,
+        outcome: 'RECONCILIATION_REQUIRED',
+        record: normalizeDbRow(legUnk.rows[0]),
+        reason_code: 'LEGACY_MODE_AMBIGUOUS_QUARANTINED',
+        message:
+          'Bản ghi kế thừa không xác minh được chế độ thực thi (legacy_unknown) — cách ly fail-closed, bắt buộc Giám đốc đối soát trước khi gửi thật.',
+      };
+    }
+  }
+
+  // 1) G01 + G02: Strictly mode-scoped lookup matching canonical_occurrence_key, v1–v4 keys, aliases, or legacy logical keys!
   let existingRow: Record<string, unknown> | undefined;
   if (params.expectedIdempotencyId && isUuidString(params.expectedIdempotencyId)) {
     const pinned = await client.query<Record<string, unknown>>(
@@ -1591,12 +1780,19 @@ export async function acquireExecutionSlotInPgTx(
     const lookup = await client.query<Record<string, unknown>>(
       `SELECT * FROM public.execution_idempotency_records
         WHERE company_id=$1
+          AND execution_mode=$4
+          AND legacy_quarantine_reason = ''
           AND (
-            idempotency_key = ANY($2::text[])
-            OR logical_occurrence_key = ANY($3::text[])
+            canonical_occurrence_key = $5
+            OR idempotency_key = ANY($2::text[])
+            OR (
+              logical_occurrence_key = ANY($3::text[])
+              AND LOWER(TRIM(channel)) = $6
+              AND LOWER(TRIM(action)) = $7
+            )
             OR id IN (
               SELECT primary_record_id FROM public.execution_idempotency_aliases
-               WHERE company_id=$1 AND alias_key = ANY($2::text[])
+               WHERE company_id=$1 AND alias_key = ANY($8::text[])
             )
           )
         ORDER BY
@@ -1610,12 +1806,21 @@ export async function acquireExecutionSlotInPgTx(
           created_at ASC
         LIMIT 1
         FOR UPDATE`,
-      [params.companyId, candidateKeys, candidateOccurrences],
+      [
+        params.companyId,
+        candidateKeys,
+        candidateOccurrences,
+        currentExecMode,
+        canonicalOccurrenceKey,
+        String(params.channel || '').trim().toLowerCase(),
+        String(params.action || '').trim().toLowerCase(),
+        candidateAliases,
+      ],
     );
     existingRow = lookup.rows[0];
   }
 
-  // 2) CRITICAL F03 FIX: Retry requests MUST NEVER fall into initial INSERT branch!
+  // 2) CRITICAL F03/G03 FIX: Retry requests MUST NEVER fall into initial INSERT branch!
   if (!existingRow && isRetryRequest) {
     return {
       acquired: false,
@@ -1626,17 +1831,18 @@ export async function acquireExecutionSlotInPgTx(
     };
   }
 
-  // 3) Initial execution path (no existing ledger row and NOT a retry request)
+  // 3) Initial execution path (no existing ledger row in THIS execution_mode and NOT a retry request)
   if (!existingRow) {
     const ins = await client.query<Record<string, unknown>>(
       `INSERT INTO public.execution_idempotency_records
         (company_id, idempotency_key, action, channel, sender_account_id, target_id,
          task_id, approval_id, approval_digest, entity_type, entity_id, business_run_key,
-         logical_occurrence_key, status, execution_mode, execution_token, execution_token_hash,
+         logical_occurrence_key, canonical_occurrence_key, legacy_quarantine_reason,
+         schema_compat_version, status, execution_mode, execution_token, execution_token_hash,
          execution_generation, is_cancelled, worker_id, attempt_no, retry_context_json,
          started_at, lease_expires_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'executing',$14,'',$15,1,FALSE,$16,1,$17::jsonb,$18,$19)
-       ON CONFLICT (company_id, idempotency_key) DO NOTHING
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'',$15,'executing',$16,'',$17,1,FALSE,$18,1,$19::jsonb,$20,$21)
+       ON CONFLICT DO NOTHING
        RETURNING *`,
       [
         params.companyId,
@@ -1652,6 +1858,8 @@ export async function acquireExecutionSlotInPgTx(
         String(params.entityId || ''),
         params.businessRunKey,
         logicalOccurrenceKey,
+        canonicalOccurrenceKey,
+        ENGINE_SCHEMA_COMPAT_VERSION,
         currentExecMode,
         executionTokenHash,
         params.workerId,
@@ -1663,15 +1871,24 @@ export async function acquireExecutionSlotInPgTx(
 
     if (ins.rows.length === 1) {
       let rec = normalizeDbRow(ins.rows[0]);
-      // Register alias entries for primary & legacy keys so dual-lookup works across versions
-      for (const aliasKey of [idempotencyKey, legacyB080Key, legacyB081Key]) {
+      // Register mode-scoped canonical & primary aliases so dual-lookup works across versions without cross-mode collision
+      const aliasesToRegister: Array<[string, string]> = [
+        [idempotencyKey, 'primary'],
+        [`${canonicalOccurrenceKey}::${currentExecMode}`, 'canonical_mode_alias'],
+      ];
+      if (currentExecMode === 'real') {
+        aliasesToRegister.push([legacyB082Key, 'legacy_b082_alias']);
+        aliasesToRegister.push([legacyB080Key, 'legacy_b080_alias']);
+        aliasesToRegister.push([legacyB081Key, 'legacy_b081_alias']);
+      }
+      for (const [aliasKey, aliasKind] of aliasesToRegister) {
         if (!aliasKey) continue;
         await client
           .query(
             `INSERT INTO public.execution_idempotency_aliases (company_id, alias_key, primary_record_id, alias_kind)
              VALUES ($1,$2,$3,$4)
              ON CONFLICT (company_id, alias_key) DO NOTHING`,
-            [params.companyId, aliasKey, rec.id, aliasKey === idempotencyKey ? 'primary' : 'legacy_alias'],
+            [params.companyId, aliasKey, rec.id, aliasKind],
           )
           .catch(() => undefined);
       }
@@ -1683,6 +1900,7 @@ export async function acquireExecutionSlotInPgTx(
         attemptNo: 1,
         channel: params.channel,
         senderAccountId: params.senderAccountId,
+        executionMode: currentExecMode,
         quota: params.quota,
         nowMs,
         nowIso,
@@ -1707,12 +1925,17 @@ export async function acquireExecutionSlotInPgTx(
       return { acquired: true, outcome: 'ACQUIRED', record: rec, executionToken };
     }
 
-    // Concurrent race inserted the same key -> lock it FOR UPDATE now!
+    // Concurrent race hit UNIQUE index (idempotency_key OR canonical_occurrence_key) -> lock winning row FOR UPDATE now!
     const selRace = await client.query<Record<string, unknown>>(
       `SELECT * FROM public.execution_idempotency_records
-        WHERE company_id=$1 AND idempotency_key=$2
+        WHERE company_id=$1
+          AND execution_mode=$4
+          AND legacy_quarantine_reason = ''
+          AND (idempotency_key=$2 OR canonical_occurrence_key=$3)
+        ORDER BY created_at ASC
+        LIMIT 1
         FOR UPDATE`,
-      [params.companyId, idempotencyKey],
+      [params.companyId, idempotencyKey, canonicalOccurrenceKey, currentExecMode],
     );
     existingRow = selRace.rows[0];
     if (!existingRow) {
@@ -1722,18 +1945,54 @@ export async function acquireExecutionSlotInPgTx(
 
   const existing = normalizeDbRow(existingRow);
 
-  // Enforce pinned ledger identity for server-side retries (F03)
+  // G02: Strict mode isolation — NEVER let a mismatched-mode ledger satisfy or mutate this execution!
+  if (existing.execution_mode === 'legacy_unknown') {
+    return {
+      acquired: false,
+      outcome: 'RECONCILIATION_REQUIRED',
+      record: existing,
+      reason_code: 'LEGACY_MODE_AMBIGUOUS_QUARANTINED',
+      message: 'Bản ghi kế thừa không xác minh được chế độ thực thi (legacy_unknown) — bắt buộc đối soát.',
+    };
+  }
+  if (existing.execution_mode !== currentExecMode) {
+    return {
+      acquired: false,
+      outcome: 'RECONCILIATION_REQUIRED',
+      record: existing,
+      reason_code:
+        existing.execution_mode === 'real' && currentExecMode === 'simulated'
+          ? 'SIMULATION_CANNOT_RESOLVE_REAL_INCIDENT'
+          : 'EXECUTION_MODE_MISMATCH',
+      message: `Lệch chế độ thực thi (ledger=${existing.execution_mode}, hiện tại=${currentExecMode}) — cấm dùng chung hoặc ghi đè chéo chế độ.`,
+    };
+  }
+
+  // G03: Enforce pinned ledger identity AND canonical occurrence/channel/action/target match (NEVER bypass canonical match!)
+  const existingCanon =
+    existing.canonical_occurrence_key ||
+    buildCanonicalOccurrenceKey({
+      companyId: existing.company_id,
+      action: existing.action,
+      channel: existing.channel,
+      senderAccountId: existing.sender_account_id,
+      targetId: existing.target_id,
+      businessRunKey: existing.business_run_key,
+    });
   if (
     (params.expectedIdempotencyId && existing.id !== params.expectedIdempotencyId) ||
     (params.expectedIdempotencyKey && existing.idempotency_key !== params.expectedIdempotencyKey) ||
-    (typeof params.expectedSourceAttemptNo === 'number' && existing.attempt_no !== params.expectedSourceAttemptNo)
+    (typeof params.expectedSourceAttemptNo === 'number' && existing.attempt_no !== params.expectedSourceAttemptNo) ||
+    existing.channel !== params.channel ||
+    existing.action.toLowerCase() !== String(params.action || '').trim().toLowerCase() ||
+    (isRetryRequest && existingCanon !== canonicalOccurrenceKey)
   ) {
     return {
       acquired: false,
       outcome: 'RECONCILIATION_REQUIRED',
       record: existing,
       reason_code: 'RETRY_KEY_DRIFT_MISMATCH',
-      message: 'Khóa hoặc lượt thực thi của yêu cầu chạy lại bị lệch so với bản ghi ledger đã cấp quyền.',
+      message: 'Khóa, đích, hành động hoặc lượt thực thi bị lệch so với bản ghi ledger gốc đã cấp quyền.',
     };
   }
 
@@ -1797,8 +2056,9 @@ export async function acquireExecutionSlotInPgTx(
   const nextAttempt = existing.attempt_no + 1;
   const nextGeneration = existing.execution_generation + 1;
   let consumedGrantId: string | undefined;
+  let consumedIncidentId: string | undefined;
 
-  // UNKNOWN / PENDING_RECONCILIATION -> MUST atomically consume a single-use server retry grant!
+  // UNKNOWN / PENDING_RECONCILIATION -> MUST atomically consume a strictly bound single-use server retry grant!
   if (existing.status === 'unknown_result' || existing.status === 'pending_reconciliation') {
     if (!isRetryRequest || existing.reconciled_status !== 'confirmed_not_sent') {
       return {
@@ -1810,32 +2070,24 @@ export async function acquireExecutionSlotInPgTx(
       };
     }
 
-    // F07: Simulation / Sandbox MUST NEVER consume a real retry grant or mutate a real ledger!
-    if (existing.execution_mode === 'real' && currentExecMode === 'simulated') {
-      return {
-        acquired: false,
-        outcome: 'RECONCILIATION_REQUIRED',
-        record: existing,
-        reason_code: 'SIMULATION_CANNOT_RESOLVE_REAL_INCIDENT',
-        message:
-          'Môi trường mô phỏng/Sandbox không được phép tiêu thụ quyền retry thật hoặc thực thi đè lên ledger vận hành thực tế.',
-      };
-    }
-
-    // Lock & verify exact single-use grant bound to (company_id, idempotency_id, idempotency_key, source_attempt_no, active, not expired)
+    // Lock & verify EXACT single-use grant bound to company, ledger ID/key, source_attempt_no, source_execution_generation, mode, active & DB clock!
     const grantConds = [
       'company_id = $1',
       'idempotency_id = $2',
       'idempotency_key = $3',
       'source_attempt_no = $4',
+      'source_execution_generation = $5',
+      'execution_mode = $6',
       `status = 'active'`,
-      'expires_at > $5',
+      'expires_at > $7',
     ];
     const grantParams: unknown[] = [
       params.companyId,
       existing.id,
       existing.idempotency_key,
       existing.attempt_no,
+      existing.execution_generation,
+      currentExecMode,
       nowIso,
     ];
     if (params.retryGrantId) {
@@ -1864,21 +2116,77 @@ export async function acquireExecutionSlotInPgTx(
       grantParams,
     );
     const grantRow = gSel.rows[0] ? normalizeRetryGrantRow(gSel.rows[0]) : null;
+    if (!grantRow) {
+      return {
+        acquired: false,
+        outcome: 'RECONCILIATION_REQUIRED',
+        record: existing,
+        reason_code: 'RECONCILIATION_REQUIRED',
+        message:
+          'Không có quyền retry hợp lệ khớp lượt/thế hệ/chế độ hiện tại (hoặc quyền đã dùng/hết hạn) — bắt buộc đối soát và cấp phép mới.',
+      };
+    }
+
+    // G03: Exact approval_digest, approval_id, canonical occurrence, channel, action, target & sender checks (NO truthy skips!)
+    const reqDigest = String(params.approvalDigest || '').trim();
+    const grantDigest = String(grantRow.approval_digest || '').trim();
+    const ledgerDigest = String(existing.approval_digest || '').trim();
+    const reqApprovalId = String(params.approvalId || '').trim();
+    const grantApprovalId = String(grantRow.approval_id || '').trim();
+    const ledgerApprovalId = String(existing.approval_id || '').trim();
+    const needsApprovalExact = Boolean(grantDigest || ledgerDigest || grantApprovalId || ledgerApprovalId);
+
+    const exactDigestOk = needsApprovalExact
+      ? Boolean(reqDigest) && reqDigest === grantDigest
+      : reqDigest === grantDigest;
+    const exactApprovalIdOk = reqApprovalId === grantApprovalId;
+    const exactCanonOk = !grantRow.canonical_occurrence_key || grantRow.canonical_occurrence_key === canonicalOccurrenceKey;
+    const exactChannelOk = !grantRow.channel || grantRow.channel === params.channel;
+    const exactActionOk = !grantRow.action || grantRow.action.toLowerCase() === String(params.action || '').trim().toLowerCase();
+    const exactTargetOk = !grantRow.target_id || normalizeTargetIdForKey(params.channel, grantRow.target_id, params.action) === normalizedTarget;
+    const exactSenderOk = !grantRow.sender_account_id || grantRow.sender_account_id === params.senderAccountId;
+
+    if (!exactDigestOk || !exactApprovalIdOk || !exactCanonOk || !exactChannelOk || !exactActionOk || !exactTargetOk || !exactSenderOk) {
+      return {
+        acquired: false,
+        outcome: 'RECONCILIATION_REQUIRED',
+        record: existing,
+        reason_code: 'RETRY_GRANT_BINDING_MISMATCH',
+        message:
+          'Quyền retry không khớp chính xác phiên bản duyệt (approval_id/digest), kênh, đích hoặc tài khoản gửi — từ chối thực thi (0 trừ hạn mức, 0 tiêu thụ grant).',
+      };
+    }
+
+    // G03: Lock & verify the linked incident is STILL live, in `retry_approved`, same attempt, same mode, with valid proof!
+    const incSel = await client.query<{
+      id: string;
+      incident_status: string;
+      attempt_no: number;
+      execution_mode: string;
+      reconciliation_evidence_type: string;
+      reconciliation_evidence_ref: string;
+    }>(
+      `SELECT id, incident_status, attempt_no, execution_mode, reconciliation_evidence_type, reconciliation_evidence_ref
+         FROM public.execution_incidents
+        WHERE company_id=$1 AND id=$2
+        FOR UPDATE`,
+      [params.companyId, grantRow.incident_id],
+    );
+    const incRow = incSel.rows[0];
     if (
-      !grantRow ||
-      (grantRow.execution_mode === 'real' && currentExecMode === 'simulated') ||
-      (grantRow.approval_digest && params.approvalDigest && grantRow.approval_digest !== params.approvalDigest)
+      !incRow ||
+      incRow.incident_status !== 'retry_approved' ||
+      Number(incRow.attempt_no) !== existing.attempt_no ||
+      String(incRow.execution_mode || 'real') !== currentExecMode ||
+      !String(incRow.reconciliation_evidence_type || '').trim() ||
+      !String(incRow.reconciliation_evidence_ref || '').trim()
     ) {
       return {
         acquired: false,
         outcome: 'RECONCILIATION_REQUIRED',
         record: existing,
-        reason_code:
-          grantRow && grantRow.execution_mode === 'real' && currentExecMode === 'simulated'
-            ? 'SIMULATION_CANNOT_RESOLVE_REAL_INCIDENT'
-            : 'RECONCILIATION_REQUIRED',
-        message:
-          'Không có quyền retry hợp lệ (hoặc quyền retry của lượt trước đã được sử dụng/hết hạn/lệch phiên bản duyệt) — bắt buộc đối soát và cấp phép mới.',
+        reason_code: 'RETRY_INCIDENT_STATE_INVALID',
+        message: 'Sự cố liên kết với quyền retry không còn ở trạng thái retry_approved hợp lệ — chặn chạy lại.',
       };
     }
 
@@ -1890,6 +2198,7 @@ export async function acquireExecutionSlotInPgTx(
       attemptNo: nextAttempt,
       channel: params.channel,
       senderAccountId: params.senderAccountId,
+      executionMode: currentExecMode,
       quota: params.quota,
       nowMs,
       nowIso,
@@ -1907,10 +2216,10 @@ export async function acquireExecutionSlotInPgTx(
     // Atomically consume this single-use grant AND revoke any other grants for this key!
     const consumed = await client.query<{ id: string }>(
       `UPDATE public.execution_retry_grants
-          SET status='consumed', consumed_at=$2, consumed_attempt_no=$3, consumed_by_worker=$4
+          SET status='consumed', consumed_at=$2, consumed_attempt_no=$3, consumed_generation=$4, consumed_by_worker=$5
         WHERE id=$1 AND status='active'
         RETURNING id`,
-      [grantRow.id, nowIso, nextAttempt, params.workerId],
+      [grantRow.id, nowIso, nextAttempt, nextGeneration, params.workerId],
     );
     if (!consumed.rowCount) {
       return {
@@ -1922,6 +2231,7 @@ export async function acquireExecutionSlotInPgTx(
       };
     }
     consumedGrantId = grantRow.id;
+    consumedIncidentId = grantRow.incident_id;
 
     await client.query(
       `UPDATE public.execution_retry_grants
@@ -1972,7 +2282,14 @@ export async function acquireExecutionSlotInPgTx(
       ],
     );
     const nextRec = normalizeDbRow(upd.rows[0]);
-    return { acquired: true, outcome: 'ACQUIRED', record: nextRec, executionToken, consumedGrantId };
+    return {
+      acquired: true,
+      outcome: 'ACQUIRED',
+      record: nextRec,
+      executionToken,
+      consumedGrantId,
+      consumedIncidentId,
+    };
   }
 
   // Reaching here means status === 'failed_no_side_effect' or 'not_executed' -> safe re-attempt with fresh quota!
@@ -1993,6 +2310,7 @@ export async function acquireExecutionSlotInPgTx(
     attemptNo: nextAttempt,
     channel: params.channel,
     senderAccountId: params.senderAccountId,
+    executionMode: currentExecMode,
     quota: params.quota,
     nowMs,
     nowIso,
@@ -2098,36 +2416,79 @@ export async function acquireExecutionSlot(params: AcquireSlotParams): Promise<A
   // =========================================================================
   // ISOLATED UNIT-TEST MEMORY PATH (ONLY WHEN !config.databaseUrl & TEST MODE)
   // =========================================================================
-  const idempotencyKey = buildServerIdempotencyKey(params);
+  const currentExecMode = resolveCurrentExecutionMode(params.executionModeOverride);
+  const idempotencyKey = buildServerIdempotencyKey(params, currentExecMode);
   const legacyB080Key = buildLegacyB080IdempotencyKey(params);
   const legacyB081Key = buildLegacyB081IdempotencyKey(params);
+  const legacyB082Key = buildLegacyB082IdempotencyKey(params);
+  const canonicalOccurrenceKey = buildCanonicalOccurrenceKey(params);
   const logicalOccurrenceKey = buildLogicalOccurrenceKey(params);
   const leaseTtlMs = Math.max(5_000, params.leaseTtlMs ?? 120_000);
   const executionToken = `exec_${crypto.randomBytes(20).toString('hex')}`;
   const executionTokenHash = hashExecutionToken(executionToken);
   const safeRetryCtx = redactRecord(params.retryContext);
   const normalizedTarget = normalizeTargetIdForKey(params.channel, params.targetId, params.action);
-  const currentExecMode = resolveCurrentExecutionMode(params.executionModeOverride);
   const isRetryRequest = Boolean(params.retryGrantId || params.retryGrantToken || params.allowAuthorizedRetry);
 
-  const nowMs = params.quota?.nowMs ?? Date.now();
+  const isTestEnv = Boolean(process.env.VITEST) || process.env.NODE_ENV === 'test';
+  const nowMs = isTestEnv && typeof params.quota?.nowMs === 'number' ? params.quota.nowMs : Date.now();
   const nowIso = new Date(nowMs).toISOString();
   const leaseExpIso = new Date(nowMs + leaseTtlMs).toISOString();
 
+  // G02: Legacy unknown quarantine check in memory
+  if (currentExecMode === 'real') {
+    for (const r of memoryExecutionControlStore.records.values()) {
+      if (
+        r.company_id === params.companyId &&
+        r.execution_mode === 'legacy_unknown' &&
+        (r.canonical_occurrence_key === canonicalOccurrenceKey || r.logical_occurrence_key === logicalOccurrenceKey)
+      ) {
+        return {
+          acquired: false,
+          outcome: 'RECONCILIATION_REQUIRED',
+          record: { ...r },
+          reason_code: 'LEGACY_MODE_AMBIGUOUS_QUARANTINED',
+          message: 'Bản ghi kế thừa không xác minh được chế độ thực thi (legacy_unknown) — cách ly fail-closed.',
+        };
+      }
+    }
+  }
+
   let existing: ExecutionIdempotencyRecord | undefined;
-  for (const keyCandidate of [params.expectedIdempotencyKey, idempotencyKey, legacyB080Key, legacyB081Key]) {
-    if (!keyCandidate) continue;
-    const found = memoryExecutionControlStore.records.get(
-      memoryExecutionControlStore.recordKey(params.companyId, keyCandidate),
-    );
-    if (found) {
-      existing = found;
-      break;
+  if (params.expectedIdempotencyId) {
+    for (const r of memoryExecutionControlStore.records.values()) {
+      if (r.company_id === params.companyId && r.id === params.expectedIdempotencyId) {
+        existing = r;
+        break;
+      }
+    }
+  }
+  if (!existing) {
+    for (const keyCandidate of [params.expectedIdempotencyKey, idempotencyKey, legacyB082Key, legacyB080Key, legacyB081Key]) {
+      if (!keyCandidate) continue;
+      const found = memoryExecutionControlStore.records.get(
+        memoryExecutionControlStore.recordKey(params.companyId, keyCandidate),
+      );
+      if (found && found.execution_mode === currentExecMode && !found.legacy_quarantine_reason) {
+        existing = found;
+        break;
+      }
     }
   }
   if (!existing) {
     for (const r of memoryExecutionControlStore.records.values()) {
-      if (r.company_id === params.companyId && r.logical_occurrence_key === logicalOccurrenceKey) {
+      if (r.company_id !== params.companyId || r.execution_mode !== currentExecMode || r.legacy_quarantine_reason) continue;
+      const rCanon =
+        r.canonical_occurrence_key ||
+        buildCanonicalOccurrenceKey({
+          companyId: r.company_id,
+          action: r.action,
+          channel: r.channel,
+          senderAccountId: r.sender_account_id,
+          targetId: r.target_id,
+          businessRunKey: r.business_run_key,
+        });
+      if (rCanon === canonicalOccurrenceKey || r.logical_occurrence_key === logicalOccurrenceKey) {
         existing = r;
         break;
       }
@@ -2152,6 +2513,7 @@ export async function acquireExecutionSlot(params: AcquireSlotParams): Promise<A
       attemptNo: 1,
       channel: params.channel,
       senderAccountId: params.senderAccountId,
+      executionMode: currentExecMode,
       quota: params.quota,
       nowMs,
     });
@@ -2178,6 +2540,9 @@ export async function acquireExecutionSlot(params: AcquireSlotParams): Promise<A
       entity_id: String(params.entityId || ''),
       business_run_key: params.businessRunKey,
       logical_occurrence_key: logicalOccurrenceKey,
+      canonical_occurrence_key: canonicalOccurrenceKey,
+      legacy_quarantine_reason: '',
+      schema_compat_version: ENGINE_SCHEMA_COMPAT_VERSION,
       status: 'executing',
       execution_mode: currentExecMode,
       execution_token: '',
@@ -2215,6 +2580,46 @@ export async function acquireExecutionSlot(params: AcquireSlotParams): Promise<A
       rec,
     );
     return { acquired: true, outcome: 'ACQUIRED', record: { ...rec }, executionToken };
+  }
+
+  if (existing.execution_mode !== currentExecMode) {
+    return {
+      acquired: false,
+      outcome: 'RECONCILIATION_REQUIRED',
+      record: { ...existing },
+      reason_code:
+        existing.execution_mode === 'real' && currentExecMode === 'simulated'
+          ? 'SIMULATION_CANNOT_RESOLVE_REAL_INCIDENT'
+          : 'EXECUTION_MODE_MISMATCH',
+      message: 'Lệch chế độ thực thi giữa yêu cầu và ledger.',
+    };
+  }
+
+  const existingCanonMem =
+    existing.canonical_occurrence_key ||
+    buildCanonicalOccurrenceKey({
+      companyId: existing.company_id,
+      action: existing.action,
+      channel: existing.channel,
+      senderAccountId: existing.sender_account_id,
+      targetId: existing.target_id,
+      businessRunKey: existing.business_run_key,
+    });
+  if (
+    (params.expectedIdempotencyId && existing.id !== params.expectedIdempotencyId) ||
+    (params.expectedIdempotencyKey && existing.idempotency_key !== params.expectedIdempotencyKey) ||
+    (typeof params.expectedSourceAttemptNo === 'number' && existing.attempt_no !== params.expectedSourceAttemptNo) ||
+    existing.channel !== params.channel ||
+    existing.action.toLowerCase() !== String(params.action || '').trim().toLowerCase() ||
+    (isRetryRequest && existingCanonMem !== canonicalOccurrenceKey)
+  ) {
+    return {
+      acquired: false,
+      outcome: 'RECONCILIATION_REQUIRED',
+      record: { ...existing },
+      reason_code: 'RETRY_KEY_DRIFT_MISMATCH',
+      message: 'Khóa, đích, hành động hoặc lượt thực thi bị lệch so với bản ghi ledger gốc.',
+    };
   }
 
   if (existing.is_cancelled || existing.reconciled_status === 'cancelled') {
@@ -2264,7 +2669,9 @@ export async function acquireExecutionSlot(params: AcquireSlotParams): Promise<A
   }
 
   const nextAttempt = existing.attempt_no + 1;
+  const nextGeneration = existing.execution_generation + 1;
   let consumedGrantId: string | undefined;
+  let consumedIncidentId: string | undefined;
 
   if (existing.status === 'unknown_result' || existing.status === 'pending_reconciliation') {
     if (!isRetryRequest || existing.reconciled_status !== 'confirmed_not_sent') {
@@ -2276,28 +2683,47 @@ export async function acquireExecutionSlot(params: AcquireSlotParams): Promise<A
         message: 'Bắt buộc đối soát có bằng chứng và cấp quyền retry dùng một lần trước khi chạy lại.',
       };
     }
-    if (existing.execution_mode === 'real' && currentExecMode === 'simulated') {
-      return {
-        acquired: false,
-        outcome: 'RECONCILIATION_REQUIRED',
-        record: { ...existing },
-        reason_code: 'SIMULATION_CANNOT_RESOLVE_REAL_INCIDENT',
-        message: 'Môi trường mô phỏng không được phép tiêu thụ grant thật.',
-      };
-    }
     const tokenHash = params.retryGrantToken ? hashGrantToken(params.retryGrantToken) : '';
+    const reqDigest = String(params.approvalDigest || '').trim();
+    const reqApprovalId = String(params.approvalId || '').trim();
     let matchedGrant: ExecutionRetryGrantRecord | null = null;
     for (const g of memoryExecutionControlStore.retryGrants.values()) {
+      const gDigest = String(g.approval_digest || '').trim();
+      const gApprId = String(g.approval_id || '').trim();
+      const needsApprovalExact = Boolean(gDigest || existing.approval_digest || gApprId || existing.approval_id);
+      const exactDigestOk = needsApprovalExact ? Boolean(reqDigest) && reqDigest === gDigest : reqDigest === gDigest;
+      const exactApprIdOk = reqApprovalId === gApprId;
+      const exactCanonOk = !g.canonical_occurrence_key || g.canonical_occurrence_key === canonicalOccurrenceKey;
+      const exactChannelOk = !g.channel || g.channel === params.channel;
+      const exactActionOk = !g.action || g.action.toLowerCase() === String(params.action || '').trim().toLowerCase();
+      const exactTargetOk = !g.target_id || normalizeTargetIdForKey(params.channel, g.target_id, params.action) === normalizedTarget;
+      const exactSenderOk = !g.sender_account_id || g.sender_account_id === params.senderAccountId;
+      const inc = memoryExecutionControlStore.incidents.get(g.incident_id);
+      const incOk =
+        !inc ||
+        (inc.company_id === params.companyId &&
+          inc.incident_status === 'retry_approved' &&
+          inc.attempt_no === existing.attempt_no &&
+          inc.execution_mode === currentExecMode);
       if (
         g.company_id === params.companyId &&
         g.idempotency_id === existing.id &&
         g.idempotency_key === existing.idempotency_key &&
         g.source_attempt_no === existing.attempt_no &&
+        g.source_execution_generation === existing.execution_generation &&
+        g.execution_mode === currentExecMode &&
         g.status === 'active' &&
         new Date(g.expires_at).getTime() > nowMs &&
         (!params.retryGrantId || g.id === params.retryGrantId) &&
         (!tokenHash || g.grant_token_hash === tokenHash) &&
-        (!g.approval_digest || !params.approvalDigest || g.approval_digest === params.approvalDigest)
+        exactDigestOk &&
+        exactApprIdOk &&
+        exactCanonOk &&
+        exactChannelOk &&
+        exactActionOk &&
+        exactTargetOk &&
+        exactSenderOk &&
+        incOk
       ) {
         matchedGrant = g;
         break;
@@ -2309,7 +2735,7 @@ export async function acquireExecutionSlot(params: AcquireSlotParams): Promise<A
         outcome: 'RECONCILIATION_REQUIRED',
         record: { ...existing },
         reason_code: 'RECONCILIATION_REQUIRED',
-        message: 'Quyền retry không tồn tại, đã được sử dụng hoặc không khớp lượt thực thi.',
+        message: 'Quyền retry không tồn tại, đã được sử dụng hoặc không khớp thế hệ/phiên bản duyệt/đích thực thi.',
       };
     }
     const qRes = reserveQuotaInMemory({
@@ -2319,6 +2745,7 @@ export async function acquireExecutionSlot(params: AcquireSlotParams): Promise<A
       attemptNo: nextAttempt,
       channel: params.channel,
       senderAccountId: params.senderAccountId,
+      executionMode: currentExecMode,
       quota: params.quota,
       nowMs,
     });
@@ -2334,8 +2761,10 @@ export async function acquireExecutionSlot(params: AcquireSlotParams): Promise<A
     matchedGrant.status = 'consumed';
     matchedGrant.consumed_at = nowIso;
     matchedGrant.consumed_attempt_no = nextAttempt;
+    matchedGrant.consumed_generation = nextGeneration;
     matchedGrant.consumed_by_worker = params.workerId;
     consumedGrantId = matchedGrant.id;
+    consumedIncidentId = matchedGrant.incident_id;
     for (const g of memoryExecutionControlStore.retryGrants.values()) {
       if (g.company_id === params.companyId && g.idempotency_key === existing.idempotency_key && g.status === 'active') {
         g.status = 'revoked';
@@ -2369,6 +2798,7 @@ export async function acquireExecutionSlot(params: AcquireSlotParams): Promise<A
       attemptNo: nextAttempt,
       channel: params.channel,
       senderAccountId: params.senderAccountId,
+      executionMode: currentExecMode,
       quota: params.quota,
       nowMs,
     });
@@ -2389,7 +2819,7 @@ export async function acquireExecutionSlot(params: AcquireSlotParams): Promise<A
   existing.status = 'executing';
   existing.execution_token = '';
   existing.execution_token_hash = executionTokenHash;
-  existing.execution_generation += 1;
+  existing.execution_generation = nextGeneration;
   existing.worker_id = params.workerId;
   existing.attempt_no = nextAttempt;
   existing.error_code = '';
@@ -2398,11 +2828,19 @@ export async function acquireExecutionSlot(params: AcquireSlotParams): Promise<A
   existing.finished_at = null;
   existing.lease_expires_at = leaseExpIso;
   existing.updated_at = nowIso;
-  return { acquired: true, outcome: 'ACQUIRED', record: { ...existing }, executionToken, consumedGrantId };
+  return {
+    acquired: true,
+    outcome: 'ACQUIRED',
+    record: { ...existing },
+    executionToken,
+    consumedGrantId,
+    consumedIncidentId,
+  };
 }
 
 /**
- * B08.2 (F01, F02): Live pre-send lease fencing check right before calling external adapter.
+ * B08.3 (F01, F02, G04): Live pre-send lease fencing check right before calling external adapter.
+ * Uses PostgreSQL `clock_timestamp()` (fresh post-lock wall time) and restricts `nowMs` override to tests.
  */
 export async function verifyActiveExecutionLease(args: {
   companyId: string;
@@ -2410,12 +2848,14 @@ export async function verifyActiveExecutionLease(args: {
   executionToken: string;
   executionGeneration: number;
   workerId?: string;
+  executionMode?: ExecutionMode;
   nowMs?: number;
 }): Promise<{ ok: boolean; reason_code?: string; message?: string }> {
   const mode = assertStorageAvailable();
+  const isTestEnv = Boolean(process.env.VITEST) || process.env.NODE_ENV === 'test';
   const tokenHash = hashExecutionToken(args.executionToken);
   if (mode === 'postgres') {
-    const nowParam = typeof args.nowMs === 'number' ? new Date(args.nowMs).toISOString() : null;
+    const nowParam = isTestEnv && typeof args.nowMs === 'number' ? new Date(args.nowMs).toISOString() : null;
     const res = await getPool().query<{ valid: boolean }>(
       nowParam
         ? `SELECT (
@@ -2424,7 +2864,8 @@ export async function verifyActiveExecutionLease(args: {
               AND execution_generation=$4
               AND (execution_token_hash=$3 OR (execution_token_hash='' AND execution_token=$5))
               AND ($6::text = '' OR worker_id=$6)
-              AND (lease_expires_at IS NULL OR lease_expires_at > $7::timestamptz)
+              AND ($7::text = '' OR execution_mode=$7)
+              AND (lease_expires_at IS NULL OR lease_expires_at > $8::timestamptz)
             ) AS valid
              FROM public.execution_idempotency_records
             WHERE company_id=$1 AND idempotency_key=$2 LIMIT 1`
@@ -2434,13 +2875,14 @@ export async function verifyActiveExecutionLease(args: {
               AND execution_generation=$4
               AND (execution_token_hash=$3 OR (execution_token_hash='' AND execution_token=$5))
               AND ($6::text = '' OR worker_id=$6)
-              AND (lease_expires_at IS NULL OR lease_expires_at > NOW())
+              AND ($7::text = '' OR execution_mode=$7)
+              AND (lease_expires_at IS NULL OR lease_expires_at > clock_timestamp())
             ) AS valid
              FROM public.execution_idempotency_records
             WHERE company_id=$1 AND idempotency_key=$2 LIMIT 1`,
       nowParam
-        ? [args.companyId, args.idempotencyKey, tokenHash, args.executionGeneration, args.executionToken, args.workerId || '', nowParam]
-        : [args.companyId, args.idempotencyKey, tokenHash, args.executionGeneration, args.executionToken, args.workerId || ''],
+        ? [args.companyId, args.idempotencyKey, tokenHash, args.executionGeneration, args.executionToken, args.workerId || '', args.executionMode || '', nowParam]
+        : [args.companyId, args.idempotencyKey, tokenHash, args.executionGeneration, args.executionToken, args.workerId || '', args.executionMode || ''],
     );
     if (!res.rows[0]?.valid) {
       return {
@@ -2454,7 +2896,7 @@ export async function verifyActiveExecutionLease(args: {
   const cur = memoryExecutionControlStore.records.get(
     memoryExecutionControlStore.recordKey(args.companyId, args.idempotencyKey),
   );
-  const nowMs = args.nowMs ?? Date.now();
+  const nowMs = isTestEnv && typeof args.nowMs === 'number' ? args.nowMs : Date.now();
   const expMs = cur?.lease_expires_at ? new Date(cur.lease_expires_at).getTime() : Infinity;
   if (
     !cur ||
@@ -2463,6 +2905,7 @@ export async function verifyActiveExecutionLease(args: {
     !doesExecutionTokenMatch(cur, args.executionToken, tokenHash) ||
     cur.execution_generation !== args.executionGeneration ||
     (args.workerId && cur.worker_id !== args.workerId) ||
+    (args.executionMode && cur.execution_mode !== args.executionMode) ||
     (Number.isFinite(expMs) && expMs <= nowMs)
   ) {
     return {
@@ -2509,7 +2952,8 @@ export async function completeExecutionSlotInPgTx(
     cur.reconciled_status === 'cancelled' ||
     !doesExecutionTokenMatch(cur, params.executionToken, tokenHash) ||
     (typeof params.executionGeneration === 'number' && cur.execution_generation !== params.executionGeneration) ||
-    (params.workerId && cur.worker_id !== params.workerId)
+    (params.workerId && cur.worker_id !== params.workerId) ||
+    (params.executionMode && cur.execution_mode !== params.executionMode)
   ) {
     return { applied: false, staleWorkerRejected: true, record: cur };
   }
@@ -2644,11 +3088,12 @@ export async function completeExecutionSlot(params: CompleteSlotParams): Promise
   }
 
   // Isolated test memory path
+  const isTestEnv = Boolean(process.env.VITEST) || process.env.NODE_ENV === 'test';
   const safeErrMsg = redactSensitiveString(params.errorMessage || '').slice(0, 1000);
   const safeResultUrl = redactSensitiveString(params.resultUrl || '').slice(0, 600);
   const safePayload = redactRecord(params.resultPayload);
   const safeEvidence = redactRecord(params.evidence);
-  const nowMs = params.nowMs ?? Date.now();
+  const nowMs = isTestEnv && typeof params.nowMs === 'number' ? params.nowMs : Date.now();
   const nowIso = new Date(nowMs).toISOString();
   const k = memoryExecutionControlStore.recordKey(params.companyId, params.idempotencyKey);
   const cur = memoryExecutionControlStore.records.get(k);
@@ -2660,7 +3105,8 @@ export async function completeExecutionSlot(params: CompleteSlotParams): Promise
     cur.reconciled_status === 'cancelled' ||
     !doesExecutionTokenMatch(cur, params.executionToken, tokenHash) ||
     (typeof params.executionGeneration === 'number' && cur.execution_generation !== params.executionGeneration) ||
-    (params.workerId && cur.worker_id !== params.workerId)
+    (params.workerId && cur.worker_id !== params.workerId) ||
+    (params.executionMode && cur.execution_mode !== params.executionMode)
   ) {
     return { applied: false, staleWorkerRejected: true, record: cur ? { ...cur } : undefined };
   }
@@ -2923,6 +3369,7 @@ export async function getQuotaCounterSnapshot(args: {
   scopeType: QuotaScopeType;
   scopeKey: string;
   windowKey?: string;
+  executionMode?: ExecutionMode;
 }): Promise<{ used_count: number; used_budget_vnd: number; last_executed_at: string | null }> {
   const effectiveWindowKey =
     args.windowKey ||
@@ -2931,6 +3378,11 @@ export async function getQuotaCounterSnapshot(args: {
       : args.scopeType === 'budget'
         ? vnMonthWindowKey(Date.now())
         : vnDayWindowKey(Date.now()));
+  const effectiveExecMode = resolveCurrentExecutionMode(args.executionMode);
+  const effectiveScopeKey =
+    effectiveExecMode === 'simulated' && !args.scopeKey.startsWith('sim::')
+      ? `sim::${args.scopeKey}`
+      : args.scopeKey;
   const mode = assertStorageAvailable();
   if (mode === 'postgres') {
     const res = await getPool().query<{
@@ -2942,7 +3394,7 @@ export async function getQuotaCounterSnapshot(args: {
          FROM public.execution_quota_counters
         WHERE company_id=$1 AND scope_type=$2 AND scope_key=$3 AND window_key=$4
         LIMIT 1`,
-      [args.companyId, args.scopeType, args.scopeKey, effectiveWindowKey],
+      [args.companyId, args.scopeType, effectiveScopeKey, effectiveWindowKey],
     );
     const row = res.rows[0];
     if (!row) return { used_count: 0, used_budget_vnd: 0, last_executed_at: null };
@@ -2958,7 +3410,7 @@ export async function getQuotaCounterSnapshot(args: {
     };
   }
   const cur = memoryExecutionControlStore.quotas.get(
-    memoryExecutionControlStore.quotaKey(args.companyId, args.scopeType, args.scopeKey, effectiveWindowKey),
+    memoryExecutionControlStore.quotaKey(args.companyId, args.scopeType, effectiveScopeKey, effectiveWindowKey),
   );
   if (!cur) return { used_count: 0, used_budget_vnd: 0, last_executed_at: null };
   return {
@@ -3005,8 +3457,12 @@ export interface ControlledExecutionOptions<T> {
   execute: (slot: {
     executionToken: string;
     record: ExecutionIdempotencyRecord;
-    /** Multi-stage adapters may call this right before final publish/send boundary */
-    verifyDispatchFence: () => Promise<void>;
+    /**
+     * Multi-stage adapters call this right before intermediate/final publish/send boundaries.
+     * Pass `{ priorOutboundStepSent: true }` whenever an earlier outbound API call ALREADY left
+     * this process so a fence trip holds `unknown_result` (NEVER marks `failed_no_side_effect` or refunds quota!).
+     */
+    verifyDispatchFence: (fenceOpts?: { priorOutboundStepSent?: boolean }) => Promise<void>;
   }) => Promise<T>;
 }
 
@@ -3132,21 +3588,52 @@ export async function runControlledExternalExecution<T>(
   }
 
   // 4. FINAL DISPATCH FENCE AFTER ALL AWAITS & IMMEDIATELY BEFORE TRANSPORT (0 adapter calls if tripped!)
-  const verifyDispatchFence = async (): Promise<void> => {
+  // G04: Explicit multi-stage classification — if `priorOutboundStepSent === true`, a tripped fence MUST
+  // hold `unknown_result` + open incident (NEVER mark `failed_no_side_effect` or refund quota!).
+  const effectiveExecMode: ExecutionMode =
+    slot.record.execution_mode === 'simulated' ? 'simulated' : 'real';
+
+  const abortUncertainMultiStage = async (code: string, message: string, statusCode = 409): Promise<never> => {
+    await completeExecutionSlot({
+      companyId: opts.companyId,
+      idempotencyKey: slot.record.idempotency_key,
+      executionToken: slot.executionToken,
+      executionGeneration: slot.record.execution_generation,
+      workerId: effectiveWorkerId,
+      executionMode: effectiveExecMode,
+      status: 'unknown_result',
+      errorCode: code,
+      errorMessage: message,
+      evidence: { multi_stage_aborted_after_outbound_step: true, code },
+      nowMs: isTestEnv ? opts.quota?.nowMs : undefined,
+    }).catch(() => undefined);
+    const err = new AppError(redactSensitiveString(message), statusCode, code);
+    (err as { executionState?: string }).executionState = 'unknown_result';
+    throw err;
+  };
+
+  const verifyDispatchFence = async (fenceOpts?: { priorOutboundStepSent?: boolean }): Promise<void> => {
+    const afterOutbound = Boolean(fenceOpts?.priorOutboundStepSent);
     const emergencyNow = await readLiveEmergency();
     if (emergencyNow === 'active') {
-      await abortPreSend(
-        'EMERGENCY_STOP_ACTIVE',
-        `Dừng khẩn cấp được kích hoạt trước thời điểm gửi ${opts.channel}/${opts.action} — chặn gọi nhà cung cấp.`,
-        409,
-      );
+      const msg = afterOutbound
+        ? `Dừng khẩn cấp được kích hoạt giữa quy trình đa bước ${opts.channel}/${opts.action} (MULTI_STAGE_ABORTED_AFTER_OUTBOUND_STEP) — chặn bước tiếp theo và giữ trạng thái unknown_result chờ đối soát.`
+        : `Dừng khẩn cấp được kích hoạt trước thời điểm gửi ${opts.channel}/${opts.action} — chặn gọi nhà cung cấp.`;
+      if (afterOutbound) {
+        await abortUncertainMultiStage('EMERGENCY_STOP_ACTIVE', msg, 409);
+      } else {
+        await abortPreSend('EMERGENCY_STOP_ACTIVE', msg, 409);
+      }
     }
     if (emergencyNow === 'unverified') {
-      await abortPreSend(
-        'EMERGENCY_STATE_UNVERIFIED',
-        `Không xác minh được Dừng khẩn cấp ngay trước lúc gửi ${opts.channel}/${opts.action} — chặn gọi nhà cung cấp.`,
-        503,
-      );
+      const msg = afterOutbound
+        ? `Không xác minh được Dừng khẩn cấp giữa quy trình đa bước ${opts.channel}/${opts.action} — chặn bước tiếp theo và giữ unknown_result.`
+        : `Không xác minh được Dừng khẩn cấp ngay trước lúc gửi ${opts.channel}/${opts.action} — chặn gọi nhà cung cấp.`;
+      if (afterOutbound) {
+        await abortUncertainMultiStage('EMERGENCY_STATE_UNVERIFIED', msg, 503);
+      } else {
+        await abortPreSend('EMERGENCY_STATE_UNVERIFIED', msg, 503);
+      }
     }
     const leaseCheck = await verifyActiveExecutionLease({
       companyId: opts.companyId,
@@ -3154,7 +3641,8 @@ export async function runControlledExternalExecution<T>(
       executionToken: slot.executionToken,
       executionGeneration: slot.record.execution_generation,
       workerId: effectiveWorkerId,
-      nowMs: opts.quota?.nowMs,
+      executionMode: effectiveExecMode,
+      nowMs: isTestEnv ? opts.quota?.nowMs : undefined,
     });
     if (!leaseCheck.ok) {
       throw new AppError(
@@ -3176,30 +3664,36 @@ export async function runControlledExternalExecution<T>(
       verifyDispatchFence,
     });
   } catch (err) {
-    const classified = classifyTransportFailure(err);
-    await completeExecutionSlot({
-      companyId: opts.companyId,
-      idempotencyKey: slot.record.idempotency_key,
-      executionToken: slot.executionToken,
-      executionGeneration: slot.record.execution_generation,
-      workerId: effectiveWorkerId,
-      status: classified.state,
-      errorCode: classified.reasonCode,
-      errorMessage: classified.message,
-      evidence: {
-        error_code: classified.reasonCode,
-        error_message: classified.message,
-        worker_id: effectiveWorkerId,
-      },
-      nowMs: opts.quota?.nowMs,
-    }).catch((dbErr) => {
-      logWarn('Không thể lưu trạng thái lỗi thực thi vào ledger (giữ unknown_result)', {
-        key: slot.record.idempotency_key,
-        err: redactSensitiveString(dbErr instanceof Error ? dbErr.message : String(dbErr)),
+    // If multi-stage fence already transitioned ledger to `unknown_result`, do NOT re-complete or re-classify!
+    const alreadyUnknown =
+      err && typeof err === 'object' && 'executionState' in err && (err as { executionState?: string }).executionState === 'unknown_result';
+    if (!alreadyUnknown) {
+      const classified = classifyTransportFailure(err);
+      await completeExecutionSlot({
+        companyId: opts.companyId,
+        idempotencyKey: slot.record.idempotency_key,
+        executionToken: slot.executionToken,
+        executionGeneration: slot.record.execution_generation,
+        workerId: effectiveWorkerId,
+        executionMode: effectiveExecMode,
+        status: classified.state,
+        errorCode: classified.reasonCode,
+        errorMessage: classified.message,
+        evidence: {
+          error_code: classified.reasonCode,
+          error_message: classified.message,
+          worker_id: effectiveWorkerId,
+        },
+        nowMs: isTestEnv ? opts.quota?.nowMs : undefined,
+      }).catch((dbErr) => {
+        logWarn('Không thể lưu trạng thái lỗi thực thi vào ledger (giữ unknown_result)', {
+          key: slot.record.idempotency_key,
+          err: redactSensitiveString(dbErr instanceof Error ? dbErr.message : String(dbErr)),
+        });
       });
-    });
-    if (err && typeof err === 'object') {
-      (err as { executionState?: string }).executionState = classified.state;
+      if (err && typeof err === 'object') {
+        (err as { executionState?: string }).executionState = classified.state;
+      }
     }
     throw err;
   }
@@ -3213,12 +3707,13 @@ export async function runControlledExternalExecution<T>(
       executionToken: slot.executionToken,
       executionGeneration: slot.record.execution_generation,
       workerId: effectiveWorkerId,
+      executionMode: effectiveExecMode,
       status: 'succeeded',
       externalId: meta.externalId,
       resultUrl: meta.resultUrl,
       resultPayload: meta.payload,
       evidence: meta.evidence || meta.payload,
-      nowMs: opts.quota?.nowMs,
+      nowMs: isTestEnv ? opts.quota?.nowMs : undefined,
     });
   } catch (dbErr) {
     // DB write failed AFTER provider responded -> DO NOT return success! Force reconciliation!

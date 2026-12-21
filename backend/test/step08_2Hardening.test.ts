@@ -78,6 +78,7 @@ const MIGRATION_067_PATH = path.resolve(__dirname, '../db/067_approval_execution
 const MIGRATION_068_PATH = path.resolve(__dirname, '../db/068_idempotency_quota_incidents.sql');
 const MIGRATION_069_PATH = path.resolve(__dirname, '../db/069_step08_1_hardening.sql');
 const MIGRATION_070_PATH = path.resolve(__dirname, '../db/070_step08_2_hardening.sql');
+const MIGRATION_071_PATH = path.resolve(__dirname, '../db/071_step08_3_hardening.sql');
 
 const TEST_REAL_ENV_POLICY = {
   env: 'production' as const,
@@ -188,7 +189,15 @@ async function createPglitePoolHarness(pgDir: string, opts?: { stopBefore070?: b
   await pg.exec(fs.readFileSync(MIGRATION_069_PATH, 'utf8'));
   if (!opts?.stopBefore070 && fs.existsSync(MIGRATION_070_PATH)) {
     await pg.exec(fs.readFileSync(MIGRATION_070_PATH, 'utf8'));
+    if (fs.existsSync(MIGRATION_071_PATH)) {
+      await pg.exec(fs.readFileSync(MIGRATION_071_PATH, 'utf8'));
+    }
   }
+  await pg.query(
+    `INSERT INTO public.company_settings (company_id, email_global_paused, zalo_global_paused, emergency_stop)
+     VALUES ($1, FALSE, FALSE, FALSE) ON CONFLICT (company_id) DO NOTHING`,
+    [config.defaultCompanyId],
+  );
 
   let queue = Promise.resolve();
   const acquireLock = (): Promise<() => void> => {
@@ -618,11 +627,17 @@ describe('SOCGO AI CEO 2.0 — Step 08.2/48 Final Hardening (F01–F09)', () => 
         );
       }
 
-      // Now run Migration 070 (must exist and backfill cleanly!)
+      // Now run Migrations 070 & 071 (must exist and backfill cleanly!)
       expect(fs.existsSync(MIGRATION_070_PATH)).toBe(true);
       await harness.pg.exec(fs.readFileSync(MIGRATION_070_PATH, 'utf8'));
+      await harness.pg.exec(fs.readFileSync(MIGRATION_071_PATH, 'utf8'));
 
-      // Now attempt to acquire each of the 4 occurrences via B08.2 API — EVERY SINGLE ONE must match legacy record & NEVER re-execute!
+      // Verify REAL-mode upgrade deduplication (G02 segregates simulated from real!)
+      process.env.SOCGO_ENV = 'production';
+      process.env.SOCGO_DRY_RUN = 'false';
+      process.env.DRY_RUN = 'false';
+
+      // Now attempt to acquire each of the 4 occurrences via B08.2/B08.3 API — EVERY SINGLE ONE must match legacy record & NEVER re-execute!
       for (const s of states) {
         const res = await acquireExecutionSlot({
           companyId: config.defaultCompanyId,

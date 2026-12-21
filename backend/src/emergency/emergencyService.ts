@@ -1,3 +1,4 @@
+import type { PoolClient } from 'pg';
 import { config } from '../config.js';
 import { getPool } from '../db/pgClient.js';
 import { logInfo, logWarn } from '../utils/logger.js';
@@ -73,6 +74,40 @@ export async function readEmergencyStopState(): Promise<{
     );
     // Step 06/48: Only return 'inactive' when a settings row EXISTS and confirms emergency_stop === false.
     // Missing row or non-boolean value -> 'unverified' (fail-closed, never cached as inactive!).
+    if (!rows || rows.length === 0 || typeof rows[0]?.emergency_stop !== 'boolean') {
+      return {
+        state: 'unverified',
+        error: 'Không tìm thấy bản ghi company_settings hợp lệ để xác minh trạng thái dừng khẩn cấp.',
+      };
+    }
+    const val = rows[0].emergency_stop;
+    cachedFlag = { value: val, expiresAt: Date.now() + 2000 };
+    return { state: val ? 'active' : 'inactive' };
+  } catch (err) {
+    return {
+      state: 'unverified',
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+/**
+ * Step 08.3/48 (G05): Reads LIVE Emergency Stop directly on an existing `PoolClient` inside a transaction,
+ * avoiding nested `getPool().query()` calls that deadlock single-connection pools (`max=1`) and bypassing
+ * the 2s memory cache for transaction-time truth!
+ */
+export async function readEmergencyStopStateWithClient(client: PoolClient): Promise<{
+  state: EmergencyStopState;
+  error?: string;
+}> {
+  try {
+    const { rows } = await client.query<{ emergency_stop: boolean | null }>(
+      `SELECT emergency_stop
+         FROM public.company_settings
+        WHERE company_id = $1
+        LIMIT 1`,
+      [config.defaultCompanyId],
+    );
     if (!rows || rows.length === 0 || typeof rows[0]?.emergency_stop !== 'boolean') {
       return {
         state: 'unverified',

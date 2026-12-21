@@ -28,7 +28,9 @@ import {
   detectInternalInstructionsInSnapshot,
   isUuidString,
   resolveStoredApprovalRecord,
+  verifyExecutionApprovalBinding,
   verifyLocalFilesMatchSnapshot,
+  type ApprovalExecutionSnapshot,
   type StoredApprovalRecord,
 } from '../policy/approvalBinding.js';
 import { buildVideoPostExecutionSnapshot } from '../policy/executionSnapshotBuilders.js';
@@ -338,7 +340,7 @@ async function enforceVideoPublishPolicy(
     approvedRecordOverride?: StoredApprovalRecord | null;
     enforceVersionBinding?: boolean;
   },
-): Promise<{ simulated: PublishResult | null; executedDigest: string }> {
+): Promise<{ simulated: PublishResult | null; executedDigest: string; currentSnapshot: ApprovalExecutionSnapshot }> {
   const emergencyRes = await readEmergencyStopState();
   const ownerCompanyId = String(acc.company_id || '').trim();
   const channelTargetId = String(acc.platform_account_id || acc.id || '').trim();
@@ -423,6 +425,7 @@ async function enforceVideoPublishPolicy(
   if (guard.decision === 'SIMULATED') {
     return {
       executedDigest,
+      currentSnapshot,
       simulated: {
         done: true,
         external_id: `sim_${platform}_${guard.trace_id}`,
@@ -438,16 +441,19 @@ async function enforceVideoPublishPolicy(
   if (!vidCheck.ok) {
     throw new SocialApiError(`Chặn đăng ${platform} (APPROVAL_VERSION_MISMATCH): ${vidCheck.reason}`);
   }
-  return { simulated: null, executedDigest };
+  return { simulated: null, executedDigest, currentSnapshot };
 }
 
 async function reverifyVideoLiveBeforeSend(params: {
   platform: 'youtube' | 'tiktok';
+  companyId: string;
   acc: SocialAccount;
   post: SocialPost;
+  currentSnapshot: ApprovalExecutionSnapshot;
   executedDigest: string;
   approvalId?: string | null;
   hasApprovedOverride?: boolean;
+  onLiveAccount?: (liveAcc: SocialAccount) => void;
 }): Promise<{ ok: true } | { ok: false; code: string; message: string; statusCode?: number }> {
   const isTestEnv = Boolean(process.env.VITEST) || process.env.NODE_ENV === 'test';
   let liveAcc = params.acc;
@@ -462,6 +468,16 @@ async function reverifyVideoLiveBeforeSend(params: {
       statusCode: 409,
     };
   }
+  // G06: Catch mid-flight daily_post_limit drop to 0 or invalid number after acquire!
+  if (typeof liveAcc.daily_post_limit === 'number' && (!Number.isFinite(liveAcc.daily_post_limit) || liveAcc.daily_post_limit <= 0)) {
+    return {
+      ok: false,
+      code: liveAcc.daily_post_limit === 0 ? 'ACCOUNT_DAILY_QUOTA_EXCEEDED' : 'INVALID_QUOTA_CONFIG',
+      message: `Hạn mức bài đăng ngày ${params.platform} vừa giảm xuống ${liveAcc.daily_post_limit} ngay trước lúc tải video.`,
+      statusCode: 429,
+    };
+  }
+  params.onLiveAccount?.(liveAcc);
   if (!isTestEnv || isUuidString(params.post.id)) {
     const livePost = await socialRepo.getPost(params.post.id);
     const liveSnap = buildVideoPostExecutionSnapshot({
@@ -479,13 +495,22 @@ async function reverifyVideoLiveBeforeSend(params: {
       };
     }
   }
+  // G04: Reuse canonical Parent/Child approval verifier (supports standalone AND multi-platform social batch!)
   if (params.approvalId && !params.hasApprovedOverride) {
     const liveAppr = await resolveStoredApprovalRecord(params.approvalId);
-    if (!liveAppr || liveAppr.status !== 'approved' || liveAppr.digest !== params.executedDigest) {
+    const bind = verifyExecutionApprovalBinding({
+      approvalId: params.approvalId,
+      companyId: params.companyId,
+      currentSnapshot: params.currentSnapshot,
+      approvedRecordOverride: liveAppr,
+      expectedEntityType: 'social_post',
+      expectedEntityId: params.post.id,
+    });
+    if (!bind.ok) {
       return {
         ok: false,
-        code: 'APPROVAL_VERSION_MISMATCH',
-        message: `Phê duyệt ${params.platform} đã bị thu hồi hoặc lệch phiên bản ngay trước lúc tải lên.`,
+        code: bind.reason_code,
+        message: `Phê duyệt ${params.platform} không còn hợp lệ ngay trước lúc tải lên (${bind.reason_code}): ${bind.message}`,
         statusCode: 403,
       };
     }
@@ -531,8 +556,11 @@ export async function publishYouTube(
   );
   const effectiveApprovalId = policyContext?.approvalId ?? post.approval_id ?? null;
 
+  const ownerCompanyId = acc.company_id || config.defaultCompanyId;
+  let liveAccForYt = acc;
+
   return runControlledExternalExecution<PublishResult>({
-    companyId: acc.company_id || config.defaultCompanyId,
+    companyId: ownerCompanyId,
     action: 'youtube.upload_video',
     channel: 'youtube',
     senderAccountId: acc.id,
@@ -557,11 +585,16 @@ export async function publishYouTube(
     reverifyBeforeSend: () =>
       reverifyVideoLiveBeforeSend({
         platform: 'youtube',
+        companyId: ownerCompanyId,
         acc,
         post,
+        currentSnapshot: gate.currentSnapshot,
         executedDigest,
         approvalId: effectiveApprovalId,
         hasApprovedOverride: Boolean(policyContext?.approvedRecordOverride),
+        onLiveAccount: (live) => {
+          liveAccForYt = live;
+        },
       }),
     fromCachedResult: (cached, rec) => ({
       done: cached.done !== false,
@@ -575,14 +608,16 @@ export async function publishYouTube(
       resultUrl: res.url,
       payload: res as unknown as Record<string, unknown>,
     }),
-    execute: async () => {
+    execute: async ({ verifyDispatchFence }) => {
       if (gate.simulated && !execCtrl?.uploadOverride) return gate.simulated;
       if (execCtrl?.uploadOverride) {
         const res = await execCtrl.uploadOverride();
         return { ...res, executed_digest: res.executed_digest || executedDigest };
       }
       const file = pickVideo(post);
-      const token = await ytAccessToken(acc);
+      const token = await ytAccessToken(liveAccForYt);
+      // G04: Pre-stage-1 fence right after async token refresh (no outbound upload yet -> safe pre-send abort if stopped)
+      await verifyDispatchFence();
       const size = fs.statSync(file).size;
       let description = buildMessage(post);
       const isShort = post.content_type === 'short' || post.content_type === 'reel';
@@ -613,6 +648,8 @@ export async function publishYouTube(
       if (init.status >= 400) throw ytError(init.status, init.json);
       const location = init.headers.get('location');
       if (!location) throw new SocialApiError('YouTube không trả địa chỉ tải lên.');
+      // G04: Multi-stage fence right before PUT video bytes (stage 1 resumable init ALREADY crossed outbound boundary -> hold UNKNOWN if tripped!)
+      await verifyDispatchFence({ priorOutboundStepSent: true });
       const up = await httpJson<any>(location, {
         method: 'PUT',
         headers: { 'content-type': 'video/*', 'content-length': String(size) },
@@ -797,8 +834,11 @@ export async function publishTikTok(
   );
   const effectiveApprovalId = policyContext?.approvalId ?? post.approval_id ?? null;
 
+  const ownerCompanyId = acc.company_id || config.defaultCompanyId;
+  let liveAccForTt = acc;
+
   return runControlledExternalExecution<PublishResult>({
-    companyId: acc.company_id || config.defaultCompanyId,
+    companyId: ownerCompanyId,
     action: 'tiktok.upload_video',
     channel: 'tiktok',
     senderAccountId: acc.id,
@@ -823,11 +863,16 @@ export async function publishTikTok(
     reverifyBeforeSend: () =>
       reverifyVideoLiveBeforeSend({
         platform: 'tiktok',
+        companyId: ownerCompanyId,
         acc,
         post,
+        currentSnapshot: gate.currentSnapshot,
         executedDigest,
         approvalId: effectiveApprovalId,
         hasApprovedOverride: Boolean(policyContext?.approvedRecordOverride),
+        onLiveAccount: (live) => {
+          liveAccForTt = live;
+        },
       }),
     fromCachedResult: (cached, rec) => ({
       done: Boolean(cached.done),
@@ -841,15 +886,17 @@ export async function publishTikTok(
       resultUrl: res.url,
       payload: res as unknown as Record<string, unknown>,
     }),
-    execute: async () => {
+    execute: async ({ verifyDispatchFence }) => {
       if (gate.simulated && !execCtrl?.uploadOverride) return gate.simulated;
       if (execCtrl?.uploadOverride) {
         const res = await execCtrl.uploadOverride();
         return { ...res, executed_digest: res.executed_digest || executedDigest };
       }
       const file = pickVideo(post);
-      const token = await ttAccessToken(acc);
+      const token = await ttAccessToken(liveAccForTt);
       const creator = await ttApi(token, `${TT}/post/publish/creator_info/query/`, {});
+      // G04: Pre-init fence after read-only creator_info query (safe pre-send abort if stopped)
+      await verifyDispatchFence();
       const options: string[] = creator.privacy_level_options || [];
       const want =
         post.privacy === 'private' ? 'SELF_ONLY' : post.privacy === 'unlisted' ? 'MUTUAL_FOLLOW_FRIENDS' : 'PUBLIC_TO_EVERYONE';
@@ -879,6 +926,8 @@ export async function publishTikTok(
       const ext = path.extname(file).toLowerCase();
       const mime = ext === '.mov' ? 'video/quicktime' : ext === '.webm' ? 'video/webm' : 'video/mp4';
       for (let i = 0; i < count; i++) {
+        // G04: Multi-stage fence before EVERY chunk PUT (init already created publish_id on TikTok -> hold UNKNOWN if tripped!)
+        await verifyDispatchFence({ priorOutboundStepSent: true });
         const start = i * chunk;
         const end = i === count - 1 ? size - 1 : start + chunk - 1;
         const r = await httpJson<any>(uploadUrl, {
