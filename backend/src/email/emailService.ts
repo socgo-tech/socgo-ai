@@ -237,13 +237,15 @@ export async function sendAccountEmail(params: {
     enforceVersionBinding?: boolean;
     emergencyStopStateOverride?: EmergencyStopState;
     policyOverride?: EnvironmentPolicy;
-    /** Step 08/48: Idempotency, quota/cooldown/budget & incident control */
+    /** Step 08 & 08.1/48: Idempotency, quota/cooldown/budget & incident control */
     executionControl?: {
       businessRunKey?: string;
       workerId?: string;
       leaseTtlMs?: number;
       taskId?: string | null;
       quota?: ExecutionQuotaRules;
+      retryGrantId?: string;
+      retryGrantToken?: string;
       allowAuthorizedRetry?: boolean;
       transportOverride?: (mail: Record<string, unknown>) => Promise<{ messageId?: string }>;
     };
@@ -272,6 +274,15 @@ export async function sendAccountEmail(params: {
       `Chặn gửi email theo chính sách Backend (PERMISSION_REVOKED): Tài khoản gửi email đang ở trạng thái ${emailAccStatus || 'không hoạt động'}.`,
       403,
       'PERMISSION_REVOKED',
+    );
+  }
+  // B08.1: Enforce live channel-level pause across ALL entry points (manual, scheduler, auto-reply, retry!)
+  const emailGlobalSettings = await emailRepo.getEmailSettings().catch(() => null);
+  if (emailGlobalSettings?.email_global_paused) {
+    throw new AppError(
+      'Chặn gửi email (CHANNEL_PAUSED): Kênh Email đang ở trạng thái tạm dừng toàn cục.',
+      409,
+      'CHANNEL_PAUSED',
     );
   }
 
@@ -376,7 +387,7 @@ export async function sendAccountEmail(params: {
   }
   const approvalDigest = computeExecutionSnapshotDigest(currentSnapshot);
   const execCtrl = params.policyContext?.executionControl;
-  if (guard.decision === 'SIMULATED' && !execCtrl?.transportOverride) {
+  if (guard.decision === 'SIMULATED' && !execCtrl?.transportOverride && !execCtrl?.retryGrantId) {
     return {
       messageId: `<sim_email_${guard.trace_id}@sandbox.local>`,
     };
@@ -386,7 +397,20 @@ export async function sendAccountEmail(params: {
     execCtrl?.businessRunKey ||
     (params.policyContext?.entityId
       ? `${params.policyContext.entityType || 'email'}:${params.policyContext.entityId}:to:${params.to.toLowerCase()}`
-      : `direct:${params.account.id}:${params.to.toLowerCase()}:${approvalDigest.slice(0, 16)}`);
+      : `direct_email:${params.to.toLowerCase()}:${approvalDigest.slice(0, 16)}`);
+
+  // B08.1: Never let callers bypass account daily quota by omitting `executionControl.quota`!
+  const derivedAccountLimit =
+    typeof params.account.daily_limit === 'number' && Number.isFinite(params.account.daily_limit)
+      ? params.account.daily_limit
+      : undefined;
+  const effectiveQuota: ExecutionQuotaRules | undefined =
+    execCtrl?.quota || derivedAccountLimit !== undefined
+      ? {
+          ...(derivedAccountLimit !== undefined ? { accountDailyLimit: derivedAccountLimit } : {}),
+          ...(execCtrl?.quota || {}),
+        }
+      : undefined;
 
   return runControlledExternalExecution<{ messageId: string }>({
     companyId: accountCompanyId,
@@ -402,9 +426,23 @@ export async function sendAccountEmail(params: {
     businessRunKey,
     workerId: execCtrl?.workerId || 'email-service',
     leaseTtlMs: execCtrl?.leaseTtlMs,
-    quota: execCtrl?.quota,
+    quota: effectiveQuota,
+    retryGrantId: execCtrl?.retryGrantId,
+    retryGrantToken: execCtrl?.retryGrantToken,
     allowAuthorizedRetry: execCtrl?.allowAuthorizedRetry,
     emergencyStopStateOverride: params.policyContext?.emergencyStopStateOverride,
+    reverifyBeforeSend: async () => {
+      const liveSet = await emailRepo.getEmailSettings().catch(() => null);
+      if (liveSet?.email_global_paused) {
+        return {
+          ok: false,
+          code: 'CHANNEL_PAUSED',
+          message: 'Kênh Email vừa chuyển sang tạm dừng ngay trước lúc gửi.',
+          statusCode: 409,
+        };
+      }
+      return { ok: true };
+    },
     fromCachedResult: (cached, rec) => ({
       messageId: String(cached.messageId || rec.external_id || ''),
     }),
@@ -413,6 +451,9 @@ export async function sendAccountEmail(params: {
       payload: { messageId: res.messageId },
     }),
     execute: async () => {
+      if (guard.decision === 'SIMULATED' && !execCtrl?.transportOverride) {
+        return { messageId: `<sim_email_${guard.trace_id}@sandbox.local>` };
+      }
       if (execCtrl?.transportOverride) {
         const out = await execCtrl.transportOverride({
           from: params.account.email,

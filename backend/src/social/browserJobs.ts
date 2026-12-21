@@ -24,7 +24,11 @@ import {
 } from '../policy/approvalBinding.js';
 import { buildBrowserJobExecutionSnapshot } from '../policy/executionSnapshotBuilders.js';
 import { doesFacebookPermalinkMatchTarget } from '../policy/taskVerification.js';
-import { buildServerIdempotencyKey } from '../execution/idempotencyEngine.js';
+import {
+  acquireExecutionSlot,
+  buildServerIdempotencyKey,
+  completeExecutionSlot,
+} from '../execution/idempotencyEngine.js';
 import { recordExecutionIncident } from '../execution/incidentService.js';
 import type { VerifiedWorkerScope } from '../middleware/workerAuth.js';
 import type { EnvironmentPolicy } from '../sandbox/envPolicy.js';
@@ -56,10 +60,13 @@ export interface BrowserJob {
   lease_owner_scope?: string;
   lease_company_id?: string | null;
   lease_attempt?: number;
+  lease_generation?: number;
   lease_state?: string;
   lease_expires_at?: string | Date | null;
   lease_denied_reason?: string;
   idempotency_key?: string;
+  idempotency_record_id?: string | null;
+  execution_token?: string;
   started_at: string | null;
   finished_at: string | null;
   created_at: string;
@@ -498,8 +505,9 @@ export async function claimBrowserJob(
              claimed_digest=$3, approval_id=$4, lease_state='CLAIMED',
              lease_expires_at=now() + ($5 || ' milliseconds')::interval,
              claim_token_hash=$6, lease_owner_scope=$7, lease_company_id=$8,
-             lease_attempt=attempts+1, lease_denied_reason='', idempotency_key=$9, updated_at=now()
-       WHERE id=$1 AND status='queued' RETURNING *`,
+             lease_attempt=attempts+1, lease_generation=COALESCE(lease_generation, 0)+1,
+             lease_denied_reason='', idempotency_key=$9, updated_at=now()
+       WHERE id=$1 AND company_id=$10 AND status='queued' RETURNING *`,
       [
         job.id,
         workerName,
@@ -510,6 +518,7 @@ export async function claimBrowserJob(
         workerScope.serviceScope,
         workerScope.companyId,
         idempotencyKey,
+        COMPANY,
       ]
     );
     if (!upd.rowCount) continue;
@@ -647,42 +656,76 @@ export async function finishBrowserJob(
         http_status: 409,
       };
     }
+    // B08.1 (R14): DB read error checking lease expiry MUST fail-closed (NEVER default expired=false!)
     let dbLeaseExpired = false;
     if (job.lease_expires_at) {
-      const expCheck = await pool
-        .query<{ expired: boolean }>(
-          `SELECT (lease_expires_at IS NOT NULL AND lease_expires_at <= now()) AS expired FROM social_browser_jobs WHERE id=$1`,
-          [id],
-        )
-        .catch(() => ({ rows: [] as Array<{ expired: boolean }> }));
-      if (expCheck.rows[0]) {
+      try {
+        const expCheck = await pool.query<{ expired: boolean }>(
+          `SELECT (lease_expires_at IS NOT NULL AND lease_expires_at <= now()) AS expired
+             FROM social_browser_jobs WHERE id=$1 AND company_id=$2`,
+          [id, COMPANY],
+        );
+        if (!expCheck.rows[0]) {
+          return {
+            accepted: false,
+            reason_code: 'EXECUTION_DB_ERROR',
+            message: 'Không xác minh được hạn lease công việc trình duyệt từ DB — chặn (fail-closed).',
+            http_status: 503,
+          };
+        }
         dbLeaseExpired = Boolean(expCheck.rows[0].expired);
+      } catch (dbErr) {
+        return {
+          accepted: false,
+          reason_code: 'EXECUTION_DB_ERROR',
+          message: `Lỗi truy vấn DB kiểm tra hết hạn lease trình duyệt (${dbErr instanceof Error ? dbErr.message : String(dbErr)}) — chặn (fail-closed).`,
+          http_status: 503,
+        };
       }
     }
     if (job.lease_state === 'EXPIRED' || dbLeaseExpired) {
       const expMsg = 'Lượt giao việc (DB lease) đã quá hạn — chuyển đối soát (RECONCILIATION_REQUIRED), không tự đăng lại.';
-      await pool.query(
-        `UPDATE social_browser_jobs SET status='pending_review', lease_state='EXPIRED', error_msg=$2, updated_at=now() WHERE id=$1 AND status='running'`,
-        [id, expMsg],
+      const expUpd = await pool.query(
+        `UPDATE social_browser_jobs
+            SET status='pending_review', lease_state='EXPIRED', error_msg=$2, finished_at=now(), updated_at=now()
+          WHERE id=$1 AND company_id=$3 AND status='running'
+            AND claim_token_hash=$4 AND lease_owner_scope=$5
+            AND lease_attempt=attempts AND COALESCE(lease_generation, 0)=$6
+          RETURNING id`,
+        [id, expMsg, COMPANY, dbClaimTokenHash, workerScope.serviceScope, Number(job.lease_generation || 0)],
       );
-      await refreshPostFromJobs(job.post_id).catch(() => undefined);
-      await recordExecutionIncident({
-        companyId: COMPANY,
-        idempotencyKey: job.idempotency_key || `browser_job:${job.id}`,
-        channel: 'browser',
-        action: 'facebook.browser_post',
-        approvalId: job.approval_id ?? null,
-        entityType: 'social_browser_job',
-        entityId: job.id,
-        senderAccountId: job.account_id || '',
-        targetId: job.target_url || job.target_id || '',
-        attemptNo: job.attempts || 1,
-        executionState: 'pending_reconciliation',
-        reasonCode: 'BROWSER_LEASE_EXPIRED',
-        summary: expMsg,
-        evidence: { post_id: job.post_id, result_url: result.url || '' },
-      }).catch(() => undefined);
-      broadcastRealtime('social_browser_jobs', 'UPDATE', id);
+      if (expUpd.rowCount) {
+        await refreshPostFromJobs(job.post_id).catch(() => undefined);
+        if (job.execution_token && job.idempotency_key) {
+          await completeExecutionSlot({
+            companyId: COMPANY,
+            idempotencyKey: job.idempotency_key,
+            executionToken: job.execution_token,
+            status: 'pending_reconciliation',
+            errorCode: 'BROWSER_LEASE_EXPIRED',
+            errorMessage: expMsg,
+            evidence: { post_id: job.post_id, result_url: result.url || '' },
+          });
+        } else {
+          await recordExecutionIncident({
+            companyId: COMPANY,
+            idempotencyKey: job.idempotency_key || `browser_job:${job.id}`,
+            channel: 'browser',
+            action: 'facebook.browser_post',
+            approvalId: job.approval_id ?? null,
+            entityType: 'social_browser_job',
+            entityId: job.id,
+            senderAccountId: job.account_id || '',
+            targetId: job.target_url || job.target_id || '',
+            attemptNo: job.attempts || 1,
+            executionState: 'pending_reconciliation',
+            reasonCode: 'BROWSER_LEASE_EXPIRED',
+            summary: expMsg,
+            evidence: { post_id: job.post_id, result_url: result.url || '' },
+          });
+        }
+        broadcastRealtime('social_browser_jobs', 'UPDATE', id);
+      }
       return {
         accepted: false,
         needs_reconciliation: true,
@@ -832,8 +875,12 @@ export async function finishBrowserJob(
   }
   lastSeen = Date.now();
 
-  // F02 item 8: Uncertain side effect after authorization -> mark reconciliation (pending_review), NEVER auto-requeue!
-  const uncertainAfterAuth = wasAuthorized && !result.ok && Boolean(result.uncertain_side_effect || result.need_login);
+  // F02 item 8 & B08.1 (Section 6): ANY non-ok failure after authorization (including racing pre-authorize error!)
+  // -> mark reconciliation (pending_review) + sync ledger as unknown_result, NEVER silently requeue/fail!
+  const uncertainAfterAuth =
+    wasAuthorized &&
+    !result.ok &&
+    (Boolean(result.uncertain_side_effect || result.need_login) || useDbLease);
   if (uncertainAfterAuth) {
     const reconMsg =
       result.error ||
@@ -841,8 +888,19 @@ export async function finishBrowserJob(
     const upd = useDbLease
       ? await pool.query(
           `UPDATE social_browser_jobs SET status='pending_review', lease_state='CONSUMED', error_msg=$2, screenshot_url=$3, finished_at=now(), updated_at=now()
-           WHERE id=$1 AND status='running' AND claim_token_hash=$4 AND lease_state='AUTHORIZED' RETURNING *`,
-          [id, reconMsg.slice(0, 1000), result.screenshot_url || '', dbClaimTokenHash],
+           WHERE id=$1 AND company_id=$5 AND status='running' AND claim_token_hash=$4
+             AND lease_owner_scope=$6 AND lease_attempt=attempts AND COALESCE(lease_generation, 0)=$7
+             AND lease_state='AUTHORIZED' AND (lease_expires_at IS NULL OR lease_expires_at > now())
+           RETURNING *`,
+          [
+            id,
+            reconMsg.slice(0, 1000),
+            result.screenshot_url || '',
+            dbClaimTokenHash,
+            COMPANY,
+            workerScope.serviceScope,
+            Number(job.lease_generation || 0),
+          ],
         )
       : await pool.query(
           `UPDATE social_browser_jobs SET status='pending_review', error_msg=$2, screenshot_url=$3, finished_at=now(), updated_at=now()
@@ -853,7 +911,7 @@ export async function finishBrowserJob(
       return {
         accepted: false,
         reason_code: 'JOB_RESULT_REJECTED',
-        message: 'Công việc đã được đóng trước đó trong cơ sở dữ liệu.',
+        message: 'Công việc đã được đóng hoặc hết hạn lease trước đó trong cơ sở dữ liệu.',
         http_status: 409,
       };
     }
@@ -862,22 +920,34 @@ export async function finishBrowserJob(
       lastNeedLogin = new Date().toISOString();
     }
     await refreshPostFromJobs(job.post_id).catch(() => undefined);
-    await recordExecutionIncident({
-      companyId: COMPANY,
-      idempotencyKey: job.idempotency_key || `browser_job:${job.id}`,
-      channel: 'browser',
-      action: 'facebook.browser_post',
-      approvalId: job.approval_id ?? null,
-      entityType: 'social_browser_job',
-      entityId: job.id,
-      senderAccountId: job.account_id || '',
-      targetId: job.target_url || job.target_id || '',
-      attemptNo: job.attempts || 1,
-      executionState: 'unknown_result',
-      reasonCode: 'BROWSER_UNCERTAIN_SIDE_EFFECT',
-      summary: reconMsg,
-      evidence: { post_id: job.post_id, screenshot_url: result.screenshot_url || '', error: result.error || '' },
-    }).catch(() => undefined);
+    if (useDbLease && job.execution_token && job.idempotency_key) {
+      await completeExecutionSlot({
+        companyId: COMPANY,
+        idempotencyKey: job.idempotency_key,
+        executionToken: job.execution_token,
+        status: 'unknown_result',
+        errorCode: 'BROWSER_UNCERTAIN_SIDE_EFFECT',
+        errorMessage: reconMsg,
+        evidence: { post_id: job.post_id, screenshot_url: result.screenshot_url || '', error: result.error || '' },
+      });
+    } else if (config.databaseUrl) {
+      await recordExecutionIncident({
+        companyId: COMPANY,
+        idempotencyKey: job.idempotency_key || `browser_job:${job.id}`,
+        channel: 'browser',
+        action: 'facebook.browser_post',
+        approvalId: job.approval_id ?? null,
+        entityType: 'social_browser_job',
+        entityId: job.id,
+        senderAccountId: job.account_id || '',
+        targetId: job.target_url || job.target_id || '',
+        attemptNo: job.attempts || 1,
+        executionState: 'unknown_result',
+        reasonCode: 'BROWSER_UNCERTAIN_SIDE_EFFECT',
+        summary: reconMsg,
+        evidence: { post_id: job.post_id, screenshot_url: result.screenshot_url || '', error: result.error || '' },
+      });
+    }
     broadcastRealtime('social_browser_jobs', 'UPDATE', id);
     return {
       accepted: true,
@@ -935,8 +1005,11 @@ export async function finishBrowserJob(
     ? await pool.query(
         `UPDATE social_browser_jobs
             SET status=$2, result_url=$3, error_msg=$4, screenshot_url=$5, lease_state='CONSUMED', finished_at=now(), updated_at=now()
-          WHERE id=$1 AND status='running' AND claim_token_hash=$6 AND lease_state <> 'CONSUMED'
-            AND ($7::boolean = FALSE OR lease_state='AUTHORIZED')
+          WHERE id=$1 AND company_id=$8 AND status='running' AND claim_token_hash=$6
+            AND lease_owner_scope=$9 AND lease_attempt=attempts AND COALESCE(lease_generation, 0)=$10
+            AND lease_state <> 'CONSUMED'
+            AND (lease_expires_at IS NULL OR lease_expires_at > now())
+            AND ($7::boolean = FALSE OR (lease_state='AUTHORIZED' AND authorized_digest=$11))
           RETURNING *`,
         [
           id,
@@ -946,6 +1019,10 @@ export async function finishBrowserJob(
           result.screenshot_url || '',
           dbClaimTokenHash,
           Boolean(result.ok),
+          COMPANY,
+          workerScope.serviceScope,
+          Number(job.lease_generation || 0),
+          String(authOpts?.payloadDigest || job.authorized_digest || ''),
         ],
       )
     : await pool.query(
@@ -958,28 +1035,40 @@ export async function finishBrowserJob(
     return {
       accepted: false,
       reason_code: 'JOB_RESULT_REJECTED',
-      message: 'Công việc đã được đóng bởi một tiến trình khác trước đó.',
+      message: 'Công việc đã được đóng, hết hạn lease hoặc không khớp CAS trong cơ sở dữ liệu.',
       http_status: 409,
     };
   }
   if (targetMismatchReason) {
     await refreshPostFromJobs(job.post_id).catch(() => undefined);
-    await recordExecutionIncident({
-      companyId: COMPANY,
-      idempotencyKey: job.idempotency_key || `browser_job:${job.id}`,
-      channel: 'browser',
-      action: 'facebook.browser_post',
-      approvalId: job.approval_id ?? null,
-      entityType: 'social_browser_job',
-      entityId: job.id,
-      senderAccountId: job.account_id || '',
-      targetId: job.target_url || job.target_id || '',
-      attemptNo: job.attempts || 1,
-      executionState: 'pending_reconciliation',
-      reasonCode: 'BROWSER_TARGET_MISMATCH',
-      summary: targetMismatchReason,
-      evidence: { post_id: job.post_id, result_url: result.url || '', expected_target: job.target_url || job.target_id || '' },
-    }).catch(() => undefined);
+    if (useDbLease && job.execution_token && job.idempotency_key) {
+      await completeExecutionSlot({
+        companyId: COMPANY,
+        idempotencyKey: job.idempotency_key,
+        executionToken: job.execution_token,
+        status: 'pending_reconciliation',
+        errorCode: 'BROWSER_TARGET_MISMATCH',
+        errorMessage: targetMismatchReason,
+        evidence: { post_id: job.post_id, result_url: result.url || '', expected_target: job.target_url || job.target_id || '' },
+      });
+    } else if (config.databaseUrl) {
+      await recordExecutionIncident({
+        companyId: COMPANY,
+        idempotencyKey: job.idempotency_key || `browser_job:${job.id}`,
+        channel: 'browser',
+        action: 'facebook.browser_post',
+        approvalId: job.approval_id ?? null,
+        entityType: 'social_browser_job',
+        entityId: job.id,
+        senderAccountId: job.account_id || '',
+        targetId: job.target_url || job.target_id || '',
+        attemptNo: job.attempts || 1,
+        executionState: 'pending_reconciliation',
+        reasonCode: 'BROWSER_TARGET_MISMATCH',
+        summary: targetMismatchReason,
+        evidence: { post_id: job.post_id, result_url: result.url || '', expected_target: job.target_url || job.target_id || '' },
+      });
+    }
     broadcastRealtime('social_browser_jobs', 'UPDATE', id);
     return {
       accepted: true,
@@ -988,6 +1077,19 @@ export async function finishBrowserJob(
       message: targetMismatchReason,
       http_status: 200,
     };
+  }
+  // Synchronize PostgreSQL idempotency ledger when Browser job succeeded or pending_review
+  if (useDbLease && job.execution_token && job.idempotency_key) {
+    await completeExecutionSlot({
+      companyId: COMPANY,
+      idempotencyKey: job.idempotency_key,
+      executionToken: job.execution_token,
+      status: status === 'done' ? 'succeeded' : 'pending_reconciliation',
+      resultUrl: (result.url || '').slice(0, 500),
+      resultPayload: { job_id: job.id, status, result_url: result.url || '', screenshot_url: result.screenshot_url || '' },
+      errorCode: status === 'done' ? '' : 'BROWSER_RESULT_PENDING_REVIEW',
+      errorMessage: errorToStore,
+    });
   }
   nextAllowedAt = Date.now() + MIN_GAP_MS + Math.floor(Math.random() * (MAX_GAP_MS - MIN_GAP_MS));
   if (result.ok && job.account_id) {
@@ -1266,15 +1368,16 @@ export async function authorizeBrowserJob(
         execution_mode: 'blocked',
       };
     }
-    // Atomic DB lock transition CLAIMED -> AUTHORIZING (fences concurrent /authorize across multiple Backends!)
+    // Atomic DB lock transition CLAIMED -> AUTHORIZING (full CAS including company, owner, attempt, generation & expiry!)
     const lockRes = await getPool().query<{ id: string }>(
       `UPDATE social_browser_jobs
           SET lease_state='AUTHORIZING', updated_at=now()
-        WHERE id=$1 AND status='running' AND lease_state='CLAIMED'
+        WHERE id=$1 AND company_id=$4 AND status='running' AND lease_state='CLAIMED'
           AND claim_token_hash=$2 AND lease_owner_scope=$3 AND lease_attempt=attempts
+          AND COALESCE(lease_generation, 0)=$5
           AND (lease_expires_at IS NULL OR lease_expires_at > now())
         RETURNING id`,
-      [jobId, dbTokenHash, workerScope.serviceScope],
+      [jobId, dbTokenHash, workerScope.serviceScope, COMPANY, Number(job.lease_generation || 0)],
     );
     if (!lockRes.rowCount) {
       return {
@@ -1484,9 +1587,48 @@ export async function authorizeBrowserJob(
     }
   }
 
-  // F02 item 3 + D02-3 + B08.3: ONLY execution_mode === 'real' with decision === 'ALLOW' AND durable DB persistence grants execution!
+  // F02 item 3 + D02-3 + B08.1 (Section 6): ONLY execution_mode === 'real' with decision === 'ALLOW'
+  // AND ledger+quota acquisition AND durable DB CAS persistence grants Browser execution!
   const allowed = policy.decision === 'ALLOW' && policy.execution_mode === 'real';
   if (allowed) {
+    let ledgerRecordId: string | null = null;
+    let ledgerExecToken = '';
+    let ledgerIdemKey = job.idempotency_key || '';
+    if (useDbLease) {
+      const slot = await acquireExecutionSlot({
+        companyId: COMPANY,
+        action: 'facebook.browser_post',
+        channel: 'browser',
+        senderAccountId: job.account_id || '',
+        targetId: targetVal,
+        taskId: post?.source_task_id ?? null,
+        approvalId: post?.approval_id ?? null,
+        approvalDigest: liveDigest,
+        entityType: 'social_browser_job',
+        entityId: job.id,
+        businessRunKey: `browser_job:${job.id}`,
+        workerId: workerScope.serviceScope,
+        leaseTtlMs: RUNNING_TIMEOUT_MS,
+        quota:
+          typeof acc?.daily_post_limit === 'number' && Number.isFinite(acc.daily_post_limit)
+            ? { accountDailyLimit: acc.daily_post_limit }
+            : undefined,
+      });
+      if (!slot.acquired) {
+        await denyLease(slot.reason_code);
+        return {
+          allowed: false,
+          decision: 'DENY',
+          reason_code: slot.reason_code,
+          message: slot.message,
+          execution_mode: 'blocked',
+        };
+      }
+      ledgerRecordId = slot.record.id;
+      ledgerExecToken = slot.executionToken;
+      ledgerIdemKey = slot.record.idempotency_key;
+    }
+
     try {
       const upd = useDbLease
         ? await getPool().query(
@@ -1494,13 +1636,29 @@ export async function authorizeBrowserJob(
                 SET authorized_digest=$2,
                     claimed_digest=COALESCE(NULLIF(claimed_digest, ''), $2),
                     approval_id=COALESCE(approval_id, $3),
+                    idempotency_key=$5,
+                    idempotency_record_id=$6,
+                    execution_token=$7,
                     authorized_at=now(),
                     lease_state='AUTHORIZED',
                     updated_at=now()
-              WHERE id=$1 AND status='running' AND lease_state='AUTHORIZING'
-                AND claim_token_hash=$4 AND (lease_expires_at IS NULL OR lease_expires_at > now())
+              WHERE id=$1 AND company_id=$8 AND status='running' AND lease_state='AUTHORIZING'
+                AND claim_token_hash=$4 AND lease_owner_scope=$9
+                AND lease_attempt=attempts AND COALESCE(lease_generation, 0)=$10
+                AND (lease_expires_at IS NULL OR lease_expires_at > now())
               RETURNING id`,
-            [jobId, liveDigest, post?.approval_id ?? null, dbTokenHash],
+            [
+              jobId,
+              liveDigest,
+              post?.approval_id ?? null,
+              dbTokenHash,
+              ledgerIdemKey,
+              ledgerRecordId,
+              ledgerExecToken,
+              COMPANY,
+              workerScope.serviceScope,
+              Number(job.lease_generation || 0),
+            ],
           )
         : await getPool().query(
             `UPDATE social_browser_jobs
@@ -1515,6 +1673,16 @@ export async function authorizeBrowserJob(
             [jobId, liveDigest, post?.approval_id ?? null],
           );
       if (!upd || (typeof upd.rowCount === 'number' && upd.rowCount === 0)) {
+        if (useDbLease && ledgerExecToken && ledgerIdemKey) {
+          await completeExecutionSlot({
+            companyId: COMPANY,
+            idempotencyKey: ledgerIdemKey,
+            executionToken: ledgerExecToken,
+            status: 'failed_no_side_effect',
+            errorCode: 'AUTHORIZATION_PERSIST_FAILED',
+            errorMessage: 'Không ghi được trạng thái AUTHORIZED vào social_browser_jobs trước khi chạy trình duyệt.',
+          }).catch(() => undefined);
+        }
         await denyLease('AUTHORIZATION_PERSIST_FAILED');
         return {
           allowed: false,
@@ -1525,6 +1693,16 @@ export async function authorizeBrowserJob(
         };
       }
     } catch {
+      if (useDbLease && ledgerExecToken && ledgerIdemKey) {
+        await completeExecutionSlot({
+          companyId: COMPANY,
+          idempotencyKey: ledgerIdemKey,
+          executionToken: ledgerExecToken,
+          status: 'failed_no_side_effect',
+          errorCode: 'AUTHORIZATION_PERSIST_FAILED',
+          errorMessage: 'Lỗi DB khi lưu trạng thái AUTHORIZED trước khi chạy trình duyệt.',
+        }).catch(() => undefined);
+      }
       await denyLease('AUTHORIZATION_PERSIST_FAILED');
       return {
         allowed: false,

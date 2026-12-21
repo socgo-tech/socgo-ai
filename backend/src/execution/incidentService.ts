@@ -1,18 +1,19 @@
 /**
- * SOCGO AI CEO 2.0 — Step 08/48 (B08.3 & B08.4):
- * Execution Incident & Reconciliation Service (PostgreSQL-backed with immutable Audit Trail)
+ * SOCGO AI CEO 2.0 — Step 08 & 08.1/48 Hardening:
+ * Execution Incident, Provider-Verified Reconciliation, Single-Use Retry Grants,
+ * Server-Side Controlled Retry Dispatch & Strict Redacted DTO Whitelists.
  *
  * Guarantees:
- * - Directors can inspect open/reconciled/resolved incidents with full cause, task, channel,
- *   account/target, attempt number, idempotency key, evidence JSON, and audit history.
- * - Reconciling `confirmed_sent` closes the incident as succeeded without ever re-sending.
- * - Reconciling `confirmed_not_sent` records verified non-delivery and unlocks retry review.
- * - Authorizing retry (`authorizeIncidentRetry`) enforces ALL hard preconditions:
- *   1. Authenticated Director identity (`role === 'director'`, non-empty `id` & `name`) + tenant match.
- *   2. Incident MUST already be reconciled as `confirmed_not_sent` (NEVER retry unreconciled incidents!).
- *   3. Emergency Stop MUST be verified `inactive`.
- *   4. Policy Engine & Approval Snapshot MUST still allow execution (`ALLOW` + `status === 'approved'`).
- * - Every decision writes an immutable row to `public.execution_incident_audit_logs`.
+ * - Reconciling `confirmed_sent` or `confirmed_not_sent` REQUIRES structured provider proof
+ *   (`evidence_type`, `provider_check_ref`, `checked_at`) — note-only reconciliation is rejected (`400`).
+ * - Attempt-bound reconciliation: an old incident from Attempt N CANNOT mutate Attempt N+1's ledger (`409`).
+ * - `cancelled` is strictly terminal (`is_cancelled = TRUE`): can NEVER be reconciled or retried.
+ * - `authorizeIncidentRetry` rebuilds the LIVE current snapshot from the business entity (when available),
+ *   re-verifies Emergency Stop, channel/account pause, Policy Engine & approval version, and issues a
+ *   SINGLE-USE server grant in `public.execution_retry_grants` (never exposing raw grant/execution tokens!).
+ * - `executeAuthorizedIncidentRetry` executes retries strictly server-side using the server-bound grant
+ *   (clients NEVER pass `allowAuthorizedRetry`).
+ * - All API responses pass through explicit DTO whitelists + secret redaction (`redaction.ts`).
  */
 import crypto from 'node:crypto';
 import type { PoolClient } from 'pg';
@@ -23,18 +24,36 @@ import { readEmergencyStopState } from '../emergency/emergencyService.js';
 import {
   isUuidString,
   resolveStoredApprovalRecord,
+  type ApprovalExecutionSnapshot,
   type StoredApprovalRecord,
 } from '../policy/approvalBinding.js';
-import { buildDirectorSubject, evaluateExecutionPolicy } from '../policy/policyEngine.js';
 import {
+  buildBrowserJobExecutionSnapshot,
+  buildFacebookPostExecutionSnapshot,
+  buildVideoPostExecutionSnapshot,
+} from '../policy/executionSnapshotBuilders.js';
+import { buildDirectorSubject, evaluateExecutionPolicy } from '../policy/policyEngine.js';
+import { socialRepo } from '../social/socialRepo.js';
+import { emailRepo } from '../email/emailRepo.js';
+import { zaloRepo } from '../zalo/zaloRepo.js';
+import { isFacebookWorkerPaused, publishToPage } from '../social/facebookPublisher.js';
+import { publishTikTok, publishYouTube } from '../social/videoPublishers.js';
+import {
+  assertStorageAvailable,
   getExecutionIdempotencyRecord,
+  hashGrantToken,
   memoryExecutionControlStore,
+  normalizeRetryGrantRow,
+  refundExecutionAttemptReservationsInMemory,
+  refundExecutionAttemptReservationsInPgTx,
   type ExecutionChannel,
   type ExecutionIdempotencyRecord,
   type ExecutionLifecycleState,
+  type ExecutionRetryGrantRecord,
   type MemoryIncidentAuditEntry,
   type MemoryIncidentEntry,
 } from './idempotencyEngine.js';
+import { redactRecord, redactSensitiveString } from './redaction.js';
 
 export type IncidentStatus =
   | 'open'
@@ -44,14 +63,167 @@ export type IncidentStatus =
   | 'resolved'
   | 'cancelled';
 
+export const RECONCILIATION_EVIDENCE_TYPES = [
+  'provider_delivery_log',
+  'provider_message_id',
+  'provider_dashboard_check',
+  'provider_api_404',
+  'provider_status_query',
+  'smtp_dsn_bounce',
+  'browser_page_audit',
+] as const;
+
+export type ReconciliationEvidenceType = (typeof RECONCILIATION_EVIDENCE_TYPES)[number];
+
+export interface ReconciliationEvidenceInput {
+  evidence_type: ReconciliationEvidenceType;
+  provider_check_ref: string;
+  checked_at: string;
+  summary?: string;
+  provider_status?: string;
+}
+
 export interface ExecutionIncidentRecord extends MemoryIncidentEntry {}
 export interface ExecutionIncidentAuditRecord extends MemoryIncidentAuditEntry {}
+
+/** Strict public DTO for idempotency record — OMITS execution_token & redacts all sensitive fields */
+export interface PublicIdempotencyDto {
+  id: string;
+  company_id: string;
+  idempotency_key: string;
+  action: string;
+  channel: ExecutionChannel;
+  sender_account_id: string;
+  target_id: string;
+  task_id: string | null;
+  approval_id: string | null;
+  approval_digest: string;
+  entity_type: string;
+  entity_id: string;
+  business_run_key: string;
+  status: ExecutionLifecycleState;
+  execution_generation: number;
+  is_cancelled: boolean;
+  attempt_no: number;
+  worker_id: string;
+  lease_expires_at: string | null;
+  external_id: string;
+  result_url: string;
+  result_payload: Record<string, unknown>;
+  error_code: string;
+  error_message: string;
+  quota_charged: boolean;
+  reconciled_status: string;
+  reconciled_by_id: string;
+  reconciled_by_name: string;
+  reconciled_at: string | null;
+  reconciled_note: string;
+  retry_authorized_by_id: string;
+  retry_authorized_by_name: string;
+  retry_authorized_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
 
 export interface IncidentActor {
   id: string;
   name: string;
   role: string;
   companyId: string;
+}
+
+export function toPublicIdempotencyDto(rec: ExecutionIdempotencyRecord): PublicIdempotencyDto {
+  return {
+    id: rec.id,
+    company_id: rec.company_id,
+    idempotency_key: rec.idempotency_key,
+    action: rec.action,
+    channel: rec.channel,
+    sender_account_id: rec.sender_account_id,
+    target_id: rec.target_id,
+    task_id: rec.task_id,
+    approval_id: rec.approval_id,
+    approval_digest: rec.approval_digest,
+    entity_type: rec.entity_type,
+    entity_id: rec.entity_id,
+    business_run_key: rec.business_run_key,
+    status: rec.status,
+    execution_generation: rec.execution_generation,
+    is_cancelled: rec.is_cancelled,
+    attempt_no: rec.attempt_no,
+    worker_id: rec.worker_id,
+    lease_expires_at: rec.lease_expires_at,
+    external_id: redactSensitiveString(rec.external_id),
+    result_url: redactSensitiveString(rec.result_url),
+    result_payload: redactRecord(rec.result_payload),
+    error_code: rec.error_code,
+    error_message: redactSensitiveString(rec.error_message),
+    quota_charged: rec.quota_charged,
+    reconciled_status: rec.reconciled_status,
+    reconciled_by_id: rec.reconciled_by_id,
+    reconciled_by_name: rec.reconciled_by_name,
+    reconciled_at: rec.reconciled_at,
+    reconciled_note: redactSensitiveString(rec.reconciled_note),
+    retry_authorized_by_id: rec.retry_authorized_by_id,
+    retry_authorized_by_name: rec.retry_authorized_by_name,
+    retry_authorized_at: rec.retry_authorized_at,
+    created_at: rec.created_at,
+    updated_at: rec.updated_at,
+  };
+}
+
+export function toPublicIncidentDto(inc: ExecutionIncidentRecord): ExecutionIncidentRecord {
+  return {
+    id: inc.id,
+    company_id: inc.company_id,
+    idempotency_id: inc.idempotency_id,
+    idempotency_key: inc.idempotency_key,
+    channel: inc.channel,
+    action: inc.action,
+    task_id: inc.task_id,
+    approval_id: inc.approval_id,
+    entity_type: inc.entity_type,
+    entity_id: inc.entity_id,
+    sender_account_id: inc.sender_account_id,
+    target_id: inc.target_id,
+    attempt_no: inc.attempt_no,
+    execution_state: inc.execution_state,
+    incident_status: inc.incident_status,
+    severity: inc.severity,
+    reason_code: inc.reason_code,
+    summary: redactSensitiveString(inc.summary),
+    evidence_json: redactRecord(inc.evidence_json),
+    reconciliation_evidence_type: inc.reconciliation_evidence_type || '',
+    reconciliation_evidence_ref: redactSensitiveString(inc.reconciliation_evidence_ref || ''),
+    reconciliation_evidence_json: redactRecord(inc.reconciliation_evidence_json),
+    source_approval_digest: inc.source_approval_digest || '',
+    reconciled_by_id: inc.reconciled_by_id,
+    reconciled_by_name: inc.reconciled_by_name,
+    reconciled_at: inc.reconciled_at,
+    reconciled_note: redactSensitiveString(inc.reconciled_note),
+    retry_authorized_by_id: inc.retry_authorized_by_id,
+    retry_authorized_by_name: inc.retry_authorized_by_name,
+    retry_authorized_at: inc.retry_authorized_at,
+    created_at: inc.created_at,
+    updated_at: inc.updated_at,
+  };
+}
+
+export function toPublicAuditDto(log: ExecutionIncidentAuditRecord): ExecutionIncidentAuditRecord {
+  return {
+    id: log.id,
+    company_id: log.company_id,
+    incident_id: log.incident_id,
+    actor_id: log.actor_id,
+    actor_name: log.actor_name,
+    actor_role: log.actor_role,
+    action: log.action,
+    previous_status: log.previous_status,
+    next_status: log.next_status,
+    note: redactSensitiveString(log.note),
+    metadata: redactRecord(log.metadata),
+    created_at: log.created_at,
+  };
 }
 
 function assertDirectorActor(actor: IncidentActor, companyId: string): void {
@@ -61,6 +233,68 @@ function assertDirectorActor(actor: IncidentActor, companyId: string): void {
   if (!actor.companyId || actor.companyId !== companyId) {
     throw new AppError('Phiên đăng nhập không khớp doanh nghiệp hiện tại.', 403, 'TENANT_OUT_OF_SCOPE');
   }
+}
+
+function validateReconciliationEvidence(
+  decision: 'confirmed_sent' | 'confirmed_not_sent' | 'cancel',
+  evidence?: ReconciliationEvidenceInput | null,
+  externalId?: string,
+  resultUrl?: string,
+): { type: string; ref: string; json: Record<string, unknown> } {
+  if (decision === 'cancel') {
+    return { type: 'director_cancel', ref: '', json: {} };
+  }
+  if (!evidence || typeof evidence !== 'object') {
+    throw new AppError(
+      'Bắt buộc cung cấp bằng chứng đối soát từ nhà cung cấp (evidence_type, provider_check_ref, checked_at) — không chấp nhận chỉ ghi chú chữ.',
+      400,
+      'RECONCILIATION_PROOF_REQUIRED',
+    );
+  }
+  const evType = String(evidence.evidence_type || '').trim();
+  if (!(RECONCILIATION_EVIDENCE_TYPES as readonly string[]).includes(evType)) {
+    throw new AppError(
+      `Loại bằng chứng đối soát "${evType}" không hợp lệ (chấp nhận: ${RECONCILIATION_EVIDENCE_TYPES.join(', ')}).`,
+      400,
+      'RECONCILIATION_PROOF_REQUIRED',
+    );
+  }
+  const ref = redactSensitiveString(String(evidence.provider_check_ref || '').trim());
+  if (ref.length < 3) {
+    throw new AppError(
+      'Thiếu mã tham chiếu/log xác minh từ nhà cung cấp (provider_check_ref >= 3 ký tự).',
+      400,
+      'RECONCILIATION_PROOF_REQUIRED',
+    );
+  }
+  const checkedAt = String(evidence.checked_at || '').trim();
+  if (!checkedAt || Number.isNaN(new Date(checkedAt).getTime())) {
+    throw new AppError(
+      'Thiếu thời điểm kiểm tra xác minh hợp lệ (checked_at ISO timestamp).',
+      400,
+      'RECONCILIATION_PROOF_REQUIRED',
+    );
+  }
+  if (decision === 'confirmed_sent' && !String(externalId || '').trim() && !String(resultUrl || '').trim() && ref.length < 5) {
+    throw new AppError(
+      'Xác nhận đã gửi thành công cần mã external_id, link kết quả hoặc mã tham chiếu nhà cung cấp cụ thể.',
+      400,
+      'RECONCILIATION_PROOF_REQUIRED',
+    );
+  }
+  return {
+    type: evType,
+    ref: ref.slice(0, 300),
+    json: redactRecord({
+      evidence_type: evType,
+      provider_check_ref: ref,
+      checked_at: checkedAt,
+      summary: evidence.summary || '',
+      provider_status: evidence.provider_status || '',
+      ...(externalId ? { verified_external_id: externalId } : {}),
+      ...(resultUrl ? { verified_result_url: resultUrl } : {}),
+    }),
+  };
 }
 
 function normalizeIncidentRow(r: Record<string, unknown>): ExecutionIncidentRecord {
@@ -92,6 +326,13 @@ function normalizeIncidentRow(r: Record<string, unknown>): ExecutionIncidentReco
       r.evidence_json && typeof r.evidence_json === 'object'
         ? (r.evidence_json as Record<string, unknown>)
         : {},
+    reconciliation_evidence_type: String(r.reconciliation_evidence_type || ''),
+    reconciliation_evidence_ref: String(r.reconciliation_evidence_ref || ''),
+    reconciliation_evidence_json:
+      r.reconciliation_evidence_json && typeof r.reconciliation_evidence_json === 'object'
+        ? (r.reconciliation_evidence_json as Record<string, unknown>)
+        : {},
+    source_approval_digest: String(r.source_approval_digest || ''),
     reconciled_by_id: String(r.reconciled_by_id || ''),
     reconciled_by_name: String(r.reconciled_by_name || ''),
     reconciled_at: toIso(r.reconciled_at),
@@ -114,9 +355,9 @@ function normalizeAuditRow(r: Record<string, unknown>): ExecutionIncidentAuditRe
     id: String(r.id),
     company_id: String(r.company_id),
     incident_id: String(r.incident_id),
-    actor_id: String(r.actor_id),
-    actor_name: String(r.actor_name),
-    actor_role: String(r.actor_role),
+    actor_id: String(r.actor_id || ''),
+    actor_name: String(r.actor_name || ''),
+    actor_role: String(r.actor_role || ''),
     action: String(r.action),
     previous_status: String(r.previous_status || ''),
     next_status: String(r.next_status || ''),
@@ -130,7 +371,89 @@ function normalizeAuditRow(r: Record<string, unknown>): ExecutionIncidentAuditRe
 }
 
 /**
- * Records a new incident (e.g. from Browser wrong-target / lease expiry / timeout) directly into DB/store.
+ * Checks whether the target channel or account is currently paused!
+ */
+export async function checkChannelPausedState(channel: ExecutionChannel): Promise<{
+  paused: boolean;
+  reason?: string;
+}> {
+  if (channel === 'email') {
+    const s = await emailRepo.getEmailSettings().catch(() => null);
+    if (s?.email_global_paused) {
+      return { paused: true, reason: 'Kênh Email đang ở trạng thái tạm dừng toàn cục (email_global_paused).' };
+    }
+  } else if (channel === 'zalo') {
+    const paused = await zaloRepo.getGlobalPaused().catch(() => false);
+    if (paused) {
+      return { paused: true, reason: 'Kênh Zalo đang ở trạng thái tạm dừng toàn cục (zalo_global_paused).' };
+    }
+  } else if (channel === 'facebook') {
+    if (isFacebookWorkerPaused()) {
+      return { paused: true, reason: 'Facebook Publishing Worker đang ở trạng thái tạm dừng (paused).' };
+    }
+  }
+  return { paused: false };
+}
+
+/**
+ * Rebuilds the LIVE current execution snapshot from the database entity (so stale approved snapshots
+ * can NEVER hide post/target/caption mutations made after approval!).
+ */
+async function rebuildLiveCurrentSnapshotForIncident(
+  inc: ExecutionIncidentRecord,
+  override?: ApprovalExecutionSnapshot | null,
+): Promise<{ snapshot: ApprovalExecutionSnapshot | null; accountPaused?: boolean; pauseReason?: string }> {
+  if (override) return { snapshot: override };
+
+  if (inc.entity_type === 'social_post' && inc.entity_id) {
+    try {
+      const post = await socialRepo.getPost(inc.entity_id);
+      const acc = post.account_id ? await socialRepo.getAccount(post.account_id) : null;
+      if (acc && (!acc.enabled || acc.connection_status === 'PAUSED' || acc.status === 'restricted')) {
+        return {
+          snapshot: null,
+          accountPaused: true,
+          pauseReason: `Tài khoản ${acc.name} đang bị tắt hoặc tạm dừng (${acc.connection_status || acc.status}).`,
+        };
+      }
+      if (post.platform === 'facebook' && acc && inc.channel === 'facebook') {
+        return {
+          snapshot: buildFacebookPostExecutionSnapshot({
+            accountId: acc.id,
+            pageId: acc.platform_account_id || acc.id,
+            post,
+          }),
+        };
+      }
+      if ((post.platform === 'youtube' || post.platform === 'tiktok') && acc) {
+        return {
+          snapshot: buildVideoPostExecutionSnapshot({
+            platform: post.platform,
+            accountId: acc.id,
+            channelId: acc.platform_account_id || acc.id,
+            post,
+          }),
+        };
+      }
+      if (inc.channel === 'browser' && acc) {
+        return {
+          snapshot: buildBrowserJobExecutionSnapshot({
+            accountId: acc.id,
+            targetUrl: inc.target_id,
+            post,
+          }),
+        };
+      }
+    } catch {
+      // Fall through if entity cannot be loaded in isolated unit tests
+    }
+  }
+  return { snapshot: null };
+}
+
+/**
+ * Records a new incident (durable: uses PostgreSQL TX or falls back to `execution_incident_outbox`
+ * rather than silently swallowing errors!).
  */
 export async function recordExecutionIncident(input: {
   companyId: string;
@@ -150,8 +473,13 @@ export async function recordExecutionIncident(input: {
   reasonCode: string;
   summary: string;
   evidence?: Record<string, unknown>;
+  sourceApprovalDigest?: string;
 }): Promise<ExecutionIncidentRecord> {
-  if (config.databaseUrl) {
+  const mode = assertStorageAvailable();
+  const safeSummary = redactSensitiveString(input.summary).slice(0, 1000);
+  const safeEvidence = redactRecord(input.evidence);
+
+  if (mode === 'postgres') {
     const client = await getPool().connect();
     try {
       await client.query('BEGIN');
@@ -159,8 +487,8 @@ export async function recordExecutionIncident(input: {
         `INSERT INTO public.execution_incidents
           (company_id, idempotency_id, idempotency_key, channel, action, task_id, approval_id,
            entity_type, entity_id, sender_account_id, target_id, attempt_no, execution_state,
-           incident_status, severity, reason_code, summary, evidence_json)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'open',$14,$15,$16,$17::jsonb)
+           incident_status, severity, reason_code, summary, evidence_json, source_approval_digest)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'open',$14,$15,$16,$17::jsonb,$18)
          RETURNING *`,
         [
           input.companyId,
@@ -178,8 +506,9 @@ export async function recordExecutionIncident(input: {
           input.executionState,
           input.severity || 'high',
           input.reasonCode,
-          input.summary.slice(0, 1000),
-          JSON.stringify(input.evidence || {}),
+          safeSummary,
+          JSON.stringify(safeEvidence),
+          String(input.sourceApprovalDigest || ''),
         ],
       );
       const inc = normalizeIncidentRow(ins.rows[0]);
@@ -190,14 +519,26 @@ export async function recordExecutionIncident(input: {
         [
           input.companyId,
           inc.id,
-          input.summary.slice(0, 1000),
+          safeSummary,
           JSON.stringify({ reason_code: input.reasonCode, execution_state: input.executionState }),
         ],
       );
       await client.query('COMMIT');
-      return inc;
+      return toPublicIncidentDto(inc);
     } catch (err) {
       await client.query('ROLLBACK').catch(() => undefined);
+      // Durable recovery fallback: attempt to persist in `execution_incident_outbox` before propagating error!
+      await getPool()
+        .query(
+          `INSERT INTO public.execution_incident_outbox (company_id, payload_json, status, last_error)
+           VALUES ($1, $2::jsonb, 'pending', $3)`,
+          [
+            input.companyId,
+            JSON.stringify({ ...input, summary: safeSummary, evidence: safeEvidence }),
+            redactSensitiveString(err instanceof Error ? err.message : String(err)).slice(0, 500),
+          ],
+        )
+        .catch(() => undefined);
       throw err;
     } finally {
       client.release();
@@ -224,8 +565,12 @@ export async function recordExecutionIncident(input: {
     incident_status: 'open',
     severity: input.severity || 'high',
     reason_code: input.reasonCode,
-    summary: input.summary.slice(0, 1000),
-    evidence_json: input.evidence || {},
+    summary: safeSummary,
+    evidence_json: safeEvidence,
+    reconciliation_evidence_type: '',
+    reconciliation_evidence_ref: '',
+    reconciliation_evidence_json: {},
+    source_approval_digest: String(input.sourceApprovalDigest || ''),
     reconciled_by_id: '',
     reconciled_by_name: '',
     reconciled_at: null,
@@ -247,11 +592,11 @@ export async function recordExecutionIncident(input: {
     action: 'incident_created',
     previous_status: '',
     next_status: 'open',
-    note: inc.summary,
+    note: safeSummary,
     metadata: { reason_code: input.reasonCode, execution_state: input.executionState },
     created_at: nowIso,
   });
-  return { ...inc };
+  return toPublicIncidentDto(inc);
 }
 
 export async function listIncidents(
@@ -268,9 +613,10 @@ export async function listIncidents(
     cancelled: number;
   };
 }> {
+  const mode = assertStorageAvailable();
   const limit = Math.min(Math.max(Number(filter?.limit || 100), 1), 300);
 
-  if (config.databaseUrl) {
+  if (mode === 'postgres') {
     const conds = ['company_id = $1'];
     const params: unknown[] = [companyId];
     if (filter?.status && filter.status !== 'all') {
@@ -300,9 +646,7 @@ export async function listIncidents(
     ]);
 
     const counts = new Map<string, number>();
-    for (const r of countRes.rows) {
-      counts.set(r.incident_status, Number(r.cnt || 0));
-    }
+    for (const r of countRes.rows) counts.set(r.incident_status, Number(r.cnt || 0));
     const open = counts.get('open') || 0;
     const reconciled_not_sent = counts.get('reconciled_not_sent') || 0;
     const retry_approved = counts.get('retry_approved') || 0;
@@ -310,7 +654,7 @@ export async function listIncidents(
     const cancelled = counts.get('cancelled') || 0;
 
     return {
-      incidents: listRes.rows.map(normalizeIncidentRow),
+      incidents: listRes.rows.map((row) => toPublicIncidentDto(normalizeIncidentRow(row))),
       summary: {
         total: open + reconciled_not_sent + retry_approved + reconciled_sent + cancelled,
         open,
@@ -329,7 +673,7 @@ export async function listIncidents(
     .filter((i) => (!filter?.status || filter.status === 'all' ? true : i.incident_status === filter.status))
     .filter((i) => (!filter?.channel || filter.channel === 'all' ? true : i.channel === filter.channel))
     .slice(0, limit)
-    .map((i) => ({ ...i }));
+    .map(toPublicIncidentDto);
 
   const open = all.filter((i) => i.incident_status === 'open').length;
   const reconciled_not_sent = all.filter((i) => i.incident_status === 'reconciled_not_sent').length;
@@ -355,10 +699,11 @@ export async function getIncidentDetail(
   incidentId: string,
 ): Promise<{
   incident: ExecutionIncidentRecord;
-  idempotency_record: ExecutionIdempotencyRecord | null;
+  idempotency_record: PublicIdempotencyDto | null;
   audit_logs: ExecutionIncidentAuditRecord[];
 }> {
-  if (config.databaseUrl) {
+  const mode = assertStorageAvailable();
+  if (mode === 'postgres') {
     const incRes = await getPool().query<Record<string, unknown>>(
       `SELECT * FROM public.execution_incidents WHERE company_id=$1 AND id=$2 LIMIT 1`,
       [companyId, incidentId],
@@ -379,9 +724,9 @@ export async function getIncidentDetail(
       ),
     ]);
     return {
-      incident,
-      idempotency_record: idem,
-      audit_logs: logsRes.rows.map(normalizeAuditRow),
+      incident: toPublicIncidentDto(incident),
+      idempotency_record: idem ? toPublicIdempotencyDto(idem) : null,
+      audit_logs: logsRes.rows.map((r) => toPublicAuditDto(normalizeAuditRow(r))),
     };
   }
 
@@ -394,12 +739,19 @@ export async function getIncidentDetail(
     : null;
   const logs = memoryExecutionControlStore.auditLogs
     .filter((l) => l.company_id === companyId && l.incident_id === incidentId)
-    .map((l) => ({ ...l }));
-  return { incident: { ...found }, idempotency_record: idem, audit_logs: logs };
+    .map(toPublicAuditDto);
+  return {
+    incident: toPublicIncidentDto(found),
+    idempotency_record: idem ? toPublicIdempotencyDto(idem) : null,
+    audit_logs: logs,
+  };
 }
 
 /**
- * B08.3 & B08.4: Director reconciles an uncertain/pending_reconciliation incident.
+ * B08.1 Hardening (Section 2): Director reconciles an incident with MANDATORY provider evidence
+ * (except for terminal `cancel`). Strictly bound to `attempt_no` so old incidents CANNOT mutate
+ * newer attempts; `cancel` marks ledger permanently cancelled; `confirmed_not_sent` atomically
+ * refunds ONLY that attempt's proven-unused reservations!
  */
 export async function reconcileIncident(params: {
   companyId: string;
@@ -407,14 +759,23 @@ export async function reconcileIncident(params: {
   actor: IncidentActor;
   decision: 'confirmed_sent' | 'confirmed_not_sent' | 'cancel';
   note: string;
+  evidence?: ReconciliationEvidenceInput | null;
   externalId?: string;
   resultUrl?: string;
 }): Promise<{ incident: ExecutionIncidentRecord; audit_log: ExecutionIncidentAuditRecord }> {
   assertDirectorActor(params.actor, params.companyId);
-  const note = String(params.note || '').trim();
+  const note = redactSensitiveString(String(params.note || '').trim());
   if (!note) {
     throw new AppError('Vui lòng ghi rõ ghi chú xác minh đối soát.', 400, 'RECONCILE_NOTE_REQUIRED');
   }
+  const validatedProof = validateReconciliationEvidence(
+    params.decision,
+    params.evidence,
+    params.externalId,
+    params.resultUrl,
+  );
+  const safeExtId = redactSensitiveString(String(params.externalId || '').trim());
+  const safeResUrl = redactSensitiveString(String(params.resultUrl || '').trim());
 
   const nextIncidentStatus: IncidentStatus =
     params.decision === 'confirmed_sent'
@@ -434,12 +795,18 @@ export async function reconcileIncident(params: {
       : params.decision === 'confirmed_not_sent'
         ? 'reconciled_not_sent'
         : 'incident_cancelled';
-  const nowIso = new Date().toISOString();
 
-  if (config.databaseUrl) {
+  const mode = assertStorageAvailable();
+  if (mode === 'postgres') {
     const client: PoolClient = await getPool().connect();
     try {
       await client.query('BEGIN');
+      const nowRes = await client.query<{ db_now: string | Date }>(`SELECT NOW() AS db_now`);
+      const nowIso =
+        nowRes.rows[0]?.db_now instanceof Date
+          ? nowRes.rows[0].db_now.toISOString()
+          : new Date(String(nowRes.rows[0]?.db_now || Date.now())).toISOString();
+
       const sel = await client.query<Record<string, unknown>>(
         `SELECT * FROM public.execution_incidents WHERE company_id=$1 AND id=$2 FOR UPDATE`,
         [params.companyId, params.incidentId],
@@ -454,14 +821,42 @@ export async function reconcileIncident(params: {
         throw new AppError(`Sự cố đã đóng (${cur.incident_status}), không thể đối soát lại.`, 409, 'INVALID_STATE');
       }
 
+      // Lock corresponding ledger row & enforce attempt-level fencing (old incident CANNOT mutate new attempt!)
+      if (cur.idempotency_key) {
+        const lSel = await client.query<Record<string, unknown>>(
+          `SELECT id, status, attempt_no, is_cancelled, reconciled_status
+             FROM public.execution_idempotency_records
+            WHERE company_id=$1 AND idempotency_key=$2
+            FOR UPDATE`,
+          [params.companyId, cur.idempotency_key],
+        );
+        const ledger = lSel.rows[0];
+        if (ledger) {
+          if (Boolean(ledger.is_cancelled) || String(ledger.reconciled_status || '') === 'cancelled') {
+            await client.query('ROLLBACK');
+            throw new AppError('Lệnh thực thi đã bị hủy vĩnh viễn — không thể đối soát lại.', 409, 'EXECUTION_CANCELLED');
+          }
+          if (
+            Number(ledger.attempt_no) !== Number(cur.attempt_no) ||
+            !['unknown_result', 'pending_reconciliation'].includes(String(ledger.status || ''))
+          ) {
+            await client.query('ROLLBACK');
+            throw new AppError(
+              `Sự cố thuộc lượt #${cur.attempt_no} đã cũ (ledger hiện tại đang ở lượt #${ledger.attempt_no}, trạng thái "${ledger.status}") — cấm sửa đổi lượt mới.`,
+              409,
+              'STALE_INCIDENT_ATTEMPT_MISMATCH',
+            );
+          }
+        }
+      }
+
       const nextExecState: ExecutionLifecycleState =
         params.decision === 'confirmed_sent' ? 'succeeded' : cur.execution_state;
-      const mergedEvidence = {
+      const mergedEvidence = redactRecord({
         ...cur.evidence_json,
         reconciliation_decision: params.decision,
-        ...(params.externalId ? { verified_external_id: params.externalId } : {}),
-        ...(params.resultUrl ? { verified_result_url: params.resultUrl } : {}),
-      };
+        reconciliation_proof: validatedProof.json,
+      });
 
       const updInc = await client.query<Record<string, unknown>>(
         `UPDATE public.execution_incidents
@@ -472,6 +867,9 @@ export async function reconcileIncident(params: {
                 reconciled_at=$6,
                 reconciled_note=$7,
                 evidence_json=$8::jsonb,
+                reconciliation_evidence_type=$9,
+                reconciliation_evidence_ref=$10,
+                reconciliation_evidence_json=$11::jsonb,
                 updated_at=NOW()
           WHERE id=$1
           RETURNING *`,
@@ -484,6 +882,9 @@ export async function reconcileIncident(params: {
           nowIso,
           note.slice(0, 1000),
           JSON.stringify(mergedEvidence),
+          validatedProof.type,
+          validatedProof.ref,
+          JSON.stringify(validatedProof.json),
         ],
       );
 
@@ -500,7 +901,7 @@ export async function reconcileIncident(params: {
                     external_id=COALESCE(NULLIF($7, ''), external_id),
                     result_url=COALESCE(NULLIF($8, ''), result_url),
                     updated_at=NOW()
-              WHERE company_id=$1 AND idempotency_key=$2`,
+              WHERE company_id=$1 AND idempotency_key=$2 AND attempt_no=$9`,
             [
               params.companyId,
               cur.idempotency_key,
@@ -508,28 +909,72 @@ export async function reconcileIncident(params: {
               params.actor.name,
               nowIso,
               note.slice(0, 1000),
-              String(params.externalId || ''),
-              String(params.resultUrl || ''),
+              safeExtId,
+              safeResUrl,
+              cur.attempt_no,
             ],
           );
-        } else {
+          await client.query(
+            `UPDATE public.execution_retry_grants SET status='revoked'
+              WHERE company_id=$1 AND idempotency_key=$2 AND status='active'`,
+            [params.companyId, cur.idempotency_key],
+          );
+        } else if (params.decision === 'cancel') {
           await client.query(
             `UPDATE public.execution_idempotency_records
-                SET reconciled_status=$3,
-                    reconciled_by_id=$4,
-                    reconciled_by_name=$5,
-                    reconciled_at=$6,
-                    reconciled_note=$7,
+                SET is_cancelled=TRUE,
+                    reconciled_status='cancelled',
+                    reconciled_by_id=$3,
+                    reconciled_by_name=$4,
+                    reconciled_at=$5,
+                    reconciled_note=$6,
+                    retry_authorized_by_id='',
+                    retry_authorized_by_name='',
+                    retry_authorized_at=NULL,
                     updated_at=NOW()
-              WHERE company_id=$1 AND idempotency_key=$2`,
+              WHERE company_id=$1 AND idempotency_key=$2 AND attempt_no=$7`,
             [
               params.companyId,
               cur.idempotency_key,
-              nextIdemReconciled,
               params.actor.id,
               params.actor.name,
               nowIso,
               note.slice(0, 1000),
+              cur.attempt_no,
+            ],
+          );
+          await client.query(
+            `UPDATE public.execution_retry_grants SET status='revoked'
+              WHERE company_id=$1 AND idempotency_key=$2 AND status='active'`,
+            [params.companyId, cur.idempotency_key],
+          );
+        } else {
+          // confirmed_not_sent with verified provider proof -> atomically release this attempt's unused reservations!
+          await refundExecutionAttemptReservationsInPgTx(
+            client,
+            params.companyId,
+            cur.idempotency_key,
+            cur.attempt_no,
+            'reconciled_confirmed_not_sent',
+          );
+          await client.query(
+            `UPDATE public.execution_idempotency_records
+                SET quota_charged=FALSE,
+                    reconciled_status='confirmed_not_sent',
+                    reconciled_by_id=$3,
+                    reconciled_by_name=$4,
+                    reconciled_at=$5,
+                    reconciled_note=$6,
+                    updated_at=NOW()
+              WHERE company_id=$1 AND idempotency_key=$2 AND attempt_no=$7`,
+            [
+              params.companyId,
+              cur.idempotency_key,
+              params.actor.id,
+              params.actor.name,
+              nowIso,
+              note.slice(0, 1000),
+              cur.attempt_no,
             ],
           );
         }
@@ -550,17 +995,22 @@ export async function reconcileIncident(params: {
           cur.incident_status,
           nextIncidentStatus,
           note.slice(0, 1000),
-          JSON.stringify({
-            decision: params.decision,
-            external_id: params.externalId || '',
-            result_url: params.resultUrl || '',
-          }),
+          JSON.stringify(
+            redactRecord({
+              decision: params.decision,
+              attempt_no: cur.attempt_no,
+              evidence_type: validatedProof.type,
+              provider_check_ref: validatedProof.ref,
+              external_id: safeExtId,
+              result_url: safeResUrl,
+            }),
+          ),
         ],
       );
       await client.query('COMMIT');
       return {
-        incident: normalizeIncidentRow(updInc.rows[0]),
-        audit_log: normalizeAuditRow(audIns.rows[0]),
+        incident: toPublicIncidentDto(normalizeIncidentRow(updInc.rows[0])),
+        audit_log: toPublicAuditDto(normalizeAuditRow(audIns.rows[0])),
       };
     } catch (err) {
       await client.query('ROLLBACK').catch(() => undefined);
@@ -570,7 +1020,8 @@ export async function reconcileIncident(params: {
     }
   }
 
-  // Memory path when !config.databaseUrl
+  // Isolated test memory path
+  const nowIso = new Date().toISOString();
   const cur = memoryExecutionControlStore.incidents.get(params.incidentId);
   if (!cur || cur.company_id !== params.companyId) {
     throw new AppError('Không tìm thấy sự cố thực thi.', 404, 'NOT_FOUND');
@@ -578,6 +1029,24 @@ export async function reconcileIncident(params: {
   if (['reconciled_sent', 'resolved', 'cancelled'].includes(cur.incident_status)) {
     throw new AppError(`Sự cố đã đóng (${cur.incident_status}), không thể đối soát lại.`, 409, 'INVALID_STATE');
   }
+  const rec = cur.idempotency_key
+    ? memoryExecutionControlStore.records.get(
+        memoryExecutionControlStore.recordKey(params.companyId, cur.idempotency_key),
+      )
+    : undefined;
+  if (rec) {
+    if (rec.is_cancelled || rec.reconciled_status === 'cancelled') {
+      throw new AppError('Lệnh thực thi đã bị hủy vĩnh viễn.', 409, 'EXECUTION_CANCELLED');
+    }
+    if (rec.attempt_no !== cur.attempt_no || !['unknown_result', 'pending_reconciliation'].includes(rec.status)) {
+      throw new AppError(
+        `Sự cố lượt #${cur.attempt_no} đã cũ so với ledger lượt #${rec.attempt_no}.`,
+        409,
+        'STALE_INCIDENT_ATTEMPT_MISMATCH',
+      );
+    }
+  }
+
   const prevStatus = cur.incident_status;
   cur.incident_status = nextIncidentStatus;
   if (params.decision === 'confirmed_sent') cur.execution_state = 'succeeded';
@@ -585,30 +1054,48 @@ export async function reconcileIncident(params: {
   cur.reconciled_by_name = params.actor.name;
   cur.reconciled_at = nowIso;
   cur.reconciled_note = note;
-  cur.evidence_json = {
+  cur.reconciliation_evidence_type = validatedProof.type;
+  cur.reconciliation_evidence_ref = validatedProof.ref;
+  cur.reconciliation_evidence_json = validatedProof.json;
+  cur.evidence_json = redactRecord({
     ...cur.evidence_json,
     reconciliation_decision: params.decision,
-    ...(params.externalId ? { verified_external_id: params.externalId } : {}),
-    ...(params.resultUrl ? { verified_result_url: params.resultUrl } : {}),
-  };
+    reconciliation_proof: validatedProof.json,
+  });
   cur.updated_at = nowIso;
 
-  if (cur.idempotency_key) {
-    const rec = memoryExecutionControlStore.records.get(
-      memoryExecutionControlStore.recordKey(params.companyId, cur.idempotency_key),
-    );
-    if (rec) {
-      if (params.decision === 'confirmed_sent') {
-        rec.status = 'succeeded';
-        if (params.externalId) rec.external_id = params.externalId;
-        if (params.resultUrl) rec.result_url = params.resultUrl;
+  if (rec) {
+    if (params.decision === 'confirmed_sent') {
+      rec.status = 'succeeded';
+      if (safeExtId) rec.external_id = safeExtId;
+      if (safeResUrl) rec.result_url = safeResUrl;
+    } else if (params.decision === 'cancel') {
+      rec.is_cancelled = true;
+      rec.retry_authorized_by_id = '';
+      rec.retry_authorized_by_name = '';
+      rec.retry_authorized_at = null;
+    } else {
+      refundExecutionAttemptReservationsInMemory(
+        params.companyId,
+        rec.idempotency_key,
+        cur.attempt_no,
+        'reconciled_confirmed_not_sent',
+      );
+      rec.quota_charged = false;
+    }
+    rec.reconciled_status = nextIdemReconciled;
+    rec.reconciled_by_id = params.actor.id;
+    rec.reconciled_by_name = params.actor.name;
+    rec.reconciled_at = nowIso;
+    rec.reconciled_note = note;
+    rec.updated_at = nowIso;
+
+    if (params.decision !== 'confirmed_not_sent') {
+      for (const g of memoryExecutionControlStore.retryGrants.values()) {
+        if (g.company_id === params.companyId && g.idempotency_key === rec.idempotency_key && g.status === 'active') {
+          g.status = 'revoked';
+        }
       }
-      rec.reconciled_status = nextIdemReconciled;
-      rec.reconciled_by_id = params.actor.id;
-      rec.reconciled_by_name = params.actor.name;
-      rec.reconciled_at = nowIso;
-      rec.reconciled_note = note;
-      rec.updated_at = nowIso;
     }
   }
 
@@ -623,22 +1110,27 @@ export async function reconcileIncident(params: {
     previous_status: prevStatus,
     next_status: nextIncidentStatus,
     note,
-    metadata: {
+    metadata: redactRecord({
       decision: params.decision,
-      external_id: params.externalId || '',
-      result_url: params.resultUrl || '',
-    },
+      attempt_no: cur.attempt_no,
+      evidence_type: validatedProof.type,
+      provider_check_ref: validatedProof.ref,
+      external_id: safeExtId,
+      result_url: safeResUrl,
+    }),
     created_at: nowIso,
   };
   memoryExecutionControlStore.auditLogs.push(auditLog);
-  return { incident: { ...cur }, audit_log: auditLog };
+  return { incident: toPublicIncidentDto(cur), audit_log: toPublicAuditDto(auditLog) };
 }
 
 /**
- * B08.3 & B08.4: Director authorizes retry for an incident ONLY after:
- * 1) Reconciled as `confirmed_not_sent`,
- * 2) Emergency Stop verified `inactive`,
- * 3) Policy Engine & approved snapshot still allow execution!
+ * B08.1 Hardening (Section 2): Director authorizes a SINGLE-USE retry grant ONLY after:
+ * 1) Reconciled as `confirmed_not_sent` with valid provider proof on the CURRENT attempt,
+ * 2) Ledger is NOT cancelled and NOT superseded by a newer attempt,
+ * 3) Live Emergency Stop is verified `inactive`,
+ * 4) Live Channel & Account are NOT paused,
+ * 5) LIVE current snapshot (rebuilt from current entity!) still matches approved snapshot & Policy Engine `ALLOW`!
  */
 export async function authorizeIncidentRetry(params: {
   companyId: string;
@@ -646,52 +1138,75 @@ export async function authorizeIncidentRetry(params: {
   actor: IncidentActor;
   note?: string;
   approvedRecordOverride?: StoredApprovalRecord | null;
-}): Promise<{ incident: ExecutionIncidentRecord; audit_log: ExecutionIncidentAuditRecord }> {
+  currentSnapshotOverride?: ApprovalExecutionSnapshot | null;
+}): Promise<{
+  incident: ExecutionIncidentRecord;
+  audit_log: ExecutionIncidentAuditRecord;
+  retry_grant_id: string;
+}> {
   assertDirectorActor(params.actor, params.companyId);
 
   const detail = await getIncidentDetail(params.companyId, params.incidentId);
   const inc = detail.incident;
+  const idem = detail.idempotency_record;
 
+  if (idem?.is_cancelled || inc.incident_status === 'cancelled') {
+    throw new AppError('Sự cố đã bị hủy vĩnh viễn — không được phép cấp quyền thực thi lại.', 409, 'EXECUTION_CANCELLED');
+  }
   if (inc.incident_status !== 'reconciled_not_sent') {
     throw new AppError(
-      `Chỉ được cấp phép thực thi lại sau khi Giám đốc đã đối soát xác nhận "chưa gửi thành công" (trạng thái hiện tại: ${inc.incident_status}).`,
+      `Chỉ được cấp phép thực thi lại sau khi Giám đốc đã đối soát có bằng chứng xác nhận "chưa gửi thành công" (trạng thái hiện tại: ${inc.incident_status}).`,
       409,
       'RECONCILIATION_REQUIRED',
     );
   }
-  if (detail.idempotency_record && detail.idempotency_record.reconciled_status !== 'confirmed_not_sent') {
+  if (!inc.reconciliation_evidence_type || !inc.reconciliation_evidence_ref) {
     throw new AppError(
-      'Bản ghi thực thi chưa có xác nhận đối soát confirmed_not_sent — không được phép chạy lại.',
+      'Sự cố thiếu bằng chứng đối soát từ nhà cung cấp — không thể cấp phép chạy lại.',
       409,
-      'RECONCILIATION_REQUIRED',
+      'RECONCILIATION_PROOF_REQUIRED',
     );
+  }
+  if (idem) {
+    if (idem.attempt_no !== inc.attempt_no || !['unknown_result', 'pending_reconciliation'].includes(idem.status)) {
+      throw new AppError(
+        `Sự cố lượt #${inc.attempt_no} đã cũ so với trạng thái ledger hiện tại (lượt #${idem.attempt_no}, ${idem.status}).`,
+        409,
+        'STALE_INCIDENT_ATTEMPT_MISMATCH',
+      );
+    }
+    if (idem.reconciled_status !== 'confirmed_not_sent') {
+      throw new AppError(
+        'Bản ghi thực thi chưa có xác nhận đối soát confirmed_not_sent — không được phép chạy lại.',
+        409,
+        'RECONCILIATION_REQUIRED',
+      );
+    }
   }
 
-  // Hard Precondition 2: Emergency Stop MUST be verified inactive!
+  // Precondition 2: Live Emergency Stop MUST be verified inactive!
   const emergency = await readEmergencyStopState();
   if (emergency.state === 'active') {
-    throw new AppError(
-      'Đang bật Chế độ Dừng khẩn cấp — không được phép cấp quyền thực thi lại.',
-      409,
-      'EMERGENCY_STOP_ACTIVE',
-    );
+    throw new AppError('Đang bật Chế độ Dừng khẩn cấp — không được phép cấp quyền thực thi lại.', 409, 'EMERGENCY_STOP_ACTIVE');
   }
   if (emergency.state === 'unverified') {
-    throw new AppError(
-      'Không xác minh được trạng thái Dừng khẩn cấp — chặn cấp quyền thực thi lại (fail-closed).',
-      503,
-      'EMERGENCY_STATE_UNVERIFIED',
-    );
+    throw new AppError('Không xác minh được trạng thái Dừng khẩn cấp — chặn cấp quyền thực thi lại.', 503, 'EMERGENCY_STATE_UNVERIFIED');
   }
 
-  // Hard Precondition 3: Re-verify Policy Engine & Approval Snapshot!
+  // Precondition 3: Live Channel Pause check!
+  const pauseChk = await checkChannelPausedState(inc.channel);
+  if (pauseChk.paused) {
+    throw new AppError(pauseChk.reason || 'Kênh đang tạm dừng.', 409, 'CHANNEL_PAUSED');
+  }
+
+  // Precondition 4: Rebuild LIVE current snapshot & verify Policy Engine + Approval!
   let approvedRec: StoredApprovalRecord | null = null;
   if (inc.approval_id) {
     try {
       approvedRec = await resolveStoredApprovalRecord(inc.approval_id, params.approvedRecordOverride);
     } catch (err) {
       throw new AppError(
-        `Không đọc được bản phê duyệt từ cơ sở dữ liệu (${err instanceof Error ? err.message : String(err)}) — chặn cấp quyền chạy lại.`,
+        `Không đọc được bản phê duyệt từ cơ sở dữ liệu (${redactSensitiveString(err instanceof Error ? err.message : String(err))}) — chặn cấp quyền chạy lại.`,
         503,
         'POLICY_LOOKUP_ERROR',
       );
@@ -705,6 +1220,21 @@ export async function authorizeIncidentRetry(params: {
     }
   }
 
+  const liveRebuild = await rebuildLiveCurrentSnapshotForIncident(inc, params.currentSnapshotOverride);
+  if (liveRebuild.accountPaused) {
+    throw new AppError(liveRebuild.pauseReason || 'Tài khoản gửi đang tạm dừng.', 409, 'ACCOUNT_PAUSED');
+  }
+
+  // CRITICAL: Use live rebuilt snapshot when available; NEVER mask mutations by reusing approvedRec.snapshot when entity exists!
+  const currentSnapshot = liveRebuild.snapshot ?? (inc.entity_type === 'social_post' ? null : approvedRec?.snapshot ?? null);
+  if (inc.approval_id && !currentSnapshot) {
+    throw new AppError(
+      'Không dựng lại được snapshot hiện tại của đối tượng để đối chiếu bản phê duyệt — chặn cấp quyền chạy lại (fail-closed).',
+      403,
+      'APPROVAL_VERSION_MISMATCH',
+    );
+  }
+
   const directorSubject = buildDirectorSubject({
     id: params.actor.id,
     email: `${params.actor.id}@verified`,
@@ -713,7 +1243,7 @@ export async function authorizeIncidentRetry(params: {
     companyId: params.actor.companyId,
   });
   const policyRes = evaluateExecutionPolicy({
-    entryPoint: 'manual_api',
+    entryPoint: 'retry',
     action: inc.action || `${inc.channel}.retry`,
     subject: directorSubject,
     resource: {
@@ -728,7 +1258,7 @@ export async function authorizeIncidentRetry(params: {
       requiresApproval: Boolean(inc.approval_id),
       approvalStatus: approvedRec?.status === 'approved' ? 'approved' : 'none',
       approvalId: inc.approval_id,
-      currentSnapshot: approvedRec?.snapshot ?? null,
+      currentSnapshot,
       approvedRecordOverride: approvedRec,
       expectedEntityType: inc.entity_type || undefined,
       expectedEntityId: inc.entity_id || undefined,
@@ -743,13 +1273,26 @@ export async function authorizeIncidentRetry(params: {
     );
   }
 
-  const note = String(params.note || 'Giám đốc cấp phép thực thi lại sau khi đối soát xác nhận chưa gửi thành công.').trim();
-  const nowIso = new Date().toISOString();
+  const note = redactSensitiveString(
+    String(params.note || 'Giám đốc cấp phép thực thi lại 1 lượt sau khi đối soát có bằng chứng.').trim(),
+  );
+  const rawGrantToken = `grant_${crypto.randomBytes(24).toString('hex')}`;
+  const grantTokenHash = hashGrantToken(rawGrantToken);
+  const grantTtlMs = 30 * 60_000;
+  const mode = assertStorageAvailable();
 
-  if (config.databaseUrl) {
+  if (mode === 'postgres') {
     const client = await getPool().connect();
     try {
       await client.query('BEGIN');
+      const nowRes = await client.query<{ db_now: string | Date }>(`SELECT NOW() AS db_now`);
+      const nowMs =
+        nowRes.rows[0]?.db_now instanceof Date
+          ? nowRes.rows[0].db_now.getTime()
+          : new Date(String(nowRes.rows[0]?.db_now || Date.now())).getTime();
+      const nowIso = new Date(nowMs).toISOString();
+      const expIso = new Date(nowMs + grantTtlMs).toISOString();
+
       const updInc = await client.query<Record<string, unknown>>(
         `UPDATE public.execution_incidents
             SET incident_status='retry_approved',
@@ -765,17 +1308,67 @@ export async function authorizeIncidentRetry(params: {
         await client.query('ROLLBACK');
         throw new AppError('Trạng thái sự cố đã thay đổi — không thể cấp quyền chạy lại.', 409, 'INVALID_STATE');
       }
+
+      let idempotencyId = inc.idempotency_id;
+      let approvalDigest = inc.source_approval_digest || idem?.approval_digest || '';
       if (inc.idempotency_key) {
+        const lRes = await client.query<{ id: string; attempt_no: number; approval_digest: string }>(
+          `SELECT id, attempt_no, approval_digest FROM public.execution_idempotency_records
+            WHERE company_id=$1 AND idempotency_key=$2 FOR UPDATE`,
+          [params.companyId, inc.idempotency_key],
+        );
+        if (!lRes.rows[0] || Number(lRes.rows[0].attempt_no) !== Number(inc.attempt_no)) {
+          await client.query('ROLLBACK');
+          throw new AppError('Ledger đã chuyển sang lượt thực thi khác — hủy cấp quyền retry.', 409, 'STALE_INCIDENT_ATTEMPT_MISMATCH');
+        }
+        idempotencyId = lRes.rows[0].id;
+        approvalDigest = lRes.rows[0].approval_digest || approvalDigest;
+
+        // Revoke any stale active grants on this key before issuing new single-use grant!
+        await client.query(
+          `UPDATE public.execution_retry_grants SET status='revoked'
+            WHERE company_id=$1 AND idempotency_key=$2 AND status='active'`,
+          [params.companyId, inc.idempotency_key],
+        );
         await client.query(
           `UPDATE public.execution_idempotency_records
               SET retry_authorized_by_id=$3,
                   retry_authorized_by_name=$4,
                   retry_authorized_at=$5,
                   updated_at=NOW()
-            WHERE company_id=$1 AND idempotency_key=$2`,
-          [params.companyId, inc.idempotency_key, params.actor.id, params.actor.name, nowIso],
+            WHERE id=$1 AND attempt_no=$2`,
+          [idempotencyId, inc.attempt_no, params.actor.id, params.actor.name, nowIso],
         );
       }
+
+      if (!idempotencyId) {
+        await client.query('ROLLBACK');
+        throw new AppError('Sự cố không liên kết với bản ghi ledger hợp lệ — không thể cấp quyền retry.', 409, 'INVALID_STATE');
+      }
+
+      const grantIns = await client.query<{ id: string }>(
+        `INSERT INTO public.execution_retry_grants
+          (company_id, incident_id, idempotency_id, idempotency_key, source_attempt_no,
+           approval_id, approval_digest, grant_token_hash, status, authorized_by_id,
+           authorized_by_name, expires_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'active',$9,$10,$11)
+         RETURNING id`,
+        [
+          params.companyId,
+          inc.id,
+          idempotencyId,
+          inc.idempotency_key,
+          inc.attempt_no,
+          isUuidString(inc.approval_id) ? inc.approval_id : null,
+          approvalDigest,
+          grantTokenHash,
+          params.actor.id,
+          params.actor.name,
+          expIso,
+        ],
+      );
+      const grantId = grantIns.rows[0].id;
+
       const audIns = await client.query<Record<string, unknown>>(
         `INSERT INTO public.execution_incident_audit_logs
           (company_id, incident_id, actor_id, actor_name, actor_role, action, previous_status, next_status, note, metadata)
@@ -788,13 +1381,19 @@ export async function authorizeIncidentRetry(params: {
           params.actor.name,
           params.actor.role,
           note.slice(0, 1000),
-          JSON.stringify({ policy_trace_id: policyRes.trace_id, policy_decision: policyRes.decision }),
+          JSON.stringify({
+            retry_grant_id: grantId,
+            source_attempt_no: inc.attempt_no,
+            policy_trace_id: policyRes.trace_id,
+            policy_decision: policyRes.decision,
+          }),
         ],
       );
       await client.query('COMMIT');
       return {
-        incident: normalizeIncidentRow(updInc.rows[0]),
-        audit_log: normalizeAuditRow(audIns.rows[0]),
+        incident: toPublicIncidentDto(normalizeIncidentRow(updInc.rows[0])),
+        audit_log: toPublicAuditDto(normalizeAuditRow(audIns.rows[0])),
+        retry_grant_id: grantId,
       };
     } catch (err) {
       await client.query('ROLLBACK').catch(() => undefined);
@@ -804,7 +1403,9 @@ export async function authorizeIncidentRetry(params: {
     }
   }
 
-  // Memory path when !config.databaseUrl
+  // Isolated test memory path
+  const nowIso = new Date().toISOString();
+  const expIso = new Date(Date.now() + grantTtlMs).toISOString();
   const cur = memoryExecutionControlStore.incidents.get(inc.id)!;
   cur.incident_status = 'retry_approved';
   cur.retry_authorized_by_id = params.actor.id;
@@ -812,17 +1413,43 @@ export async function authorizeIncidentRetry(params: {
   cur.retry_authorized_at = nowIso;
   cur.updated_at = nowIso;
 
-  if (cur.idempotency_key) {
-    const rec = memoryExecutionControlStore.records.get(
-      memoryExecutionControlStore.recordKey(params.companyId, cur.idempotency_key),
-    );
-    if (rec) {
-      rec.retry_authorized_by_id = params.actor.id;
-      rec.retry_authorized_by_name = params.actor.name;
-      rec.retry_authorized_at = nowIso;
-      rec.updated_at = nowIso;
+  const rec = cur.idempotency_key
+    ? memoryExecutionControlStore.records.get(
+        memoryExecutionControlStore.recordKey(params.companyId, cur.idempotency_key),
+      )
+    : undefined;
+  if (rec) {
+    rec.retry_authorized_by_id = params.actor.id;
+    rec.retry_authorized_by_name = params.actor.name;
+    rec.retry_authorized_at = nowIso;
+    rec.updated_at = nowIso;
+    for (const g of memoryExecutionControlStore.retryGrants.values()) {
+      if (g.company_id === params.companyId && g.idempotency_key === rec.idempotency_key && g.status === 'active') {
+        g.status = 'revoked';
+      }
     }
   }
+
+  const grantId = crypto.randomUUID();
+  memoryExecutionControlStore.retryGrants.set(grantId, {
+    id: grantId,
+    company_id: params.companyId,
+    incident_id: cur.id,
+    idempotency_id: rec?.id || cur.idempotency_id || cur.id,
+    idempotency_key: cur.idempotency_key,
+    source_attempt_no: cur.attempt_no,
+    approval_id: cur.approval_id,
+    approval_digest: rec?.approval_digest || cur.source_approval_digest || '',
+    grant_token_hash: grantTokenHash,
+    status: 'active',
+    authorized_by_id: params.actor.id,
+    authorized_by_name: params.actor.name,
+    consumed_at: null,
+    consumed_attempt_no: null,
+    consumed_by_worker: '',
+    expires_at: expIso,
+    created_at: nowIso,
+  });
 
   const auditLog: ExecutionIncidentAuditRecord = {
     id: crypto.randomUUID(),
@@ -835,9 +1462,222 @@ export async function authorizeIncidentRetry(params: {
     previous_status: 'reconciled_not_sent',
     next_status: 'retry_approved',
     note,
-    metadata: { policy_trace_id: policyRes.trace_id, policy_decision: policyRes.decision },
+    metadata: {
+      retry_grant_id: grantId,
+      source_attempt_no: cur.attempt_no,
+      policy_trace_id: policyRes.trace_id,
+      policy_decision: policyRes.decision,
+    },
     created_at: nowIso,
   };
   memoryExecutionControlStore.auditLogs.push(auditLog);
-  return { incident: { ...cur }, audit_log: auditLog };
+  return {
+    incident: toPublicIncidentDto(cur),
+    audit_log: toPublicAuditDto(auditLog),
+    retry_grant_id: grantId,
+  };
+}
+
+/**
+ * B08.1 Hardening (Section 2 item 8): Real server-side controlled retry execution path!
+ * Clients NEVER supply `allowAuthorizedRetry` — the server looks up the active single-use grant
+ * in `public.execution_retry_grants` and invokes the real channel publisher / execution handler
+ * under the exact same `idempotency_key`!
+ */
+export async function executeAuthorizedIncidentRetry(params: {
+  companyId: string;
+  incidentId: string;
+  actor: IncidentActor;
+  note?: string;
+}): Promise<{
+  ok: true;
+  incident_id: string;
+  idempotency_key: string;
+  attempt_no: number;
+  status: string;
+  external_id: string;
+  result_url: string;
+  simulated?: boolean;
+}> {
+  assertDirectorActor(params.actor, params.companyId);
+  const mode = assertStorageAvailable();
+
+  const detail = await getIncidentDetail(params.companyId, params.incidentId);
+  const inc = detail.incident;
+  const idem = detail.idempotency_record;
+
+  if (inc.incident_status !== 'retry_approved') {
+    throw new AppError(
+      `Sự cố chưa được cấp quyền thực thi lại (trạng thái hiện tại: ${inc.incident_status}).`,
+      409,
+      'RETRY_NOT_AUTHORIZED',
+    );
+  }
+  if (!idem || idem.is_cancelled) {
+    throw new AppError('Không tìm thấy bản ghi thực thi hợp lệ hoặc đã bị hủy.', 409, 'EXECUTION_CANCELLED');
+  }
+
+  // Locate active single-use grant strictly server-side
+  let activeGrant: ExecutionRetryGrantRecord | null = null;
+  if (mode === 'postgres') {
+    const gRes = await getPool().query<Record<string, unknown>>(
+      `SELECT * FROM public.execution_retry_grants
+        WHERE company_id=$1 AND incident_id=$2 AND idempotency_key=$3
+          AND source_attempt_no=$4 AND status='active' AND expires_at > NOW()
+        ORDER BY created_at DESC LIMIT 1`,
+      [params.companyId, inc.id, idem.idempotency_key, inc.attempt_no],
+    );
+    activeGrant = gRes.rows[0] ? normalizeRetryGrantRow(gRes.rows[0]) : null;
+  } else {
+    for (const g of memoryExecutionControlStore.retryGrants.values()) {
+      if (
+        g.company_id === params.companyId &&
+        g.incident_id === inc.id &&
+        g.idempotency_key === idem.idempotency_key &&
+        g.source_attempt_no === inc.attempt_no &&
+        g.status === 'active' &&
+        new Date(g.expires_at).getTime() > Date.now()
+      ) {
+        activeGrant = g;
+        break;
+      }
+    }
+  }
+  if (!activeGrant) {
+    throw new AppError(
+      'Không còn quyền retry hợp lệ (đã sử dụng, bị thu hồi hoặc hết hạn) — cần đối soát và cấp phép mới.',
+      409,
+      'RECONCILIATION_REQUIRED',
+    );
+  }
+
+  // Re-verify Emergency Stop & Pause right before dispatching
+  const emergency = await readEmergencyStopState();
+  if (emergency.state !== 'inactive') {
+    throw new AppError(
+      emergency.state === 'active'
+        ? 'Đang bật Chế độ Dừng khẩn cấp — chặn thực thi lại.'
+        : 'Không xác minh được Dừng khẩn cấp — chặn thực thi lại.',
+      emergency.state === 'active' ? 409 : 503,
+      emergency.state === 'active' ? 'EMERGENCY_STOP_ACTIVE' : 'EMERGENCY_STATE_UNVERIFIED',
+    );
+  }
+  const pauseChk = await checkChannelPausedState(inc.channel);
+  if (pauseChk.paused) {
+    throw new AppError(pauseChk.reason || 'Kênh đang tạm dừng.', 409, 'CHANNEL_PAUSED');
+  }
+
+  const directorSubject = buildDirectorSubject({
+    id: params.actor.id,
+    email: `${params.actor.id}@verified`,
+    role: 'director',
+    name: params.actor.name,
+    companyId: params.actor.companyId,
+  });
+
+  let externalId = '';
+  let resultUrl = '';
+  let simulated = false;
+
+  if (inc.entity_type === 'social_post' && inc.entity_id) {
+    const post = await socialRepo.getPost(inc.entity_id);
+    if (!post.account_id) {
+      throw new AppError('Bài viết thiếu tài khoản đích — không thể thực thi lại.', 400, 'ACCOUNT_OUT_OF_SCOPE');
+    }
+    const acc = await socialRepo.getAccount(post.account_id);
+    if (inc.channel === 'facebook') {
+      const out = await publishToPage(acc, post, undefined, {
+        entryPoint: 'retry',
+        subject: directorSubject,
+        approvalStatus: 'none',
+        approvalId: post.approval_id ?? inc.approval_id ?? null,
+        executionControl: {
+          businessRunKey: idem.business_run_key,
+          workerId: `director-retry:${params.actor.id}`,
+          retryGrantId: activeGrant.id,
+          quota: {
+            accountDailyLimit: acc.daily_post_limit,
+          },
+        },
+      });
+      externalId = out.id;
+      resultUrl = out.permalink_url || out.url;
+      simulated = out.id.startsWith('sim_');
+    } else if (inc.channel === 'youtube' || inc.channel === 'tiktok') {
+      const fn = inc.channel === 'youtube' ? publishYouTube : publishTikTok;
+      const out = await fn(acc, post, {
+        subject: directorSubject,
+        approvalStatus: 'none',
+        approvalId: post.approval_id ?? inc.approval_id ?? null,
+        executionControl: {
+          businessRunKey: idem.business_run_key,
+          workerId: `director-retry:${params.actor.id}`,
+          retryGrantId: activeGrant.id,
+          quota: {
+            accountDailyLimit: acc.daily_post_limit,
+          },
+        },
+      });
+      externalId = out.external_id;
+      resultUrl = out.url;
+      simulated = out.external_id.startsWith('sim_');
+    } else {
+      throw new AppError(`Kênh "${inc.channel}" không hỗ trợ thực thi lại trực tiếp từ social_post.`, 400, 'UNSUPPORTED_RETRY_CHANNEL');
+    }
+  } else {
+    throw new AppError(
+      `Chưa hỗ trợ thực thi lại tự động cho đối tượng "${inc.entity_type || inc.channel}" — hãy kích hoạt lại từ màn hình chiến dịch sau khi đã có quyền retry.`,
+      400,
+      'RETRY_DISPATCH_MANUAL_REQUIRED',
+    );
+  }
+
+  // Reload updated ledger record & mark incident resolved + write immutable audit log!
+  const updatedLedger = await getExecutionIdempotencyRecord(params.companyId, idem.idempotency_key);
+  const nextAttemptNo = updatedLedger?.attempt_no ?? inc.attempt_no + 1;
+  const note = redactSensitiveString(
+    String(params.note || `Thực thi lại thành công ở lượt #${nextAttemptNo} bằng quyền retry dùng một lần.`).trim(),
+  );
+
+  if (mode === 'postgres') {
+    await getPool().query(
+      `UPDATE public.execution_incidents
+          SET incident_status='resolved', execution_state='succeeded', updated_at=NOW()
+        WHERE company_id=$1 AND id=$2 AND incident_status='retry_approved'`,
+      [params.companyId, inc.id],
+    );
+    await getPool().query(
+      `INSERT INTO public.execution_incident_audit_logs
+        (company_id, incident_id, actor_id, actor_name, actor_role, action, previous_status, next_status, note, metadata)
+       VALUES ($1,$2,$3,$4,$5,'retry_executed','retry_approved','resolved',$6,$7::jsonb)`,
+      [
+        params.companyId,
+        inc.id,
+        params.actor.id,
+        params.actor.name,
+        params.actor.role,
+        note.slice(0, 1000),
+        JSON.stringify(
+          redactRecord({
+            retry_grant_id: activeGrant.id,
+            attempt_no: nextAttemptNo,
+            external_id: externalId,
+            result_url: resultUrl,
+            simulated,
+          }),
+        ),
+      ],
+    );
+  }
+
+  return {
+    ok: true,
+    incident_id: inc.id,
+    idempotency_key: idem.idempotency_key,
+    attempt_no: nextAttemptNo,
+    status: updatedLedger?.status || 'succeeded',
+    external_id: redactSensitiveString(externalId),
+    result_url: redactSensitiveString(resultUrl),
+    simulated,
+  };
 }

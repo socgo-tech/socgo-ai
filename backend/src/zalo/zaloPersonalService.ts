@@ -1476,17 +1476,31 @@ class ZaloPersonalService {
     enforceVersionBinding?: boolean;
     emergencyStopStateOverride?: EmergencyStopState;
     /** Optional server-verified account fixture for isolated tests (never populated from client body) */
-    verifiedAccountOverride?: { id: string; company_id: string; status: string } | null;
+    verifiedAccountOverride?: {
+      id: string;
+      company_id: string;
+      status: string;
+      daily_stranger_limit?: number;
+      daily_friend_limit?: number;
+      daily_group_post_limit?: number;
+    } | null;
     policyOverride?: EnvironmentPolicy;
     livePermissionLookup?: () => { revoked?: boolean; allowedTools?: string[]; emergencyStopActive?: boolean };
-  }): Promise<{ simulated: boolean; traceId: string; snapshot: ReturnType<typeof buildExecutionSnapshot> }> {
-    const [acc, emergencyRes] = await Promise.all([
+  }): Promise<{
+    simulated: boolean;
+    traceId: string;
+    snapshot: ReturnType<typeof buildExecutionSnapshot>;
+    accountDailyLimit?: number;
+    companyId: string;
+  }> {
+    const [acc, emergencyRes, zaloGlobalPaused] = await Promise.all([
       params.verifiedAccountOverride !== undefined
         ? Promise.resolve(params.verifiedAccountOverride)
         : zaloRepo.getAccount(params.accountId).catch(() => null),
       params.emergencyStopStateOverride !== undefined
         ? Promise.resolve({ state: params.emergencyStopStateOverride })
         : readEmergencyStopState(),
+      zaloRepo.getGlobalPaused().catch(() => false),
     ]);
 
     const emergencyState: EmergencyStopState = emergencyRes.state;
@@ -1505,6 +1519,11 @@ class ZaloPersonalService {
     if (!accountActive) {
       throw new Error(
         `Chặn thao tác Zalo theo chính sách Backend (PERMISSION_REVOKED): Tài khoản Zalo đang ở trạng thái ${accStatus || 'không hoạt động'}.`,
+      );
+    }
+    if (zaloGlobalPaused) {
+      throw new Error(
+        'Chặn thao tác Zalo (CHANNEL_PAUSED): Kênh Zalo đang ở trạng thái tạm dừng toàn cục (zalo_global_paused).',
       );
     }
 
@@ -1588,7 +1607,27 @@ class ZaloPersonalService {
     if (guard.decision === 'BLOCKED') {
       throw new Error(`Chặn thao tác Zalo theo chính sách môi trường (${guard.reason}).`);
     }
-    return { simulated: guard.decision === 'SIMULATED', traceId: guard.trace_id, snapshot: currentSnapshot };
+    const accLimits = acc as {
+      daily_stranger_limit?: number;
+      daily_friend_limit?: number;
+      daily_group_post_limit?: number;
+    };
+    const accountDailyLimit =
+      params.action === 'zalo.friend_request'
+        ? accLimits.daily_friend_limit
+        : params.action === 'zalo.group_message'
+          ? accLimits.daily_group_post_limit
+          : accLimits.daily_stranger_limit;
+    return {
+      simulated: guard.decision === 'SIMULATED',
+      traceId: guard.trace_id,
+      snapshot: currentSnapshot,
+      accountDailyLimit:
+        typeof accountDailyLimit === 'number' && Number.isFinite(accountDailyLimit)
+          ? accountDailyLimit
+          : undefined,
+      companyId: ownerCompanyId,
+    };
   }
 
   async sendMessage(
@@ -1620,6 +1659,8 @@ class ZaloPersonalService {
           leaseTtlMs?: number;
           taskId?: string | null;
           quota?: ExecutionQuotaRules;
+          retryGrantId?: string;
+          retryGrantToken?: string;
           allowAuthorizedRetry?: boolean;
           adapterOverride?: () => Promise<unknown>;
         };
@@ -1636,17 +1677,24 @@ class ZaloPersonalService {
       ...opts.policyContext,
     });
     const execCtrl = opts.policyContext?.executionControl;
-    if (gate.simulated && !execCtrl?.adapterOverride) {
+    if (gate.simulated && !execCtrl?.adapterOverride && !execCtrl?.retryGrantId) {
       return { ok: true, simulated: true, res: { msgId: `sim_zalo_msg_${gate.traceId}` } };
     }
 
     const approvalDigest = computeExecutionSnapshotDigest(gate.snapshot);
-    const companyId = opts.policyContext?.verifiedAccountOverride?.company_id || config.defaultCompanyId;
+    const companyId = gate.companyId || config.defaultCompanyId;
     const businessRunKey =
       execCtrl?.businessRunKey ||
       (opts.policyContext?.entityId
         ? `${opts.policyContext.entityType || 'zalo'}:${opts.policyContext.entityId}:to:${threadId}`
-        : `zalo_msg:${accountId}:${threadId}:${approvalDigest.slice(0, 16)}`);
+        : `zalo_msg:${threadId}:${approvalDigest.slice(0, 16)}`);
+    const effectiveQuota: ExecutionQuotaRules | undefined =
+      execCtrl?.quota || gate.accountDailyLimit !== undefined
+        ? {
+            ...(gate.accountDailyLimit !== undefined ? { accountDailyLimit: gate.accountDailyLimit } : {}),
+            ...(execCtrl?.quota || {}),
+          }
+        : undefined;
 
     return runControlledExternalExecution<{ ok: true; res: unknown }>({
       companyId,
@@ -1662,9 +1710,18 @@ class ZaloPersonalService {
       businessRunKey,
       workerId: execCtrl?.workerId || 'zalo-service',
       leaseTtlMs: execCtrl?.leaseTtlMs,
-      quota: execCtrl?.quota,
+      quota: effectiveQuota,
+      retryGrantId: execCtrl?.retryGrantId,
+      retryGrantToken: execCtrl?.retryGrantToken,
       allowAuthorizedRetry: execCtrl?.allowAuthorizedRetry,
       emergencyStopStateOverride: opts.policyContext?.emergencyStopStateOverride,
+      reverifyBeforeSend: async () => {
+        const paused = await zaloRepo.getGlobalPaused().catch(() => false);
+        if (paused) {
+          return { ok: false, code: 'CHANNEL_PAUSED', message: 'Kênh Zalo vừa tạm dừng toàn cục.', statusCode: 409 };
+        }
+        return { ok: true };
+      },
       fromCachedResult: (cached) => ({ ok: true as const, res: cached.res ?? cached }),
       toSuccessMeta: (out) => {
         const msgId =
@@ -1674,6 +1731,9 @@ class ZaloPersonalService {
         return { externalId: msgId, payload: { ok: true, res: out.res ?? {} } };
       },
       execute: async () => {
+        if (gate.simulated && !execCtrl?.adapterOverride) {
+          return { ok: true as const, res: { msgId: `sim_zalo_msg_${gate.traceId}` } };
+        }
         if (execCtrl?.adapterOverride) {
           const res = await execCtrl.adapterOverride();
           return { ok: true as const, res };
@@ -1762,6 +1822,8 @@ class ZaloPersonalService {
           leaseTtlMs?: number;
           taskId?: string | null;
           quota?: ExecutionQuotaRules;
+          retryGrantId?: string;
+          retryGrantToken?: string;
           allowAuthorizedRetry?: boolean;
           adapterOverride?: () => Promise<unknown>;
         };
@@ -1778,7 +1840,7 @@ class ZaloPersonalService {
       ...opts.policyContext,
     });
     const execCtrl = opts.policyContext?.executionControl;
-    if (gate.simulated && !execCtrl?.adapterOverride) {
+    if (gate.simulated && !execCtrl?.adapterOverride && !execCtrl?.retryGrantId) {
       return { ok: true, simulated: true, res: { msgId: `sim_zalo_vid_${gate.traceId}` } };
     }
     const vidFileCheck = verifyLocalFilesMatchSnapshot(
@@ -1790,12 +1852,19 @@ class ZaloPersonalService {
     }
 
     const approvalDigest = computeExecutionSnapshotDigest(gate.snapshot);
-    const companyId = opts.policyContext?.verifiedAccountOverride?.company_id || config.defaultCompanyId;
+    const companyId = gate.companyId || config.defaultCompanyId;
     const businessRunKey =
       execCtrl?.businessRunKey ||
       (opts.policyContext?.entityId
         ? `${opts.policyContext.entityType || 'zalo_vid'}:${opts.policyContext.entityId}:to:${threadId}`
-        : `zalo_vid:${accountId}:${threadId}:${approvalDigest.slice(0, 16)}`);
+        : `zalo_vid:${threadId}:${approvalDigest.slice(0, 16)}`);
+    const effectiveQuota: ExecutionQuotaRules | undefined =
+      execCtrl?.quota || gate.accountDailyLimit !== undefined
+        ? {
+            ...(gate.accountDailyLimit !== undefined ? { accountDailyLimit: gate.accountDailyLimit } : {}),
+            ...(execCtrl?.quota || {}),
+          }
+        : undefined;
 
     return runControlledExternalExecution<{ ok: true; res: unknown }>({
       companyId,
@@ -1811,12 +1880,24 @@ class ZaloPersonalService {
       businessRunKey,
       workerId: execCtrl?.workerId || 'zalo-service',
       leaseTtlMs: execCtrl?.leaseTtlMs,
-      quota: execCtrl?.quota,
+      quota: effectiveQuota,
+      retryGrantId: execCtrl?.retryGrantId,
+      retryGrantToken: execCtrl?.retryGrantToken,
       allowAuthorizedRetry: execCtrl?.allowAuthorizedRetry,
       emergencyStopStateOverride: opts.policyContext?.emergencyStopStateOverride,
+      reverifyBeforeSend: async () => {
+        const paused = await zaloRepo.getGlobalPaused().catch(() => false);
+        if (paused) {
+          return { ok: false, code: 'CHANNEL_PAUSED', message: 'Kênh Zalo vừa tạm dừng toàn cục.', statusCode: 409 };
+        }
+        return { ok: true };
+      },
       fromCachedResult: (cached) => ({ ok: true as const, res: cached.res ?? cached }),
       toSuccessMeta: (out) => ({ payload: { ok: true, res: out.res ?? {} } }),
       execute: async () => {
+        if (gate.simulated && !execCtrl?.adapterOverride) {
+          return { ok: true as const, res: { msgId: `sim_zalo_vid_${gate.traceId}` } };
+        }
         if (execCtrl?.adapterOverride) {
           const res = await execCtrl.adapterOverride();
           return { ok: true as const, res };
@@ -1904,6 +1985,8 @@ class ZaloPersonalService {
           leaseTtlMs?: number;
           taskId?: string | null;
           quota?: ExecutionQuotaRules;
+          retryGrantId?: string;
+          retryGrantToken?: string;
           allowAuthorizedRetry?: boolean;
           adapterOverride?: () => Promise<unknown>;
         };
@@ -1920,7 +2003,7 @@ class ZaloPersonalService {
       ...params.policyContext,
     });
     const execCtrl = params.policyContext?.executionControl;
-    if (gate.simulated && !execCtrl?.adapterOverride) {
+    if (gate.simulated && !execCtrl?.adapterOverride && !execCtrl?.retryGrantId) {
       return {
         ok: true,
         outcome: 'sent' as const,
@@ -1933,12 +2016,19 @@ class ZaloPersonalService {
     }
 
     const approvalDigest = computeExecutionSnapshotDigest(gate.snapshot);
-    const companyId = params.policyContext?.verifiedAccountOverride?.company_id || config.defaultCompanyId;
+    const companyId = gate.companyId || config.defaultCompanyId;
     const businessRunKey =
       execCtrl?.businessRunKey ||
       (params.policyContext?.entityId
         ? `${params.policyContext.entityType || 'zalo_fr'}:${params.policyContext.entityId}:to:${targetId}`
-        : `zalo_fr:${accountId}:${targetId}`);
+        : `zalo_fr:${targetId}`);
+    const effectiveQuota: ExecutionQuotaRules | undefined =
+      execCtrl?.quota || gate.accountDailyLimit !== undefined
+        ? {
+            ...(gate.accountDailyLimit !== undefined ? { accountDailyLimit: gate.accountDailyLimit } : {}),
+            ...(execCtrl?.quota || {}),
+          }
+        : undefined;
 
     type Outcome = 'sent' | 'already_friends' | 'accepted';
     type FriendReqOut = {
@@ -1964,9 +2054,18 @@ class ZaloPersonalService {
       businessRunKey,
       workerId: execCtrl?.workerId || 'zalo-service',
       leaseTtlMs: execCtrl?.leaseTtlMs,
-      quota: execCtrl?.quota,
+      quota: effectiveQuota,
+      retryGrantId: execCtrl?.retryGrantId,
+      retryGrantToken: execCtrl?.retryGrantToken,
       allowAuthorizedRetry: execCtrl?.allowAuthorizedRetry,
       emergencyStopStateOverride: params.policyContext?.emergencyStopStateOverride,
+      reverifyBeforeSend: async () => {
+        const paused = await zaloRepo.getGlobalPaused().catch(() => false);
+        if (paused) {
+          return { ok: false, code: 'CHANNEL_PAUSED', message: 'Kênh Zalo vừa tạm dừng toàn cục.', statusCode: 409 };
+        }
+        return { ok: true };
+      },
       fromCachedResult: (cached) => ({
         ok: true,
         outcome: (cached.outcome as Outcome) || 'sent',
@@ -1980,6 +2079,16 @@ class ZaloPersonalService {
         payload: o as unknown as Record<string, unknown>,
       }),
       execute: async () => {
+        if (gate.simulated && !execCtrl?.adapterOverride) {
+          return {
+            ok: true,
+            outcome: 'sent' as const,
+            alreadyFriends: false,
+            uid: params.userId || `sim_uid_${gate.traceId}`,
+            displayName: params.displayName || 'Simulated Contact',
+            res: { traceId: gate.traceId },
+          };
+        }
         if (execCtrl?.adapterOverride) {
           const res = await execCtrl.adapterOverride();
           return {

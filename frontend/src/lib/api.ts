@@ -60,6 +60,7 @@ import type {
   ExecutionIncidentDetail,
   ExecutionIncidentRecord,
   ExecutionIncidentSummary,
+  ReconciliationEvidencePayload,
   SocialAccount,
   SocialAiAsset,
   SocialPlatform,
@@ -2010,6 +2011,7 @@ export const api = {
     payload: {
       decision: 'confirmed_sent' | 'confirmed_not_sent' | 'cancel';
       note: string;
+      evidence?: ReconciliationEvidencePayload;
       external_id?: string;
       result_url?: string;
     }
@@ -2024,8 +2026,26 @@ export const api = {
   },
   async authorizeExecutionIncidentRetry(id: string, note?: string) {
     const res = await request<{
-      data: { incident: ExecutionIncidentRecord; audit_log: ExecutionIncidentAuditRecord };
+      data: { incident: ExecutionIncidentRecord; audit_log: ExecutionIncidentAuditRecord; retry_grant_id: string };
     }>(`/incidents/${encodeURIComponent(id)}/authorize-retry`, {
+      method: 'POST',
+      body: JSON.stringify({ note }),
+    });
+    return res.data;
+  },
+  async executeAuthorizedIncidentRetry(id: string, note?: string) {
+    const res = await request<{
+      data: {
+        ok: boolean;
+        incident_id: string;
+        idempotency_key: string;
+        attempt_no: number;
+        status: string;
+        external_id: string;
+        result_url: string;
+        simulated?: boolean;
+      };
+    }>(`/incidents/${encodeURIComponent(id)}/execute-retry`, {
       method: 'POST',
       body: JSON.stringify({ note }),
     });

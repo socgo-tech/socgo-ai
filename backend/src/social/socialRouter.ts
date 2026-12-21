@@ -910,19 +910,18 @@ socialRouter.get('/posts/:id/attempts', async (req, res, next) => {
   }
 });
 
-// Đăng lại bài lỗi (bài phải đã được duyệt; không cho retry mù bài unknown_result trừ khi confirm)
+// Đăng lại bài lỗi (bài unknown_result BẮT BUỘC đi qua quy trình đối soát & cấp quyền retry tại /api/incidents!)
 socialRouter.post('/posts/:id/retry', async (req, res, next) => {
   try {
     const post = await socialRepo.getPost(req.params.id);
-    const confirmUnknown = Boolean(req.body?.confirm_not_published_on_facebook);
-    if (post.status === 'unknown_result' && !confirmUnknown) {
+    if (post.status === 'unknown_result') {
       throw new AppError(
-        'Bài đang ở trạng thái unknown_result. Hãy kiểm tra Fanpage và xác nhận bài chưa lên trước khi đăng lại.',
-        400,
-        'UNKNOWN_RESULT_CONFIRM_REQUIRED',
+        'Bài đang ở trạng thái unknown_result — bắt buộc Giám đốc đối soát có bằng chứng nhà cung cấp và cấp quyền retry dùng một lần qua /api/incidents, không cho phép bỏ qua bằng cờ client.',
+        409,
+        'RECONCILIATION_REQUIRED',
       );
     }
-    if (post.status !== 'failed' && post.status !== 'unknown_result') {
+    if (post.status !== 'failed') {
       throw new AppError('Chỉ đăng lại được bài đang ở trạng thái Lỗi.', 400, 'VALIDATION_ERROR');
     }
     if (post.approval_id) {

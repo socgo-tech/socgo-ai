@@ -480,8 +480,10 @@ async function processRunningCampaign(
             businessRunKey: `email_camp:${camp.id}:step:${step.step_order}:to:${enr.contact_email.toLowerCase()}`,
             workerId: 'email-campaign-scheduler',
             quota: {
-              accountDailyLimit: chosenAcc.daily_limit || 50,
-              channelDailyLimit: camp.daily_limit || undefined,
+              accountDailyLimit: chosenAcc.daily_limit,
+              campaignId: camp.id,
+              campaignDailyLimit: camp.daily_limit,
+              ...(camp.min_delay_sec > 0 ? { accountCooldownSec: camp.min_delay_sec } : {}),
             },
           },
         },

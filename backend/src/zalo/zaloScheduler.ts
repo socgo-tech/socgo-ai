@@ -117,6 +117,9 @@ async function sendCampaignContent(
     skipShortMessageDelay?: boolean;
     slotIndex?: number;
     accountDailyLimit?: number;
+    campaignId?: string;
+    campaignDailyLimit?: number;
+    accountCooldownSec?: number;
   },
 ): Promise<{ firstMsgId: string | null; sentParts: Array<{ text: string; msgId: string | null }> }> {
   const emergencyRes = await readEmergencyStopState();
@@ -161,10 +164,19 @@ async function sendCampaignContent(
 
   const baseRunKey = campaignAuth?.entityId
     ? `zalo_camp:${campaignAuth.entityId}:slot:${campaignAuth.slotIndex ?? 0}:to:${threadId}`
-    : `zalo_send:${accountId}:to:${threadId}`;
-  const quotaCfg = campaignAuth?.accountDailyLimit
-    ? { accountDailyLimit: campaignAuth.accountDailyLimit }
-    : undefined;
+    : `zalo_send:to:${threadId}`;
+  const quotaCfg =
+    campaignAuth?.accountDailyLimit !== undefined || campaignAuth?.campaignDailyLimit !== undefined
+      ? {
+          ...(campaignAuth.accountDailyLimit !== undefined ? { accountDailyLimit: campaignAuth.accountDailyLimit } : {}),
+          ...(campaignAuth.campaignId && campaignAuth.campaignDailyLimit !== undefined
+            ? { campaignId: campaignAuth.campaignId, campaignDailyLimit: campaignAuth.campaignDailyLimit }
+            : {}),
+          ...(campaignAuth.accountCooldownSec && campaignAuth.accountCooldownSec > 0
+            ? { accountCooldownSec: campaignAuth.accountCooldownSec }
+            : {}),
+        }
+      : undefined;
 
   const basePolicyContext = {
     entryPoint: 'scheduler' as const,
@@ -607,7 +619,10 @@ async function processCampaign(
             businessRunKey: `zalo_camp:${camp.id}:slot:${slotIndex}:fr:${friendTargetId}`,
             workerId: 'zalo-campaign-scheduler',
             quota: {
-              accountDailyLimit: chosenAcc.daily_friend_limit || camp.daily_limit || 20,
+              accountDailyLimit: chosenAcc.daily_friend_limit,
+              campaignId: camp.id,
+              campaignDailyLimit: camp.daily_limit,
+              ...(camp.min_delay_sec > 0 ? { accountCooldownSec: camp.min_delay_sec } : {}),
             },
           },
         },
@@ -620,7 +635,10 @@ async function processCampaign(
         const { sentParts } = await sendCampaignContent(chosenAcc.id, resolvedUid, false, finalMsg, camp.attachments, {
           ...campAuth,
           slotIndex,
-          accountDailyLimit: camp.daily_limit || chosenAcc.daily_stranger_limit || 30,
+          accountDailyLimit: chosenAcc.daily_stranger_limit,
+          campaignId: camp.id,
+          campaignDailyLimit: camp.daily_limit,
+          accountCooldownSec: camp.min_delay_sec > 0 ? camp.min_delay_sec : undefined,
           skipShortMessageDelay: opts?.skipShortMessageDelay,
           subject: buildScheduledDelegationSubject({
             serviceId: 'zalo_campaign_scheduler',
@@ -662,7 +680,10 @@ async function processCampaign(
         entityType: 'zalo_campaign',
         entityId: camp.id,
         slotIndex,
-        accountDailyLimit: camp.daily_limit || chosenAcc.daily_group_post_limit || 30,
+        accountDailyLimit: chosenAcc.daily_group_post_limit,
+        campaignId: camp.id,
+        campaignDailyLimit: camp.daily_limit,
+        accountCooldownSec: camp.min_delay_sec > 0 ? camp.min_delay_sec : undefined,
         skipShortMessageDelay: opts?.skipShortMessageDelay,
       });
       sendOk = true;
@@ -691,7 +712,10 @@ async function processCampaign(
         entityType: 'zalo_campaign',
         entityId: camp.id,
         slotIndex,
-        accountDailyLimit: camp.daily_limit || chosenAcc.daily_stranger_limit || 30,
+        accountDailyLimit: chosenAcc.daily_stranger_limit,
+        campaignId: camp.id,
+        campaignDailyLimit: camp.daily_limit,
+        accountCooldownSec: camp.min_delay_sec > 0 ? camp.min_delay_sec : undefined,
         skipShortMessageDelay: opts?.skipShortMessageDelay,
       });
       sendOk = true;

@@ -1,7 +1,12 @@
 /**
- * SOCGO AI CEO 2.0 — Step 08/48 (B08.4):
- * Director Incident & Reconciliation API Router (`/api/incidents`)
- * Strictly restricted to authenticated Director matching `config.defaultCompanyId`.
+ * SOCGO AI CEO 2.0 — Step 08 & 08.1/48 Hardening:
+ * Director Incident, Provider-Verified Reconciliation & Server-Side Controlled Retry API Router (`/api/incidents`).
+ *
+ * Security guarantees:
+ * - Strictly restricted to authenticated Director matching `config.defaultCompanyId`.
+ * - Clients NEVER pass `allowAuthorizedRetry` or raw tokens; retry execution runs strictly server-side
+ *   via `POST /api/incidents/:id/execute-retry` using the server-bound single-use grant.
+ * - All responses return DTO-whitelisted, redacted records (zero execution_token/claim_token/secret leakage).
  */
 import { Router, type Request } from 'express';
 import { z } from 'zod';
@@ -10,9 +15,11 @@ import { AppError } from '../utils/errors.js';
 import { broadcastRealtime } from '../utils/realtime.js';
 import {
   authorizeIncidentRetry,
+  executeAuthorizedIncidentRetry,
   getIncidentDetail,
   listIncidents,
   reconcileIncident,
+  RECONCILIATION_EVIDENCE_TYPES,
   type IncidentActor,
 } from './incidentService.js';
 
@@ -58,9 +65,18 @@ incidentRouter.get('/:id', async (req, res, next) => {
   }
 });
 
+const evidenceSchema = z.object({
+  evidence_type: z.enum(RECONCILIATION_EVIDENCE_TYPES),
+  provider_check_ref: z.string().trim().min(3).max(300),
+  checked_at: z.string().trim().min(10).max(80),
+  summary: z.string().trim().max(500).optional(),
+  provider_status: z.string().trim().max(120).optional(),
+});
+
 const reconcileSchema = z.object({
   decision: z.enum(['confirmed_sent', 'confirmed_not_sent', 'cancel']),
   note: z.string().trim().min(1, 'Vui lòng nhập ghi chú xác minh đối soát.'),
+  evidence: evidenceSchema.optional(),
   external_id: z.string().trim().max(300).optional(),
   result_url: z.string().trim().max(600).optional(),
 });
@@ -75,6 +91,7 @@ incidentRouter.post('/:id/reconcile', async (req, res, next) => {
       actor,
       decision: body.decision,
       note: body.note,
+      evidence: body.evidence,
       externalId: body.external_id,
       resultUrl: body.result_url,
     });
@@ -100,6 +117,27 @@ incidentRouter.post('/:id/authorize-retry', async (req, res, next) => {
       note: body.note,
     });
     broadcastRealtime('incidents', 'UPDATE', out.incident.id);
+    res.json({ data: out });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const executeRetrySchema = z.object({
+  note: z.string().trim().max(1000).optional(),
+});
+
+incidentRouter.post('/:id/execute-retry', async (req, res, next) => {
+  try {
+    const actor = requireScopedDirector(req);
+    const body = executeRetrySchema.parse(req.body || {});
+    const out = await executeAuthorizedIncidentRetry({
+      companyId: actor.companyId,
+      incidentId: req.params.id,
+      actor,
+      note: body.note,
+    });
+    broadcastRealtime('incidents', 'UPDATE', out.incident_id);
     res.json({ data: out });
   } catch (err) {
     next(err);

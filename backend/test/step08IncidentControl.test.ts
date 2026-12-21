@@ -46,6 +46,7 @@ import {
   acquireExecutionSlot,
   buildServerIdempotencyKey,
   completeExecutionSlot,
+  createVerifiedPreSendError,
   getExecutionIdempotencyRecord,
   getQuotaCounterSnapshot,
   memoryExecutionControlStore,
@@ -77,6 +78,7 @@ import type { Task, TaskRun } from '../src/types.js';
 
 const MIGRATION_067_PATH = path.resolve(__dirname, '../db/067_approval_execution_snapshots.sql');
 const MIGRATION_068_PATH = path.resolve(__dirname, '../db/068_idempotency_quota_incidents.sql');
+const MIGRATION_069_PATH = path.resolve(__dirname, '../db/069_step08_1_hardening.sql');
 
 /**
  * Creates a real PGlite-backed pg.Pool shim with serialized connection mutex so concurrent
@@ -163,6 +165,7 @@ async function createPglitePoolHarness(pgDir: string) {
 
   await pg.exec(fs.readFileSync(MIGRATION_067_PATH, 'utf8'));
   await pg.exec(fs.readFileSync(MIGRATION_068_PATH, 'utf8'));
+  await pg.exec(fs.readFileSync(MIGRATION_069_PATH, 'utf8'));
 
   // Serialize transactional connections (equivalent to pg.Pool max=1) so BEGIN/COMMIT never interleave
   let queue = Promise.resolve();
@@ -1051,7 +1054,7 @@ describe('SOCGO AI CEO 2.0 — Step 08/48 (Idempotency, Quota, Incidents, Reconc
       ).rejects.toMatchObject({ code: 'RECONCILIATION_REQUIRED' });
       expect(timeoutCalls).toBe(1);
 
-      // Case B: Definite pre-send rejection (HTTP 400) -> failed_no_side_effect & quota refunded!
+      // Case B: Verified pre-send rejection (explicit preSendNoSideEffect) -> failed_no_side_effect & quota refunded!
       await expect(
         runControlledExternalExecution({
           companyId: config.defaultCompanyId,
@@ -1067,10 +1070,13 @@ describe('SOCGO AI CEO 2.0 — Step 08/48 (Idempotency, Quota, Incidents, Reconc
           fromCachedResult: () => ({ ok: true }),
           toSuccessMeta: () => ({}),
           execute: async () => {
-            throw new Error('HTTP 400 Bad Request: invalid media payload before publish');
+            throw createVerifiedPreSendError(
+              'Local validation rejected invalid media payload before Meta Graph request',
+              'PRE_SEND_VALIDATION_ERROR',
+            );
           },
         }),
-      ).rejects.toThrow(/HTTP 400/);
+      ).rejects.toThrow(/Local validation rejected/);
 
       const fKey = buildServerIdempotencyKey({
         companyId: config.defaultCompanyId,
@@ -1172,20 +1178,26 @@ describe('SOCGO AI CEO 2.0 — Step 08/48 (Idempotency, Quota, Incidents, Reconc
         actor,
         decision: 'confirmed_not_sent',
         note: 'Đã kiểm tra Zalo không thấy tin gửi đi.',
+        evidence: {
+          evidence_type: 'provider_dashboard_check',
+          provider_check_ref: 'zalo-thread-uid_stale_01-verified-absent',
+          checked_at: '2026-12-20T10:05:00Z',
+        },
       });
-      await authorizeIncidentRetry({
+      const authGrant = await authorizeIncidentRetry({
         companyId: config.defaultCompanyId,
         incidentId: c1.incidentId!,
         actor,
         note: 'Cho phép Worker 2 chạy lại.',
         approvedRecordOverride: zAppr,
+        currentSnapshotOverride: zSnap,
       });
 
-      // Worker 2 acquires attempt #2 and finishes succeeded
+      // Worker 2 acquires attempt #2 using the single-use retry grant and finishes succeeded
       const s2 = await acquireExecutionSlot({
         ...slotParams,
         workerId: 'worker-new-2',
-        allowAuthorizedRetry: true,
+        retryGrantId: authGrant.retry_grant_id,
       });
       expect(s2.acquired).toBe(true);
       if (!s2.acquired) return;
@@ -1559,19 +1571,34 @@ describe('SOCGO AI CEO 2.0 — Step 08/48 (Idempotency, Quota, Incidents, Reconc
     const fbPostId = 'ffff3333-3333-4333-8333-000000000001';
     const taskId = 'ffff4444-4444-4444-8444-000000000001';
 
+    const fbAcc = {
+      id: fbAccId,
+      company_id: config.defaultCompanyId,
+      platform: 'facebook',
+      account_type: 'page',
+      name: 'SocGO Official',
+      platform_account_id: '103234235617073',
+      enabled: true,
+      status: 'active',
+      connection_status: 'CONNECTED',
+      daily_post_limit: 5,
+    } as unknown as SocialAccount;
+    const fbPost = {
+      id: fbPostId,
+      platform: 'facebook',
+      account_id: fbAccId,
+      title: 'Ưu đãi tháng 12',
+      caption: 'Đặt xe sân bay SocGO an toàn, đúng giờ!',
+      hashtags: ['#SocGO'],
+      media_urls: [],
+      approval_id: apprId,
+      source_task_id: taskId,
+    } as unknown as SocialPost;
+    const getFbPostSpy = vi.spyOn(socialRepo, 'getPost').mockResolvedValue(fbPost);
+    const getFbAccSpy = vi.spyOn(socialRepo, 'getAccount').mockResolvedValue(fbAcc);
+
     try {
       // Seed real approval + snapshot in PGlite so authorize-retry verifies against PostgreSQL!
-      const fbPost = {
-        id: fbPostId,
-        platform: 'facebook',
-        account_id: fbAccId,
-        title: 'Ưu đãi tháng 12',
-        caption: 'Đặt xe sân bay SocGO an toàn, đúng giờ!',
-        hashtags: ['#SocGO'],
-        media_urls: [],
-        approval_id: apprId,
-        source_task_id: taskId,
-      } as unknown as SocialPost;
       const snap = buildFacebookPostExecutionSnapshot({
         accountId: fbAccId,
         pageId: '103234235617073',
@@ -1663,13 +1690,18 @@ describe('SOCGO AI CEO 2.0 — Step 08/48 (Idempotency, Quota, Incidents, Reconc
       expect(prematureRetry.status).toBe(409);
       expect(prematureRetry.body.error?.code).toBe('RECONCILIATION_REQUIRED');
 
-      // Step 3: Director reconciles confirmed_not_sent
+      // Step 3: Director reconciles confirmed_not_sent with structured provider proof
       const recRes = await request(app)
         .post(`/api/incidents/${incidentId}/reconcile`)
         .set('Authorization', `Bearer ${dirToken}`)
         .send({
           decision: 'confirmed_not_sent',
           note: 'Đã mở Fanpage Socgo xác nhận bài chưa lên bảng tin.',
+          evidence: {
+            evidence_type: 'provider_dashboard_check',
+            provider_check_ref: 'fb-page-103234235617073-feed-checked-absent',
+            checked_at: '2026-12-20T10:10:00Z',
+          },
         });
       expect(recRes.status).toBe(200);
       expect(recRes.body.data.incident.incident_status).toBe('reconciled_not_sent');
@@ -1683,7 +1715,7 @@ describe('SOCGO AI CEO 2.0 — Step 08/48 (Idempotency, Quota, Incidents, Reconc
       expect(emergRetry.status).toBe(409);
       expect(emergRetry.body.error?.code).toBe('EMERGENCY_STOP_ACTIVE');
 
-      // Step 5: Emergency Stop cleared -> authorize-retry passes Policy + Approval check & logs audit!
+      // Step 5: Emergency Stop cleared -> authorize-retry passes live Policy + Approval check & logs audit!
       currentEmergState = 'inactive';
       const authRes = await request(app)
         .post(`/api/incidents/${incidentId}/authorize-retry`)
@@ -1691,6 +1723,8 @@ describe('SOCGO AI CEO 2.0 — Step 08/48 (Idempotency, Quota, Incidents, Reconc
         .send({ note: 'Đủ điều kiện chạy lại an toàn.' });
       expect(authRes.status).toBe(200);
       expect(authRes.body.data.incident.incident_status).toBe('retry_approved');
+      const retryGrantId = authRes.body.data.retry_grant_id as string;
+      expect(retryGrantId).toBeTruthy();
 
       // Audit log now has 3 immutable entries: created -> reconciled_not_sent -> retry_authorized
       const detAfterAuth = await getIncidentDetail(config.defaultCompanyId, incidentId);
@@ -1700,7 +1734,7 @@ describe('SOCGO AI CEO 2.0 — Step 08/48 (Idempotency, Quota, Incidents, Reconc
         'retry_authorized',
       ]);
 
-      // Step 6: Execute authorized retry ONCE under same idempotency key -> succeeds!
+      // Step 6: Execute authorized retry ONCE using the single-use grant under same idempotency key -> succeeds!
       const retryOut = await runControlledExternalExecution({
         companyId: config.defaultCompanyId,
         action: 'facebook.publish_page',
@@ -1714,7 +1748,7 @@ describe('SOCGO AI CEO 2.0 — Step 08/48 (Idempotency, Quota, Incidents, Reconc
         entityId: fbPostId,
         businessRunKey: `fb_post:${fbPostId}`,
         workerId: 'fb-worker-retry-2',
-        allowAuthorizedRetry: true,
+        retryGrantId,
         fromCachedResult: (c) => ({ postId: String(c.postId || '') }),
         toSuccessMeta: (r) => ({ externalId: r.postId, payload: r }),
         execute: async () => {
@@ -1753,6 +1787,11 @@ describe('SOCGO AI CEO 2.0 — Step 08/48 (Idempotency, Quota, Incidents, Reconc
           decision: 'confirmed_sent',
           note: 'Đã kiểm tra hộp thư gửi: email đã tới khách.',
           external_id: '<verified-sent-123@socgo.test>',
+          evidence: {
+            evidence_type: 'provider_delivery_log',
+            provider_check_ref: 'smtp-sent-folder-verified-123',
+            checked_at: '2026-12-20T10:15:00Z',
+          },
         });
       expect(recSentRes.status).toBe(200);
       expect(recSentRes.body.data.incident.incident_status).toBe('reconciled_sent');
@@ -1776,6 +1815,8 @@ describe('SOCGO AI CEO 2.0 — Step 08/48 (Idempotency, Quota, Incidents, Reconc
     } finally {
       poolSpy.mockRestore();
       emergSpy.mockRestore();
+      getFbPostSpy.mockRestore();
+      getFbAccSpy.mockRestore();
       await harness.pg.close();
       fs.rmSync(pgDir, { recursive: true, force: true });
       (config as { databaseUrl: string }).databaseUrl = prevDbUrl;

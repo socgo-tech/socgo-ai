@@ -18,6 +18,7 @@ import type {
   ExecutionIncidentRecord,
   ExecutionIncidentStatus,
   ExecutionIncidentSummary,
+  ReconciliationEvidenceType,
 } from '@/types';
 
 const STATUS_LABELS: Record<ExecutionIncidentStatus, { label: string; cls: string }> = {
@@ -77,6 +78,8 @@ export function ExecutionIncidentsPanel() {
   const [detailById, setDetailById] = useState<Record<string, ExecutionIncidentDetail>>({});
   const [detailLoadingId, setDetailLoadingId] = useState<string | null>(null);
   const [noteById, setNoteById] = useState<Record<string, string>>({});
+  const [evidenceTypeById, setEvidenceTypeById] = useState<Record<string, ReconciliationEvidenceType>>({});
+  const [providerRefById, setProviderRefById] = useState<Record<string, string>>({});
   const [externalIdById, setExternalIdById] = useState<Record<string, string>>({});
   const [resultUrlById, setResultUrlById] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -135,11 +138,27 @@ export function ExecutionIncidentsPanel() {
       showToast('Vui lòng nhập ghi chú xác minh trước khi đối soát sự cố.');
       return;
     }
+    const evType: ReconciliationEvidenceType = evidenceTypeById[inc.id] || 'provider_dashboard_check';
+    const providerRef = (providerRefById[inc.id] || '').trim();
+    if (decision !== 'cancel' && providerRef.length < 3) {
+      showToast('Vui lòng nhập mã tham chiếu / bằng chứng kiểm tra từ nhà cung cấp (>= 3 ký tự).');
+      return;
+    }
     setBusyId(inc.id);
     try {
       await api.reconcileExecutionIncident(inc.id, {
         decision,
         note,
+        ...(decision !== 'cancel'
+          ? {
+              evidence: {
+                evidence_type: evType,
+                provider_check_ref: providerRef,
+                checked_at: new Date().toISOString(),
+                summary: note,
+              },
+            }
+          : {}),
         external_id: (externalIdById[inc.id] || '').trim() || undefined,
         result_url: (resultUrlById[inc.id] || '').trim() || undefined,
       });
@@ -147,8 +166,8 @@ export function ExecutionIncidentsPanel() {
         decision === 'confirmed_sent'
           ? 'Đã xác nhận gửi thành công và đóng sự cố (không gửi lại).'
           : decision === 'confirmed_not_sent'
-            ? 'Đã xác nhận chưa gửi thành công — có thể xem xét cấp phép thực thi lại.'
-            : 'Đã hủy sự cố.'
+            ? 'Đã xác nhận chưa gửi thành công có bằng chứng — có thể xem xét cấp phép thực thi lại.'
+            : 'Đã hủy sự cố vĩnh viễn.'
       );
       await Promise.all([loadList(), loadDetail(inc.id)]);
     } catch (err) {
@@ -165,10 +184,26 @@ export function ExecutionIncidentsPanel() {
         inc.id,
         (noteById[inc.id] || '').trim() || undefined
       );
-      showToast('Đã cấp phép thực thi lại và ghi nhận audit log.');
+      showToast('Đã cấp quyền thực thi lại 1 lượt (single-use grant) và ghi nhận audit log.');
       await Promise.all([loadList(), loadDetail(inc.id)]);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Không thể cấp phép thực thi lại.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleExecuteRetry = async (inc: ExecutionIncidentRecord) => {
+    setBusyId(inc.id);
+    try {
+      const res = await api.executeAuthorizedIncidentRetry(
+        inc.id,
+        (noteById[inc.id] || '').trim() || undefined
+      );
+      showToast(`Đã thực thi lại thành công ở lượt #${res.attempt_no} (trạng thái: ${res.status}).`);
+      await Promise.all([loadList(), loadDetail(inc.id)]);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Thực thi lại thất bại.');
     } finally {
       setBusyId(null);
     }
@@ -261,6 +296,7 @@ export function ExecutionIncidentsPanel() {
               const isBusy = busyId === inc.id;
               const canReconcile = inc.incident_status === 'open';
               const canAuthorizeRetry = inc.incident_status === 'reconciled_not_sent';
+              const canExecuteRetry = inc.incident_status === 'retry_approved';
 
               return (
                 <div
@@ -417,7 +453,7 @@ export function ExecutionIncidentsPanel() {
                           )}
 
                           {/* Director Reconciliation & Retry Controls */}
-                          {(canReconcile || canAuthorizeRetry) && (
+                          {(canReconcile || canAuthorizeRetry || canExecuteRetry) && (
                             <div
                               style={{
                                 display: 'flex',
@@ -430,8 +466,10 @@ export function ExecutionIncidentsPanel() {
                             >
                               <div className="tiny" style={{ fontWeight: 600 }}>
                                 {canReconcile
-                                  ? 'Bước 1: Đối soát kết quả thực tế (Bắt buộc trước khi cho chạy lại)'
-                                  : 'Bước 2: Cấp phép thực thi lại (Kiểm tra Policy Engine, Phê duyệt & Dừng khẩn cấp)'}
+                                  ? 'Bước 1: Đối soát có bằng chứng nhà cung cấp (Bắt buộc trước khi cấp quyền chạy lại)'
+                                  : canAuthorizeRetry
+                                    ? 'Bước 2: Cấp quyền thực thi lại 1 lượt (Kiểm tra Snapshot sống, Policy, Phê duyệt, Tạm dừng & Dừng khẩn cấp)'
+                                    : 'Bước 3: Thực thi lại có kiểm soát phía máy chủ (Single-use Server Grant)'}
                               </div>
                               <input
                                 className="field"
@@ -443,6 +481,37 @@ export function ExecutionIncidentsPanel() {
                               />
                               {canReconcile && (
                                 <div className="row wrap" style={{ gap: 8 }}>
+                                  <select
+                                    className="field"
+                                    style={{ flex: '1 1 200px' }}
+                                    value={evidenceTypeById[inc.id] || 'provider_dashboard_check'}
+                                    onChange={(e) =>
+                                      setEvidenceTypeById((prev) => ({
+                                        ...prev,
+                                        [inc.id]: e.target.value as ReconciliationEvidenceType,
+                                      }))
+                                    }
+                                  >
+                                    <option value="provider_dashboard_check">Kiểm tra trực tiếp trang/kênh (Dashboard)</option>
+                                    <option value="provider_delivery_log">Nhật ký gửi của nhà cung cấp (Delivery Log)</option>
+                                    <option value="provider_message_id">Mã tin/bài từ nhà cung cấp (Message/Post ID)</option>
+                                    <option value="provider_api_404">API nhà cung cấp xác nhận không tồn tại (404)</option>
+                                    <option value="provider_status_query">Truy vấn trạng thái từ nhà cung cấp</option>
+                                    <option value="smtp_dsn_bounce">Phản hồi SMTP DSN / Bounce</option>
+                                    <option value="browser_page_audit">Kiểm tra lịch sử đăng trên nhóm/Fanpage</option>
+                                  </select>
+                                  <input
+                                    className="field"
+                                    style={{ flex: '1 1 220px' }}
+                                    placeholder="Mã tham chiếu/log xác minh nhà cung cấp (bắt buộc)..."
+                                    value={providerRefById[inc.id] || ''}
+                                    onChange={(e) =>
+                                      setProviderRefById((prev) => ({
+                                        ...prev,
+                                        [inc.id]: e.target.value,
+                                      }))
+                                    }
+                                  />
                                   <input
                                     className="field"
                                     style={{ flex: '1 1 180px' }}
@@ -509,7 +578,18 @@ export function ExecutionIncidentsPanel() {
                                     onClick={() => void handleAuthorizeRetry(inc)}
                                   >
                                     <RotateCcw style={{ width: 14, height: 14 }} />
-                                    <span>Cho phép thực thi lại</span>
+                                    <span>Cấp quyền thực thi lại (1 lượt)</span>
+                                  </button>
+                                )}
+                                {canExecuteRetry && (
+                                  <button
+                                    type="button"
+                                    className="btn sm primary"
+                                    disabled={isBusy}
+                                    onClick={() => void handleExecuteRetry(inc)}
+                                  >
+                                    <RotateCcw style={{ width: 14, height: 14 }} />
+                                    <span>Thực thi lại ngay (Server-side)</span>
                                   </button>
                                 )}
                               </div>

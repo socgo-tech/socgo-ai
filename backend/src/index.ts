@@ -38,7 +38,10 @@ import { templateRouter } from './templates/templateRouter.js';
 import { assetRouter } from './assets/assetRouter.js';
 import { emergencyRouter } from './emergency/emergencyRouter.js';
 import { incidentRouter } from './execution/incidentRouter.js';
-import { recoverStaleExecutingSlots } from './execution/idempotencyEngine.js';
+import {
+  recoverStaleExecutingSlots,
+  startExecutionRecoverySweeper,
+} from './execution/idempotencyEngine.js';
 import { handleGetFullHealth, systemTestsRouter } from './health/healthRouter.js';
 import { startDailySelfTestScheduler } from './health/healthService.js';
 import { startCeoMemoryScheduler } from './memory/ceoMemoryService.js';
@@ -275,7 +278,7 @@ async function bootstrap() {
 
   warnInsecureConfig(logWarn);
   await runMigrations();
-  await recoverStaleExecutingSlots(config.defaultCompanyId).catch((err) => {
+  await recoverStaleExecutingSlots(undefined).catch((err) => {
     logWarn('Khôi phục phiên thực thi đang dở khi khởi động gặp lỗi', {
       error: err instanceof Error ? err.message : String(err),
     });
@@ -286,6 +289,7 @@ async function bootstrap() {
       mode: repo.mode,
       corsOrigin: config.corsOrigin,
     });
+    startExecutionRecoverySweeper(30_000);
     startZaloScheduler();
     startEmailScheduler();
     startFacebookPublisher();

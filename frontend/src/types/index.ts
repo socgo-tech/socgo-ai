@@ -1667,6 +1667,23 @@ export type ExecutionIncidentStatus =
   | 'resolved'
   | 'cancelled';
 
+export type ReconciliationEvidenceType =
+  | 'provider_delivery_log'
+  | 'provider_message_id'
+  | 'provider_dashboard_check'
+  | 'provider_api_404'
+  | 'provider_status_query'
+  | 'smtp_dsn_bounce'
+  | 'browser_page_audit';
+
+export interface ReconciliationEvidencePayload {
+  evidence_type: ReconciliationEvidenceType;
+  provider_check_ref: string;
+  checked_at: string;
+  summary?: string;
+  provider_status?: string;
+}
+
 export interface ExecutionIdempotencyRecord {
   id: string;
   company_id: string;
@@ -1682,6 +1699,8 @@ export interface ExecutionIdempotencyRecord {
   entity_type: string;
   entity_id: string;
   status: ExecutionLifecycleState;
+  execution_generation?: number;
+  is_cancelled?: boolean;
   attempt_no: number;
   worker_id: string;
   lease_expires_at: string | null;

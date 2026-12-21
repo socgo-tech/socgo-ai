@@ -451,6 +451,8 @@ export async function publishYouTube(
       workerId?: string;
       leaseTtlMs?: number;
       quota?: ExecutionQuotaRules;
+      retryGrantId?: string;
+      retryGrantToken?: string;
       allowAuthorizedRetry?: boolean;
       uploadOverride?: () => Promise<PublishResult>;
     };
@@ -458,8 +460,19 @@ export async function publishYouTube(
 ): Promise<PublishResult> {
   const gate = await enforceVideoPublishPolicy('youtube', acc, post, policyContext);
   const execCtrl = policyContext?.executionControl;
-  if (gate.simulated && !execCtrl?.uploadOverride) return gate.simulated;
+  if (gate.simulated && !execCtrl?.uploadOverride && !execCtrl?.retryGrantId) return gate.simulated;
   const executedDigest = gate.executedDigest;
+  const derivedAccountLimit =
+    typeof acc.daily_post_limit === 'number' && Number.isFinite(acc.daily_post_limit)
+      ? acc.daily_post_limit
+      : undefined;
+  const effectiveQuota: ExecutionQuotaRules | undefined =
+    execCtrl?.quota || derivedAccountLimit !== undefined
+      ? {
+          ...(derivedAccountLimit !== undefined ? { accountDailyLimit: derivedAccountLimit } : {}),
+          ...(execCtrl?.quota || {}),
+        }
+      : undefined;
 
   return runControlledExternalExecution<PublishResult>({
     companyId: acc.company_id || config.defaultCompanyId,
@@ -472,10 +485,12 @@ export async function publishYouTube(
     approvalDigest: executedDigest,
     entityType: 'social_post',
     entityId: post.id,
-    businessRunKey: execCtrl?.businessRunKey || `post:${post.id}`,
+    businessRunKey: execCtrl?.businessRunKey || `social_post:youtube:${post.id}`,
     workerId: execCtrl?.workerId || 'youtube-publisher',
     leaseTtlMs: execCtrl?.leaseTtlMs,
-    quota: execCtrl?.quota,
+    quota: effectiveQuota,
+    retryGrantId: execCtrl?.retryGrantId,
+    retryGrantToken: execCtrl?.retryGrantToken,
     allowAuthorizedRetry: execCtrl?.allowAuthorizedRetry,
     fromCachedResult: (cached, rec) => ({
       done: cached.done !== false,
@@ -490,6 +505,7 @@ export async function publishYouTube(
       payload: res as unknown as Record<string, unknown>,
     }),
     execute: async () => {
+      if (gate.simulated && !execCtrl?.uploadOverride) return gate.simulated;
       if (execCtrl?.uploadOverride) {
         const res = await execCtrl.uploadOverride();
         return { ...res, executed_digest: res.executed_digest || executedDigest };
@@ -685,6 +701,8 @@ export async function publishTikTok(
       workerId?: string;
       leaseTtlMs?: number;
       quota?: ExecutionQuotaRules;
+      retryGrantId?: string;
+      retryGrantToken?: string;
       allowAuthorizedRetry?: boolean;
       uploadOverride?: () => Promise<PublishResult>;
     };
@@ -692,8 +710,19 @@ export async function publishTikTok(
 ): Promise<PublishResult> {
   const gate = await enforceVideoPublishPolicy('tiktok', acc, post, policyContext);
   const execCtrl = policyContext?.executionControl;
-  if (gate.simulated && !execCtrl?.uploadOverride) return gate.simulated;
+  if (gate.simulated && !execCtrl?.uploadOverride && !execCtrl?.retryGrantId) return gate.simulated;
   const executedDigest = gate.executedDigest;
+  const derivedAccountLimit =
+    typeof acc.daily_post_limit === 'number' && Number.isFinite(acc.daily_post_limit)
+      ? acc.daily_post_limit
+      : undefined;
+  const effectiveQuota: ExecutionQuotaRules | undefined =
+    execCtrl?.quota || derivedAccountLimit !== undefined
+      ? {
+          ...(derivedAccountLimit !== undefined ? { accountDailyLimit: derivedAccountLimit } : {}),
+          ...(execCtrl?.quota || {}),
+        }
+      : undefined;
 
   return runControlledExternalExecution<PublishResult>({
     companyId: acc.company_id || config.defaultCompanyId,
@@ -706,10 +735,12 @@ export async function publishTikTok(
     approvalDigest: executedDigest,
     entityType: 'social_post',
     entityId: post.id,
-    businessRunKey: execCtrl?.businessRunKey || `post:${post.id}`,
+    businessRunKey: execCtrl?.businessRunKey || `social_post:tiktok:${post.id}`,
     workerId: execCtrl?.workerId || 'tiktok-publisher',
     leaseTtlMs: execCtrl?.leaseTtlMs,
-    quota: execCtrl?.quota,
+    quota: effectiveQuota,
+    retryGrantId: execCtrl?.retryGrantId,
+    retryGrantToken: execCtrl?.retryGrantToken,
     allowAuthorizedRetry: execCtrl?.allowAuthorizedRetry,
     fromCachedResult: (cached, rec) => ({
       done: Boolean(cached.done),
@@ -724,6 +755,7 @@ export async function publishTikTok(
       payload: res as unknown as Record<string, unknown>,
     }),
     execute: async () => {
+      if (gate.simulated && !execCtrl?.uploadOverride) return gate.simulated;
       if (execCtrl?.uploadOverride) {
         const res = await execCtrl.uploadOverride();
         return { ...res, executed_digest: res.executed_digest || executedDigest };
@@ -902,10 +934,10 @@ export async function publishDue(platform: VideoPlatform): Promise<void> {
         approvalStatus: 'none' as const,
         approvalId: post.approval_id ?? null,
         executionControl: {
-          businessRunKey: `video_post:${platform}:${post.id}`,
+          businessRunKey: `social_post:${platform}:${post.id}`,
           workerId: `${platform}-scheduler`,
           quota: {
-            accountDailyLimit: acc.daily_post_limit || 5,
+            accountDailyLimit: acc.daily_post_limit,
           },
         },
       };

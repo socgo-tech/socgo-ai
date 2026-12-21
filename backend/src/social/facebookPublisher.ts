@@ -91,6 +91,10 @@ export function resumeFacebookWorker(): void {
   logInfo('Facebook publishing worker resumed');
 }
 
+export function isFacebookWorkerPaused(): boolean {
+  return workerPaused;
+}
+
 export function getFacebookWorkerStatus() {
   return {
     paused: workerPaused,
@@ -261,6 +265,8 @@ export async function publishToPage(
       workerId?: string;
       leaseTtlMs?: number;
       quota?: ExecutionQuotaRules;
+      retryGrantId?: string;
+      retryGrantToken?: string;
       allowAuthorizedRetry?: boolean;
       runMockAdapter?: boolean;
     };
@@ -284,6 +290,11 @@ export async function publishToPage(
   if (acc.enabled === false) {
     throw new FacebookApiError(
       'Chặn đăng Facebook theo chính sách Backend (PERMISSION_REVOKED): Fanpage đang bị tắt/thu hồi quyền đăng.',
+    );
+  }
+  if (acc.connection_status === 'PAUSED' || isFacebookWorkerPaused()) {
+    throw new FacebookApiError(
+      'Chặn đăng Facebook (CHANNEL_PAUSED): Kênh/Fanpage Facebook đang ở trạng thái tạm dừng.',
     );
   }
 
@@ -357,7 +368,7 @@ export async function publishToPage(
   }
   const executedDigest = computeExecutionSnapshotDigest(currentSnapshot);
   const execCtrl = policyContext?.executionControl;
-  if (guard.decision === 'SIMULATED' && !execCtrl?.runMockAdapter) {
+  if (guard.decision === 'SIMULATED' && !execCtrl?.runMockAdapter && !execCtrl?.retryGrantId) {
     return {
       id: `sim_fb_post_${guard.trace_id}`,
       url: '',
@@ -366,6 +377,18 @@ export async function publishToPage(
       executed_digest: executedDigest,
     };
   }
+
+  const derivedAccountLimit =
+    typeof acc.daily_post_limit === 'number' && Number.isFinite(acc.daily_post_limit)
+      ? acc.daily_post_limit
+      : undefined;
+  const effectiveQuota: ExecutionQuotaRules | undefined =
+    execCtrl?.quota || derivedAccountLimit !== undefined
+      ? {
+          ...(derivedAccountLimit !== undefined ? { accountDailyLimit: derivedAccountLimit } : {}),
+          ...(execCtrl?.quota || {}),
+        }
+      : undefined;
 
   return runControlledExternalExecution({
     companyId: ownerCompanyId,
@@ -378,12 +401,25 @@ export async function publishToPage(
     approvalDigest: executedDigest,
     entityType: 'social_post',
     entityId: post.id,
-    businessRunKey: execCtrl?.businessRunKey || `post:${post.id}`,
+    businessRunKey: execCtrl?.businessRunKey || `social_post:facebook:${post.id}`,
     workerId: execCtrl?.workerId || 'facebook-publisher',
     leaseTtlMs: execCtrl?.leaseTtlMs,
-    quota: execCtrl?.quota,
+    quota: effectiveQuota,
+    retryGrantId: execCtrl?.retryGrantId,
+    retryGrantToken: execCtrl?.retryGrantToken,
     allowAuthorizedRetry: execCtrl?.allowAuthorizedRetry,
     emergencyStopStateOverride: emergencyRes.state,
+    reverifyBeforeSend: async () => {
+      if (isFacebookWorkerPaused() || acc.connection_status === 'PAUSED' || acc.enabled === false) {
+        return {
+          ok: false,
+          code: 'CHANNEL_PAUSED',
+          message: 'Kênh/Fanpage Facebook vừa chuyển sang trạng thái tạm dừng ngay trước lúc đăng.',
+          statusCode: 409,
+        };
+      }
+      return { ok: true };
+    },
     fromCachedResult: (cached, rec) => ({
       id: String(cached.id || rec.external_id || ''),
       url: String(cached.url || cached.permalink_url || rec.result_url || ''),
@@ -397,6 +433,15 @@ export async function publishToPage(
       payload: res as unknown as Record<string, unknown>,
     }),
     execute: async () => {
+      if (guard.decision === 'SIMULATED' && !execCtrl?.runMockAdapter) {
+        return {
+          id: `sim_fb_post_${guard.trace_id}`,
+          url: '',
+          permalink_url: '',
+          visibility_verified: false,
+          executed_digest: executedDigest,
+        };
+      }
       const token = clientOverride ? 'override_token' : getDecryptedPageToken(acc);
       const pageId = String(acc.platform_account_id || '').trim();
       if (!pageId) {
@@ -602,7 +647,7 @@ export async function executeLockedFacebookPublish(params: {
       approvalStatus: 'none',
       approvalId: post.approval_id ?? null,
       executionControl: {
-        businessRunKey: `fb_post:${post.id}`,
+        businessRunKey: `social_post:facebook:${post.id}`,
         workerId: params.actorName ? `director:${params.actorName}` : 'facebook-scheduler',
         quota: {
           accountDailyLimit: dailyLimit,

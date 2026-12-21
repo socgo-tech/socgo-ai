@@ -702,6 +702,11 @@ emailRouter.post('/inbox/:id/send', async (req, res, next) => {
       trackClicks: true,
     });
 
+    const replyOccHash = crypto
+      .createHash('sha256')
+      .update(`${thread.id}|${thread.last_message_id || ''}|${content}`)
+      .digest('hex')
+      .slice(0, 16);
     const sent = await sendAccountEmail({
       account: acc,
       to: thread.contact_email,
@@ -712,7 +717,16 @@ emailRouter.post('/inbox/:id/send', async (req, res, next) => {
       policyContext: {
         entryPoint: 'manual_api',
         action: 'email.manual_send',
+        entityType: 'email_thread',
+        entityId: thread.id,
         subject: buildDirectorSubject(req.user, config.defaultCompanyId) ?? undefined,
+        executionControl: {
+          businessRunKey: `email_manual_reply:${thread.id}:occ:${replyOccHash}`,
+          workerId: `director:${req.user?.id || 'manual'}`,
+          quota: {
+            accountDailyLimit: acc.daily_limit,
+          },
+        },
       },
     });
 

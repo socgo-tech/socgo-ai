@@ -1303,7 +1303,12 @@ zaloRouter.post('/inbox/:id/send-reply', async (req, res, next) => {
       computedMentions.sort((a, b) => a.pos - b.pos);
     }
 
-    // Director directly approved sending from Inbox -> pass server-verified req.user subject
+    // Director directly approved sending from Inbox -> pass server-verified req.user subject + deterministic occurrence key
+    const zaloOccHash = crypto
+      .createHash('sha256')
+      .update(`${conv.id}|${conv.last_message_at || ''}|${text}|${safeAttachments.map((a) => a.url).join(',')}`)
+      .digest('hex')
+      .slice(0, 16);
     const sentRes = await zaloPersonalService.sendMessage(acc.id, conv.peer_id, {
       content: text,
       isGroup: conv.conversation_type === 'GROUP',
@@ -1311,7 +1316,19 @@ zaloRouter.post('/inbox/:id/send-reply', async (req, res, next) => {
       mentions: computedMentions,
       policyContext: {
         entryPoint: 'manual_api',
+        entityType: 'zalo_conversation',
+        entityId: conv.id,
         subject: buildDirectorSubject(req.user, config.defaultCompanyId) ?? undefined,
+        executionControl: {
+          businessRunKey: `zalo_manual:${conv.id}:occ:${zaloOccHash}`,
+          workerId: `director:${req.user?.id || 'manual'}`,
+          quota: {
+            accountDailyLimit:
+              conv.conversation_type === 'GROUP'
+                ? acc.daily_group_post_limit
+                : acc.daily_stranger_limit,
+          },
+        },
       },
     });
     const sentMsgId = extractSentMsgId(sentRes?.res);
