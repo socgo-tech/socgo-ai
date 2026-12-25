@@ -77,3 +77,29 @@
 ## 4. Kết luận
 - Hai mục tiêu kỹ thuật giới hạn `K01` và `K02` đã có bằng chứng TDD Semantic RED → GREEN, 19/19 file test (`233 PASS | 6 SKIPPED | 0 FAIL`) và build/typecheck cả 3 khối exit 0.
 - **Chưa đóng B08, chưa mở B09:** **`B08.7 LOCAL FIX CANDIDATE / H08 BLOCKED / B09 BLOCKED / 7/48=14.58%`**.
+
+---
+
+## 5. Bổ sung Kiểm chứng B08.7b (`K01-2` CAS-to-COMMIT + `useTestNow` SQL Parity & `K02-2` Direct Grants / `076`)
+
+Sau phiên review mã nguồn B08.7 trên `85194648`, em đã thực hiện kiểm chứng tái hiện thực tế 5 yêu cầu P1:
+
+1. **K01 (`K01-2`) — Khe giữa final CAS và `COMMIT` & nhánh SQL production (`!useTestNow`):**
+   - **Tái hiện RED trên `85194648`:**
+     - Phần A (rollover *sau `postLocks`* ngay tại câu SQL final CAS production): `85194648` **đã chặn đúng** (`casRes.rowCount === 0`, `QUOTA_WINDOW_ROLLED_OVER`, `0` reservation, `0` counter).
+     - Phần B (rollover ngày VN `2026-12-25 23:59:59 → 2026-12-26 00:00:01` xảy ra **sau khi final CAS trả 1 dòng nhưng trước `COMMIT`**): tái hiện **RED thật** (`postCasDayRes.ok === true`, `committedCount === 1`, lưu nhầm reservation `2026-12-25` & `used_count = 1`).
+   - **Khắc phục & GREEN:**
+     - Đồng bộ SQL predicate ngày/tháng VN (`to_char($11::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh', ...)`) cho nhánh `useTestNow` trong final CAS để đạt 100% test/production SQL parity.
+     - Bổ sung bước kiểm tra lại đồng hồ DB có thẩm quyền (`resolvePgNowMs`) ngay sau final CAS trước `COMMIT` -> khi phát hiện chuyển ngày/tháng VN giữa CAS và `COMMIT`, lập tức **`ROLLBACK`** và trả `409 QUOTA_WINDOW_ROLLED_OVER` (`committedCount === 0`, `reservations === 0`, `used_count(Day1) === 0`, `used_count(Day2) === 0` — phủ cả mốc ngày lẫn mốc tháng `31/12 → 01/01`).
+     - Bổ sung kiểm chứng phần D (rollover xảy ra *sau `COMMIT`*, ngay trước gọi transport ngoài): **Step 4c (`verifyActiveExecutionLease`)** bắt `QUOTA_WINDOW_ROLLED_OVER`, `abortPreSend` hoàn sạch reservation `2026-12-25` về `used_count = 0`, `0` mock transport calls (đồng thời khẳng định minh bạch: DB `COMMIT` và external provider HTTP dispatch không thể atomic).
+2. **K02 (`K02-2`) — Direct `DELETE`/`TRUNCATE` grants, `execution_incident_audit_logs` & `SET ROLE`:**
+   - **Tái hiện RED trên `85194648` (`075`):** Quyền `DELETE`/`TRUNCATE` cấp trực tiếp cho role non-superuser non-owner vẫn giữ nguyên `true` sau `075` (vì `075` mới chạy `REVOKE ... FROM PUBLIC`), và `execution_incident_audit_logs` chưa có trigger bất biến riêng.
+   - **Khắc phục & GREEN (`backend/db/076_step08_7b_commit_and_grants.sql` — strictly additive, idempotent, không sửa `075`):**
+     - Lắp trigger `BEFORE UPDATE OR DELETE` + `BEFORE TRUNCATE` (`INCIDENT_AUDIT_IMMUTABLE`) trên `public.execution_incident_audit_logs`.
+     - Chạy khối `DO $$` thu hồi trực tiếp `DELETE, TRUNCATE` trên cả 3 bảng append-only (`execution_attempt_history`, `execution_reconciliation_evidences`, `execution_incident_audit_logs`) khỏi `PUBLIC` và **mọi role non-superuser không phải chủ bảng**.
+     - `K02-2` xác nhận `has_table_privilege = false` toàn bộ 6 cờ `DELETE`/`TRUNCATE`, chặn `UPDATE`/`DELETE`/`TRUNCATE` ngay cả khi cấp lại quyền, và chặn leo thang `SET ROLE postgres` (`permission denied`).
+3. **Kết quả Regression & Build sau B08.7b (local, 0 push/merge/deploy):**
+   - **Full Vitest (`cd backend; npm test`):** **19/19 file PASS — 235 passed | 6 skipped (241) | 0 failed** (`Duration: 984.71s`; 0 assertion bị hạ).
+   - **Build & Typecheck 3 khối:** `backend_tsc=0 backend_build=0 worker_tsc=0 worker_build=0 frontend_tsc=0 frontend_build=0`.
+   - **PostgreSQL 16 TCP thật (Yêu cầu 5 / Gate H08):** **BLOCKED** trên host Windows local (`psql`/`postgres`/`pg_ctl`/`docker`/`podman` MISSING; harness `pg16_multiprocess_contention.mjs` đã nối `076`, preflight fail-closed `exit 2`, 0 writes). Giữ nguyên trạng thái **`B08.7 LOCAL FIX CANDIDATE / H08 BLOCKED / B09 BLOCKED / 7/48=14.58%`**.
+

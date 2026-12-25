@@ -37,6 +37,7 @@ const MIGRATION_072_PATH = path.resolve(__dirname, '../db/072_step08_4_hardening
 const MIGRATION_073_PATH = path.resolve(__dirname, '../db/073_step08_5_hardening.sql');
 const MIGRATION_074_PATH = path.resolve(__dirname, '../db/074_step08_6_hardening.sql');
 const MIGRATION_075_PATH = path.resolve(__dirname, '../db/075_step08_7_hardening.sql');
+const MIGRATION_076_PATH = path.resolve(__dirname, '../db/076_step08_7b_commit_and_grants.sql');
 
 function readGitBlob(spec: string): string {
   return execFileSync('git', ['-C', REPO_ROOT, 'show', spec], { encoding: 'utf8' });
@@ -44,7 +45,7 @@ function readGitBlob(spec: string): string {
 
 async function createPgliteHarness(
   dataDir: string,
-  opts?: { stopAfterMigration?: '071' | '074' },
+  opts?: { stopAfterMigration?: '071' | '074' | '075' },
 ) {
   const pg = new PGlite(dataDir);
   await pg.exec(`
@@ -155,6 +156,9 @@ async function createPgliteHarness(
     await pg.exec(fs.readFileSync(MIGRATION_074_PATH, 'utf8'));
     if (opts?.stopAfterMigration !== '074' && fs.existsSync(MIGRATION_075_PATH)) {
       await pg.exec(fs.readFileSync(MIGRATION_075_PATH, 'utf8'));
+      if (opts?.stopAfterMigration !== '075' && fs.existsSync(MIGRATION_076_PATH)) {
+        await pg.exec(fs.readFileSync(MIGRATION_076_PATH, 'utf8'));
+      }
     }
   }
   await pg.query(
@@ -1004,5 +1008,441 @@ describe('Step 08.7/48 Bounded Final Gate Repair Suite (K01–K02)', () => {
       [staleSlot.record.id],
     );
     expect(staleHist.rows[0]?.status).toBe('unknown_result');
+  }, 90_000);
+
+  // ===========================================================================
+  // K01-2: Production SQL final-CAS window predicate proof + AFTER-CAS/BEFORE-COMMIT
+  //        daily & monthly VN rollover + POST-COMMIT Step 4c verifyActiveExecutionLease refund!
+  // ===========================================================================
+  it('K01-2: Production SQL final CAS rejects rollover occurring AFTER postLocks; rollover AFTER successful CAS but BEFORE COMMIT rolls back (0 committed reservation/counter); post-COMMIT rollover is caught by Step 4c verifyActiveExecutionLease with exact refund & 0 dispatch', async () => {
+    const { pg, pool } = await createPgliteHarness(path.join(tmpDir, 'pg-k01-2'));
+    activePg = pg;
+    (config as { databaseUrl: string }).databaseUrl = 'postgres://pglite:isolated@127.0.0.1:5432/socgo_test';
+    vi.spyOn(emergencyService, 'readEmergencyStopState').mockResolvedValue({ state: 'inactive' });
+    vi.spyOn(pgClient, 'getPool').mockReturnValue(pool as unknown as ReturnType<typeof pgClient.getPool>);
+
+    const companyId = config.defaultCompanyId;
+    const preMidnightIso = '2026-12-25T16:59:59.000Z'; // 2026-12-25 23:59:59 VN
+    const preMidnightMs = new Date(preMidnightIso).getTime();
+    const postMidnightIso = '2026-12-25T17:00:01.000Z'; // 2026-12-26 00:00:01 VN
+    const oldDayWin = vnDayWindowKey(preMidnightMs); // 2026-12-25
+    const newDayWin = vnDayWindowKey(new Date(postMidnightIso).getTime()); // 2026-12-26
+
+    // Helper: synthetic PG client targeting PRODUCTION SQL branch (!useTestNow) with controllable phase flip:
+    // - phase='at_cas': preLock & postLocks stay at preIso, then SQL clock_timestamp() flips to postIso AT the final CAS UPDATE!
+    // - phase='after_cas_before_commit': preLock, postLocks, AND final CAS UPDATE all see preIso (so CAS returns rowCount=1!),
+    //   and clock_timestamp() flips to postIso IMMEDIATELY AFTER final CAS returns 1 row (before/at COMMIT)!
+    const makePrecisionWindowPool = (preIso: string, postIso: string, flipPhase: 'at_cas' | 'after_cas_before_commit') => {
+      let committedCount = 0;
+      let rolledBackCount = 0;
+      let casExecuted = false;
+      let casReturnedRow = false;
+      let prodCasSqlSawWindowPredicate = false;
+      const wrappedPool = {
+        getStats: () => ({
+          committedCount,
+          rolledBackCount,
+          casExecuted,
+          casReturnedRow,
+          prodCasSqlSawWindowPredicate,
+        }),
+        query: (sql: string, params?: unknown[]) => pool.query(sql, params),
+        connect: async () => {
+          const realClient = await pool.connect();
+          let flipped = false;
+          return {
+            query: async (sql: string, params?: unknown[]) => {
+              if (/^\s*COMMIT\s*$/i.test(sql)) {
+                committedCount += 1;
+                return realClient.query(sql, params);
+              }
+              if (/^\s*ROLLBACK\s*$/i.test(sql)) {
+                rolledBackCount += 1;
+                return realClient.query(sql, params);
+              }
+              // Detect production final conditional ledger CAS UPDATE!
+              const isFinalCas =
+                /UPDATE\s+public\.execution_idempotency_records/i.test(sql) &&
+                /quota_charged\s*=\s*CASE/i.test(sql);
+              if (isFinalCas) {
+                casExecuted = true;
+                if (/to_char\s*\(\s*clock_timestamp\(\)\s+AT\s+TIME\s+ZONE\s+'Asia\/Ho_Chi_Minh'/i.test(sql)) {
+                  prodCasSqlSawWindowPredicate = true;
+                }
+                if (flipPhase === 'at_cas') {
+                  flipped = true;
+                }
+                const activeIso = flipped ? postIso : preIso;
+                const rewritten = sql.replace(/clock_timestamp\(\)/gi, `'${activeIso}'::timestamptz`);
+                const res = await realClient.query(rewritten, params);
+                if (res.rowCount && res.rowCount > 0) {
+                  casReturnedRow = true;
+                }
+                if (flipPhase === 'after_cas_before_commit') {
+                  flipped = true; // Flip RIGHT AFTER CAS returned 1 row, BEFORE COMMIT!
+                }
+                return res;
+              }
+              if (/SELECT\s+clock_timestamp\(\)\s+AS\s+db_now/i.test(sql)) {
+                const activeIso = flipped ? postIso : preIso;
+                return { rows: [{ db_now: activeIso }], rowCount: 1 };
+              }
+              return realClient.query(sql, params);
+            },
+            release: () => realClient.release(),
+          } as unknown as PoolClient;
+        },
+      };
+      return wrappedPool;
+    };
+
+    // --- PART A: Production SQL final CAS catches rollover occurring AFTER postLocks passed, right AT CAS ---
+    const slotAtCas = await acquireExecutionSlot({
+      companyId,
+      action: 'facebook.publish_page',
+      channel: 'facebook',
+      senderAccountId: 'acc-k01-atcas',
+      targetId: '103234235617073',
+      approvalDigest: 'd-k01-atcas',
+      businessRunKey: 'k01:atcas:1',
+      workerId: 'w-k01-atcas',
+      leaseTtlMs: 60_000,
+      quota: { nowMs: preMidnightMs },
+    });
+    expect(slotAtCas.acquired).toBe(true);
+    if (!slotAtCas.acquired) return;
+
+    const atCasPool = makePrecisionWindowPool(preMidnightIso, postMidnightIso, 'at_cas');
+    vi.spyOn(pgClient, 'getPool').mockReturnValue(atCasPool as unknown as ReturnType<typeof pgClient.getPool>);
+    const atCasRes = await recheckLiveQuotaLimits({
+      companyId,
+      channel: 'facebook',
+      senderAccountId: 'acc-k01-atcas',
+      executionMode: 'real',
+      liveQuota: { accountDailyLimit: 1 }, // Production SQL branch (!useTestNow)!
+      idempotencyId: slotAtCas.record.id,
+      idempotencyKey: slotAtCas.record.idempotency_key,
+      attemptNo: slotAtCas.record.attempt_no,
+      executionGeneration: slotAtCas.record.execution_generation,
+      executionToken: slotAtCas.executionToken,
+      workerId: 'w-k01-atcas',
+    });
+    expect(atCasPool.getStats().casExecuted).toBe(true);
+    expect(atCasPool.getStats().prodCasSqlSawWindowPredicate).toBe(true);
+    expect(atCasPool.getStats().casReturnedRow).toBe(false);
+    expect(atCasPool.getStats().committedCount).toBe(0);
+    expect(atCasRes.ok).toBe(false);
+    if (!atCasRes.ok) {
+      expect(atCasRes.code).toBe('QUOTA_WINDOW_ROLLED_OVER');
+    }
+    vi.spyOn(pgClient, 'getPool').mockReturnValue(pool as unknown as ReturnType<typeof pgClient.getPool>);
+    const atCasSnap = await getQuotaCounterSnapshot({
+      companyId,
+      scopeType: 'account',
+      scopeKey: 'facebook:acc-k01-atcas',
+      windowKey: oldDayWin,
+    });
+    expect(atCasSnap.used_count).toBe(0);
+    const atCasResRows = await pg.query<{ id: string }>(
+      `SELECT id FROM public.execution_quota_reservations WHERE idempotency_id=$1`,
+      [slotAtCas.record.id],
+    );
+    expect(atCasResRows.rows.length).toBe(0);
+
+    // --- PART B: Rollover AFTER successful final CAS (casRes.rowCount === 1) but BEFORE COMMIT! (DAILY) ---
+    // RED on 85194648: recheckLiveQuotaLimits calls COMMIT unconditionally -> ok=true, committedCount=1,
+    //                  persisted 2026-12-25 reservation & used_count=1 even though clock is 2026-12-26!
+    // GREEN after fix: pre-COMMIT clock check rolls back -> ok=false, QUOTA_WINDOW_ROLLED_OVER, 0 commit, 0 reservation, 0 counter!
+    const slotPostCasDay = await acquireExecutionSlot({
+      companyId,
+      action: 'facebook.publish_page',
+      channel: 'facebook',
+      senderAccountId: 'acc-k01-postcas-day',
+      targetId: '103234235617073',
+      approvalDigest: 'd-k01-postcas-day',
+      businessRunKey: 'k01:postcas:day:1',
+      workerId: 'w-k01-postcas-day',
+      leaseTtlMs: 60_000,
+      quota: { nowMs: preMidnightMs },
+    });
+    expect(slotPostCasDay.acquired).toBe(true);
+    if (!slotPostCasDay.acquired) return;
+
+    const postCasDayPool = makePrecisionWindowPool(preMidnightIso, postMidnightIso, 'after_cas_before_commit');
+    vi.spyOn(pgClient, 'getPool').mockReturnValue(postCasDayPool as unknown as ReturnType<typeof pgClient.getPool>);
+    const postCasDayRes = await recheckLiveQuotaLimits({
+      companyId,
+      channel: 'facebook',
+      senderAccountId: 'acc-k01-postcas-day',
+      executionMode: 'real',
+      liveQuota: { accountDailyLimit: 1 }, // Production SQL branch (!useTestNow)!
+      idempotencyId: slotPostCasDay.record.id,
+      idempotencyKey: slotPostCasDay.record.idempotency_key,
+      attemptNo: slotPostCasDay.record.attempt_no,
+      executionGeneration: slotPostCasDay.record.execution_generation,
+      executionToken: slotPostCasDay.executionToken,
+      workerId: 'w-k01-postcas-day',
+    });
+    expect(postCasDayPool.getStats().casExecuted).toBe(true);
+    expect(postCasDayPool.getStats().casReturnedRow).toBe(true);
+    expect(postCasDayRes.ok).toBe(false);
+    if (!postCasDayRes.ok) {
+      expect(postCasDayRes.code).toBe('QUOTA_WINDOW_ROLLED_OVER');
+    }
+    expect(postCasDayPool.getStats().committedCount).toBe(0);
+    expect(postCasDayPool.getStats().rolledBackCount).toBeGreaterThanOrEqual(1);
+
+    vi.spyOn(pgClient, 'getPool').mockReturnValue(pool as unknown as ReturnType<typeof pgClient.getPool>);
+    const postCasOldSnap = await getQuotaCounterSnapshot({
+      companyId,
+      scopeType: 'account',
+      scopeKey: 'facebook:acc-k01-postcas-day',
+      windowKey: oldDayWin,
+    });
+    const postCasNewSnap = await getQuotaCounterSnapshot({
+      companyId,
+      scopeType: 'account',
+      scopeKey: 'facebook:acc-k01-postcas-day',
+      windowKey: newDayWin,
+    });
+    expect(postCasOldSnap.used_count).toBe(0);
+    expect(postCasNewSnap.used_count).toBe(0);
+    const postCasDayRows = await pg.query<{ id: string }>(
+      `SELECT id FROM public.execution_quota_reservations WHERE idempotency_id=$1`,
+      [slotPostCasDay.record.id],
+    );
+    expect(postCasDayRows.rows.length).toBe(0);
+
+    // --- PART C: Rollover AFTER successful final CAS but BEFORE COMMIT (MONTHLY budget boundary: Dec 31 -> Jan 1 VN) ---
+    const preMonthIso = '2026-12-31T16:59:59.000Z';
+    const postMonthIso = '2026-12-31T17:00:01.000Z';
+    const preMonthMs = new Date(preMonthIso).getTime();
+    const oldMonthWin = vnMonthWindowKey(preMonthMs);
+
+    const slotPostCasMon = await acquireExecutionSlot({
+      companyId,
+      action: 'facebook.publish_page',
+      channel: 'facebook',
+      senderAccountId: 'acc-k01-postcas-mon',
+      targetId: '103234235617073',
+      approvalDigest: 'd-k01-postcas-mon',
+      businessRunKey: 'k01:postcas:mon:1',
+      workerId: 'w-k01-postcas-mon',
+      leaseTtlMs: 60_000,
+      quota: { nowMs: preMonthMs },
+    });
+    expect(slotPostCasMon.acquired).toBe(true);
+    if (!slotPostCasMon.acquired) return;
+
+    const postCasMonPool = makePrecisionWindowPool(preMonthIso, postMonthIso, 'after_cas_before_commit');
+    vi.spyOn(pgClient, 'getPool').mockReturnValue(postCasMonPool as unknown as ReturnType<typeof pgClient.getPool>);
+    const postCasMonRes = await recheckLiveQuotaLimits({
+      companyId,
+      channel: 'facebook',
+      senderAccountId: 'acc-k01-postcas-mon',
+      executionMode: 'real',
+      liveQuota: { monthlyBudgetVnd: 100_000, estimatedCostVnd: 20_000 },
+      idempotencyId: slotPostCasMon.record.id,
+      idempotencyKey: slotPostCasMon.record.idempotency_key,
+      attemptNo: slotPostCasMon.record.attempt_no,
+      executionGeneration: slotPostCasMon.record.execution_generation,
+      executionToken: slotPostCasMon.executionToken,
+      workerId: 'w-k01-postcas-mon',
+    });
+    expect(postCasMonPool.getStats().casReturnedRow).toBe(true);
+    expect(postCasMonRes.ok).toBe(false);
+    if (!postCasMonRes.ok) {
+      expect(postCasMonRes.code).toBe('QUOTA_WINDOW_ROLLED_OVER');
+    }
+    expect(postCasMonPool.getStats().committedCount).toBe(0);
+    vi.spyOn(pgClient, 'getPool').mockReturnValue(pool as unknown as ReturnType<typeof pgClient.getPool>);
+    const postCasMonSnap = await getQuotaCounterSnapshot({
+      companyId,
+      scopeType: 'budget',
+      scopeKey: 'company',
+      windowKey: oldMonthWin,
+    });
+    expect(postCasMonSnap.used_budget_vnd).toBe(0);
+
+    // --- PART D: Rollover AFTER COMMIT (right before transport) -> Step 4c verifyActiveExecutionLease catches,
+    //             abortPreSend refunds committed Day-1 reservation to used_count=0, 0 mock transport calls! ---
+    const postCommitTransport = vi.fn().mockResolvedValue({ ok: true });
+    let recheckCommitted = false;
+    const postCommitPool = {
+      query: async (sql: string, params?: unknown[]) => {
+        if (recheckCommitted && /window_valid/i.test(sql) && Array.isArray(params) && params.length >= 8) {
+          // Simulate clock crossing midnight right AFTER recheckLiveQuotaLimits COMMITTED, right AT Step 4c!
+          return pool.query(sql, [...params.slice(0, 7), postMidnightIso]);
+        }
+        return pool.query(sql, params);
+      },
+      connect: () => pool.connect(),
+    };
+    vi.spyOn(pgClient, 'getPool').mockReturnValue(postCommitPool as unknown as ReturnType<typeof pgClient.getPool>);
+    await expect(
+      runControlledExternalExecution({
+        companyId,
+        action: 'facebook.publish_page',
+        channel: 'facebook',
+        senderAccountId: 'acc-k01-postcommit',
+        targetId: '103234235617073',
+        approvalDigest: 'd-k01-postcommit',
+        businessRunKey: 'k01:postcommit:1',
+        workerId: 'w-k01-postcommit',
+        leaseTtlMs: 60_000,
+        quota: { nowMs: preMidnightMs },
+        reverifyBeforeSend: async (slotRec, slotAuth) => {
+          const r = await recheckLiveQuotaLimits({
+            companyId,
+            channel: 'facebook',
+            senderAccountId: 'acc-k01-postcommit',
+            executionMode: 'real',
+            liveQuota: { accountDailyLimit: 2, nowMs: preMidnightMs },
+            idempotencyId: slotAuth?.idempotencyId ?? slotRec?.id,
+            idempotencyKey: slotAuth?.idempotencyKey ?? slotRec?.idempotency_key,
+            attemptNo: slotAuth?.attemptNo ?? slotRec?.attempt_no,
+            executionGeneration: slotAuth?.executionGeneration ?? slotRec?.execution_generation,
+            executionToken: slotAuth?.executionToken,
+            workerId: slotAuth?.workerId ?? slotRec?.worker_id,
+            nowMs: preMidnightMs,
+          });
+          if (r.ok) recheckCommitted = true;
+          return r;
+        },
+        fromCachedResult: () => ({ ok: true }),
+        toSuccessMeta: () => ({ externalId: 'fb-pc', payload: { ok: true } }),
+        execute: async () => postCommitTransport(),
+      }),
+    ).rejects.toMatchObject({ code: 'QUOTA_WINDOW_ROLLED_OVER' });
+    expect(recheckCommitted).toBe(true);
+    expect(postCommitTransport).toHaveBeenCalledTimes(0);
+
+    vi.spyOn(pgClient, 'getPool').mockReturnValue(pool as unknown as ReturnType<typeof pgClient.getPool>);
+    const postCommitSnap = await getQuotaCounterSnapshot({
+      companyId,
+      scopeType: 'account',
+      scopeKey: 'facebook:acc-k01-postcommit',
+      windowKey: oldDayWin,
+    });
+    expect(postCommitSnap.used_count).toBe(0);
+  }, 90_000);
+
+  // ===========================================================================
+  // K02-2: Direct DELETE/TRUNCATE grants revocation across non-superuser non-owner roles,
+  //        `execution_incident_audit_logs` immutability triggers, and `SET ROLE` escalation denial (PGlite SQL supplement)
+  // ===========================================================================
+  it('K02-2: Direct DELETE/TRUNCATE grants on append-only tables are revoked from non-superuser non-owner roles by 076; execution_incident_audit_logs blocks UPDATE/DELETE/TRUNCATE at trigger level; SET ROLE to owner denied', async () => {
+    const { pg, pool } = await createPgliteHarness(path.join(tmpDir, 'pg-k02-2'), {
+      stopAfterMigration: '075',
+    });
+    activePg = pg;
+    (config as { databaseUrl: string }).databaseUrl = 'postgres://pglite:isolated@127.0.0.1:5432/socgo_test';
+    vi.spyOn(pgClient, 'getPool').mockReturnValue(pool as unknown as ReturnType<typeof pgClient.getPool>);
+    vi.spyOn(emergencyService, 'readEmergencyStopState').mockResolvedValue({ state: 'inactive' });
+
+    const companyId = config.defaultCompanyId;
+
+    // Seed an incident + incident audit log row
+    const slot = await acquireExecutionSlot({
+      companyId,
+      action: 'facebook.publish_page',
+      channel: 'facebook',
+      senderAccountId: 'acc-k02-2',
+      targetId: '103234235617073',
+      approvalDigest: 'd-k02-2',
+      businessRunKey: 'k02:2:1',
+      workerId: 'w-k02-2',
+    });
+    expect(slot.acquired).toBe(true);
+    if (!slot.acquired) return;
+    const comp = await completeExecutionSlot({
+      companyId,
+      idempotencyKey: slot.record.idempotency_key,
+      executionToken: slot.executionToken,
+      executionGeneration: slot.record.execution_generation,
+      workerId: 'w-k02-2',
+      status: 'unknown_result',
+      errorCode: 'NET_TIMEOUT',
+    });
+    expect(comp.incidentId).toBeTruthy();
+    const auditBefore = await pg.query<{ id: string }>(
+      `SELECT id FROM public.execution_incident_audit_logs WHERE incident_id=$1`,
+      [comp.incidentId],
+    );
+    expect(auditBefore.rows.length).toBeGreaterThanOrEqual(1);
+    const auditLogId = auditBefore.rows[0].id;
+
+    // Create a non-superuser non-owner role WITH DIRECT DELETE & TRUNCATE granted (simulating legacy over-permissive GRANT ALL!)
+    await pg.exec(`
+      DO $$ BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'socgo_direct_grant_runtime') THEN
+          CREATE ROLE socgo_direct_grant_runtime NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
+        END IF;
+      END $$;
+      GRANT USAGE ON SCHEMA public TO socgo_direct_grant_runtime;
+      GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE ON public.execution_attempt_history TO socgo_direct_grant_runtime;
+      GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE ON public.execution_reconciliation_evidences TO socgo_direct_grant_runtime;
+      GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE ON public.execution_incident_audit_logs TO socgo_direct_grant_runtime;
+    `);
+
+    // Apply forward migration 076 (idempotent rerun) when present
+    if (fs.existsSync(MIGRATION_076_PATH)) {
+      const sql076 = fs.readFileSync(MIGRATION_076_PATH, 'utf8');
+      await pg.exec(sql076);
+      await pg.exec(sql076);
+    }
+
+    // 1) Verify direct DELETE & TRUNCATE privileges were REVOKED from socgo_direct_grant_runtime on ALL 3 append-only tables!
+    const privs = await pg.query<{
+      del_hist: boolean;
+      trunc_hist: boolean;
+      del_evid: boolean;
+      trunc_evid: boolean;
+      del_aud: boolean;
+      trunc_aud: boolean;
+      is_member_owner: boolean;
+    }>(`
+      SELECT
+        has_table_privilege('socgo_direct_grant_runtime', 'public.execution_attempt_history', 'DELETE') AS del_hist,
+        has_table_privilege('socgo_direct_grant_runtime', 'public.execution_attempt_history', 'TRUNCATE') AS trunc_hist,
+        has_table_privilege('socgo_direct_grant_runtime', 'public.execution_reconciliation_evidences', 'DELETE') AS del_evid,
+        has_table_privilege('socgo_direct_grant_runtime', 'public.execution_reconciliation_evidences', 'TRUNCATE') AS trunc_evid,
+        has_table_privilege('socgo_direct_grant_runtime', 'public.execution_incident_audit_logs', 'DELETE') AS del_aud,
+        has_table_privilege('socgo_direct_grant_runtime', 'public.execution_incident_audit_logs', 'TRUNCATE') AS trunc_aud,
+        pg_has_role('socgo_direct_grant_runtime', (SELECT relowner FROM pg_class WHERE oid = 'public.execution_idempotency_records'::regclass), 'MEMBER') AS is_member_owner
+    `);
+    expect(privs.rows[0]).toEqual({
+      del_hist: false,
+      trunc_hist: false,
+      del_evid: false,
+      trunc_evid: false,
+      del_aud: false,
+      trunc_aud: false,
+      is_member_owner: false,
+    });
+
+    // 2) Even if someone manually re-grants DELETE/TRUNCATE/UPDATE on execution_incident_audit_logs,
+    //    the trigger MUST still block UPDATE, DELETE, and TRUNCATE!
+    await pg.exec(`
+      GRANT UPDATE, DELETE, TRUNCATE ON public.execution_incident_audit_logs TO socgo_direct_grant_runtime;
+      SET SESSION AUTHORIZATION socgo_direct_grant_runtime;
+    `);
+    await expect(
+      pg.query(`UPDATE public.execution_incident_audit_logs SET note='tampered' WHERE id=$1`, [auditLogId]),
+    ).rejects.toThrow(/INCIDENT_AUDIT_IMMUTABLE/);
+    await expect(
+      pg.query(`DELETE FROM public.execution_incident_audit_logs WHERE id=$1`, [auditLogId]),
+    ).rejects.toThrow(/INCIDENT_AUDIT_IMMUTABLE/);
+    await expect(pg.query(`TRUNCATE TABLE public.execution_incident_audit_logs`)).rejects.toThrow(/INCIDENT_AUDIT_IMMUTABLE/);
+
+    // 3) Role switching escalation attempt (`SET ROLE postgres`) MUST be denied!
+    await expect(pg.query(`SET ROLE postgres`)).rejects.toThrow(/permission denied/i);
+
+    // Audit log row preserved intact!
+    const auditAfter = await pg.query<{ id: string }>(
+      `SELECT id FROM public.execution_incident_audit_logs WHERE id=$1`,
+      [auditLogId],
+    );
+    expect(auditAfter.rows.length).toBe(1);
   }, 90_000);
 });

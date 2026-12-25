@@ -2672,7 +2672,8 @@ export async function recheckLiveQuotaLimits(args: {
         }
 
         // Final conditional ledger CAS verifying lease is STILL active & un-expired AND VN day/month windows
-        // have NOT rolled over even at commit time! Uses DB clock_timestamp() in production.
+        // have NOT rolled over even at commit time! Both `useTestNow` and production SQL branches enforce
+        // identical VN day/month window predicates for full test/production parity.
         const casRes = await client.query<{ id: string }>(
           useTestNow
             ? `UPDATE public.execution_idempotency_records
@@ -2685,6 +2686,8 @@ export async function recheckLiveQuotaLimits(args: {
                   AND attempt_no=$6 AND execution_generation=$7
                   AND (execution_token_hash=$8 OR (execution_token_hash='' AND execution_token=$9))
                   AND (lease_expires_at IS NULL OR lease_expires_at > $11::timestamptz)
+                  AND (NOT $13::boolean OR to_char($11::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD') = $2)
+                  AND (NOT $14::boolean OR to_char($11::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM') = $15)
                 RETURNING id`
             : `UPDATE public.execution_idempotency_records
                   SET quota_charged = CASE WHEN $10 > 0 THEN TRUE ELSE quota_charged END,
@@ -2713,6 +2716,9 @@ export async function recheckLiveQuotaLimits(args: {
                 insertedNewReservations,
                 postLocksIso,
                 insertedNewDailyReservations,
+                hasDailyWindowConstraint,
+                hasMonthlyWindowConstraint,
+                liveMonthWindow,
               ]
             : [
                 args.companyId,
@@ -2733,8 +2739,8 @@ export async function recheckLiveQuotaLimits(args: {
         );
         if (!casRes.rowCount) {
           let casRolledOver = false;
-          if (!useTestNow && (hasDailyWindowConstraint || hasMonthlyWindowConstraint)) {
-            const casNow = await resolvePgNowMs(client).catch(() => null);
+          if (hasDailyWindowConstraint || hasMonthlyWindowConstraint) {
+            const casNow = await resolvePgNowMs(client, args.nowMs ?? q.nowMs).catch(() => null);
             if (casNow) {
               if (
                 (hasDailyWindowConstraint && vnDayWindowKey(casNow.nowMs) !== liveDayWindow) ||
@@ -2760,6 +2766,28 @@ export async function recheckLiveQuotaLimits(args: {
             message: 'Lease thực thi đã hết hạn hoặc thay đổi trong lúc chờ khóa hạn mức — đã rollback toàn bộ (0 orphan quota).',
             statusCode: 409,
           };
+        }
+
+        // K01 (post-CAS / pre-COMMIT boundary check): Re-verify authoritative DB clock immediately BEFORE COMMIT
+        // so any VN day/month rollover occurring between final CAS completion and COMMIT triggers ROLLBACK
+        // (0 committed stale-window reservation/counter). Note: Step 4c `verifyActiveExecutionLease` additionally
+        // guards post-COMMIT pre-transport rollover and refunds cleanly; DB commit and external HTTP are not atomic.
+        if (!useTestNow && (hasDailyWindowConstraint || hasMonthlyWindowConstraint)) {
+          const preCommitNow = await resolvePgNowMs(client);
+          const preCommitDayWin = vnDayWindowKey(preCommitNow.nowMs);
+          const preCommitMonthWin = vnMonthWindowKey(preCommitNow.nowMs);
+          if (
+            (hasDailyWindowConstraint && preCommitDayWin !== liveDayWindow) ||
+            (hasMonthlyWindowConstraint && preCommitMonthWin !== liveMonthWindow)
+          ) {
+            await client.query('ROLLBACK');
+            return {
+              ok: false,
+              code: 'QUOTA_WINDOW_ROLLED_OVER',
+              message: `Cửa sổ hạn mức ngày/tháng VN đã chuyển sau chốt CAS trước COMMIT (${liveDayWindow}/${liveMonthWindow} -> ${preCommitDayWin}/${preCommitMonthWin}) — đã rollback toàn bộ (0 orphan quota, 0 gửi).`,
+              statusCode: 409,
+            };
+          }
         }
 
         await client.query('COMMIT');

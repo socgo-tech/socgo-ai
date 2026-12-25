@@ -468,7 +468,8 @@ async function runCoordinator() {
       '073_step08_5_hardening.sql',
       '074_step08_6_hardening.sql',
       '075_step08_7_hardening.sql',
-      '075_step08_7_hardening.sql',
+      '076_step08_7b_commit_and_grants.sql',
+      '076_step08_7b_commit_and_grants.sql',
     ]) {
       await pool.query(fs.readFileSync(path.join(dbDir, f), 'utf8'));
     }
