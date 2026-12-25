@@ -30,6 +30,7 @@ import { buildBrowserJobExecutionSnapshot } from '../policy/executionSnapshotBui
 import { doesFacebookPermalinkMatchTarget } from '../policy/taskVerification.js';
 import {
   acquireExecutionSlotInPgTx,
+  assertRollbackKillSwitchInactiveWithClient,
   buildServerIdempotencyKey,
   completeExecutionSlotInPgTx,
   hashExecutionToken,
@@ -388,6 +389,11 @@ export async function claimBrowserJob(
     return { wait_reason: 'Đang bật Chế độ dừng khẩn cấp.' };
   }
   const pool = getPool();
+  // H01 + H05: Live DB rollback kill switch check at claim boundary!
+  const killGuardClaim = await assertRollbackKillSwitchInactiveWithClient(pool);
+  if (!killGuardClaim.ok) {
+    return { wait_reason: `${killGuardClaim.reason_code}: ${killGuardClaim.message}` };
+  }
   // D02-6, B08.3 & G05: Atomic single-TX stale-claim sweep (job + ledger + incident in ONE TX, zero nested pool acquires!)
   const stalePostIds: string[] = [];
   const staleFallbackIncidents: Array<{ job: BrowserJob; syncErr?: string }> = [];
@@ -1837,9 +1843,17 @@ export async function authorizeBrowserJob(
       const txClient = await getPool().connect();
       try {
         await txClient.query('BEGIN');
-        // G05: Read LIVE Emergency Stop directly on `txClient` (NEVER calls `getPool().query()` -> 0 pool=1 deadlock!)
-        const liveEmerg = await readEmergencyStopStateWithClient(txClient);
-        if (liveEmerg.state !== 'inactive') {
+        // H01 + H05: Check LIVE DB `rollback_kill_switch` AND Emergency Stop directly on `txClient` (ZERO nested pool calls -> 0 pool=1 deadlock!)
+        const txKill = await assertRollbackKillSwitchInactiveWithClient(txClient);
+        const liveEmerg = txKill.ok ? await readEmergencyStopStateWithClient(txClient) : { state: 'inactive' as const };
+        if (!txKill.ok) {
+          await txClient.query('ROLLBACK');
+          pendingDeny = {
+            denyCode: txKill.reason_code,
+            reason_code: txKill.reason_code,
+            message: txKill.message,
+          };
+        } else if (liveEmerg.state !== 'inactive') {
           await txClient.query('ROLLBACK');
           const code = liveEmerg.state === 'active' ? 'EMERGENCY_STOP_ACTIVE' : 'EMERGENCY_STATE_UNVERIFIED';
           pendingDeny = {

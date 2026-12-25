@@ -25,7 +25,9 @@ import {
 } from '../policy/approvalBinding.js';
 import {
   mergeStrictQuotaRules,
+  recheckLiveQuotaLimits,
   runControlledExternalExecution,
+  type ExecutionIdempotencyRecord,
   type ExecutionMode,
   type ExecutionQuotaRules,
 } from '../execution/idempotencyEngine.js';
@@ -1671,6 +1673,8 @@ class ZaloPersonalService {
     entityId?: string;
     hasApprovedOverride?: boolean;
     hasVerifiedAccountOverride?: boolean;
+    callerQuota?: ExecutionQuotaRules;
+    slotRecord?: ExecutionIdempotencyRecord;
   }): Promise<{ ok: true } | { ok: false; code: string; message: string; statusCode?: number }> {
     const isTestEnv = Boolean(process.env.VITEST) || process.env.NODE_ENV === 'test';
     if (await this.readLiveZaloPausedFailClosed()) {
@@ -1692,7 +1696,7 @@ class ZaloPersonalService {
           statusCode: 403,
         };
       }
-      // G06: Catch mid-flight per-action daily quota drop to 0 or invalid number after acquire!
+      // H06: Enforce ANY mid-flight positive per-action limit drop (10 -> 1 when used=2), 0, invalid number, or budget/campaign drift!
       const liveLimits = liveAcc as {
         daily_stranger_limit?: number;
         daily_friend_limit?: number;
@@ -1704,14 +1708,33 @@ class ZaloPersonalService {
           : params.accountActionKey === 'group'
             ? liveLimits.daily_group_post_limit
             : liveLimits.daily_stranger_limit;
-      if (typeof liveActionLimit === 'number' && (!Number.isFinite(liveActionLimit) || liveActionLimit <= 0)) {
-        return {
-          ok: false,
-          code: liveActionLimit === 0 ? 'ACCOUNT_DAILY_QUOTA_EXCEEDED' : 'INVALID_QUOTA_CONFIG',
-          message: `Hạn mức ngày Zalo (${params.accountActionKey}) vừa giảm xuống ${liveActionLimit} ngay trước lúc gửi.`,
-          statusCode: 429,
-        };
-      }
+      const liveQuota = mergeStrictQuotaRules(
+        typeof liveActionLimit === 'number'
+          ? { accountActionKey: params.accountActionKey, accountActionDailyLimit: liveActionLimit }
+          : undefined,
+        params.callerQuota,
+      );
+      const qCheck = await recheckLiveQuotaLimits({
+        companyId: params.companyId,
+        channel: 'zalo',
+        senderAccountId: params.accountId,
+        executionMode: params.slotRecord?.execution_mode === 'simulated' ? 'simulated' : 'real',
+        liveQuota,
+        dayWindowOverride: params.slotRecord?.quota_window_key || undefined,
+        nowMs: params.callerQuota?.nowMs,
+      });
+      if (!qCheck.ok) return qCheck;
+    } else if (params.callerQuota) {
+      const qCheck = await recheckLiveQuotaLimits({
+        companyId: params.companyId,
+        channel: 'zalo',
+        senderAccountId: params.accountId,
+        executionMode: params.slotRecord?.execution_mode === 'simulated' ? 'simulated' : 'real',
+        liveQuota: params.callerQuota,
+        dayWindowOverride: params.slotRecord?.quota_window_key || undefined,
+        nowMs: params.callerQuota?.nowMs,
+      });
+      if (!qCheck.ok) return qCheck;
     }
     // G04: Reuse canonical Parent/Child approval verifier (supports standalone AND campaign batch child digests!)
     if (params.approvalId && !params.hasApprovedOverride) {
@@ -1842,7 +1865,7 @@ class ZaloPersonalService {
         action,
       },
       emergencyStopStateOverride: isTestEnv ? opts.policyContext?.emergencyStopStateOverride : undefined,
-      reverifyBeforeSend: () =>
+      reverifyBeforeSend: (slotRec) =>
         this.reverifyZaloLiveBeforeSend({
           accountId,
           companyId,
@@ -1853,6 +1876,8 @@ class ZaloPersonalService {
           entityId: opts.policyContext?.entityId,
           hasApprovedOverride: Boolean(opts.policyContext?.approvedRecordOverride),
           hasVerifiedAccountOverride: opts.policyContext?.verifiedAccountOverride !== undefined,
+          callerQuota: execCtrl?.quota,
+          slotRecord: slotRec,
         }),
       fromCachedResult: (cached) => ({ ok: true as const, res: cached.res ?? cached }),
       toSuccessMeta: (out) => {
@@ -2021,7 +2046,7 @@ class ZaloPersonalService {
       allowAuthorizedRetry: execCtrl?.allowAuthorizedRetry,
       executionModeOverride: gate.simulated && !execCtrl?.adapterOverride ? 'simulated' : undefined,
       emergencyStopStateOverride: isTestEnv ? opts.policyContext?.emergencyStopStateOverride : undefined,
-      reverifyBeforeSend: () =>
+      reverifyBeforeSend: (slotRec) =>
         this.reverifyZaloLiveBeforeSend({
           accountId,
           companyId,
@@ -2032,10 +2057,12 @@ class ZaloPersonalService {
           entityId: opts.policyContext?.entityId,
           hasApprovedOverride: Boolean(opts.policyContext?.approvedRecordOverride),
           hasVerifiedAccountOverride: opts.policyContext?.verifiedAccountOverride !== undefined,
+          callerQuota: execCtrl?.quota,
+          slotRecord: slotRec,
         }),
       fromCachedResult: (cached) => ({ ok: true as const, res: cached.res ?? cached }),
       toSuccessMeta: (out) => ({ payload: { ok: true, res: out.res ?? {} } }),
-      execute: async ({ verifyDispatchFence }) => {
+      execute: async ({ markOutboundCrossed, verifyDispatchFence }) => {
         if (gate.simulated && !execCtrl?.adapterOverride) {
           return { ok: true as const, res: { msgId: `sim_zalo_vid_${gate.traceId}` } };
         }
@@ -2058,6 +2085,9 @@ class ZaloPersonalService {
         const cacheKey = `${accountId}|${opts.videoPath}`;
         let cached = this.videoUploadCache.get(cacheKey);
         if (!cached) {
+          // H04: Full live final fence before stage 1 upload, then mark outbound crossed!
+          await verifyDispatchFence();
+          markOutboundCrossed();
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           const up: any[] = await api.uploadAttachment([opts.videoPath], cleanThreadId, tType);
           const videoUrl = up?.find((u) => u?.fileType === 'video')?.fileUrl || up?.[0]?.fileUrl;
@@ -2216,7 +2246,7 @@ class ZaloPersonalService {
         action: 'zalo.friend_request',
       },
       emergencyStopStateOverride: isTestEnv ? params.policyContext?.emergencyStopStateOverride : undefined,
-      reverifyBeforeSend: () =>
+      reverifyBeforeSend: (slotRec) =>
         this.reverifyZaloLiveBeforeSend({
           accountId,
           companyId,
@@ -2227,6 +2257,8 @@ class ZaloPersonalService {
           entityId: params.policyContext?.entityId,
           hasApprovedOverride: Boolean(params.policyContext?.approvedRecordOverride),
           hasVerifiedAccountOverride: params.policyContext?.verifiedAccountOverride !== undefined,
+          callerQuota: execCtrl?.quota,
+          slotRecord: slotRec,
         }),
       fromCachedResult: (cached) => ({
         ok: true,

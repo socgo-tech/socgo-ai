@@ -36,7 +36,9 @@ import {
 import { buildVideoPostExecutionSnapshot } from '../policy/executionSnapshotBuilders.js';
 import {
   mergeStrictQuotaRules,
+  recheckLiveQuotaLimits,
   runControlledExternalExecution,
+  type ExecutionIdempotencyRecord,
   type ExecutionMode,
   type ExecutionQuotaRules,
 } from '../execution/idempotencyEngine.js';
@@ -453,6 +455,8 @@ async function reverifyVideoLiveBeforeSend(params: {
   executedDigest: string;
   approvalId?: string | null;
   hasApprovedOverride?: boolean;
+  callerQuota?: ExecutionQuotaRules;
+  slotRecord?: ExecutionIdempotencyRecord;
   onLiveAccount?: (liveAcc: SocialAccount) => void;
 }): Promise<{ ok: true } | { ok: false; code: string; message: string; statusCode?: number }> {
   const isTestEnv = Boolean(process.env.VITEST) || process.env.NODE_ENV === 'test';
@@ -468,15 +472,22 @@ async function reverifyVideoLiveBeforeSend(params: {
       statusCode: 409,
     };
   }
-  // G06: Catch mid-flight daily_post_limit drop to 0 or invalid number after acquire!
-  if (typeof liveAcc.daily_post_limit === 'number' && (!Number.isFinite(liveAcc.daily_post_limit) || liveAcc.daily_post_limit <= 0)) {
-    return {
-      ok: false,
-      code: liveAcc.daily_post_limit === 0 ? 'ACCOUNT_DAILY_QUOTA_EXCEEDED' : 'INVALID_QUOTA_CONFIG',
-      message: `Hạn mức bài đăng ngày ${params.platform} vừa giảm xuống ${liveAcc.daily_post_limit} ngay trước lúc tải video.`,
-      statusCode: 429,
-    };
-  }
+  // H06: Enforce ANY mid-flight positive daily_post_limit drop (10 -> 1 when used=2), 0, invalid number, or budget/campaign drift!
+  const liveLimit = typeof liveAcc.daily_post_limit === 'number' ? liveAcc.daily_post_limit : undefined;
+  const liveQuota = mergeStrictQuotaRules(
+    liveLimit !== undefined ? { accountDailyLimit: liveLimit } : undefined,
+    params.callerQuota,
+  );
+  const qCheck = await recheckLiveQuotaLimits({
+    companyId: params.companyId,
+    channel: params.platform,
+    senderAccountId: liveAcc.id,
+    executionMode: params.slotRecord?.execution_mode === 'simulated' ? 'simulated' : 'real',
+    liveQuota,
+    dayWindowOverride: params.slotRecord?.quota_window_key || undefined,
+    nowMs: params.callerQuota?.nowMs,
+  });
+  if (!qCheck.ok) return qCheck;
   params.onLiveAccount?.(liveAcc);
   if (!isTestEnv || isUuidString(params.post.id)) {
     const livePost = await socialRepo.getPost(params.post.id);
@@ -582,7 +593,7 @@ export async function publishYouTube(
     expectedSourceAttemptNo: execCtrl?.expectedSourceAttemptNo,
     executionModeOverride:
       execCtrl?.executionModeOverride ?? (gate.simulated && !execCtrl?.uploadOverride ? 'simulated' : undefined),
-    reverifyBeforeSend: () =>
+    reverifyBeforeSend: (slotRec) =>
       reverifyVideoLiveBeforeSend({
         platform: 'youtube',
         companyId: ownerCompanyId,
@@ -592,6 +603,8 @@ export async function publishYouTube(
         executedDigest,
         approvalId: effectiveApprovalId,
         hasApprovedOverride: Boolean(policyContext?.approvedRecordOverride),
+        callerQuota: execCtrl?.quota,
+        slotRecord: slotRec,
         onLiveAccount: (live) => {
           liveAccForYt = live;
         },
@@ -608,7 +621,7 @@ export async function publishYouTube(
       resultUrl: res.url,
       payload: res as unknown as Record<string, unknown>,
     }),
-    execute: async ({ verifyDispatchFence }) => {
+    execute: async ({ markOutboundCrossed, verifyDispatchFence }) => {
       if (gate.simulated && !execCtrl?.uploadOverride) return gate.simulated;
       if (execCtrl?.uploadOverride) {
         const res = await execCtrl.uploadOverride();
@@ -616,8 +629,9 @@ export async function publishYouTube(
       }
       const file = pickVideo(post);
       const token = await ytAccessToken(liveAccForYt);
-      // G04: Pre-stage-1 fence right after async token refresh (no outbound upload yet -> safe pre-send abort if stopped)
+      // H04: Full live final fence (approval/account/pause/quota/kill switch/emergency/lease) after async token refresh!
       await verifyDispatchFence();
+      markOutboundCrossed();
       const size = fs.statSync(file).size;
       let description = buildMessage(post);
       const isShort = post.content_type === 'short' || post.content_type === 'reel';
@@ -860,7 +874,7 @@ export async function publishTikTok(
     expectedSourceAttemptNo: execCtrl?.expectedSourceAttemptNo,
     executionModeOverride:
       execCtrl?.executionModeOverride ?? (gate.simulated && !execCtrl?.uploadOverride ? 'simulated' : undefined),
-    reverifyBeforeSend: () =>
+    reverifyBeforeSend: (slotRec) =>
       reverifyVideoLiveBeforeSend({
         platform: 'tiktok',
         companyId: ownerCompanyId,
@@ -870,6 +884,8 @@ export async function publishTikTok(
         executedDigest,
         approvalId: effectiveApprovalId,
         hasApprovedOverride: Boolean(policyContext?.approvedRecordOverride),
+        callerQuota: execCtrl?.quota,
+        slotRecord: slotRec,
         onLiveAccount: (live) => {
           liveAccForTt = live;
         },
@@ -886,7 +902,7 @@ export async function publishTikTok(
       resultUrl: res.url,
       payload: res as unknown as Record<string, unknown>,
     }),
-    execute: async ({ verifyDispatchFence }) => {
+    execute: async ({ markOutboundCrossed, verifyDispatchFence }) => {
       if (gate.simulated && !execCtrl?.uploadOverride) return gate.simulated;
       if (execCtrl?.uploadOverride) {
         const res = await execCtrl.uploadOverride();
@@ -895,8 +911,9 @@ export async function publishTikTok(
       const file = pickVideo(post);
       const token = await ttAccessToken(liveAccForTt);
       const creator = await ttApi(token, `${TT}/post/publish/creator_info/query/`, {});
-      // G04: Pre-init fence after read-only creator_info query (safe pre-send abort if stopped)
+      // H04: Full live final fence (approval/account/pause/quota/kill switch/emergency/lease) right before publish init!
       await verifyDispatchFence();
+      markOutboundCrossed();
       const options: string[] = creator.privacy_level_options || [];
       const want =
         post.privacy === 'private' ? 'SELF_ONLY' : post.privacy === 'unlisted' ? 'MUTUAL_FOLLOW_FRIENDS' : 'PUBLIC_TO_EVERYONE';

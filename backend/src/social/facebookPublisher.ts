@@ -43,6 +43,7 @@ import {
 } from '../policy/approvalBinding.js';
 import {
   mergeStrictQuotaRules,
+  recheckLiveQuotaLimits,
   runControlledExternalExecution,
   type ExecutionMode,
   type ExecutionQuotaRules,
@@ -425,7 +426,7 @@ export async function publishToPage(
     expectedSourceAttemptNo: execCtrl?.expectedSourceAttemptNo,
     executionModeOverride: effectiveExecMode,
     // B08.2 (F02): NEVER pass captured `emergencyRes.state` as override! Runner MUST read LIVE emergency state!
-    reverifyBeforeSend: async () => {
+    reverifyBeforeSend: async (slotRec) => {
       if (isFacebookWorkerPaused()) {
         return {
           ok: false,
@@ -448,15 +449,22 @@ export async function publishToPage(
           statusCode: 409,
         };
       }
-      // G06: Catch mid-flight daily_post_limit drop to 0 or invalid number after acquire!
-      if (typeof liveAcc.daily_post_limit === 'number' && (!Number.isFinite(liveAcc.daily_post_limit) || liveAcc.daily_post_limit <= 0)) {
-        return {
-          ok: false,
-          code: liveAcc.daily_post_limit === 0 ? 'ACCOUNT_DAILY_QUOTA_EXCEEDED' : 'INVALID_QUOTA_CONFIG',
-          message: `Hạn mức bài đăng ngày của Fanpage vừa bị giảm xuống ${liveAcc.daily_post_limit} ngay trước lúc đăng.`,
-          statusCode: 429,
-        };
-      }
+      // H06: Enforce ANY mid-flight positive daily_post_limit drop (e.g. 10 -> 1 when used=2), 0, invalid number, or budget/campaign drift!
+      const livePostLimit = typeof liveAcc.daily_post_limit === 'number' ? liveAcc.daily_post_limit : undefined;
+      const liveQuota = mergeStrictQuotaRules(
+        livePostLimit !== undefined ? { accountDailyLimit: livePostLimit } : undefined,
+        execCtrl?.quota,
+      );
+      const qCheck = await recheckLiveQuotaLimits({
+        companyId: ownerCompanyId,
+        channel: 'facebook',
+        senderAccountId: liveAcc.id,
+        executionMode: slotRec?.execution_mode === 'simulated' ? 'simulated' : 'real',
+        liveQuota,
+        dayWindowOverride: slotRec?.quota_window_key || undefined,
+        nowMs: execCtrl?.quota?.nowMs,
+      });
+      if (!qCheck.ok) return qCheck;
       liveAccountForSend = liveAcc;
       if (!isTestEnv || isUuidString(post.id)) {
         livePost = await socialRepo.getPost(post.id);

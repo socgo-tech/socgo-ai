@@ -21,6 +21,7 @@ import {
 } from '../policy/approvalBinding.js';
 import {
   mergeStrictQuotaRules,
+  recheckLiveQuotaLimits,
   runControlledExternalExecution,
   type ExecutionMode,
   type ExecutionQuotaRules,
@@ -474,7 +475,7 @@ export async function sendAccountEmail(params: {
       ...(params.messageId ? { messageId: params.messageId } : {}),
     },
     emergencyStopStateOverride: isTestEnv ? params.policyContext?.emergencyStopStateOverride : undefined,
-    reverifyBeforeSend: async () => {
+    reverifyBeforeSend: async (slotRec) => {
       if (await readLiveEmailPausedFailClosed()) {
         return {
           ok: false,
@@ -494,16 +495,35 @@ export async function sendAccountEmail(params: {
             statusCode: 403,
           };
         }
-        // G06: Catch mid-flight quota decrease to 0 or invalid number after acquire!
-        if (typeof liveAcc.daily_limit === 'number' && (!Number.isFinite(liveAcc.daily_limit) || liveAcc.daily_limit <= 0)) {
-          return {
-            ok: false,
-            code: liveAcc.daily_limit === 0 ? 'ACCOUNT_DAILY_QUOTA_EXCEEDED' : 'INVALID_QUOTA_CONFIG',
-            message: `Giới hạn gửi ngày của tài khoản Email vừa bị giảm xuống ${liveAcc.daily_limit} ngay trước lúc gửi.`,
-            statusCode: 429,
-          };
-        }
+        // H06: Enforce ANY mid-flight positive quota drop (e.g. 10 -> 1 when used=2), 0, invalid number, or campaign/company/budget drift!
+        const liveDailyLimit =
+          typeof liveAcc.daily_limit === 'number' ? liveAcc.daily_limit : undefined;
+        const liveQuota = mergeStrictQuotaRules(
+          liveDailyLimit !== undefined ? { accountDailyLimit: liveDailyLimit } : undefined,
+          execCtrl?.quota,
+        );
+        const qCheck = await recheckLiveQuotaLimits({
+          companyId: accountCompanyId,
+          channel: 'email',
+          senderAccountId: liveAcc.id,
+          executionMode: slotRec?.execution_mode === 'simulated' ? 'simulated' : 'real',
+          liveQuota,
+          dayWindowOverride: slotRec?.quota_window_key || undefined,
+          nowMs: execCtrl?.quota?.nowMs,
+        });
+        if (!qCheck.ok) return qCheck;
         liveAccountForSend = liveAcc;
+      } else if (execCtrl?.quota) {
+        const qCheck = await recheckLiveQuotaLimits({
+          companyId: accountCompanyId,
+          channel: 'email',
+          senderAccountId: params.account.id,
+          executionMode: slotRec?.execution_mode === 'simulated' ? 'simulated' : 'real',
+          liveQuota: effectiveQuota,
+          dayWindowOverride: slotRec?.quota_window_key || undefined,
+          nowMs: execCtrl?.quota?.nowMs,
+        });
+        if (!qCheck.ok) return qCheck;
       }
       // G04: Reuse canonical Parent/Child approval verifier (supports standalone AND campaign batch child digests!)
       const apprId = params.policyContext?.approvalId;

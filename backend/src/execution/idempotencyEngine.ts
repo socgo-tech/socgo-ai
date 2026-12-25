@@ -38,7 +38,7 @@ export type ExecutionChannel = 'email' | 'zalo' | 'facebook' | 'youtube' | 'tikt
 export type ExecutionMode = 'real' | 'simulated';
 export type LedgerExecutionMode = ExecutionMode | 'legacy_unknown';
 
-export const ENGINE_SCHEMA_COMPAT_VERSION = 3;
+export const ENGINE_SCHEMA_COMPAT_VERSION = 4;
 
 export type ExecutionLifecycleState =
   | 'not_executed'
@@ -275,68 +275,181 @@ const TRACKING_QUERY_PARAMS = new Set([
 ]);
 
 /**
- * B08.2 (F04): Safe target normalization that:
- * - Lowercases email addresses (`mailto:` stripped).
- * - Preserves Zalo target namespaces (`group_123` -> `group:123` vs `friend_123`/`peer_123`/`123` -> `user:123`)
- *   so group IDs and user IDs NEVER collide!
- * - Normalizes URL scheme/host (`m.facebook.com`/`web.facebook.com` -> `www.facebook.com`) and strips ONLY
- *   tracking query parameters (`utm_*`, `fbclid`, `ref`, `si`...) while PRESERVING & sorting identity-bearing
- *   query parameters (`v`, `id`, `story_fbid`, `fbid`, `gid`, `group_id`, `list`...).
+ * B08.4 (H01): Strict RFC3986 percent-encoding (100% identical to SQL `socgo_url_encode_component`).
+ * Unreserved characters: A-Z a-z 0-9 - . _ ~
+ */
+function rfc3986EncodeComponent(val: string): string {
+  const bytes = Buffer.from(String(val ?? ''), 'utf8');
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    const b = bytes[i];
+    if (
+      (b >= 65 && b <= 90) ||
+      (b >= 97 && b <= 122) ||
+      (b >= 48 && b <= 57) ||
+      b === 45 ||
+      b === 46 ||
+      b === 95 ||
+      b === 126
+    ) {
+      out += String.fromCharCode(b);
+    } else {
+      out += `%${b.toString(16).toUpperCase().padStart(2, '0')}`;
+    }
+  }
+  return out;
+}
+
+/**
+ * B08.4 (H01): Strict URL query component decoder (100% identical to SQL `socgo_url_decode_component`).
+ * Decodes `+` -> space and valid `%HH` UTF-8 byte sequences.
+ */
+function urlDecodeComponentExact(raw: string): string {
+  const src = String(raw ?? '').replace(/\+/g, ' ');
+  const chunks: number[] = [];
+  for (let i = 0; i < src.length; i += 1) {
+    if (src[i] === '%' && i + 2 < src.length) {
+      const hex = src.slice(i + 1, i + 3);
+      if (/^[0-9A-Fa-f]{2}$/.test(hex)) {
+        chunks.push(parseInt(hex, 16));
+        i += 2;
+        continue;
+      }
+    }
+    const charBytes = Buffer.from(src[i], 'utf8');
+    for (let j = 0; j < charBytes.length; j += 1) chunks.push(charBytes[j]);
+  }
+  try {
+    return Buffer.from(chunks).toString('utf8');
+  } catch {
+    return src;
+  }
+}
+
+function escapeCanonSegment(val: string): string {
+  return String(val ?? '').replace(/%/g, '%25').replace(/:/g, '%3A');
+}
+
+/**
+ * B08.4 (H01): Single versioned target normalizer with 100% byte-for-byte parity to SQL
+ * `public.socgo_normalize_target_v4(...)` in Migration 072:
+ * - Email: strip leading `mailto:`, trim, lowercase.
+ * - Zalo: preserve `group:` vs `user:` namespaces cleanly.
+ * - HTTP/HTTPS URL: strip `#fragment`, lowercase scheme/host, strip default `:80`/`:443`,
+ *   normalize `m.facebook.com`/`web.facebook.com`/`mbasic.facebook.com`/`facebook.com` -> `www.facebook.com`,
+ *   strip trailing `/`, decode query components (`+` & `%HH`), lowercase keys, strip ONLY tracking params
+ *   (`utm_*`, `fbclid`, `gclid`, `igshid`, `mibextid`, `ref`, `ref_src`, `ref_url`, `si`, `feature`, `pp`, `s`, `t`),
+ *   re-encode via RFC3986, and sort lexicographically by raw UTF-8 codepoint (`COLLATE "C"`).
  */
 export function normalizeTargetIdForKey(
   channel: ExecutionChannel,
   rawTarget: string,
   action?: string,
 ): string {
+  const ch = String(channel || '').trim().toLowerCase();
+  const act = String(action || '').trim().toLowerCase();
   const trimmed = String(rawTarget || '').trim();
   if (!trimmed) return '';
-  if (channel === 'email') return trimmed.replace(/^mailto:/i, '').trim().toLowerCase();
-  if (channel === 'zalo') {
+  if (ch === 'email') return trimmed.replace(/^mailto:/i, '').trim().toLowerCase();
+  if (ch === 'zalo') {
     if (/^group[:_]/i.test(trimmed)) {
       return `group:${trimmed.replace(/^group[:_]/i, '').trim()}`;
     }
     if (/^(friend|peer|user)[:_]/i.test(trimmed)) {
       return `user:${trimmed.replace(/^(friend|peer|user)[:_]/i, '').trim()}`;
     }
-    const isGroupAction = String(action || '').toLowerCase().includes('group');
+    const isGroupAction = act.includes('group');
     return `${isGroupAction ? 'group' : 'user'}:${trimmed}`;
   }
   if (/^https?:\/\//i.test(trimmed)) {
-    try {
-      const u = new URL(trimmed);
-      let host = u.host.toLowerCase();
-      if (host === 'm.facebook.com' || host === 'web.facebook.com' || host === 'mbasic.facebook.com' || host === 'facebook.com') {
-        host = 'www.facebook.com';
+    const noFrag = trimmed.split('#')[0];
+    const schemeIdx = noFrag.indexOf('://');
+    const scheme = noFrag.slice(0, schemeIdx).toLowerCase();
+    const rest = noFrag.slice(schemeIdx + 3);
+    const slashPos = rest.indexOf('/');
+    const qPos = rest.indexOf('?');
+
+    let auth = '';
+    let pathPart = '';
+    let queryPart = '';
+    if (slashPos === -1 && qPos === -1) {
+      auth = rest;
+    } else if (slashPos !== -1 && (qPos === -1 || slashPos < qPos)) {
+      auth = rest.slice(0, slashPos);
+      const pathAndQ = rest.slice(slashPos);
+      const pqIdx = pathAndQ.indexOf('?');
+      if (pqIdx !== -1) {
+        pathPart = pathAndQ.slice(0, pqIdx);
+        queryPart = pathAndQ.slice(pqIdx + 1);
+      } else {
+        pathPart = pathAndQ;
       }
-      const cleanPath = u.pathname.replace(/\/+$/, '');
-      const keptParams: Array<[string, string]> = [];
-      u.searchParams.forEach((v, k) => {
-        const lk = k.toLowerCase();
-        if (lk.startsWith('utm_') || TRACKING_QUERY_PARAMS.has(lk)) return;
-        keptParams.push([lk, v]);
-      });
-      keptParams.sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
-      const qs = keptParams.length > 0 ? `?${keptParams.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&')}` : '';
-      return `${u.protocol.toLowerCase()}//${host}${cleanPath}${qs}`;
-    } catch {
-      return trimmed.replace(/\/+$/, '').toLowerCase();
+    } else {
+      auth = rest.slice(0, qPos);
+      queryPart = rest.slice(qPos + 1);
     }
+
+    let host = auth.trim().toLowerCase();
+    if (scheme === 'http' && host.endsWith(':80')) host = host.slice(0, -3);
+    else if (scheme === 'https' && host.endsWith(':443')) host = host.slice(0, -4);
+    if (host === 'm.facebook.com' || host === 'web.facebook.com' || host === 'mbasic.facebook.com' || host === 'facebook.com') {
+      host = 'www.facebook.com';
+    }
+    const cleanPath = pathPart.replace(/\/+$/, '');
+
+    const keptParams: Array<[string, string]> = [];
+    if (queryPart) {
+      for (const part of queryPart.split('&')) {
+        if (!part) continue;
+        const eqIdx = part.indexOf('=');
+        const rawK = eqIdx !== -1 ? part.slice(0, eqIdx) : part;
+        const rawV = eqIdx !== -1 ? part.slice(eqIdx + 1) : '';
+        const decK = urlDecodeComponentExact(rawK).toLowerCase();
+        if (!decK || decK.startsWith('utm_') || TRACKING_QUERY_PARAMS.has(decK)) continue;
+        const decV = urlDecodeComponentExact(rawV);
+        keptParams.push([rfc3986EncodeComponent(decK), rfc3986EncodeComponent(decV)]);
+      }
+      keptParams.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
+    }
+    const qs = keptParams.length > 0 ? `?${keptParams.map(([k, v]) => `${k}=${v}`).join('&')}` : '';
+    return `${scheme}://${host}${cleanPath}${qs}`;
   }
   return trimmed;
 }
 
 /**
- * B08.3 (G01): Canonical logical occurrence identity — 1-for-1 equivalent to SQL
- * `public.socgo_compute_canonical_occurrence_key(...)` in Migration 071.
- * Completely INDEPENDENT of `senderAccountId`, `approvalId`, `approvalDigest`, `workerId`, `attemptNo`,
- * and case differences in `action`/`businessRunKey`.
+ * B08.4 (H01): Single versioned unambiguous canonical occurrence identity (`canon:v4:`) —
+ * 100% byte-for-byte identical to SQL `public.socgo_compute_canonical_occurrence_key_v4(...)` in Migration 072.
+ * Uses injective `%`/`%3A` segment framing so embedded `:` inside action/run/target NEVER collides.
  */
 export function buildCanonicalOccurrenceKey(input: ServerIdempotencyKeyInput): string {
   const channel = String(input.channel || '').trim().toLowerCase() as ExecutionChannel;
   const action = String(input.action || '').trim().toLowerCase();
   const normalizedTarget = normalizeTargetIdForKey(channel, input.targetId, action);
   const occurrence = String(input.businessRunKey || '').trim().toLowerCase();
+  return `canon:v4:${escapeCanonSegment(channel)}:${escapeCanonSegment(action)}:${escapeCanonSegment(occurrence)}:${escapeCanonSegment(normalizedTarget)}`;
+}
+
+/** Legacy v3 canonical key helper (retained strictly for fail-closed lookup against pre-072 rows). */
+export function buildLegacyV3CanonicalOccurrenceKey(input: ServerIdempotencyKeyInput): string {
+  const channel = String(input.channel || '').trim().toLowerCase() as ExecutionChannel;
+  const action = String(input.action || '').trim().toLowerCase();
+  const normalizedTarget = normalizeTargetIdForKey(channel, input.targetId, action);
+  const occurrence = String(input.businessRunKey || '').trim().toLowerCase();
   return `canon:v3:${channel}:${action}:${occurrence}:${normalizedTarget}`;
+}
+
+/**
+ * B08.4 (H01): Detects legacy B08.1 query-stripped URL rows (e.g. stored `https://youtube.com/watch`
+ * without `?v=...`) so we NEVER double-send or return wrong-target cached success!
+ */
+function buildQueryStrippedUrlCanonicalKey(input: ServerIdempotencyKeyInput): string {
+  const channel = String(input.channel || '').trim().toLowerCase() as ExecutionChannel;
+  const action = String(input.action || '').trim().toLowerCase();
+  const normalizedTarget = normalizeTargetIdForKey(channel, input.targetId, action);
+  if (!/^https?:\/\//i.test(normalizedTarget) || !normalizedTarget.includes('?')) return '';
+  const strippedTarget = normalizedTarget.split('?')[0];
+  return buildCanonicalOccurrenceKey({ ...input, targetId: strippedTarget });
 }
 
 /**
@@ -641,6 +754,9 @@ export interface CompleteSlotParams {
   errorCode?: string;
   errorMessage?: string;
   incidentSeverity?: 'low' | 'medium' | 'high' | 'critical';
+  /** B08.4 (H05): Optional consumed retry incident/grant linkage for atomic SAME-TX resolution on success! */
+  consumedIncidentId?: string;
+  consumedGrantId?: string;
   nowMs?: number;
 }
 
@@ -851,17 +967,94 @@ class MemoryExecutionControlStore {
 export const memoryExecutionControlStore = new MemoryExecutionControlStore();
 
 // =============================================================================
-// POSTGRESQL CLOCK HELPER (G04: Uses `clock_timestamp()` — fresh post-lock DB wall time!)
+// POSTGRESQL CLOCK, ENGINE COMPAT STAMP & LIVE DB ROLLBACK KILL SWITCH HELPERS
 // =============================================================================
-async function resolvePgNowMs(client: PoolClient, overrideNowMs?: number): Promise<{ nowMs: number; nowIso: string }> {
+function hasTestNowOverride(overrideNowMs?: number): overrideNowMs is number {
   const isTestEnv = Boolean(process.env.VITEST) || process.env.NODE_ENV === 'test';
-  if (isTestEnv && typeof overrideNowMs === 'number' && Number.isFinite(overrideNowMs)) {
+  return isTestEnv && typeof overrideNowMs === 'number' && Number.isFinite(overrideNowMs);
+}
+
+async function resolvePgNowMs(client: PoolClient, overrideNowMs?: number): Promise<{ nowMs: number; nowIso: string }> {
+  if (hasTestNowOverride(overrideNowMs)) {
     return { nowMs: overrideNowMs, nowIso: new Date(overrideNowMs).toISOString() };
   }
   const r = await client.query<{ db_now: string | Date }>(`SELECT clock_timestamp() AS db_now`);
   const raw = r.rows[0]?.db_now;
   const d = raw instanceof Date ? raw : new Date(String(raw || Date.now()));
   return { nowMs: d.getTime(), nowIso: d.toISOString() };
+}
+
+/**
+ * B08.4 (H01): Stamps transaction-local PostgreSQL capability version (`socgo.engine_compat_version = 4`)
+ * so `trg_exec_idem_compat_guard` can provably distinguish B08.4 binaries from legacy B08.0–B08.3 binaries
+ * on BOTH INSERT and UPDATE.
+ */
+export async function stampPgEngineCompatVersion(client: PoolClient): Promise<void> {
+  await client.query(`SELECT set_config('socgo.engine_compat_version', $1, true)`, [
+    String(ENGINE_SCHEMA_COMPAT_VERSION),
+  ]);
+}
+
+/**
+ * B08.4 (H01): Live DB `execution_schema_guard` check — verifies BOTH `rollback_kill_switch = FALSE`
+ * AND `ENGINE_SCHEMA_COMPAT_VERSION >= min_compatible_engine_version` on the active DB transaction/pool.
+ * Fail-closed on DB errors or active kill switch!
+ */
+export async function assertRollbackKillSwitchInactiveWithClient(
+  client: Pick<PoolClient, 'query'>,
+): Promise<{ ok: true } | { ok: false; reason_code: string; message: string }> {
+  try {
+    const res = await client.query<{
+      min_compatible_engine_version: number;
+      rollback_kill_switch: boolean;
+      reason: string;
+    }>(
+      `SELECT min_compatible_engine_version, rollback_kill_switch, reason
+         FROM public.execution_schema_guard
+        WHERE singleton_id = 1
+        LIMIT 1`,
+    );
+    const row = res.rows[0];
+    if (!row) {
+      return { ok: true };
+    }
+    if (Boolean(row.rollback_kill_switch)) {
+      return {
+        ok: false,
+        reason_code: 'EXECUTION_ROLLBACK_KILL_SWITCH_ACTIVE',
+        message: `Chặn thực thi (EXECUTION_ROLLBACK_KILL_SWITCH_ACTIVE): Công tắc dừng rollback DB đang bật${row.reason ? ` (${redactSensitiveString(row.reason)})` : ''}.`,
+      };
+    }
+    const minVer = Number(row.min_compatible_engine_version || 0);
+    if (ENGINE_SCHEMA_COMPAT_VERSION < minVer) {
+      return {
+        ok: false,
+        reason_code: 'EXECUTION_SCHEMA_INCOMPATIBLE_ROLLBACK',
+        message: `Phiên bản engine (v${ENGINE_SCHEMA_COMPAT_VERSION}) thấp hơn yêu cầu tối thiểu của DB (v${minVer}) — chặn thực thi.`,
+      };
+    }
+    return { ok: true };
+  } catch (err) {
+    const code = err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code || '') : '';
+    const msg = err instanceof Error ? err.message : String(err);
+    // Tolerate strictly pre-071 unit mock pools lacking the table; FAIL-CLOSED on all real DB errors!
+    if (code === '42P01' || /relation "public\.execution_schema_guard" does not exist/i.test(msg)) {
+      return { ok: true };
+    }
+    return {
+      ok: false,
+      reason_code: 'EXECUTION_DB_ERROR',
+      message: `Không xác minh được trạng thái execution_schema_guard (${redactSensitiveString(msg)}) — chặn (fail-closed).`,
+    };
+  }
+}
+
+export async function assertRollbackKillSwitchInactive(): Promise<
+  { ok: true } | { ok: false; reason_code: string; message: string }
+> {
+  const mode = assertStorageAvailable();
+  if (mode !== 'postgres') return { ok: true };
+  return assertRollbackKillSwitchInactiveWithClient(getPool());
 }
 
 // =============================================================================
@@ -1007,9 +1200,10 @@ async function reserveQuotaInPgTx(
     if (!chk.ok) return chk;
   }
   if (hasAccountActionDaily) {
-    // G06: Preserve same-day pre-upgrade legacy `account` counter carryover!
-    // Any unmapped `account` count not backed by `account_action` counters conservatively counts toward the action limit
-    // until the next VN day window so scope upgrades NEVER allow extra sends on the same day.
+    // H06: Immutable legacy `account` carryover — subtract ONLY paired dual reservations
+    // (`account` + `account_action` reserved on the EXACT same `(company_id, idempotency_key, attempt_no, window_key)`).
+    // New unrelated `account_action`-only sends (e.g. `stranger`) NEVER decrement legacy carryover for `friend`,
+    // and ZERO `LIKE` wildcard matching is used!
     let legacyCarryover = 0;
     const parentRes = await client.query<{ used_count: number }>(
       `SELECT used_count FROM public.execution_quota_counters
@@ -1019,14 +1213,27 @@ async function reserveQuotaInPgTx(
     );
     const parentAcctUsed = Number(parentRes.rows[0]?.used_count || 0);
     if (parentAcctUsed > 0) {
-      const subSumRes = await client.query<{ total: string | number }>(
-        `SELECT COALESCE(SUM(used_count), 0) AS total
-           FROM public.execution_quota_counters
-          WHERE company_id=$1 AND scope_type='account_action' AND scope_key LIKE $2 AND window_key=$3`,
-        [args.companyId, `${accScopeKey}:%`, dayWindow],
+      const pairedRes = await client.query<{ total: string | number }>(
+        `SELECT COALESCE(SUM(r_acc.amount_count), 0) AS total
+           FROM public.execution_quota_reservations r_acc
+          WHERE r_acc.company_id=$1
+            AND r_acc.scope_type='account'
+            AND r_acc.scope_key=$2
+            AND r_acc.window_key=$3
+            AND r_acc.status='reserved'
+            AND EXISTS (
+              SELECT 1 FROM public.execution_quota_reservations r_act
+               WHERE r_act.company_id = r_acc.company_id
+                 AND r_act.idempotency_key = r_acc.idempotency_key
+                 AND r_act.attempt_no = r_acc.attempt_no
+                 AND r_act.window_key = r_acc.window_key
+                 AND r_act.scope_type = 'account_action'
+                 AND r_act.status = 'reserved'
+            )`,
+        [args.companyId, accScopeKey, dayWindow],
       );
-      const mappedActionSum = Number(subSumRes.rows[0]?.total || 0);
-      legacyCarryover = Math.max(0, parentAcctUsed - mappedActionSum);
+      const pairedDualSum = Number(pairedRes.rows[0]?.total || 0);
+      legacyCarryover = Math.max(0, parentAcctUsed - pairedDualSum);
     }
 
     if (q.accountActionDailyLimit! <= 0) {
@@ -1364,13 +1571,31 @@ function reserveQuotaInMemory(args: {
     const parentAcct = memoryExecutionControlStore.quotas.get(
       memoryExecutionControlStore.quotaKey(args.companyId, 'account', accScopeKey, dayWindow),
     );
-    let mappedActionSum = 0;
-    const prefix = `${args.companyId}::account_action::${accScopeKey}:`;
-    const suffix = `::${dayWindow}`;
-    for (const [k, v] of memoryExecutionControlStore.quotas.entries()) {
-      if (k.startsWith(prefix) && k.endsWith(suffix)) mappedActionSum += v.used_count;
+    const parentUsed = parentAcct?.used_count || 0;
+    let pairedDualSum = 0;
+    if (parentUsed > 0) {
+      for (const rAcc of memoryExecutionControlStore.reservations) {
+        if (
+          rAcc.company_id === args.companyId &&
+          rAcc.scope_type === 'account' &&
+          rAcc.scope_key === accScopeKey &&
+          rAcc.window_key === dayWindow &&
+          rAcc.status === 'reserved'
+        ) {
+          const hasPairedAction = memoryExecutionControlStore.reservations.some(
+            (rAct) =>
+              rAct.company_id === rAcc.company_id &&
+              rAct.idempotency_key === rAcc.idempotency_key &&
+              rAct.attempt_no === rAcc.attempt_no &&
+              rAct.window_key === rAcc.window_key &&
+              rAct.scope_type === 'account_action' &&
+              rAct.status === 'reserved',
+          );
+          if (hasPairedAction) pairedDualSum += rAcc.amount_count;
+        }
+      }
     }
-    const legacyCarryover = Math.max(0, (parentAcct?.used_count || 0) - mappedActionSum);
+    const legacyCarryover = Math.max(0, parentUsed - pairedDualSum);
     const curKey = memoryExecutionControlStore.quotaKey(args.companyId, 'account_action', accActionScopeKey, dayWindow);
     const cur = memoryExecutionControlStore.quotas.get(curKey) || { used_count: 0, used_budget_vnd: 0, last_executed_at: null };
     const effectiveUsed = cur.used_count + legacyCarryover;
@@ -1488,6 +1713,188 @@ export function refundExecutionAttemptReservationsInMemory(
     }
   }
   return refunded;
+}
+
+/**
+ * B08.4 (H06): Live pre-send non-zero quota re-check right before calling an external adapter!
+ * Because the current attempt's reservation (+1 / +costVnd) is ALREADY included in `used_count` /
+ * `used_budget_vnd`, ANY mid-flight positive limit drop (e.g. 10 -> 1 when used_count=2) or drop to 0
+ * or malformed number is caught cleanly (`used > liveLimit` or `liveLimit <= 0`) -> 0 calls + exact refund!
+ */
+export async function recheckLiveQuotaLimits(args: {
+  companyId: string;
+  channel: ExecutionChannel;
+  senderAccountId: string;
+  executionMode?: ExecutionMode;
+  liveQuota?: ExecutionQuotaRules;
+  dayWindowOverride?: string;
+  nowMs?: number;
+}): Promise<{ ok: true } | { ok: false; code: string; message: string; statusCode: number }> {
+  const q = args.liveQuota;
+  if (!q) return { ok: true };
+  try {
+    validateQuotaRules(q);
+  } catch (err) {
+    return {
+      ok: false,
+      code: 'INVALID_QUOTA_CONFIG',
+      message: err instanceof Error ? err.message : 'Cấu hình hạn mức không hợp lệ (fail-closed).',
+      statusCode: 400,
+    };
+  }
+
+  const execMode = resolveCurrentExecutionMode(args.executionMode);
+  const modePrefix = execMode === 'simulated' ? 'sim::' : '';
+  const isTestEnv = Boolean(process.env.VITEST) || process.env.NODE_ENV === 'test';
+  const effectiveNowMs = isTestEnv && typeof (args.nowMs ?? q.nowMs) === 'number' ? (args.nowMs ?? q.nowMs)! : Date.now();
+  const dayWindow = args.dayWindowOverride || vnDayWindowKey(effectiveNowMs);
+  const monthWindow = vnMonthWindowKey(effectiveNowMs);
+  const companyScopeKey = `${modePrefix}company`;
+  const channelScopeKey = `${modePrefix}${args.channel}`;
+  const accScopeKey = `${modePrefix}${args.channel}:${args.senderAccountId}`;
+  const accActionScopeKey = q.accountActionKey ? `${modePrefix}${args.channel}:${args.senderAccountId}:${q.accountActionKey}` : '';
+  const campScopeKey = q.campaignId ? `${modePrefix}${args.channel}:${q.campaignId}` : '';
+  const costVnd = Math.max(0, Math.round(q.estimatedCostVnd || 0));
+
+  const readUsed = async (
+    scopeType: Exclude<QuotaScopeType, 'cooldown'>,
+    scopeKey: string,
+    windowKey: string,
+  ): Promise<{ used_count: number; used_budget_vnd: number }> => {
+    const snap = await getQuotaCounterSnapshot({
+      companyId: args.companyId,
+      scopeType,
+      scopeKey,
+      windowKey,
+      executionMode: execMode,
+    });
+    return { used_count: snap.used_count, used_budget_vnd: snap.used_budget_vnd };
+  };
+
+  const checkLiveDaily = async (
+    scopeType: 'company' | 'channel' | 'account' | 'campaign',
+    scopeKey: string,
+    limit: number | undefined,
+    code: string,
+    label: string,
+  ): Promise<{ ok: true } | { ok: false; code: string; message: string; statusCode: number }> => {
+    if (limit === undefined) return { ok: true };
+    if (limit <= 0) {
+      return {
+        ok: false,
+        code,
+        message: `${label} có hạn mức ngày hiện hành giảm xuống ${limit} (${code}) ngay trước lúc gửi — chặn thực thi.`,
+        statusCode: 429,
+      };
+    }
+    const cur = await readUsed(scopeType, scopeKey, dayWindow);
+    if (cur.used_count > limit) {
+      return {
+        ok: false,
+        code,
+        message: `${label} vượt hạn mức ngày hiện hành sau khi thay đổi cấu hình (${cur.used_count}/${limit}, ${code}) — chặn thực thi.`,
+        statusCode: 429,
+      };
+    }
+    return { ok: true };
+  };
+
+  const checks = [
+    await checkLiveDaily('company', companyScopeKey, q.companyDailyLimit, 'COMPANY_DAILY_QUOTA_EXCEEDED', 'Doanh nghiệp'),
+    await checkLiveDaily('channel', channelScopeKey, q.channelDailyLimit, 'CHANNEL_DAILY_QUOTA_EXCEEDED', `Kênh ${args.channel}`),
+    await checkLiveDaily('account', accScopeKey, q.accountDailyLimit, 'ACCOUNT_DAILY_QUOTA_EXCEEDED', `Tài khoản ${accScopeKey}`),
+    ...(campScopeKey
+      ? [await checkLiveDaily('campaign', campScopeKey, q.campaignDailyLimit, 'CAMPAIGN_DAILY_QUOTA_EXCEEDED', `Chiến dịch ${campScopeKey}`)]
+      : []),
+  ];
+  for (const c of checks) {
+    if (!c.ok) return c;
+  }
+
+  if (accActionScopeKey && q.accountActionDailyLimit !== undefined) {
+    if (q.accountActionDailyLimit <= 0) {
+      return {
+        ok: false,
+        code: 'ACCOUNT_DAILY_QUOTA_EXCEEDED',
+        message: `Hạn mức ngày hiện hành (${q.accountActionKey}) = ${q.accountActionDailyLimit} — chặn thực thi.`,
+        statusCode: 429,
+      };
+    }
+    const actUsed = (await readUsed('account_action', accActionScopeKey, dayWindow)).used_count;
+    const parentUsed = (await readUsed('account', accScopeKey, dayWindow)).used_count;
+    let pairedDualSum = 0;
+    if (parentUsed > 0) {
+      const storageMode = assertStorageAvailable();
+      if (storageMode === 'postgres') {
+        const pRes = await getPool().query<{ total: string | number }>(
+          `SELECT COALESCE(SUM(r_acc.amount_count), 0) AS total
+             FROM public.execution_quota_reservations r_acc
+            WHERE r_acc.company_id=$1 AND r_acc.scope_type='account' AND r_acc.scope_key=$2
+              AND r_acc.window_key=$3 AND r_acc.status='reserved'
+              AND EXISTS (
+                SELECT 1 FROM public.execution_quota_reservations r_act
+                 WHERE r_act.company_id=r_acc.company_id AND r_act.idempotency_key=r_acc.idempotency_key
+                   AND r_act.attempt_no=r_acc.attempt_no AND r_act.window_key=r_acc.window_key
+                   AND r_act.scope_type='account_action' AND r_act.status='reserved'
+              )`,
+          [args.companyId, accScopeKey, dayWindow],
+        );
+        pairedDualSum = Number(pRes.rows[0]?.total || 0);
+      } else {
+        for (const rAcc of memoryExecutionControlStore.reservations) {
+          if (
+            rAcc.company_id === args.companyId &&
+            rAcc.scope_type === 'account' &&
+            rAcc.scope_key === accScopeKey &&
+            rAcc.window_key === dayWindow &&
+            rAcc.status === 'reserved' &&
+            memoryExecutionControlStore.reservations.some(
+              (rAct) =>
+                rAct.company_id === rAcc.company_id &&
+                rAct.idempotency_key === rAcc.idempotency_key &&
+                rAct.attempt_no === rAcc.attempt_no &&
+                rAct.window_key === rAcc.window_key &&
+                rAct.scope_type === 'account_action' &&
+                rAct.status === 'reserved',
+            )
+          ) {
+            pairedDualSum += rAcc.amount_count;
+          }
+        }
+      }
+    }
+    const legacyCarryover = Math.max(0, parentUsed - pairedDualSum);
+    if (actUsed + legacyCarryover > q.accountActionDailyLimit) {
+      return {
+        ok: false,
+        code: 'ACCOUNT_DAILY_QUOTA_EXCEEDED',
+        message: `Hạn mức ngày hiện hành (${q.accountActionKey}) bị vượt sau khi giảm giới hạn (${actUsed + legacyCarryover}/${q.accountActionDailyLimit}) — chặn thực thi.`,
+        statusCode: 429,
+      };
+    }
+  }
+
+  if (q.monthlyBudgetVnd !== undefined && costVnd > 0) {
+    if (q.monthlyBudgetVnd <= 0) {
+      return {
+        ok: false,
+        code: 'MONTHLY_BUDGET_EXCEEDED',
+        message: `Ngân sách tháng hiện hành = ${q.monthlyBudgetVnd} VND — chặn thực thi.`,
+        statusCode: 429,
+      };
+    }
+    const bCur = await readUsed('budget', companyScopeKey, monthWindow);
+    if (bCur.used_budget_vnd > q.monthlyBudgetVnd) {
+      return {
+        ok: false,
+        code: 'MONTHLY_BUDGET_EXCEEDED',
+        message: `Chi phí tích lũy (${bCur.used_budget_vnd} VND) vượt ngân sách tháng hiện hành (${q.monthlyBudgetVnd} VND) — chặn thực thi.`,
+        statusCode: 429,
+      };
+    }
+  }
+
+  return { ok: true };
 }
 
 // =============================================================================
@@ -1706,9 +2113,17 @@ export async function acquireExecutionSlotInPgTx(
   const legacyB081Key = buildLegacyB081IdempotencyKey(params);
   const legacyB082Key = buildLegacyB082IdempotencyKey(params);
   const canonicalOccurrenceKey = buildCanonicalOccurrenceKey(params);
+  const legacyV3CanonKey = buildLegacyV3CanonicalOccurrenceKey(params);
+  const queryStrippedCanonKey = buildQueryStrippedUrlCanonicalKey(params);
   const logicalOccurrenceKey = buildLogicalOccurrenceKey(params);
   const legacySqlOccurrenceKey = buildLegacySqlLogicalOccurrenceKey(params);
 
+  const canonicalCandidates = Array.from(
+    new Set([canonicalOccurrenceKey, legacyV3CanonKey].filter(Boolean)),
+  );
+  const quarantineCanonicalCandidates = Array.from(
+    new Set([canonicalOccurrenceKey, legacyV3CanonKey, queryStrippedCanonKey].filter(Boolean)),
+  );
   const candidateKeys = Array.from(
     new Set(
       [params.expectedIdempotencyKey, idempotencyKey, legacyB082Key, legacyB080Key, legacyB081Key].filter(
@@ -1720,6 +2135,7 @@ export async function acquireExecutionSlotInPgTx(
     new Set(
       [
         canonicalOccurrenceKey,
+        legacyV3CanonKey,
         logicalOccurrenceKey,
         legacySqlOccurrenceKey,
         String(params.businessRunKey || '').trim(),
@@ -1728,7 +2144,11 @@ export async function acquireExecutionSlotInPgTx(
     ),
   );
   const candidateAliases = Array.from(
-    new Set([...candidateKeys, `${canonicalOccurrenceKey}::${currentExecMode}`]),
+    new Set([
+      ...candidateKeys,
+      `${canonicalOccurrenceKey}::${currentExecMode}`,
+      `${legacyV3CanonKey}::${currentExecMode}`,
+    ]),
   );
 
   const leaseTtlMs = Math.max(5_000, params.leaseTtlMs ?? 120_000);
@@ -1738,20 +2158,24 @@ export async function acquireExecutionSlotInPgTx(
   const normalizedTarget = normalizeTargetIdForKey(params.channel, params.targetId, params.action);
   const isRetryRequest = Boolean(params.retryGrantId || params.retryGrantToken || params.allowAuthorizedRetry);
 
-  const { nowMs, nowIso } = await resolvePgNowMs(client, params.quota?.nowMs);
-  const leaseExpIso = new Date(nowMs + leaseTtlMs).toISOString();
+  // H01: Check live DB rollback kill switch & stamp v4 transaction capability BEFORE any mutation!
+  const guardChk = await assertRollbackKillSwitchInactiveWithClient(client);
+  if (!guardChk.ok) {
+    throw createVerifiedPreSendError(guardChk.message, guardChk.reason_code, 503);
+  }
+  await stampPgEngineCompatVersion(client);
 
-  // 0) G02: Fail-closed quarantine check for ambiguous pre-upgrade `legacy_unknown` rows on REAL execution!
+  // 0) H01 + H02: Fail-closed quarantine check for `legacy_unknown` rows (matches v4, v3, query-stripped URL, or legacy key)
   if (currentExecMode === 'real') {
     const legUnk = await client.query<Record<string, unknown>>(
       `SELECT * FROM public.execution_idempotency_records
         WHERE company_id=$1
           AND execution_mode='legacy_unknown'
-          AND (canonical_occurrence_key=$2 OR idempotency_key = ANY($3::text[]))
+          AND (canonical_occurrence_key = ANY($2::text[]) OR idempotency_key = ANY($3::text[]))
         ORDER BY created_at ASC
         LIMIT 1
         FOR UPDATE`,
-      [params.companyId, canonicalOccurrenceKey, candidateKeys],
+      [params.companyId, quarantineCanonicalCandidates, candidateKeys],
     );
     if (legUnk.rows[0]) {
       return {
@@ -1765,8 +2189,10 @@ export async function acquireExecutionSlotInPgTx(
     }
   }
 
-  // 1) G01 + G02: Strictly mode-scoped lookup matching canonical_occurrence_key, v1–v4 keys, aliases, or legacy logical keys!
+  // 1) H01 + H02: Acquire row lock (FOR UPDATE) FIRST before sampling DB clock!
+  //    Pinned lookup DOES NOT exclude quarantined rows so quarantined IDs ALWAYS hit the fail-closed guard below.
   let existingRow: Record<string, unknown> | undefined;
+  let matchedByPinnedId = false;
   if (params.expectedIdempotencyId && isUuidString(params.expectedIdempotencyId)) {
     const pinned = await client.query<Record<string, unknown>>(
       `SELECT * FROM public.execution_idempotency_records
@@ -1775,6 +2201,7 @@ export async function acquireExecutionSlotInPgTx(
       [params.companyId, params.expectedIdempotencyId],
     );
     existingRow = pinned.rows[0];
+    if (existingRow) matchedByPinnedId = true;
   }
   if (!existingRow) {
     const lookup = await client.query<Record<string, unknown>>(
@@ -1783,7 +2210,7 @@ export async function acquireExecutionSlotInPgTx(
           AND execution_mode=$4
           AND legacy_quarantine_reason = ''
           AND (
-            canonical_occurrence_key = $5
+            canonical_occurrence_key = ANY($5::text[])
             OR idempotency_key = ANY($2::text[])
             OR (
               logical_occurrence_key = ANY($3::text[])
@@ -1811,7 +2238,7 @@ export async function acquireExecutionSlotInPgTx(
         candidateKeys,
         candidateOccurrences,
         currentExecMode,
-        canonicalOccurrenceKey,
+        canonicalCandidates,
         String(params.channel || '').trim().toLowerCase(),
         String(params.action || '').trim().toLowerCase(),
         candidateAliases,
@@ -1819,6 +2246,43 @@ export async function acquireExecutionSlotInPgTx(
     );
     existingRow = lookup.rows[0];
   }
+
+  // H01: Check quarantined rows (ambiguous query-stripped URL legacy rows, collision losers by key/alias/URL!)
+  if (!existingRow) {
+    const qLookup = await client.query<Record<string, unknown>>(
+      `SELECT * FROM public.execution_idempotency_records
+        WHERE company_id=$1
+          AND legacy_quarantine_reason <> ''
+          AND (
+            canonical_occurrence_key = ANY($2::text[])
+            OR idempotency_key = ANY($3::text[])
+            OR id IN (
+              SELECT primary_record_id FROM public.execution_idempotency_aliases
+               WHERE company_id=$1 AND alias_key = ANY($4::text[])
+            )
+          )
+        ORDER BY created_at ASC
+        LIMIT 1
+        FOR UPDATE`,
+      [params.companyId, quarantineCanonicalCandidates, candidateKeys, candidateAliases],
+    );
+    if (qLookup.rows[0]) {
+      const qRec = normalizeDbRow(qLookup.rows[0]);
+      return {
+        acquired: false,
+        outcome: 'RECONCILIATION_REQUIRED',
+        record: qRec,
+        reason_code: qRec.legacy_quarantine_reason.startsWith('AMBIGUOUS_LEGACY_TARGET')
+          ? 'AMBIGUOUS_LEGACY_TARGET_QUARANTINED'
+          : 'LEGACY_ROW_QUARANTINED',
+        message: `Bản ghi kế thừa đang bị cách ly (${qRec.legacy_quarantine_reason}) — cấm thực thi hoặc dùng kết quả đệm khi chưa đối soát.`,
+      };
+    }
+  }
+
+  // H04: Sample fresh DB `clock_timestamp()` AFTER row lock acquisition!
+  const { nowMs, nowIso } = await resolvePgNowMs(client, params.quota?.nowMs);
+  const leaseExpIso = new Date(nowMs + leaseTtlMs).toISOString();
 
   // 2) CRITICAL F03/G03 FIX: Retry requests MUST NEVER fall into initial INSERT branch!
   if (!existingRow && isRetryRequest) {
@@ -1879,7 +2343,10 @@ export async function acquireExecutionSlotInPgTx(
       if (currentExecMode === 'real') {
         aliasesToRegister.push([legacyB082Key, 'legacy_b082_alias']);
         aliasesToRegister.push([legacyB080Key, 'legacy_b080_alias']);
-        aliasesToRegister.push([legacyB081Key, 'legacy_b081_alias']);
+        // H01: NEVER register lossy B08.1 query-stripped alias when URL contains query identity!
+        if (!normalizedTarget.includes('?')) {
+          aliasesToRegister.push([legacyB081Key, 'legacy_b081_alias']);
+        }
       }
       for (const [aliasKey, aliasKind] of aliasesToRegister) {
         if (!aliasKey) continue;
@@ -1945,7 +2412,20 @@ export async function acquireExecutionSlotInPgTx(
 
   const existing = normalizeDbRow(existingRow);
 
-  // G02: Strict mode isolation — NEVER let a mismatched-mode ledger satisfy or mutate this execution!
+  // H01: UNIVERSAL QUARANTINE GUARD — blocks pinned ID lookup, alias, normal, retry on ANY quarantined row!
+  if (existing.legacy_quarantine_reason) {
+    return {
+      acquired: false,
+      outcome: 'RECONCILIATION_REQUIRED',
+      record: existing,
+      reason_code: existing.legacy_quarantine_reason.startsWith('AMBIGUOUS_LEGACY_TARGET')
+        ? 'AMBIGUOUS_LEGACY_TARGET_QUARANTINED'
+        : 'LEGACY_ROW_QUARANTINED',
+      message: `Bản ghi thực thi đang bị cách ly (${existing.legacy_quarantine_reason}) — chặn mọi lượt thực thi/retry/dùng đệm (0 hạn mức, 0 grant).`,
+    };
+  }
+
+  // H02: Strict mode isolation — NEVER let a mismatched-mode or legacy_unknown ledger satisfy or mutate this execution!
   if (existing.execution_mode === 'legacy_unknown') {
     return {
       acquired: false,
@@ -1968,23 +2448,40 @@ export async function acquireExecutionSlotInPgTx(
     };
   }
 
-  // G03: Enforce pinned ledger identity AND canonical occurrence/channel/action/target match (NEVER bypass canonical match!)
+  // H01 + H03: Exact target & canonical verification on BOTH retry AND non-retry lookups!
+  // Prevents broad legacy alias/key matches from returning cached success or auto-retrying for a DIFFERENT target!
+  const existingNormTarget = normalizeTargetIdForKey(existing.channel, existing.target_id, existing.action);
+  const existingCanonComputed = buildCanonicalOccurrenceKey({
+    companyId: existing.company_id,
+    action: existing.action,
+    channel: existing.channel,
+    senderAccountId: existing.sender_account_id,
+    targetId: existing.target_id,
+    businessRunKey: existing.business_run_key,
+  });
   const existingCanon =
-    existing.canonical_occurrence_key ||
-    buildCanonicalOccurrenceKey({
-      companyId: existing.company_id,
-      action: existing.action,
-      channel: existing.channel,
-      senderAccountId: existing.sender_account_id,
-      targetId: existing.target_id,
-      businessRunKey: existing.business_run_key,
-    });
+    existing.canonical_occurrence_key && existing.canonical_occurrence_key.startsWith('canon:v4:')
+      ? existing.canonical_occurrence_key
+      : existingCanonComputed;
+
+  if (!isRetryRequest && !matchedByPinnedId && existingNormTarget !== normalizedTarget) {
+    return {
+      acquired: false,
+      outcome: 'RECONCILIATION_REQUIRED',
+      record: existing,
+      reason_code: 'AMBIGUOUS_LEGACY_TARGET_QUARANTINED',
+      message:
+        'Bản ghi kế thừa khớp khóa rộng nhưng không khớp chính xác đích thực thi hiện hành — chặn fail-closed (không trả kết quả đệm nhầm đích và không tự gửi lại).',
+    };
+  }
+
   if (
     (params.expectedIdempotencyId && existing.id !== params.expectedIdempotencyId) ||
     (params.expectedIdempotencyKey && existing.idempotency_key !== params.expectedIdempotencyKey) ||
     (typeof params.expectedSourceAttemptNo === 'number' && existing.attempt_no !== params.expectedSourceAttemptNo) ||
     existing.channel !== params.channel ||
     existing.action.toLowerCase() !== String(params.action || '').trim().toLowerCase() ||
+    existingNormTarget !== normalizedTarget ||
     (isRetryRequest && existingCanon !== canonicalOccurrenceKey)
   ) {
     return {
@@ -1994,6 +2491,27 @@ export async function acquireExecutionSlotInPgTx(
       reason_code: 'RETRY_KEY_DRIFT_MISMATCH',
       message: 'Khóa, đích, hành động hoặc lượt thực thi bị lệch so với bản ghi ledger gốc đã cấp quyền.',
     };
+  }
+
+  // H01: If a winner in failed_no_side_effect/not_executed has an unresolved non-safe quarantined sibling, block concurrent launch!
+  if (existing.status === 'failed_no_side_effect' || existing.status === 'not_executed') {
+    const qSibling = await client.query<{ id: string; legacy_quarantine_reason: string }>(
+      `SELECT id, legacy_quarantine_reason FROM public.execution_idempotency_records
+        WHERE company_id=$1 AND id <> $2 AND legacy_quarantine_reason <> ''
+          AND canonical_occurrence_key = ANY($3::text[])
+          AND status IN ('succeeded', 'executing', 'unknown_result', 'pending_reconciliation')
+        LIMIT 1`,
+      [params.companyId, existing.id, quarantineCanonicalCandidates],
+    );
+    if (qSibling.rows[0]) {
+      return {
+        acquired: false,
+        outcome: 'RECONCILIATION_REQUIRED',
+        record: existing,
+        reason_code: 'LEGACY_ROW_QUARANTINED',
+        message: 'Tồn tại bản ghi va chạm bị cách ly cùng đối tượng chưa đối soát — chặn chạy song song.',
+      };
+    }
   }
 
   // Terminal CANCELLED state can NEVER be resurrected!
@@ -2070,25 +2588,84 @@ export async function acquireExecutionSlotInPgTx(
       };
     }
 
-    // Lock & verify EXACT single-use grant bound to company, ledger ID/key, source_attempt_no, source_execution_generation, mode, active & DB clock!
+    // H03: CANONICAL LOCK ORDER across ALL entrypoints:
+    //      1. execution_idempotency_records (ALREADY locked FOR UPDATE above!)
+    //      2. execution_incidents (lock BEFORE execution_retry_grants!)
+    //      3. execution_retry_grants (lock & validate expiry with post-lock DB clock_timestamp()!)
+    //      4. execution_quota_counters (locked inside reserveQuotaInPgTx)
+    const incSel = await client.query<{
+      id: string;
+      company_id: string;
+      idempotency_id: string | null;
+      idempotency_key: string;
+      canonical_occurrence_key: string;
+      source_approval_digest: string;
+      incident_status: string;
+      attempt_no: number;
+      execution_mode: string;
+      reconciliation_evidence_type: string;
+      reconciliation_evidence_ref: string;
+    }>(
+      `SELECT id, company_id, idempotency_id, idempotency_key, canonical_occurrence_key,
+              source_approval_digest, incident_status, attempt_no, execution_mode,
+              reconciliation_evidence_type, reconciliation_evidence_ref
+         FROM public.execution_incidents
+        WHERE company_id=$1
+          AND idempotency_key=$2
+          AND attempt_no=$3
+          AND execution_mode=$4
+          AND incident_status='retry_approved'
+        ORDER BY updated_at DESC, created_at DESC
+        LIMIT 1
+        FOR UPDATE`,
+      [params.companyId, existing.idempotency_key, existing.attempt_no, currentExecMode],
+    );
+    const incRow = incSel.rows[0];
+    if (
+      !incRow ||
+      incRow.company_id !== params.companyId ||
+      (incRow.idempotency_id && incRow.idempotency_id !== existing.id) ||
+      incRow.idempotency_key !== existing.idempotency_key ||
+      incRow.incident_status !== 'retry_approved' ||
+      Number(incRow.attempt_no) !== existing.attempt_no ||
+      String(incRow.execution_mode || '') !== currentExecMode ||
+      !String(incRow.reconciliation_evidence_type || '').trim() ||
+      !String(incRow.reconciliation_evidence_ref || '').trim() ||
+      (String(incRow.canonical_occurrence_key || '').trim() !== '' &&
+        incRow.canonical_occurrence_key !== canonicalOccurrenceKey &&
+        incRow.canonical_occurrence_key !== legacyV3CanonKey) ||
+      (String(existing.approval_digest || '').trim() !== '' &&
+        String(incRow.source_approval_digest || '').trim() !== String(existing.approval_digest || '').trim())
+    ) {
+      return {
+        acquired: false,
+        outcome: 'RECONCILIATION_REQUIRED',
+        record: existing,
+        reason_code: 'RETRY_INCIDENT_STATE_INVALID',
+        message: 'Sự cố liên kết với quyền retry không còn ở trạng thái retry_approved hợp lệ hoặc lệch ràng buộc — chặn chạy lại.',
+      };
+    }
+
+    // Lock table 3 (`execution_retry_grants`) pinned strictly to the locked `incRow.id`!
+    const useTestNow = hasTestNowOverride(params.quota?.nowMs);
     const grantConds = [
       'company_id = $1',
-      'idempotency_id = $2',
-      'idempotency_key = $3',
-      'source_attempt_no = $4',
-      'source_execution_generation = $5',
-      'execution_mode = $6',
+      'incident_id = $2',
+      'idempotency_id = $3',
+      'idempotency_key = $4',
+      'source_attempt_no = $5',
+      'source_execution_generation = $6',
+      'execution_mode = $7',
       `status = 'active'`,
-      'expires_at > $7',
     ];
     const grantParams: unknown[] = [
       params.companyId,
+      incRow.id,
       existing.id,
       existing.idempotency_key,
       existing.attempt_no,
       existing.execution_generation,
       currentExecMode,
-      nowIso,
     ];
     if (params.retryGrantId) {
       if (!isUuidString(params.retryGrantId)) {
@@ -2123,28 +2700,49 @@ export async function acquireExecutionSlotInPgTx(
         record: existing,
         reason_code: 'RECONCILIATION_REQUIRED',
         message:
-          'Không có quyền retry hợp lệ khớp lượt/thế hệ/chế độ hiện tại (hoặc quyền đã dùng/hết hạn) — bắt buộc đối soát và cấp phép mới.',
+          'Không có quyền retry hợp lệ khớp sự cố/lượt/thế hệ/chế độ hiện tại (hoặc quyền đã dùng/thu hồi) — bắt buộc đối soát và cấp phép mới.',
       };
     }
 
-    // G03: Exact approval_digest, approval_id, canonical occurrence, channel, action, target & sender checks (NO truthy skips!)
+    // H04: Sample fresh post-lock DB `clock_timestamp()` AFTER locking incident & grant!
+    const postGrantClock = await resolvePgNowMs(client, params.quota?.nowMs);
+    const grantExpMs = grantRow.expires_at ? new Date(grantRow.expires_at).getTime() : 0;
+    if (!Number.isFinite(grantExpMs) || grantExpMs <= postGrantClock.nowMs) {
+      await client.query(`UPDATE public.execution_retry_grants SET status='expired' WHERE id=$1 AND status='active'`, [
+        grantRow.id,
+      ]);
+      return {
+        acquired: false,
+        outcome: 'RECONCILIATION_REQUIRED',
+        record: existing,
+        reason_code: 'RECONCILIATION_REQUIRED',
+        message: 'Quyền retry đã hết hạn theo đồng hồ DB sau khi giữ khóa — bắt buộc cấp phép mới.',
+      };
+    }
+
+    // H03: STRICT NON-EMPTY exact grant binding — ZERO `!grantRow.field ||` wildcards!
     const reqDigest = String(params.approvalDigest || '').trim();
     const grantDigest = String(grantRow.approval_digest || '').trim();
     const ledgerDigest = String(existing.approval_digest || '').trim();
     const reqApprovalId = String(params.approvalId || '').trim();
     const grantApprovalId = String(grantRow.approval_id || '').trim();
     const ledgerApprovalId = String(existing.approval_id || '').trim();
-    const needsApprovalExact = Boolean(grantDigest || ledgerDigest || grantApprovalId || ledgerApprovalId);
+    const needsApprovalExact = Boolean(grantDigest || ledgerDigest || grantApprovalId || ledgerApprovalId || reqDigest || reqApprovalId);
 
     const exactDigestOk = needsApprovalExact
-      ? Boolean(reqDigest) && reqDigest === grantDigest
+      ? Boolean(reqDigest) && reqDigest === grantDigest && grantDigest === ledgerDigest
       : reqDigest === grantDigest;
-    const exactApprovalIdOk = reqApprovalId === grantApprovalId;
-    const exactCanonOk = !grantRow.canonical_occurrence_key || grantRow.canonical_occurrence_key === canonicalOccurrenceKey;
-    const exactChannelOk = !grantRow.channel || grantRow.channel === params.channel;
-    const exactActionOk = !grantRow.action || grantRow.action.toLowerCase() === String(params.action || '').trim().toLowerCase();
-    const exactTargetOk = !grantRow.target_id || normalizeTargetIdForKey(params.channel, grantRow.target_id, params.action) === normalizedTarget;
-    const exactSenderOk = !grantRow.sender_account_id || grantRow.sender_account_id === params.senderAccountId;
+    const exactApprovalIdOk = reqApprovalId === grantApprovalId && grantApprovalId === ledgerApprovalId;
+    const grantCanonTrim = String(grantRow.canonical_occurrence_key || '').trim();
+    const exactCanonOk = Boolean(grantCanonTrim) && (grantCanonTrim === canonicalOccurrenceKey || grantCanonTrim === legacyV3CanonKey);
+    const exactChannelOk = Boolean(String(grantRow.channel || '').trim()) && grantRow.channel === params.channel;
+    const exactActionOk =
+      Boolean(String(grantRow.action || '').trim()) &&
+      grantRow.action.toLowerCase() === String(params.action || '').trim().toLowerCase();
+    const exactTargetOk =
+      Boolean(String(grantRow.target_id || '').trim()) &&
+      normalizeTargetIdForKey(params.channel, grantRow.target_id, params.action) === normalizedTarget;
+    const exactSenderOk = Boolean(String(grantRow.sender_account_id || '').trim()) && grantRow.sender_account_id === params.senderAccountId;
 
     if (!exactDigestOk || !exactApprovalIdOk || !exactCanonOk || !exactChannelOk || !exactActionOk || !exactTargetOk || !exactSenderOk) {
       return {
@@ -2153,44 +2751,11 @@ export async function acquireExecutionSlotInPgTx(
         record: existing,
         reason_code: 'RETRY_GRANT_BINDING_MISMATCH',
         message:
-          'Quyền retry không khớp chính xác phiên bản duyệt (approval_id/digest), kênh, đích hoặc tài khoản gửi — từ chối thực thi (0 trừ hạn mức, 0 tiêu thụ grant).',
+          'Quyền retry thiếu trường ràng buộc bắt buộc hoặc không khớp chính xác phiên bản duyệt/kênh/đích/tài khoản gửi — từ chối thực thi (0 trừ hạn mức, 0 tiêu thụ grant).',
       };
     }
 
-    // G03: Lock & verify the linked incident is STILL live, in `retry_approved`, same attempt, same mode, with valid proof!
-    const incSel = await client.query<{
-      id: string;
-      incident_status: string;
-      attempt_no: number;
-      execution_mode: string;
-      reconciliation_evidence_type: string;
-      reconciliation_evidence_ref: string;
-    }>(
-      `SELECT id, incident_status, attempt_no, execution_mode, reconciliation_evidence_type, reconciliation_evidence_ref
-         FROM public.execution_incidents
-        WHERE company_id=$1 AND id=$2
-        FOR UPDATE`,
-      [params.companyId, grantRow.incident_id],
-    );
-    const incRow = incSel.rows[0];
-    if (
-      !incRow ||
-      incRow.incident_status !== 'retry_approved' ||
-      Number(incRow.attempt_no) !== existing.attempt_no ||
-      String(incRow.execution_mode || 'real') !== currentExecMode ||
-      !String(incRow.reconciliation_evidence_type || '').trim() ||
-      !String(incRow.reconciliation_evidence_ref || '').trim()
-    ) {
-      return {
-        acquired: false,
-        outcome: 'RECONCILIATION_REQUIRED',
-        record: existing,
-        reason_code: 'RETRY_INCIDENT_STATE_INVALID',
-        message: 'Sự cố liên kết với quyền retry không còn ở trạng thái retry_approved hợp lệ — chặn chạy lại.',
-      };
-    }
-
-    // Reserve fresh quota against CURRENT window & CURRENT limits BEFORE consuming grant
+    // Reserve fresh quota against CURRENT post-lock window & CURRENT limits BEFORE consuming grant
     const qRes = await reserveQuotaInPgTx(client, {
       companyId: params.companyId,
       idempotencyId: existing.id,
@@ -2200,8 +2765,8 @@ export async function acquireExecutionSlotInPgTx(
       senderAccountId: params.senderAccountId,
       executionMode: currentExecMode,
       quota: params.quota,
-      nowMs,
-      nowIso,
+      nowMs: postGrantClock.nowMs,
+      nowIso: postGrantClock.nowIso,
     });
     if (!qRes.ok) {
       return {
@@ -2213,13 +2778,20 @@ export async function acquireExecutionSlotInPgTx(
       };
     }
 
-    // Atomically consume this single-use grant AND revoke any other grants for this key!
+    // Atomically consume this single-use grant with live `expires_at > clock_timestamp()` CAS AND revoke any other grants!
     const consumed = await client.query<{ id: string }>(
-      `UPDATE public.execution_retry_grants
-          SET status='consumed', consumed_at=$2, consumed_attempt_no=$3, consumed_generation=$4, consumed_by_worker=$5
-        WHERE id=$1 AND status='active'
-        RETURNING id`,
-      [grantRow.id, nowIso, nextAttempt, nextGeneration, params.workerId],
+      useTestNow
+        ? `UPDATE public.execution_retry_grants
+              SET status='consumed', consumed_at=$2, consumed_attempt_no=$3, consumed_generation=$4, consumed_by_worker=$5
+            WHERE id=$1 AND status='active' AND expires_at > $2::timestamptz
+            RETURNING id`
+        : `UPDATE public.execution_retry_grants
+              SET status='consumed', consumed_at=clock_timestamp(), consumed_attempt_no=$2, consumed_generation=$3, consumed_by_worker=$4
+            WHERE id=$1 AND status='active' AND expires_at > clock_timestamp()
+            RETURNING id`,
+      useTestNow
+        ? [grantRow.id, postGrantClock.nowIso, nextAttempt, nextGeneration, params.workerId]
+        : [grantRow.id, nextAttempt, nextGeneration, params.workerId],
     );
     if (!consumed.rowCount) {
       return {
@@ -2227,7 +2799,7 @@ export async function acquireExecutionSlotInPgTx(
         outcome: 'RECONCILIATION_REQUIRED',
         record: existing,
         reason_code: 'RECONCILIATION_REQUIRED',
-        message: 'Quyền retry đã được Worker khác sử dụng.',
+        message: 'Quyền retry đã được Worker khác sử dụng hoặc vừa hết hạn theo đồng hồ DB.',
       };
     }
     consumedGrantId = grantRow.id;
@@ -2240,10 +2812,12 @@ export async function acquireExecutionSlotInPgTx(
       [params.companyId, existing.idempotency_key, grantRow.id],
     );
 
+    const retryLeaseExpIso = new Date(postGrantClock.nowMs + leaseTtlMs).toISOString();
     // Reset reconciliation & retry authorization flags on the ledger so Attempt N+1 starts clean!
     const upd = await client.query<Record<string, unknown>>(
       `UPDATE public.execution_idempotency_records
           SET status='executing',
+              schema_compat_version=GREATEST(schema_compat_version, $11),
               execution_token='',
               execution_token_hash=$2,
               execution_generation=$3,
@@ -2265,7 +2839,7 @@ export async function acquireExecutionSlotInPgTx(
               started_at=$9,
               finished_at=NULL,
               lease_expires_at=$10,
-              updated_at=NOW()
+              updated_at=clock_timestamp()
         WHERE id=$1
         RETURNING *`,
       [
@@ -2277,8 +2851,9 @@ export async function acquireExecutionSlotInPgTx(
         qRes.charged,
         qRes.dayWindow,
         qRes.costVnd,
-        nowIso,
-        leaseExpIso,
+        postGrantClock.nowIso,
+        retryLeaseExpIso,
+        ENGINE_SCHEMA_COMPAT_VERSION,
       ],
     );
     const nextRec = normalizeDbRow(upd.rows[0]);
@@ -2334,6 +2909,7 @@ export async function acquireExecutionSlotInPgTx(
   const upd = await client.query<Record<string, unknown>>(
     `UPDATE public.execution_idempotency_records
         SET status='executing',
+            schema_compat_version=GREATEST(schema_compat_version, $11),
             execution_token='',
             execution_token_hash=$2,
             execution_generation=$3,
@@ -2347,7 +2923,7 @@ export async function acquireExecutionSlotInPgTx(
             started_at=$9,
             finished_at=NULL,
             lease_expires_at=$10,
-            updated_at=NOW()
+            updated_at=clock_timestamp()
       WHERE id=$1
       RETURNING *`,
     [
@@ -2361,6 +2937,7 @@ export async function acquireExecutionSlotInPgTx(
       qRes.costVnd,
       nowIso,
       leaseExpIso,
+      ENGINE_SCHEMA_COMPAT_VERSION,
     ],
   );
   const nextRec = normalizeDbRow(upd.rows[0]);
@@ -2372,44 +2949,50 @@ export async function acquireExecutionSlot(params: AcquireSlotParams): Promise<A
   validateQuotaRules(params.quota);
 
   if (mode === 'postgres') {
-    let client: PoolClient;
-    try {
-      client = await getPool().connect();
-    } catch (err) {
-      throw new AppError(
-        `Chặn thực thi (EXECUTION_DB_ERROR): Không kết nối được PostgreSQL để kiểm soát chống trùng & hạn mức (${redactSensitiveString(err instanceof Error ? err.message : String(err))}).`,
-        503,
-        'EXECUTION_DB_ERROR',
-      );
-    }
-
-    try {
-      await client.query('BEGIN');
-      const out = await acquireExecutionSlotInPgTx(client, params);
-      if (out.acquired) {
-        await client.query('COMMIT');
-      } else if (
-        out.outcome === 'QUOTA_EXCEEDED' ||
-        out.outcome === 'COOLDOWN_ACTIVE' ||
-        out.outcome === 'BUDGET_EXCEEDED'
-      ) {
-        // Roll back uncommitted initial row insert on quota/cooldown/budget block!
-        await client.query('ROLLBACK');
-      } else {
-        // Commit any lease-expiry transition to unknown_result + incident opened during inspection
-        await client.query('COMMIT');
+    // H03: Bounded deadlock retry (SQLSTATE 40P01 ONLY, max 2 retries, strictly BEFORE any outbound call!)
+    const maxDeadlockAttempts = 3;
+    for (let txAttempt = 1; txAttempt <= maxDeadlockAttempts; txAttempt += 1) {
+      let client: PoolClient;
+      try {
+        client = await getPool().connect();
+      } catch (err) {
+        throw new AppError(
+          `Chặn thực thi (EXECUTION_DB_ERROR): Không kết nối được PostgreSQL để kiểm soát chống trùng & hạn mức (${redactSensitiveString(err instanceof Error ? err.message : String(err))}).`,
+          503,
+          'EXECUTION_DB_ERROR',
+        );
       }
-      return out;
-    } catch (err) {
-      await client.query('ROLLBACK').catch(() => undefined);
-      if (err instanceof AppError) throw err;
-      throw new AppError(
-        `Chặn thực thi (EXECUTION_DB_ERROR): Lỗi PostgreSQL khi kiểm soát chống trùng/hạn mức (${redactSensitiveString(err instanceof Error ? err.message : String(err))}).`,
-        503,
-        'EXECUTION_DB_ERROR',
-      );
-    } finally {
-      client.release();
+
+      try {
+        await client.query('BEGIN');
+        const out = await acquireExecutionSlotInPgTx(client, params);
+        if (out.acquired) {
+          await client.query('COMMIT');
+        } else if (
+          out.outcome === 'QUOTA_EXCEEDED' ||
+          out.outcome === 'COOLDOWN_ACTIVE' ||
+          out.outcome === 'BUDGET_EXCEEDED'
+        ) {
+          await client.query('ROLLBACK');
+        } else {
+          await client.query('COMMIT');
+        }
+        return out;
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => undefined);
+        const pgCode = err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code || '') : '';
+        if (pgCode === '40P01' && txAttempt < maxDeadlockAttempts) {
+          continue;
+        }
+        if (err instanceof AppError) throw err;
+        throw new AppError(
+          `Chặn thực thi (EXECUTION_DB_ERROR): Lỗi PostgreSQL khi kiểm soát chống trùng/hạn mức (${redactSensitiveString(err instanceof Error ? err.message : String(err))}).`,
+          503,
+          'EXECUTION_DB_ERROR',
+        );
+      } finally {
+        client.release();
+      }
     }
   }
 
@@ -2582,6 +3165,28 @@ export async function acquireExecutionSlot(params: AcquireSlotParams): Promise<A
     return { acquired: true, outcome: 'ACQUIRED', record: { ...rec }, executionToken };
   }
 
+  if (existing.legacy_quarantine_reason) {
+    return {
+      acquired: false,
+      outcome: 'RECONCILIATION_REQUIRED',
+      record: { ...existing },
+      reason_code: existing.legacy_quarantine_reason.startsWith('AMBIGUOUS_LEGACY_TARGET')
+        ? 'AMBIGUOUS_LEGACY_TARGET_QUARANTINED'
+        : 'LEGACY_ROW_QUARANTINED',
+      message: `Bản ghi thực thi đang bị cách ly (${existing.legacy_quarantine_reason}) — chặn mọi lượt thực thi.`,
+    };
+  }
+
+  if (existing.execution_mode === 'legacy_unknown') {
+    return {
+      acquired: false,
+      outcome: 'RECONCILIATION_REQUIRED',
+      record: { ...existing },
+      reason_code: 'LEGACY_MODE_AMBIGUOUS_QUARANTINED',
+      message: 'Bản ghi kế thừa không xác minh được chế độ thực thi (legacy_unknown) — bắt buộc đối soát.',
+    };
+  }
+
   if (existing.execution_mode !== currentExecMode) {
     return {
       acquired: false,
@@ -2595,22 +3200,25 @@ export async function acquireExecutionSlot(params: AcquireSlotParams): Promise<A
     };
   }
 
+  const existingNormTargetMem = normalizeTargetIdForKey(existing.channel, existing.target_id, existing.action);
   const existingCanonMem =
-    existing.canonical_occurrence_key ||
-    buildCanonicalOccurrenceKey({
-      companyId: existing.company_id,
-      action: existing.action,
-      channel: existing.channel,
-      senderAccountId: existing.sender_account_id,
-      targetId: existing.target_id,
-      businessRunKey: existing.business_run_key,
-    });
+    existing.canonical_occurrence_key && existing.canonical_occurrence_key.startsWith('canon:v4:')
+      ? existing.canonical_occurrence_key
+      : buildCanonicalOccurrenceKey({
+          companyId: existing.company_id,
+          action: existing.action,
+          channel: existing.channel,
+          senderAccountId: existing.sender_account_id,
+          targetId: existing.target_id,
+          businessRunKey: existing.business_run_key,
+        });
   if (
     (params.expectedIdempotencyId && existing.id !== params.expectedIdempotencyId) ||
     (params.expectedIdempotencyKey && existing.idempotency_key !== params.expectedIdempotencyKey) ||
     (typeof params.expectedSourceAttemptNo === 'number' && existing.attempt_no !== params.expectedSourceAttemptNo) ||
     existing.channel !== params.channel ||
     existing.action.toLowerCase() !== String(params.action || '').trim().toLowerCase() ||
+    existingNormTargetMem !== normalizedTarget ||
     (isRetryRequest && existingCanonMem !== canonicalOccurrenceKey)
   ) {
     return {
@@ -2689,22 +3297,37 @@ export async function acquireExecutionSlot(params: AcquireSlotParams): Promise<A
     let matchedGrant: ExecutionRetryGrantRecord | null = null;
     for (const g of memoryExecutionControlStore.retryGrants.values()) {
       const gDigest = String(g.approval_digest || '').trim();
+      const lDigest = String(existing.approval_digest || '').trim();
       const gApprId = String(g.approval_id || '').trim();
-      const needsApprovalExact = Boolean(gDigest || existing.approval_digest || gApprId || existing.approval_id);
-      const exactDigestOk = needsApprovalExact ? Boolean(reqDigest) && reqDigest === gDigest : reqDigest === gDigest;
-      const exactApprIdOk = reqApprovalId === gApprId;
-      const exactCanonOk = !g.canonical_occurrence_key || g.canonical_occurrence_key === canonicalOccurrenceKey;
-      const exactChannelOk = !g.channel || g.channel === params.channel;
-      const exactActionOk = !g.action || g.action.toLowerCase() === String(params.action || '').trim().toLowerCase();
-      const exactTargetOk = !g.target_id || normalizeTargetIdForKey(params.channel, g.target_id, params.action) === normalizedTarget;
-      const exactSenderOk = !g.sender_account_id || g.sender_account_id === params.senderAccountId;
+      const lApprId = String(existing.approval_id || '').trim();
+      const needsApprovalExact = Boolean(gDigest || lDigest || gApprId || lApprId || reqDigest || reqApprovalId);
+      const exactDigestOk = needsApprovalExact
+        ? Boolean(reqDigest) && reqDigest === gDigest && gDigest === lDigest
+        : reqDigest === gDigest;
+      const exactApprIdOk = reqApprovalId === gApprId && gApprId === lApprId;
+      // H03: ZERO wildcard skips in memory — strict 1-for-1 parity with PG path!
+      const exactCanonOk = Boolean(String(g.canonical_occurrence_key || '').trim()) && g.canonical_occurrence_key === canonicalOccurrenceKey;
+      const exactChannelOk = Boolean(String(g.channel || '').trim()) && g.channel === params.channel;
+      const exactActionOk =
+        Boolean(String(g.action || '').trim()) &&
+        g.action.toLowerCase() === String(params.action || '').trim().toLowerCase();
+      const exactTargetOk =
+        Boolean(String(g.target_id || '').trim()) &&
+        normalizeTargetIdForKey(params.channel, g.target_id, params.action) === normalizedTarget;
+      const exactSenderOk = Boolean(String(g.sender_account_id || '').trim()) && g.sender_account_id === params.senderAccountId;
       const inc = memoryExecutionControlStore.incidents.get(g.incident_id);
-      const incOk =
-        !inc ||
-        (inc.company_id === params.companyId &&
+      const incOk = Boolean(
+        inc &&
+          inc.company_id === params.companyId &&
           inc.incident_status === 'retry_approved' &&
           inc.attempt_no === existing.attempt_no &&
-          inc.execution_mode === currentExecMode);
+          inc.execution_mode === currentExecMode &&
+          (!inc.idempotency_id || inc.idempotency_id === existing.id) &&
+          inc.idempotency_key === existing.idempotency_key &&
+          (!inc.canonical_occurrence_key || inc.canonical_occurrence_key === canonicalOccurrenceKey) &&
+          Boolean(String(inc.reconciliation_evidence_type || '').trim()) &&
+          Boolean(String(inc.reconciliation_evidence_ref || '').trim()),
+      );
       if (
         g.company_id === params.companyId &&
         g.idempotency_id === existing.id &&
@@ -2855,12 +3478,22 @@ export async function verifyActiveExecutionLease(args: {
   const isTestEnv = Boolean(process.env.VITEST) || process.env.NODE_ENV === 'test';
   const tokenHash = hashExecutionToken(args.executionToken);
   if (mode === 'postgres') {
+    // H01: Re-check LIVE DB `rollback_kill_switch` & `min_compatible_engine_version` on already-leased workers!
+    const guardChk = await assertRollbackKillSwitchInactiveWithClient(getPool());
+    if (!guardChk.ok) {
+      return {
+        ok: false,
+        reason_code: guardChk.reason_code,
+        message: guardChk.message,
+      };
+    }
     const nowParam = isTestEnv && typeof args.nowMs === 'number' ? new Date(args.nowMs).toISOString() : null;
     const res = await getPool().query<{ valid: boolean }>(
       nowParam
         ? `SELECT (
               status='executing'
               AND is_cancelled=FALSE
+              AND legacy_quarantine_reason=''
               AND execution_generation=$4
               AND (execution_token_hash=$3 OR (execution_token_hash='' AND execution_token=$5))
               AND ($6::text = '' OR worker_id=$6)
@@ -2872,6 +3505,7 @@ export async function verifyActiveExecutionLease(args: {
         : `SELECT (
               status='executing'
               AND is_cancelled=FALSE
+              AND legacy_quarantine_reason=''
               AND execution_generation=$4
               AND (execution_token_hash=$3 OR (execution_token_hash='' AND execution_token=$5))
               AND ($6::text = '' OR worker_id=$6)
@@ -2935,7 +3569,9 @@ export async function completeExecutionSlotInPgTx(
   const safeEvidence = redactRecord(params.evidence);
   const tokenHash = params.executionTokenHash || (params.executionToken ? hashExecutionToken(params.executionToken) : '');
 
-  const { nowMs, nowIso } = await resolvePgNowMs(client, params.nowMs);
+  await stampPgEngineCompatVersion(client);
+
+  // H04: Acquire `FOR UPDATE` row lock FIRST, THEN sample fresh DB `clock_timestamp()` AFTER lock wait!
   const sel = await client.query<Record<string, unknown>>(
     `SELECT * FROM public.execution_idempotency_records
       WHERE company_id=$1 AND idempotency_key=$2
@@ -2958,20 +3594,23 @@ export async function completeExecutionSlotInPgTx(
     return { applied: false, staleWorkerRejected: true, record: cur };
   }
 
-  // CRITICAL F01 FIX: Check DB clock expiry BEFORE accepting completion!
+  // H04: Sample fresh DB clock strictly AFTER `FOR UPDATE` lock is held!
+  const useTestNow = hasTestNowOverride(params.nowMs);
+  const { nowMs, nowIso } = await resolvePgNowMs(client, params.nowMs);
   const expMs = cur.lease_expires_at ? new Date(cur.lease_expires_at).getTime() : Infinity;
   if (Number.isFinite(expMs) && expMs <= nowMs) {
     const expiredMsg = `Worker "${cur.worker_id}" báo hoàn tất sau khi lease đã quá hạn (${cur.lease_expires_at}) — từ chối xác nhận thành công, chuyển unknown_result chờ đối soát.`;
     const expUpd = await client.query<Record<string, unknown>>(
       `UPDATE public.execution_idempotency_records
           SET status='unknown_result',
+              schema_compat_version=GREATEST(schema_compat_version, $4),
               error_code='WORKER_LEASE_EXPIRED_UNCERTAIN',
               error_message=$2,
               finished_at=$3,
-              updated_at=NOW()
+              updated_at=clock_timestamp()
         WHERE id=$1 AND status='executing'
         RETURNING *`,
-      [cur.id, expiredMsg, nowIso],
+      [cur.id, expiredMsg, nowIso, ENGINE_SCHEMA_COMPAT_VERSION],
     );
     const updatedExp = expUpd.rows[0] ? normalizeDbRow(expUpd.rows[0]) : cur;
     const incId = await openIncidentInPgTx(client, {
@@ -2996,42 +3635,109 @@ export async function completeExecutionSlotInPgTx(
     nextQuotaCharged = false;
   }
 
+  // H04: Use live `clock_timestamp()` directly inside SQL conditional UPDATE when not using isolated test nowMs!
   const upd = await client.query<Record<string, unknown>>(
-    `UPDATE public.execution_idempotency_records
-        SET status=$2,
-            quota_charged=$3,
-            external_id=COALESCE(NULLIF($4, ''), external_id),
-            result_url=COALESCE(NULLIF($5, ''), result_url),
-            result_payload=$6::jsonb,
-            evidence_json=$7::jsonb,
-            error_code=$8,
-            error_message=$9,
-            finished_at=$10,
-            updated_at=NOW()
-      WHERE id=$1
-        AND status='executing'
-        AND is_cancelled=FALSE
-        AND execution_generation=$12
-        AND (execution_token_hash=$11 OR (execution_token_hash='' AND execution_token=$13))
-        AND (lease_expires_at IS NULL OR lease_expires_at > $10::timestamptz)
-      RETURNING *`,
-    [
-      cur.id,
-      params.status,
-      nextQuotaCharged,
-      String(params.externalId || ''),
-      safeResultUrl,
-      JSON.stringify(safePayload),
-      JSON.stringify(safeEvidence),
-      String(params.errorCode || ''),
-      safeErrMsg,
-      nowIso,
-      tokenHash,
-      cur.execution_generation,
-      params.executionToken,
-    ],
+    useTestNow
+      ? `UPDATE public.execution_idempotency_records
+            SET status=$2,
+                schema_compat_version=GREATEST(schema_compat_version, $14),
+                quota_charged=$3,
+                external_id=COALESCE(NULLIF($4, ''), external_id),
+                result_url=COALESCE(NULLIF($5, ''), result_url),
+                result_payload=$6::jsonb,
+                evidence_json=$7::jsonb,
+                error_code=$8,
+                error_message=$9,
+                finished_at=$10,
+                updated_at=clock_timestamp()
+          WHERE id=$1
+            AND status='executing'
+            AND is_cancelled=FALSE
+            AND execution_generation=$12
+            AND (execution_token_hash=$11 OR (execution_token_hash='' AND execution_token=$13))
+            AND (lease_expires_at IS NULL OR lease_expires_at > $10::timestamptz)
+          RETURNING *`
+      : `UPDATE public.execution_idempotency_records
+            SET status=$2,
+                schema_compat_version=GREATEST(schema_compat_version, $13),
+                quota_charged=$3,
+                external_id=COALESCE(NULLIF($4, ''), external_id),
+                result_url=COALESCE(NULLIF($5, ''), result_url),
+                result_payload=$6::jsonb,
+                evidence_json=$7::jsonb,
+                error_code=$8,
+                error_message=$9,
+                finished_at=clock_timestamp(),
+                updated_at=clock_timestamp()
+          WHERE id=$1
+            AND status='executing'
+            AND is_cancelled=FALSE
+            AND execution_generation=$11
+            AND (execution_token_hash=$10 OR (execution_token_hash='' AND execution_token=$12))
+            AND (lease_expires_at IS NULL OR lease_expires_at > clock_timestamp())
+          RETURNING *`,
+    useTestNow
+      ? [
+          cur.id,
+          params.status,
+          nextQuotaCharged,
+          String(params.externalId || ''),
+          safeResultUrl,
+          JSON.stringify(safePayload),
+          JSON.stringify(safeEvidence),
+          String(params.errorCode || ''),
+          safeErrMsg,
+          nowIso,
+          tokenHash,
+          cur.execution_generation,
+          params.executionToken,
+          ENGINE_SCHEMA_COMPAT_VERSION,
+        ]
+      : [
+          cur.id,
+          params.status,
+          nextQuotaCharged,
+          String(params.externalId || ''),
+          safeResultUrl,
+          JSON.stringify(safePayload),
+          JSON.stringify(safeEvidence),
+          String(params.errorCode || ''),
+          safeErrMsg,
+          tokenHash,
+          cur.execution_generation,
+          params.executionToken,
+          ENGINE_SCHEMA_COMPAT_VERSION,
+        ],
   );
   if (upd.rows.length === 0) {
+    // Re-check if lease expired right at the SQL clock_timestamp() boundary -> transition to unknown_result + open incident!
+    const expUpd2 = await client.query<Record<string, unknown>>(
+      `UPDATE public.execution_idempotency_records
+          SET status='unknown_result',
+              schema_compat_version=GREATEST(schema_compat_version, $3),
+              error_code='WORKER_LEASE_EXPIRED_UNCERTAIN',
+              error_message=$2,
+              finished_at=clock_timestamp(),
+              updated_at=clock_timestamp()
+        WHERE id=$1 AND status='executing' AND lease_expires_at IS NOT NULL AND lease_expires_at <= clock_timestamp()
+        RETURNING *`,
+      [
+        cur.id,
+        `Worker "${cur.worker_id}" quá hạn lease tại thời điểm chốt kết quả — chuyển unknown_result chờ đối soát.`,
+        ENGINE_SCHEMA_COMPAT_VERSION,
+      ],
+    );
+    if (expUpd2.rows[0]) {
+      const updatedExp = normalizeDbRow(expUpd2.rows[0]);
+      const incId = await openIncidentInPgTx(client, {
+        rec: updatedExp,
+        reasonCode: 'WORKER_LEASE_EXPIRED_UNCERTAIN',
+        summary: updatedExp.error_message,
+        severity: 'high',
+        evidence: Object.keys(safeEvidence).length > 0 ? safeEvidence : safePayload,
+      });
+      return { applied: false, staleWorkerRejected: true, record: updatedExp, incidentId: incId };
+    }
     return { applied: false, staleWorkerRejected: true };
   }
   const updated = normalizeDbRow(upd.rows[0]);
@@ -3046,6 +3752,66 @@ export async function completeExecutionSlotInPgTx(
       severity: params.incidentSeverity || 'high',
       evidence: Object.keys(safeEvidence).length > 0 ? safeEvidence : safePayload,
     });
+  } else if (params.status === 'succeeded') {
+    // H05: ATOMICALLY resolve the original `retry_approved` incident in the SAME TX as ledger completion!
+    // Preserves canonical lock order (1. ledger ALREADY locked -> 2. incident -> 3. grant lookup)!
+    const targetIncRes = params.consumedIncidentId
+      ? await client.query<{ id: string }>(
+          `SELECT id FROM public.execution_incidents
+            WHERE company_id=$1 AND id=$2 AND incident_status='retry_approved'
+            FOR UPDATE`,
+          [updated.company_id, params.consumedIncidentId],
+        )
+      : await client.query<{ id: string }>(
+          `SELECT i.id FROM public.execution_incidents i
+            WHERE i.company_id=$1
+              AND i.incident_status='retry_approved'
+              AND EXISTS (
+                SELECT 1 FROM public.execution_retry_grants g
+                 WHERE g.company_id=i.company_id
+                   AND g.incident_id=i.id
+                   AND g.idempotency_id=$2
+                   AND g.status='consumed'
+                   AND g.consumed_attempt_no=$3
+                   AND (g.consumed_generation IS NULL OR g.consumed_generation=$4)
+              )
+            FOR UPDATE`,
+          [updated.company_id, updated.id, updated.attempt_no, updated.execution_generation],
+        );
+
+    for (const row of targetIncRes.rows) {
+      const resUpd = await client.query<{ id: string }>(
+        `UPDATE public.execution_incidents
+            SET incident_status='resolved', execution_state='succeeded', updated_at=clock_timestamp()
+          WHERE company_id=$1 AND id=$2 AND incident_status='retry_approved'
+          RETURNING id`,
+        [updated.company_id, row.id],
+      );
+      if (resUpd.rowCount) {
+        await client.query(
+          `INSERT INTO public.execution_incident_audit_logs
+            (company_id, incident_id, actor_id, actor_name, actor_role, action, previous_status, next_status, note, metadata)
+           VALUES ($1,$2,$3,$4,'system','retry_executed','retry_approved','resolved',$5,$6::jsonb)`,
+          [
+            updated.company_id,
+            row.id,
+            params.workerId || updated.worker_id || 'system',
+            params.workerId || updated.worker_id || 'Execution Control Engine',
+            `Thực thi lại thành công ở lượt #${updated.attempt_no} (đồng bộ nguyên tử trong cùng transaction ledger).`,
+            JSON.stringify(
+              redactRecord({
+                retry_grant_id: params.consumedGrantId || '',
+                attempt_no: updated.attempt_no,
+                execution_generation: updated.execution_generation,
+                external_id: updated.external_id,
+                result_url: updated.result_url,
+                execution_mode: updated.execution_mode,
+              }),
+            ),
+          ],
+        );
+      }
+    }
   }
   return { applied: true, record: updated, incidentId };
 }
@@ -3159,6 +3925,31 @@ export async function completeExecutionSlot(params: CompleteSlotParams): Promise
       severity: params.incidentSeverity || 'high',
       evidence: Object.keys(safeEvidence).length > 0 ? safeEvidence : safePayload,
     });
+  } else if (params.status === 'succeeded') {
+    // H05: Atomic memory resolution matching PG TX behavior!
+    const resolveInc = (inc: MemoryIncidentEntry) => {
+      if (inc.company_id === cur.company_id && inc.incident_status === 'retry_approved') {
+        inc.incident_status = 'resolved';
+        inc.execution_state = 'succeeded';
+        inc.updated_at = nowIso;
+      }
+    };
+    if (params.consumedIncidentId) {
+      const memInc = memoryExecutionControlStore.incidents.get(params.consumedIncidentId);
+      if (memInc) resolveInc(memInc);
+    } else {
+      for (const g of memoryExecutionControlStore.retryGrants.values()) {
+        if (
+          g.company_id === cur.company_id &&
+          g.idempotency_id === cur.id &&
+          g.status === 'consumed' &&
+          g.consumed_attempt_no === cur.attempt_no
+        ) {
+          const memInc = memoryExecutionControlStore.incidents.get(g.incident_id);
+          if (memInc) resolveInc(memInc);
+        }
+      }
+    }
   }
   return { applied: true, record: { ...cur }, incidentId };
 }
@@ -3180,29 +3971,32 @@ export async function recoverStaleExecutingSlots(
     const client = await getPool().connect();
     try {
       await client.query('BEGIN');
+      await stampPgEngineCompatVersion(client);
       const { nowIso } = await resolvePgNowMs(client, nowMs);
       const staleRes = companyId
         ? await client.query<Record<string, unknown>>(
             `UPDATE public.execution_idempotency_records
                 SET status='unknown_result',
+                    schema_compat_version=GREATEST(schema_compat_version, $3),
                     error_code='SERVER_RESTART_OR_LEASE_EXPIRED',
                     error_message='Phiên thực thi đang chạy bị gián đoạn hoặc quá hạn lease — chuyển unknown_result chờ đối soát, không tự gửi lại.',
                     finished_at=$2,
-                    updated_at=NOW()
+                    updated_at=clock_timestamp()
               WHERE company_id=$1 AND status='executing' AND lease_expires_at <= $2
               RETURNING *`,
-            [companyId, nowIso],
+            [companyId, nowIso, ENGINE_SCHEMA_COMPAT_VERSION],
           )
         : await client.query<Record<string, unknown>>(
             `UPDATE public.execution_idempotency_records
                 SET status='unknown_result',
+                    schema_compat_version=GREATEST(schema_compat_version, $2),
                     error_code='SERVER_RESTART_OR_LEASE_EXPIRED',
                     error_message='Phiên thực thi đang chạy bị gián đoạn hoặc quá hạn lease — chuyển unknown_result chờ đối soát, không tự gửi lại.',
                     finished_at=$1,
-                    updated_at=NOW()
+                    updated_at=clock_timestamp()
               WHERE status='executing' AND lease_expires_at <= $1
               RETURNING *`,
-            [nowIso],
+            [nowIso, ENGINE_SCHEMA_COMPAT_VERSION],
           );
 
       for (const row of staleRes.rows) {
@@ -3237,6 +4031,59 @@ export async function recoverStaleExecutingSlots(
           [nowIso],
         )
         .catch(() => undefined);
+
+      // H05: Idempotent recovery sweep for any `retry_approved` incident whose consumed grant's ledger
+      // ALREADY succeeded (closes any crash gap between ledger completion & incident closure!)
+      const healRes = await client
+        .query<{ id: string; company_id: string; attempt_no: number; grant_id: string }>(
+          companyId
+            ? `SELECT i.id, i.company_id, r.attempt_no, g.id AS grant_id
+                 FROM public.execution_incidents i
+                 JOIN public.execution_retry_grants g
+                   ON g.company_id = i.company_id AND g.incident_id = i.id AND g.status = 'consumed'
+                 JOIN public.execution_idempotency_records r
+                   ON r.id = g.idempotency_id AND r.company_id = i.company_id
+                WHERE i.company_id = $1
+                  AND i.incident_status = 'retry_approved'
+                  AND r.status = 'succeeded'
+                  AND r.attempt_no >= COALESCE(g.consumed_attempt_no, i.attempt_no + 1)
+                FOR UPDATE OF i SKIP LOCKED`
+            : `SELECT i.id, i.company_id, r.attempt_no, g.id AS grant_id
+                 FROM public.execution_incidents i
+                 JOIN public.execution_retry_grants g
+                   ON g.company_id = i.company_id AND g.incident_id = i.id AND g.status = 'consumed'
+                 JOIN public.execution_idempotency_records r
+                   ON r.id = g.idempotency_id AND r.company_id = i.company_id
+                WHERE i.incident_status = 'retry_approved'
+                  AND r.status = 'succeeded'
+                  AND r.attempt_no >= COALESCE(g.consumed_attempt_no, i.attempt_no + 1)
+                FOR UPDATE OF i SKIP LOCKED`,
+          companyId ? [companyId] : [],
+        )
+        .catch(() => ({ rows: [] as Array<{ id: string; company_id: string; attempt_no: number; grant_id: string }> }));
+
+      for (const h of healRes.rows) {
+        const updHeal = await client.query<{ id: string }>(
+          `UPDATE public.execution_incidents
+              SET incident_status='resolved', execution_state='succeeded', updated_at=clock_timestamp()
+            WHERE company_id=$1 AND id=$2 AND incident_status='retry_approved'
+            RETURNING id`,
+          [h.company_id, h.id],
+        );
+        if (updHeal.rowCount) {
+          await client.query(
+            `INSERT INTO public.execution_incident_audit_logs
+              (company_id, incident_id, actor_id, actor_name, actor_role, action, previous_status, next_status, note, metadata)
+             VALUES ($1,$2,'system','Execution Recovery Sweeper','system','retry_recovered_resolved','retry_approved','resolved',$3,$4::jsonb)`,
+            [
+              h.company_id,
+              h.id,
+              `Khôi phục đồng bộ: lượt thực thi lại #${h.attempt_no} đã hoàn tất thành công trên ledger.`,
+              JSON.stringify({ retry_grant_id: h.grant_id, attempt_no: h.attempt_no }),
+            ],
+          );
+        }
+      }
 
       // Process any pending durable incident outbox items inside the recovery sweep
       const outboxRows = await client
@@ -3445,8 +4292,10 @@ export interface ControlledExecutionOptions<T> {
   retryContext?: Record<string, unknown>;
   /** Test-only emergency override (strictly ignored outside NODE_ENV==='test' / VITEST!) */
   emergencyStopStateOverride?: EmergencyStopState;
-  /** Live post-acquire check right before calling external adapter (pause, approval, live entity snapshot) */
-  reverifyBeforeSend?: () => Promise<{ ok: true } | { ok: false; code: string; message: string; statusCode?: number }>;
+  /** Live post-acquire check right before calling external adapter (pause, approval, live entity snapshot, live non-zero quota) */
+  reverifyBeforeSend?: (
+    slotRecord?: ExecutionIdempotencyRecord,
+  ) => Promise<{ ok: true } | { ok: false; code: string; message: string; statusCode?: number }>;
   fromCachedResult: (cached: Record<string, unknown>, record: ExecutionIdempotencyRecord) => T;
   toSuccessMeta: (res: T) => {
     externalId?: string;
@@ -3457,8 +4306,11 @@ export interface ControlledExecutionOptions<T> {
   execute: (slot: {
     executionToken: string;
     record: ExecutionIdempotencyRecord;
+    /** Marks that the request has crossed an external outbound boundary; any subsequent error becomes `unknown_result` (0 false refund). */
+    markOutboundCrossed: () => void;
     /**
      * Multi-stage adapters call this right before intermediate/final publish/send boundaries.
+     * Re-verifies LIVE Emergency Stop, LIVE DB `rollback_kill_switch`, LIVE DB lease, AND LIVE `reverifyBeforeSend`!
      * Pass `{ priorOutboundStepSent: true }` whenever an earlier outbound API call ALREADY left
      * this process so a fence trip holds `unknown_result` (NEVER marks `failed_no_side_effect` or refunds quota!).
      */
@@ -3564,11 +4416,12 @@ export async function runControlledExternalExecution<T>(
     throw createVerifiedPreSendError(message, code, statusCode);
   };
 
-  // 3. Async live domain revalidation (pause, account, approval, live entity snapshot)
-  if (opts.reverifyBeforeSend) {
+  // 3. Async live domain revalidation (pause, account, approval, live entity snapshot, live non-zero quota)
+  const runLiveReverify = async (afterOutbound: boolean): Promise<void> => {
+    if (!opts.reverifyBeforeSend) return;
     let rev: { ok: true } | { ok: false; code: string; message: string; statusCode?: number };
     try {
-      rev = await opts.reverifyBeforeSend();
+      rev = await opts.reverifyBeforeSend(slot.record);
     } catch (revErr) {
       const msg = redactSensitiveString(revErr instanceof Error ? revErr.message : String(revErr));
       const code =
@@ -3579,19 +4432,31 @@ export async function runControlledExternalExecution<T>(
         revErr && typeof revErr === 'object' && 'statusCode' in revErr && typeof (revErr as { statusCode?: unknown }).statusCode === 'number'
           ? Number((revErr as { statusCode: number }).statusCode)
           : 503;
-      await abortPreSend(code, msg, sc);
+      if (afterOutbound) {
+        await abortUncertainMultiStage(code, msg, sc);
+      } else {
+        await abortPreSend(code, msg, sc);
+      }
       throw revErr; // unreachable
     }
     if (!rev.ok) {
-      await abortPreSend(rev.code, rev.message, rev.statusCode || 403);
+      if (afterOutbound) {
+        await abortUncertainMultiStage(rev.code, rev.message, rev.statusCode || 403);
+      } else {
+        await abortPreSend(rev.code, rev.message, rev.statusCode || 403);
+      }
     }
-  }
+  };
 
   // 4. FINAL DISPATCH FENCE AFTER ALL AWAITS & IMMEDIATELY BEFORE TRANSPORT (0 adapter calls if tripped!)
-  // G04: Explicit multi-stage classification — if `priorOutboundStepSent === true`, a tripped fence MUST
-  // hold `unknown_result` + open incident (NEVER mark `failed_no_side_effect` or refund quota!).
+  // H04: Tracks `outboundCrossed` internally across multi-stage sends AND re-runs live Emergency Stop,
+  // live DB `rollback_kill_switch` + lease, AND live `reverifyBeforeSend` on every stage boundary!
   const effectiveExecMode: ExecutionMode =
     slot.record.execution_mode === 'simulated' ? 'simulated' : 'real';
+  let outboundCrossed = false;
+  const markOutboundCrossed = () => {
+    outboundCrossed = true;
+  };
 
   const abortUncertainMultiStage = async (code: string, message: string, statusCode = 409): Promise<never> => {
     await completeExecutionSlot({
@@ -3612,8 +4477,17 @@ export async function runControlledExternalExecution<T>(
     throw err;
   };
 
-  const verifyDispatchFence = async (fenceOpts?: { priorOutboundStepSent?: boolean }): Promise<void> => {
-    const afterOutbound = Boolean(fenceOpts?.priorOutboundStepSent);
+  await runLiveReverify(false);
+
+  const verifyDispatchFenceInternal = async (
+    fenceOpts?: { priorOutboundStepSent?: boolean; skipLiveReverify?: boolean },
+  ): Promise<void> => {
+    if (fenceOpts?.priorOutboundStepSent) {
+      outboundCrossed = true;
+    }
+    const afterOutbound = outboundCrossed;
+
+    // 4a. Live Emergency Stop
     const emergencyNow = await readLiveEmergency();
     if (emergencyNow === 'active') {
       const msg = afterOutbound
@@ -3635,6 +4509,8 @@ export async function runControlledExternalExecution<T>(
         await abortPreSend('EMERGENCY_STATE_UNVERIFIED', msg, 503);
       }
     }
+
+    // 4b. Live DB `rollback_kill_switch` + active DB lease (post-lock clock_timestamp())
     const leaseCheck = await verifyActiveExecutionLease({
       companyId: opts.companyId,
       idempotencyKey: slot.record.idempotency_key,
@@ -3645,15 +4521,26 @@ export async function runControlledExternalExecution<T>(
       nowMs: isTestEnv ? opts.quota?.nowMs : undefined,
     });
     if (!leaseCheck.ok) {
-      throw new AppError(
-        leaseCheck.message || 'Lease thực thi không còn hiệu lực ngay trước khi gửi.',
-        409,
-        leaseCheck.reason_code || 'EXECUTION_LEASE_INVALID_OR_EXPIRED',
-      );
+      const reasonCode = leaseCheck.reason_code || 'EXECUTION_LEASE_INVALID_OR_EXPIRED';
+      const msg = leaseCheck.message || 'Lease thực thi không còn hiệu lực ngay trước khi gửi.';
+      if (afterOutbound) {
+        await abortUncertainMultiStage(reasonCode, msg, 409);
+      } else if (reasonCode === 'EXECUTION_ROLLBACK_KILL_SWITCH_ACTIVE' || reasonCode === 'EXECUTION_SCHEMA_INCOMPATIBLE_ROLLBACK') {
+        await abortPreSend(reasonCode, msg, 503);
+      }
+      throw new AppError(msg, 409, reasonCode);
+    }
+
+    // 4c. Live approval / account / pause / non-zero quota re-check after async prep (e.g. token refresh, creator query)!
+    if (!fenceOpts?.skipLiveReverify) {
+      await runLiveReverify(afterOutbound);
     }
   };
 
-  await verifyDispatchFence();
+  const verifyDispatchFence = (fenceOpts?: { priorOutboundStepSent?: boolean }) =>
+    verifyDispatchFenceInternal(fenceOpts);
+
+  await verifyDispatchFenceInternal({ skipLiveReverify: true });
 
   // 5. Execute adapter + STRICT completion confirmation (NEVER pretend success on expiry/stale/DB error!)
   let res: T;
@@ -3661,6 +4548,7 @@ export async function runControlledExternalExecution<T>(
     res = await opts.execute({
       executionToken: slot.executionToken,
       record: slot.record,
+      markOutboundCrossed,
       verifyDispatchFence,
     });
   } catch (err) {
@@ -3669,6 +4557,10 @@ export async function runControlledExternalExecution<T>(
       err && typeof err === 'object' && 'executionState' in err && (err as { executionState?: string }).executionState === 'unknown_result';
     if (!alreadyUnknown) {
       const classified = classifyTransportFailure(err);
+      // H04: Once ANY outbound step crossed the process boundary, NEVER classify as `failed_no_side_effect` or refund quota!
+      const finalErrorState: 'failed_no_side_effect' | 'unknown_result' = outboundCrossed
+        ? 'unknown_result'
+        : classified.state;
       await completeExecutionSlot({
         companyId: opts.companyId,
         idempotencyKey: slot.record.idempotency_key,
@@ -3676,13 +4568,14 @@ export async function runControlledExternalExecution<T>(
         executionGeneration: slot.record.execution_generation,
         workerId: effectiveWorkerId,
         executionMode: effectiveExecMode,
-        status: classified.state,
+        status: finalErrorState,
         errorCode: classified.reasonCode,
         errorMessage: classified.message,
         evidence: {
           error_code: classified.reasonCode,
           error_message: classified.message,
           worker_id: effectiveWorkerId,
+          outbound_crossed: outboundCrossed,
         },
         nowMs: isTestEnv ? opts.quota?.nowMs : undefined,
       }).catch((dbErr) => {
@@ -3692,7 +4585,7 @@ export async function runControlledExternalExecution<T>(
         });
       });
       if (err && typeof err === 'object') {
-        (err as { executionState?: string }).executionState = classified.state;
+        (err as { executionState?: string }).executionState = finalErrorState;
       }
     }
     throw err;
@@ -3713,6 +4606,8 @@ export async function runControlledExternalExecution<T>(
       resultUrl: meta.resultUrl,
       resultPayload: meta.payload,
       evidence: meta.evidence || meta.payload,
+      consumedIncidentId: slot.consumedIncidentId,
+      consumedGrantId: slot.consumedGrantId,
       nowMs: isTestEnv ? opts.quota?.nowMs : undefined,
     });
   } catch (dbErr) {
