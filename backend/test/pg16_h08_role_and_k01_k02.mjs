@@ -378,9 +378,10 @@ async function main() {
       });
       const startPoll = Date.now();
       while (Date.now() - startPoll < 3000) {
-        const act = await migPool.query(
+        // Query pg_stat_activity as same non-superuser runtime role (PG16 hides other roles' wait_event from non-superusers!)
+        const act = await rtPool.query(
           `SELECT pid, wait_event_type, wait_event FROM pg_stat_activity
-            WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+            WHERE datname = current_database() AND usename = current_user AND wait_event_type = 'Lock'`,
         );
         if (act.rows.length > 0) {
           lockObserved = true;
@@ -453,8 +454,9 @@ async function main() {
       });
       const pollT0 = Date.now();
       while (Date.now() - pollT0 < 1200) {
-        const act = await migPool.query(
-          `SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+        const act = await rtPool.query(
+          `SELECT pid, wait_event_type, wait_event FROM pg_stat_activity
+            WHERE datname = current_database() AND usename = current_user AND wait_event_type = 'Lock'`,
         );
         if (act.rows.length > 0) {
           expLockObserved = true;
