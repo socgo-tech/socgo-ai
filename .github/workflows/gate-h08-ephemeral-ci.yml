@@ -129,7 +129,6 @@ jobs:
             GRANT SELECT, INSERT ON public.execution_reconciliation_evidences TO socgo_app_runtime;
             GRANT SELECT, INSERT ON public.execution_incident_audit_logs TO socgo_app_runtime;
             GRANT SELECT, INSERT, UPDATE ON public.execution_incident_outbox TO socgo_app_runtime;
-            GRANT SELECT, INSERT, UPDATE ON public.audit_logs TO socgo_app_runtime;
           SQL
           cd backend
           node test/pg16_h08_role_and_k01_k02.mjs 2>&1 | tee ../h08-artifacts/pg16-k01-k02-roles.log
@@ -223,7 +222,7 @@ jobs:
           done
 
           cd ../e2e
-          npm ci
+          npm install --no-audit --no-fund
           npx playwright install --with-deps chromium
           npx playwright test tests/h08-sandbox.spec.ts --project=desktop-1440 2>&1 | tee ../h08-e2e-artifacts/playwright-h08.log
           kill $FE_PID || true
