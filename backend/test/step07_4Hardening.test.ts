@@ -1161,6 +1161,12 @@ describe('SOCGO AI CEO 2.0 — Step 07.4/48 Hardening & Regression Tests (D01–
     const poolSpy = vi.spyOn(pgClient, 'getPool').mockReturnValue({
       query: async (sql: unknown) => {
         const q = String(sql || '');
+        if (q.includes('FROM public.execution_schema_guard')) {
+          return {
+            rows: [{ min_compatible_engine_version: 5, rollback_kill_switch: false, reason: 'D02-6 mock guard' }],
+            rowCount: 1,
+          };
+        }
         if (q.includes("status='running'") && q.includes('started_at <')) {
           staleUpdateSql = q;
           return { rows: [], rowCount: 0 };

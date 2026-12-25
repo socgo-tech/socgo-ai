@@ -40,13 +40,20 @@ DECLARE
 BEGIN
   WHILE v_i <= v_len LOOP
     v_ch := substr(v_src, v_i, 1);
-    IF v_ch = '%' AND v_i + 2 <= v_len THEN
-      v_hex := substr(v_src, v_i + 1, 2);
-      IF v_hex ~ '^[0-9A-Fa-f]{2}$' THEN
-        v_out := v_out || decode(v_hex, 'hex');
-        v_i := v_i + 3;
-        CONTINUE;
+    IF v_ch = '%' THEN
+      IF v_i + 2 > v_len THEN
+        RAISE EXCEPTION 'INVALID_EXECUTION_IDENTITY: Truncated percent-encoding in query component.';
       END IF;
+      v_hex := substr(v_src, v_i + 1, 2);
+      IF v_hex !~ '^[0-9A-Fa-f]{2}$' THEN
+        RAISE EXCEPTION 'INVALID_EXECUTION_IDENTITY: Malformed percent-encoding (%%%) in query component.', v_hex;
+      END IF;
+      IF UPPER(v_hex) = '00' THEN
+        RAISE EXCEPTION 'INVALID_EXECUTION_IDENTITY: Encoded NUL byte (%%00) is forbidden in execution identity.';
+      END IF;
+      v_out := v_out || decode(v_hex, 'hex');
+      v_i := v_i + 3;
+      CONTINUE;
     END IF;
     v_b := convert_to(v_ch, 'UTF8');
     v_out := v_out || v_b;
@@ -55,7 +62,7 @@ BEGIN
   BEGIN
     RETURN convert_from(v_out, 'UTF8');
   EXCEPTION WHEN OTHERS THEN
-    RETURN v_src;
+    RAISE EXCEPTION 'INVALID_EXECUTION_IDENTITY: Invalid UTF-8 byte sequence in percent-encoded query component.';
   END;
 END;
 $$ LANGUAGE plpgsql IMMUTABLE;
@@ -218,8 +225,12 @@ DECLARE
   v_ch TEXT := LOWER(TRIM(COALESCE(p_channel, '')));
   v_act TEXT := LOWER(TRIM(COALESCE(p_action, '')));
   v_occ TEXT := LOWER(TRIM(COALESCE(p_business_run_key, '')));
-  v_tgt TEXT := public.socgo_normalize_target_v4(v_ch, v_act, p_target_id);
+  v_tgt TEXT;
 BEGIN
+  v_tgt := public.socgo_normalize_target_v4(v_ch, v_act, p_target_id);
+  IF v_ch = '' OR v_act = '' OR v_occ = '' OR v_tgt = '' THEN
+    RAISE EXCEPTION 'INVALID_EXECUTION_IDENTITY: channel, action, business_run_key, and target_id must all be non-empty.';
+  END IF;
   RETURN 'canon:v4:'
     || public.socgo_escape_canon_segment(v_ch) || ':'
     || public.socgo_escape_canon_segment(v_act) || ':'
@@ -231,6 +242,11 @@ $$ LANGUAGE plpgsql IMMUTABLE;
 -- =============================================================================
 -- 2. SCHEMA ADDITIONS & CONSTRAINT ALIGNMENT FOR CROSS-TABLE MODE SYNC (H02)
 -- =============================================================================
+ALTER TABLE public.execution_migration_collisions
+  ADD COLUMN IF NOT EXISTS colliding_idempotency_key TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS colliding_status TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS resolution_action TEXT NOT NULL DEFAULT 'quarantined_v4';
+
 ALTER TABLE public.execution_idempotency_records
   ADD COLUMN IF NOT EXISTS mode_provenance TEXT NOT NULL DEFAULT '';
 
@@ -323,6 +339,8 @@ CREATE TRIGGER trg_exec_recon_evidences_immutable
 -- =============================================================================
 DO $$
 DECLARE
+  v_row RECORD;
+  v_v4_key TEXT;
   v_grp RECORD;
   v_winner UUID;
   v_loser RECORD;
@@ -333,9 +351,10 @@ BEGIN
   -- Drop unique index briefly while atomically upgrading v3 -> v4 & quarantining collisions
   DROP INDEX IF EXISTS public.uq_exec_idem_company_mode_canonical;
 
-  -- 4a) H02: Reclassify ONLY pre-072 rows (`mode_provenance = ''`) with strict structural provenance!
-  --     NEVER use unescaped `LIKE 'sim_%'` (which matched `simX_real_99`!), NEVER flip real rows
-  --     from arbitrary text in payload notes, and NEVER silently assume unverified legacy rows are real.
+  -- 4a) H02 + I02: Reclassify ONLY pre-072 rows (`mode_provenance = ''`) with STRICT structural provenance!
+  --     NEVER trust 071-inferred `execution_mode = 'simulated'` with empty external_id, NEVER use
+  --     `LIKE 'sim_%'`, and NEVER treat arbitrary URL / failed_no_side_effect / manual reconcile alone
+  --     as proof of real mode! Ambiguous rows -> fail-closed `legacy_unknown` quarantine.
 
   -- Already legacy_unknown -> lock quarantine & provenance
   UPDATE public.execution_idempotency_records
@@ -344,8 +363,9 @@ BEGIN
    WHERE mode_provenance = ''
      AND execution_mode = 'legacy_unknown';
 
-  -- Definite structural simulated provenance ONLY (strict anchored regex on external_id OR
-  -- explicit boolean top-level payload marker without conflicting real external_id)
+  -- Definite structural simulated provenance ONLY:
+  -- 1) Anchored simulator external_id (`^sim_(email|fb_post|...)_` or `<sim_...@sandbox.local>`), OR
+  -- 2) Explicit top-level JSON boolean `result_payload->'simulated' = true` with NO conflicting real external_id or result_url.
   UPDATE public.execution_idempotency_records
      SET execution_mode = 'simulated',
          mode_provenance = 'migration_072_verified_simulated'
@@ -354,18 +374,18 @@ BEGIN
        external_id ~ '^sim_(email|fb_post|youtube|tiktok|zalo_msg|zalo_vid|uid)_[A-Za-z0-9._-]+$'
        OR external_id ~ '^<sim_(email|ctrl)_[A-Za-z0-9._-]+@sandbox\.local>$'
        OR (
-         (execution_mode = 'simulated' OR (jsonb_typeof(result_payload->'simulated') = 'boolean' AND (result_payload->>'simulated') = 'true'))
+         jsonb_typeof(result_payload->'simulated') = 'boolean'
+         AND (result_payload->>'simulated') = 'true'
          AND (
-           external_id = ''
-           OR external_id ~ '^sim_(email|fb_post|youtube|tiktok|zalo_msg|zalo_vid|uid)_'
-           OR external_id ~ '@sandbox\.local>?$'
+           COALESCE(external_id, '') = ''
+           OR external_id ~ '^sim_(email|fb_post|youtube|tiktok|zalo_msg|zalo_vid|uid)_[A-Za-z0-9._-]+$'
+           OR external_id ~ '^<sim_(email|ctrl)_[A-Za-z0-9._-]+@sandbox\.local>$'
          )
          AND COALESCE(result_url, '') = ''
        )
      );
 
-  -- Catch 071 wildcard false positives: rows previously marked 'simulated' that carry a non-sim
-  -- external_id (e.g. `simX_real_99`) or real result_url -> DO NOT leave as 'simulated'; quarantine!
+  -- Catch 071 misclassifications (including `simX_real_99` or `execution_mode='simulated'` without structural proof) -> quarantine!
   UPDATE public.execution_idempotency_records
      SET execution_mode = 'legacy_unknown',
          legacy_quarantine_reason = COALESCE(NULLIF(legacy_quarantine_reason, ''), 'LEGACY_MODE_AMBIGUOUS_QUARANTINED'),
@@ -373,18 +393,16 @@ BEGIN
    WHERE mode_provenance = ''
      AND execution_mode = 'simulated';
 
-  -- Definite verified real provenance (real external_id, real URL, explicit reconciliation, or safe no-op failure)
+  -- Definite verified real provenance ONLY: non-empty provider external_id that does NOT look simulated!
   UPDATE public.execution_idempotency_records
      SET execution_mode = 'real',
          mode_provenance = 'migration_072_verified_real'
    WHERE mode_provenance = ''
      AND execution_mode = 'real'
-     AND (
-       (COALESCE(external_id, '') <> '' AND external_id !~ '^sim_' AND external_id !~ '@sandbox\.local>?$')
-       OR COALESCE(result_url, '') ~* '^https?://'
-       OR (COALESCE(reconciled_by_id, '') <> '' AND reconciled_at IS NOT NULL)
-       OR status = 'failed_no_side_effect'
-     );
+     AND COALESCE(TRIM(external_id), '') <> ''
+     AND external_id !~ '^sim_(email|fb_post|youtube|tiktok|zalo_msg|zalo_vid|uid)_'
+     AND external_id !~ '^<sim_'
+     AND external_id !~ '@sandbox\.local>?$';
 
   -- Any remaining pre-072 row lacking verifiable real/simulated provenance -> fail-closed `legacy_unknown` quarantine!
   UPDATE public.execution_idempotency_records
@@ -393,20 +411,35 @@ BEGIN
          mode_provenance = 'migration_072_quarantined'
    WHERE mode_provenance = '';
 
-  -- 4b) H01: Recompute canonical_occurrence_key using single v4 codec & stamp schema_compat_version >= 4
-  UPDATE public.execution_idempotency_records
-     SET canonical_occurrence_key = public.socgo_compute_canonical_occurrence_key_v4(
-           channel,
-           action,
-           COALESCE(
-             NULLIF(TRIM(business_run_key), ''),
-             COALESCE(NULLIF(TRIM(entity_type), ''), 'entity') || ':' || COALESCE(NULLIF(TRIM(entity_id), ''), id::text)
-           ),
-           target_id
-         ),
-         schema_compat_version = GREATEST(COALESCE(schema_compat_version, 0), 4)
-   WHERE canonical_occurrence_key NOT LIKE 'canon:v4:%'
-      OR COALESCE(schema_compat_version, 0) < 4;
+  -- 4b) H01 + I01: Recompute canonical_occurrence_key using strict v4 codec; quarantine any corrupt legacy row!
+  FOR v_row IN
+    SELECT id, channel, action, business_run_key, entity_type, entity_id, target_id
+      FROM public.execution_idempotency_records
+     WHERE canonical_occurrence_key NOT LIKE 'canon:v4:%'
+        OR COALESCE(schema_compat_version, 0) < 4
+  LOOP
+    BEGIN
+      v_v4_key := public.socgo_compute_canonical_occurrence_key_v4(
+        v_row.channel,
+        v_row.action,
+        COALESCE(
+          NULLIF(TRIM(v_row.business_run_key), ''),
+          COALESCE(NULLIF(TRIM(v_row.entity_type), ''), 'entity') || ':' || COALESCE(NULLIF(TRIM(v_row.entity_id), ''), v_row.id::text)
+        ),
+        v_row.target_id
+      );
+      UPDATE public.execution_idempotency_records
+         SET canonical_occurrence_key = v_v4_key,
+             schema_compat_version = GREATEST(COALESCE(schema_compat_version, 0), 4)
+       WHERE id = v_row.id;
+    EXCEPTION WHEN OTHERS THEN
+      UPDATE public.execution_idempotency_records
+         SET canonical_occurrence_key = 'canon:v4:quarantined:' || v_row.id::text,
+             legacy_quarantine_reason = COALESCE(NULLIF(legacy_quarantine_reason, ''), 'INVALID_LEGACY_IDENTITY_QUARANTINED'),
+             schema_compat_version = GREATEST(COALESCE(schema_compat_version, 0), 4)
+       WHERE id = v_row.id;
+    END;
+  END LOOP;
 
   -- 4c) H01: Quarantine ambiguous B08.1 query-stripped URL legacy rows whose URL endpoint requires query identity
   UPDATE public.execution_idempotency_records
@@ -478,15 +511,26 @@ BEGIN
        OR COALESCE(i.canonical_occurrence_key, '') <> r.canonical_occurrence_key
      );
 
-  -- Backfill any orphan incidents lacking canonical_occurrence_key
-  UPDATE public.execution_incidents
-     SET canonical_occurrence_key = public.socgo_compute_canonical_occurrence_key_v4(
-           channel,
-           action,
-           COALESCE(NULLIF(entity_type || ':' || entity_id, ':'), idempotency_key),
-           target_id
-         )
-   WHERE COALESCE(TRIM(canonical_occurrence_key), '') = '';
+  -- Backfill any orphan incidents lacking canonical_occurrence_key (safely handling dirty historical targets)
+  FOR v_row IN
+    SELECT id, channel, action, entity_type, entity_id, idempotency_key, target_id
+      FROM public.execution_incidents
+     WHERE COALESCE(TRIM(canonical_occurrence_key), '') = ''
+  LOOP
+    BEGIN
+      v_v4_key := public.socgo_compute_canonical_occurrence_key_v4(
+        v_row.channel,
+        v_row.action,
+        COALESCE(NULLIF(v_row.entity_type || ':' || v_row.entity_id, ':'), v_row.idempotency_key),
+        v_row.target_id
+      );
+      UPDATE public.execution_incidents SET canonical_occurrence_key = v_v4_key WHERE id = v_row.id;
+    EXCEPTION WHEN OTHERS THEN
+      UPDATE public.execution_incidents
+         SET canonical_occurrence_key = 'canon:v4:quarantined:' || v_row.id::text
+       WHERE id = v_row.id;
+    END;
+  END LOOP;
 
   -- Sync retry grants from linked ledger records
   UPDATE public.execution_retry_grants g

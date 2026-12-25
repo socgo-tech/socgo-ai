@@ -461,6 +461,10 @@ export async function publishToPage(
         senderAccountId: liveAcc.id,
         executionMode: slotRec?.execution_mode === 'simulated' ? 'simulated' : 'real',
         liveQuota,
+        idempotencyId: slotRec?.id,
+        idempotencyKey: slotRec?.idempotency_key,
+        attemptNo: slotRec?.attempt_no,
+        startedAtIso: slotRec?.started_at || undefined,
         dayWindowOverride: slotRec?.quota_window_key || undefined,
         nowMs: execCtrl?.quota?.nowMs,
       });

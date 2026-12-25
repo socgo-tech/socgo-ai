@@ -38,7 +38,7 @@ export type ExecutionChannel = 'email' | 'zalo' | 'facebook' | 'youtube' | 'tikt
 export type ExecutionMode = 'real' | 'simulated';
 export type LedgerExecutionMode = ExecutionMode | 'legacy_unknown';
 
-export const ENGINE_SCHEMA_COMPAT_VERSION = 4;
+export const ENGINE_SCHEMA_COMPAT_VERSION = 5;
 
 export type ExecutionLifecycleState =
   | 'not_executed'
@@ -136,6 +136,34 @@ export interface ExecutionRetryGrantRecord {
   consumed_by_worker: string;
   expires_at: string;
   created_at: string;
+}
+
+export interface ExecutionAttemptHistoryRecord {
+  id: string;
+  company_id: string;
+  idempotency_id: string;
+  idempotency_key: string;
+  canonical_occurrence_key: string;
+  execution_mode: LedgerExecutionMode;
+  attempt_no: number;
+  execution_generation: number;
+  channel: ExecutionChannel;
+  action: string;
+  sender_account_id: string;
+  target_id: string;
+  approval_id: string | null;
+  approval_digest: string;
+  worker_id: string;
+  status: ExecutionLifecycleState;
+  external_id: string;
+  result_url: string;
+  error_code: string;
+  error_message: string;
+  retry_grant_id: string | null;
+  started_at: string;
+  finished_at: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface ExecutionQuotaReservationRow {
@@ -300,29 +328,97 @@ function rfc3986EncodeComponent(val: string): string {
   return out;
 }
 
+const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
+
 /**
- * B08.4 (H01): Strict URL query component decoder (100% identical to SQL `socgo_url_decode_component`).
- * Decodes `+` -> space and valid `%HH` UTF-8 byte sequences.
+ * B08.5 (I01): Strict Unicode code-point URL query component decoder (100% byte-for-byte parity
+ * with SQL `public.socgo_url_decode_component` in Migration 072/073).
+ * - Iterates Unicode code points (NEVER splits UTF-16 surrogate pairs like U+1F680 `🚀`!).
+ * - Rejects raw NUL (`\u0000`), lone UTF-16 surrogates, truncated/malformed `%` escapes, `%00`,
+ *   and invalid UTF-8 byte sequences (`%FF`, `%FE`, overlong/truncated sequences) fail-closed with
+ *   `INVALID_EXECUTION_IDENTITY` (ZERO silent replacement-char key collapse!).
  */
 function urlDecodeComponentExact(raw: string): string {
   const src = String(raw ?? '').replace(/\+/g, ' ');
+  if (src.includes('\u0000')) {
+    throw createVerifiedPreSendError(
+      'Định danh thực thi chứa byte NUL không hợp lệ (INVALID_EXECUTION_IDENTITY).',
+      'INVALID_EXECUTION_IDENTITY',
+      400,
+    );
+  }
   const chunks: number[] = [];
-  for (let i = 0; i < src.length; i += 1) {
-    if (src[i] === '%' && i + 2 < src.length) {
-      const hex = src.slice(i + 1, i + 3);
-      if (/^[0-9A-Fa-f]{2}$/.test(hex)) {
-        chunks.push(parseInt(hex, 16));
-        i += 2;
-        continue;
+  for (let i = 0; i < src.length; ) {
+    const ch = src[i];
+    if (ch === '%') {
+      if (i + 2 >= src.length) {
+        throw createVerifiedPreSendError(
+          'Chuỗi truy vấn URL chứa mã hóa phần trăm bị cắt cụt (INVALID_EXECUTION_IDENTITY).',
+          'INVALID_EXECUTION_IDENTITY',
+          400,
+        );
       }
+      const hex = src.slice(i + 1, i + 3);
+      if (!/^[0-9A-Fa-f]{2}$/.test(hex)) {
+        throw createVerifiedPreSendError(
+          `Chuỗi truy vấn URL chứa mã hóa phần trăm không hợp lệ (%${hex}) (INVALID_EXECUTION_IDENTITY).`,
+          'INVALID_EXECUTION_IDENTITY',
+          400,
+        );
+      }
+      const byteVal = parseInt(hex, 16);
+      if (byteVal === 0) {
+        throw createVerifiedPreSendError(
+          'Chuỗi truy vấn URL chứa byte NUL (%00) không hợp lệ (INVALID_EXECUTION_IDENTITY).',
+          'INVALID_EXECUTION_IDENTITY',
+          400,
+        );
+      }
+      chunks.push(byteVal);
+      i += 3;
+      continue;
     }
-    const charBytes = Buffer.from(src[i], 'utf8');
+    const cp = src.codePointAt(i)!;
+    if (cp >= 0xd800 && cp <= 0xdfff) {
+      throw createVerifiedPreSendError(
+        'Định danh thực thi chứa ký tự UTF-16 surrogate đơn lẻ không hợp lệ (INVALID_EXECUTION_IDENTITY).',
+        'INVALID_EXECUTION_IDENTITY',
+        400,
+      );
+    }
+    const charBytes = Buffer.from(String.fromCodePoint(cp), 'utf8');
     for (let j = 0; j < charBytes.length; j += 1) chunks.push(charBytes[j]);
+    i += cp > 0xffff ? 2 : 1;
   }
   try {
-    return Buffer.from(chunks).toString('utf8');
+    return STRICT_UTF8_DECODER.decode(Uint8Array.from(chunks));
   } catch {
-    return src;
+    throw createVerifiedPreSendError(
+      'Chuỗi truy vấn URL chứa dãy byte UTF-8 không hợp lệ (INVALID_EXECUTION_IDENTITY).',
+      'INVALID_EXECUTION_IDENTITY',
+      400,
+    );
+  }
+}
+
+function assertValidIdentitySegment(val: string, fieldName: string): void {
+  if (val.includes('\u0000')) {
+    throw createVerifiedPreSendError(
+      `Trường "${fieldName}" chứa byte NUL không hợp lệ (INVALID_EXECUTION_IDENTITY).`,
+      'INVALID_EXECUTION_IDENTITY',
+      400,
+    );
+  }
+  for (let i = 0; i < val.length; ) {
+    const cp = val.codePointAt(i)!;
+    if (cp >= 0xd800 && cp <= 0xdfff) {
+      throw createVerifiedPreSendError(
+        `Trường "${fieldName}" chứa ký tự surrogate đơn lẻ không hợp lệ (INVALID_EXECUTION_IDENTITY).`,
+        'INVALID_EXECUTION_IDENTITY',
+        400,
+      );
+    }
+    i += cp > 0xffff ? 2 : 1;
   }
 }
 
@@ -423,10 +519,26 @@ export function normalizeTargetIdForKey(
  * Uses injective `%`/`%3A` segment framing so embedded `:` inside action/run/target NEVER collides.
  */
 export function buildCanonicalOccurrenceKey(input: ServerIdempotencyKeyInput): string {
-  const channel = String(input.channel || '').trim().toLowerCase() as ExecutionChannel;
-  const action = String(input.action || '').trim().toLowerCase();
-  const normalizedTarget = normalizeTargetIdForKey(channel, input.targetId, action);
-  const occurrence = String(input.businessRunKey || '').trim().toLowerCase();
+  const rawChannel = String(input.channel ?? '');
+  const rawAction = String(input.action ?? '');
+  const rawRunKey = String(input.businessRunKey ?? '');
+  const rawTarget = String(input.targetId ?? '');
+  assertValidIdentitySegment(rawChannel, 'channel');
+  assertValidIdentitySegment(rawAction, 'action');
+  assertValidIdentitySegment(rawRunKey, 'businessRunKey');
+  assertValidIdentitySegment(rawTarget, 'targetId');
+
+  const channel = rawChannel.trim().toLowerCase() as ExecutionChannel;
+  const action = rawAction.trim().toLowerCase();
+  const normalizedTarget = normalizeTargetIdForKey(channel, rawTarget, action);
+  const occurrence = rawRunKey.trim().toLowerCase();
+  if (!channel || !action || !occurrence || !normalizedTarget) {
+    throw createVerifiedPreSendError(
+      'Thiếu định danh bắt buộc (channel, action, businessRunKey hoặc targetId rỗng) — chặn thực thi (INVALID_EXECUTION_IDENTITY).',
+      'INVALID_EXECUTION_IDENTITY',
+      400,
+    );
+  }
   return `canon:v4:${escapeCanonSegment(channel)}:${escapeCanonSegment(action)}:${escapeCanonSegment(occurrence)}:${escapeCanonSegment(normalizedTarget)}`;
 }
 
@@ -734,6 +846,8 @@ export type AcquireSlotResult =
       cachedResult?: Record<string, unknown>;
       reason_code: string;
       message: string;
+      /** Internal PG TX signal: true ONLY when an intentional state transition (expired lease/grant) was persisted on denial */
+      _persistedStateTransition?: boolean;
     };
 
 export interface CompleteSlotParams {
@@ -942,6 +1056,7 @@ class MemoryExecutionControlStore {
   records = new Map<string, ExecutionIdempotencyRecord>();
   quotas = new Map<string, MemoryQuotaEntry>();
   reservations: ExecutionQuotaReservationRow[] = [];
+  attemptHistory: ExecutionAttemptHistoryRecord[] = [];
   retryGrants = new Map<string, ExecutionRetryGrantRecord>();
   incidents = new Map<string, MemoryIncidentEntry>();
   auditLogs: MemoryIncidentAuditEntry[] = [];
@@ -958,6 +1073,7 @@ class MemoryExecutionControlStore {
     this.records.clear();
     this.quotas.clear();
     this.reservations = [];
+    this.attemptHistory = [];
     this.retryGrants.clear();
     this.incidents.clear();
     this.auditLogs = [];
@@ -996,13 +1112,13 @@ export async function stampPgEngineCompatVersion(client: PoolClient): Promise<vo
 }
 
 /**
- * B08.4 (H01): Live DB `execution_schema_guard` check — verifies BOTH `rollback_kill_switch = FALSE`
- * AND `ENGINE_SCHEMA_COMPAT_VERSION >= min_compatible_engine_version` on the active DB transaction/pool.
- * Fail-closed on DB errors or active kill switch!
+ * B08.5 (I01): STRICT MANDATORY live DB `execution_schema_guard` check — verifies BOTH
+ * table/singleton existence, `rollback_kill_switch = FALSE`, AND `ENGINE_SCHEMA_COMPAT_VERSION >= min_compatible_engine_version`.
+ * ALWAYS fails closed (`EXECUTION_SCHEMA_GUARD_MISSING`) when table (`42P01`) or singleton row is absent!
  */
 export async function assertRollbackKillSwitchInactiveWithClient(
   client: Pick<PoolClient, 'query'>,
-): Promise<{ ok: true } | { ok: false; reason_code: string; message: string }> {
+): Promise<{ ok: true; minCompatibleEngineVersion: number } | { ok: false; reason_code: string; message: string }> {
   try {
     const res = await client.query<{
       min_compatible_engine_version: number;
@@ -1016,7 +1132,11 @@ export async function assertRollbackKillSwitchInactiveWithClient(
     );
     const row = res.rows[0];
     if (!row) {
-      return { ok: true };
+      return {
+        ok: false,
+        reason_code: 'EXECUTION_SCHEMA_GUARD_MISSING',
+        message: 'Thiếu bản ghi đơn nhất execution_schema_guard (singleton_id=1) — chặn thực thi (fail-closed).',
+      };
     }
     if (Boolean(row.rollback_kill_switch)) {
       return {
@@ -1033,13 +1153,16 @@ export async function assertRollbackKillSwitchInactiveWithClient(
         message: `Phiên bản engine (v${ENGINE_SCHEMA_COMPAT_VERSION}) thấp hơn yêu cầu tối thiểu của DB (v${minVer}) — chặn thực thi.`,
       };
     }
-    return { ok: true };
+    return { ok: true, minCompatibleEngineVersion: minVer };
   } catch (err) {
     const code = err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code || '') : '';
     const msg = err instanceof Error ? err.message : String(err);
-    // Tolerate strictly pre-071 unit mock pools lacking the table; FAIL-CLOSED on all real DB errors!
     if (code === '42P01' || /relation "public\.execution_schema_guard" does not exist/i.test(msg)) {
-      return { ok: true };
+      return {
+        ok: false,
+        reason_code: 'EXECUTION_SCHEMA_GUARD_MISSING',
+        message: 'Thiếu bảng public.execution_schema_guard (chưa hoàn tất migration bảo vệ schema) — chặn thực thi (fail-closed).',
+      };
     }
     return {
       ok: false,
@@ -1050,11 +1173,234 @@ export async function assertRollbackKillSwitchInactiveWithClient(
 }
 
 export async function assertRollbackKillSwitchInactive(): Promise<
-  { ok: true } | { ok: false; reason_code: string; message: string }
+  { ok: true; minCompatibleEngineVersion?: number } | { ok: false; reason_code: string; message: string }
 > {
   const mode = assertStorageAvailable();
   if (mode !== 'postgres') return { ok: true };
   return assertRollbackKillSwitchInactiveWithClient(getPool());
+}
+
+const REQUIRED_EXECUTION_TABLES = [
+  'public.execution_schema_guard',
+  'public.execution_idempotency_records',
+  'public.execution_idempotency_aliases',
+  'public.execution_quota_counters',
+  'public.execution_quota_reservations',
+  'public.execution_incidents',
+  'public.execution_retry_grants',
+  'public.execution_reconciliation_evidences',
+  'public.execution_attempt_history',
+  'public.execution_migration_collisions',
+] as const;
+
+/**
+ * B08.5 (I01): Startup preflight verifying execution_schema_guard singleton, rollback kill switch,
+ * compatible engine version, and presence of all mandatory ledger/evidence/history tables!
+ */
+export async function verifyExecutionSchemaReadiness(
+  clientOverride?: Pick<PoolClient, 'query'>,
+): Promise<{ ok: true; engineVersion: number; minCompatibleEngineVersion: number }> {
+  const client = clientOverride || (assertStorageAvailable() === 'postgres' ? getPool() : null);
+  if (!client) {
+    return { ok: true, engineVersion: ENGINE_SCHEMA_COMPAT_VERSION, minCompatibleEngineVersion: ENGINE_SCHEMA_COMPAT_VERSION };
+  }
+  const guardChk = await assertRollbackKillSwitchInactiveWithClient(client);
+  if (!guardChk.ok) {
+    throw new AppError(guardChk.message, 503, guardChk.reason_code);
+  }
+  const regRes = await client.query<{ tbl: string; reg: string | null }>(
+    `SELECT t AS tbl, to_regclass(t)::text AS reg FROM unnest($1::text[]) AS t`,
+    [Array.from(REQUIRED_EXECUTION_TABLES)],
+  );
+  const missing = regRes.rows.filter((r) => !r.reg).map((r) => r.tbl);
+  if (missing.length > 0) {
+    throw new AppError(
+      `Thiếu bảng kiểm soát thực thi bắt buộc khi khởi động (${missing.join(', ')}) — chặn khởi động (EXECUTION_SCHEMA_GUARD_MISSING).`,
+      503,
+      'EXECUTION_SCHEMA_GUARD_MISSING',
+    );
+  }
+  return {
+    ok: true,
+    engineVersion: ENGINE_SCHEMA_COMPAT_VERSION,
+    minCompatibleEngineVersion: guardChk.minCompatibleEngineVersion,
+  };
+}
+
+// =============================================================================
+// IMMUTABLE PER-ATTEMPT EXECUTION HISTORY HELPERS (I03)
+// =============================================================================
+async function recordAttemptHistoryInPgTx(
+  client: PoolClient,
+  rec: ExecutionIdempotencyRecord,
+  retryGrantId?: string | null,
+): Promise<void> {
+  await client.query(
+    `INSERT INTO public.execution_attempt_history
+      (company_id, idempotency_id, idempotency_key, canonical_occurrence_key, execution_mode,
+       attempt_no, execution_generation, channel, action, sender_account_id, target_id,
+       approval_id, approval_digest, worker_id, status, external_id, result_url,
+       error_code, error_message, retry_grant_id, started_at, finished_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)
+     ON CONFLICT (company_id, idempotency_id, attempt_no, execution_generation) DO NOTHING`,
+    [
+      rec.company_id,
+      rec.id,
+      rec.idempotency_key,
+      rec.canonical_occurrence_key || '',
+      rec.execution_mode || 'real',
+      rec.attempt_no,
+      rec.execution_generation,
+      rec.channel,
+      rec.action,
+      rec.sender_account_id,
+      rec.target_id,
+      isUuidString(rec.approval_id) ? rec.approval_id : null,
+      rec.approval_digest || '',
+      rec.worker_id || '',
+      rec.status,
+      rec.external_id || '',
+      rec.result_url || '',
+      rec.error_code || '',
+      rec.error_message || '',
+      isUuidString(retryGrantId) ? retryGrantId : null,
+      rec.started_at || rec.created_at || new Date().toISOString(),
+      rec.finished_at,
+    ],
+  );
+}
+
+async function updateAttemptHistoryOutcomeInPgTx(
+  client: PoolClient,
+  rec: ExecutionIdempotencyRecord,
+): Promise<void> {
+  await client.query(
+    `UPDATE public.execution_attempt_history
+        SET status=$5,
+            external_id=COALESCE(NULLIF($6, ''), external_id),
+            result_url=COALESCE(NULLIF($7, ''), result_url),
+            error_code=$8,
+            error_message=$9,
+            finished_at=$10,
+            updated_at=clock_timestamp()
+      WHERE company_id=$1 AND idempotency_id=$2 AND attempt_no=$3 AND execution_generation=$4`,
+    [
+      rec.company_id,
+      rec.id,
+      rec.attempt_no,
+      rec.execution_generation,
+      rec.status,
+      rec.external_id || '',
+      rec.result_url || '',
+      rec.error_code || '',
+      rec.error_message || '',
+      rec.finished_at,
+    ],
+  );
+}
+
+function recordAttemptHistoryInMemory(rec: ExecutionIdempotencyRecord, retryGrantId?: string | null): void {
+  const exists = memoryExecutionControlStore.attemptHistory.some(
+    (h) =>
+      h.company_id === rec.company_id &&
+      h.idempotency_id === rec.id &&
+      h.attempt_no === rec.attempt_no &&
+      h.execution_generation === rec.execution_generation,
+  );
+  if (exists) return;
+  const nowIso = rec.started_at || rec.created_at || new Date().toISOString();
+  memoryExecutionControlStore.attemptHistory.push({
+    id: crypto.randomUUID(),
+    company_id: rec.company_id,
+    idempotency_id: rec.id,
+    idempotency_key: rec.idempotency_key,
+    canonical_occurrence_key: rec.canonical_occurrence_key || '',
+    execution_mode: rec.execution_mode || 'real',
+    attempt_no: rec.attempt_no,
+    execution_generation: rec.execution_generation,
+    channel: rec.channel,
+    action: rec.action,
+    sender_account_id: rec.sender_account_id,
+    target_id: rec.target_id,
+    approval_id: rec.approval_id,
+    approval_digest: rec.approval_digest || '',
+    worker_id: rec.worker_id || '',
+    status: rec.status,
+    external_id: rec.external_id || '',
+    result_url: rec.result_url || '',
+    error_code: rec.error_code || '',
+    error_message: rec.error_message || '',
+    retry_grant_id: retryGrantId || null,
+    started_at: nowIso,
+    finished_at: rec.finished_at,
+    created_at: nowIso,
+    updated_at: nowIso,
+  });
+}
+
+function updateAttemptHistoryOutcomeInMemory(rec: ExecutionIdempotencyRecord): void {
+  const entry = memoryExecutionControlStore.attemptHistory.find(
+    (h) =>
+      h.company_id === rec.company_id &&
+      h.idempotency_id === rec.id &&
+      h.attempt_no === rec.attempt_no &&
+      h.execution_generation === rec.execution_generation,
+  );
+  if (!entry) return;
+  entry.status = rec.status;
+  if (rec.external_id) entry.external_id = rec.external_id;
+  if (rec.result_url) entry.result_url = rec.result_url;
+  entry.error_code = rec.error_code || '';
+  entry.error_message = rec.error_message || '';
+  entry.finished_at = rec.finished_at;
+  entry.updated_at = rec.updated_at || new Date().toISOString();
+}
+
+export async function listExecutionAttemptHistory(
+  companyId: string,
+  idempotencyId: string,
+): Promise<ExecutionAttemptHistoryRecord[]> {
+  const mode = assertStorageAvailable();
+  if (mode === 'postgres') {
+    const res = await getPool().query<Record<string, unknown>>(
+      `SELECT * FROM public.execution_attempt_history
+        WHERE company_id=$1 AND idempotency_id=$2
+        ORDER BY attempt_no ASC, execution_generation ASC`,
+      [companyId, idempotencyId],
+    );
+    const toIso = (v: unknown): string | null => (!v ? null : v instanceof Date ? v.toISOString() : String(v));
+    return res.rows.map((r) => ({
+      id: String(r.id),
+      company_id: String(r.company_id),
+      idempotency_id: String(r.idempotency_id),
+      idempotency_key: String(r.idempotency_key),
+      canonical_occurrence_key: String(r.canonical_occurrence_key || ''),
+      execution_mode: (String(r.execution_mode || 'real') as LedgerExecutionMode) || 'real',
+      attempt_no: Number(r.attempt_no || 1),
+      execution_generation: Number(r.execution_generation || 1),
+      channel: r.channel as ExecutionChannel,
+      action: String(r.action || ''),
+      sender_account_id: String(r.sender_account_id || ''),
+      target_id: String(r.target_id || ''),
+      approval_id: r.approval_id ? String(r.approval_id) : null,
+      approval_digest: String(r.approval_digest || ''),
+      worker_id: String(r.worker_id || ''),
+      status: r.status as ExecutionLifecycleState,
+      external_id: String(r.external_id || ''),
+      result_url: String(r.result_url || ''),
+      error_code: String(r.error_code || ''),
+      error_message: String(r.error_message || ''),
+      retry_grant_id: r.retry_grant_id ? String(r.retry_grant_id) : null,
+      started_at: toIso(r.started_at) || new Date().toISOString(),
+      finished_at: toIso(r.finished_at),
+      created_at: toIso(r.created_at) || new Date().toISOString(),
+      updated_at: toIso(r.updated_at) || new Date().toISOString(),
+    }));
+  }
+  return memoryExecutionControlStore.attemptHistory
+    .filter((h) => h.company_id === companyId && h.idempotency_id === idempotencyId)
+    .sort((a, b) => a.attempt_no - b.attempt_no || a.execution_generation - b.execution_generation)
+    .map((h) => ({ ...h }));
 }
 
 // =============================================================================
@@ -1157,10 +1503,10 @@ async function reserveQuotaInPgTx(
       };
     }
     await client.query(
-      `INSERT INTO public.execution_quota_counters (company_id, scope_type, scope_key, window_key, used_count, used_budget_vnd)
-       VALUES ($1, $2, $3, $4, 0, 0)
+      `INSERT INTO public.execution_quota_counters (company_id, scope_type, scope_key, window_key, used_count, used_budget_vnd, execution_mode)
+       VALUES ($1, $2, $3, $4, 0, 0, $5)
        ON CONFLICT (company_id, scope_type, scope_key, window_key) DO NOTHING`,
-      [args.companyId, scopeType, scopeKey, dayWindow],
+      [args.companyId, scopeType, scopeKey, dayWindow, args.executionMode],
     );
     const r = await client.query<{ used_count: number }>(
       `SELECT used_count FROM public.execution_quota_counters
@@ -1245,10 +1591,10 @@ async function reserveQuotaInPgTx(
       };
     }
     await client.query(
-      `INSERT INTO public.execution_quota_counters (company_id, scope_type, scope_key, window_key, used_count, used_budget_vnd)
-       VALUES ($1, 'account_action', $2, $3, 0, 0)
+      `INSERT INTO public.execution_quota_counters (company_id, scope_type, scope_key, window_key, used_count, used_budget_vnd, execution_mode)
+       VALUES ($1, 'account_action', $2, $3, 0, 0, $4)
        ON CONFLICT (company_id, scope_type, scope_key, window_key) DO NOTHING`,
-      [args.companyId, accActionScopeKey, dayWindow],
+      [args.companyId, accActionScopeKey, dayWindow, args.executionMode],
     );
     const r = await client.query<{ used_count: number }>(
       `SELECT used_count FROM public.execution_quota_counters
@@ -1289,10 +1635,10 @@ async function reserveQuotaInPgTx(
       };
     }
     await client.query(
-      `INSERT INTO public.execution_quota_counters (company_id, scope_type, scope_key, window_key, used_count, used_budget_vnd)
-       VALUES ($1, 'budget', $2, $3, 0, 0)
+      `INSERT INTO public.execution_quota_counters (company_id, scope_type, scope_key, window_key, used_count, used_budget_vnd, execution_mode)
+       VALUES ($1, 'budget', $2, $3, 0, 0, $4)
        ON CONFLICT (company_id, scope_type, scope_key, window_key) DO NOTHING`,
-      [args.companyId, companyScopeKey, monthWindow],
+      [args.companyId, companyScopeKey, monthWindow, args.executionMode],
     );
     const bRes = await client.query<{ used_budget_vnd: string | number }>(
       `SELECT used_budget_vnd FROM public.execution_quota_counters
@@ -1321,10 +1667,10 @@ async function reserveQuotaInPgTx(
   // Date-independent cross-midnight cooldown (window_key = 'global', NEVER resets at 00:00!)
   if (hasCooldown) {
     await client.query(
-      `INSERT INTO public.execution_quota_counters (company_id, scope_type, scope_key, window_key, used_count, used_budget_vnd)
-       VALUES ($1, 'cooldown', $2, 'global', 0, 0)
+      `INSERT INTO public.execution_quota_counters (company_id, scope_type, scope_key, window_key, used_count, used_budget_vnd, execution_mode)
+       VALUES ($1, 'cooldown', $2, 'global', 0, 0, $3)
        ON CONFLICT (company_id, scope_type, scope_key, window_key) DO NOTHING`,
-      [args.companyId, accScopeKey],
+      [args.companyId, accScopeKey, args.executionMode],
     );
     const cdRes = await client.query<{ last_executed_at: string | Date | null }>(
       `SELECT last_executed_at FROM public.execution_quota_counters
@@ -1363,8 +1709,8 @@ async function reserveQuotaInPgTx(
     );
     await client.query(
       `INSERT INTO public.execution_quota_reservations
-        (company_id, idempotency_id, idempotency_key, attempt_no, scope_type, scope_key, window_key, amount_count, amount_budget_vnd, status)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'reserved')
+        (company_id, idempotency_id, idempotency_key, attempt_no, scope_type, scope_key, window_key, amount_count, amount_budget_vnd, status, execution_mode)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'reserved',$10)
        ON CONFLICT (company_id, idempotency_key, attempt_no, scope_type, scope_key) DO NOTHING`,
       [
         args.companyId,
@@ -1376,6 +1722,7 @@ async function reserveQuotaInPgTx(
         p.windowKey,
         p.amountCount,
         p.amountBudgetVnd,
+        args.executionMode,
       ],
     );
   }
@@ -1397,6 +1744,74 @@ async function reserveQuotaInPgTx(
   };
 }
 
+type LockedReservationRow = {
+  id: string;
+  scope_type: string;
+  scope_key: string;
+  window_key: string;
+  amount_count: number;
+  amount_budget_vnd: string | number;
+};
+
+/**
+ * B08.5 (I04): Read-only row lock acquisition for an attempt's active quota reservations.
+ * Allows `completeExecutionSlotInPgTx` to lock reservations BEFORE the final lease-expiry CAS
+ * WITHOUT mutating/refunding anything if waiting on lock crosses `lease_expires_at`!
+ */
+async function lockExecutionAttemptReservationsInPgTx(
+  client: PoolClient,
+  companyId: string,
+  idempotencyKey: string,
+  attemptNo: number,
+): Promise<LockedReservationRow[]> {
+  const resRows = await client.query<LockedReservationRow>(
+    `SELECT id, scope_type, scope_key, window_key, amount_count, amount_budget_vnd
+       FROM public.execution_quota_reservations
+      WHERE company_id=$1 AND idempotency_key=$2 AND attempt_no=$3 AND status='reserved'
+      ORDER BY scope_type ASC, scope_key ASC
+      FOR UPDATE`,
+    [companyId, idempotencyKey, attemptNo],
+  );
+  return resRows.rows;
+}
+
+async function applyLockedReservationRefundsInPgTx(
+  client: PoolClient,
+  companyId: string,
+  rows: LockedReservationRow[],
+  reason: string,
+): Promise<number> {
+  if (rows.length === 0) return 0;
+  let refunded = 0;
+  for (const row of rows) {
+    const upd = await client.query(
+      `UPDATE public.execution_quota_reservations
+          SET status='refunded', refunded_at=clock_timestamp(), refund_reason=$2
+        WHERE id=$1 AND status='reserved'
+        RETURNING id`,
+      [row.id, reason.slice(0, 120)],
+    );
+    if (!upd.rowCount) continue;
+    await client.query(
+      `UPDATE public.execution_quota_counters
+          SET used_count = GREATEST(0, used_count - $5),
+              used_budget_vnd = GREATEST(0, used_budget_vnd - $6),
+              updated_at = clock_timestamp()
+        WHERE company_id=$1 AND scope_type=$2 AND scope_key=$3 AND window_key=$4`,
+      [
+        companyId,
+        row.scope_type,
+        row.scope_key,
+        row.window_key,
+        Number(row.amount_count || 0),
+        Number(row.amount_budget_vnd || 0),
+      ],
+    );
+    refunded += 1;
+  }
+  return refunded;
+}
+
 /**
  * B08.1 Hardening (Section 3): Atomically refunds ONLY the exact reservations charged
  * by this specific `(companyId, idempotencyKey, attemptNo)` — at most once!
@@ -1409,48 +1824,8 @@ export async function refundExecutionAttemptReservationsInPgTx(
   attemptNo: number,
   reason: string,
 ): Promise<number> {
-  const resRows = await client.query<{
-    id: string;
-    scope_type: string;
-    scope_key: string;
-    window_key: string;
-    amount_count: number;
-    amount_budget_vnd: string | number;
-  }>(
-    `SELECT id, scope_type, scope_key, window_key, amount_count, amount_budget_vnd
-       FROM public.execution_quota_reservations
-      WHERE company_id=$1 AND idempotency_key=$2 AND attempt_no=$3 AND status='reserved'
-      FOR UPDATE`,
-    [companyId, idempotencyKey, attemptNo],
-  );
-  if (resRows.rows.length === 0) return 0;
-
-  for (const row of resRows.rows) {
-    const upd = await client.query(
-      `UPDATE public.execution_quota_reservations
-          SET status='refunded', refunded_at=NOW(), refund_reason=$2
-        WHERE id=$1 AND status='reserved'
-        RETURNING id`,
-      [row.id, reason.slice(0, 120)],
-    );
-    if (!upd.rowCount) continue;
-    await client.query(
-      `UPDATE public.execution_quota_counters
-          SET used_count = GREATEST(0, used_count - $5),
-              used_budget_vnd = GREATEST(0, used_budget_vnd - $6),
-              updated_at = NOW()
-        WHERE company_id=$1 AND scope_type=$2 AND scope_key=$3 AND window_key=$4`,
-      [
-        companyId,
-        row.scope_type,
-        row.scope_key,
-        row.window_key,
-        Number(row.amount_count || 0),
-        Number(row.amount_budget_vnd || 0),
-      ],
-    );
-  }
-  return resRows.rows.length;
+  const locked = await lockExecutionAttemptReservationsInPgTx(client, companyId, idempotencyKey, attemptNo);
+  return applyLockedReservationRefundsInPgTx(client, companyId, locked, reason);
 }
 
 function reserveQuotaInMemory(args: {
@@ -1716,10 +2091,18 @@ export function refundExecutionAttemptReservationsInMemory(
 }
 
 /**
- * B08.4 (H06): Live pre-send non-zero quota re-check right before calling an external adapter!
- * Because the current attempt's reservation (+1 / +costVnd) is ALREADY included in `used_count` /
- * `used_budget_vnd`, ANY mid-flight positive limit drop (e.g. 10 -> 1 when used_count=2) or drop to 0
- * or malformed number is caught cleanly (`used > liveLimit` or `liveLimit <= 0`) -> 0 calls + exact refund!
+ * B08.5 (I05): Authoritative live pre-send quota & window-rollover admission check right before
+ * calling an external adapter!
+ * - Uses DB `clock_timestamp()` (PG mode, unless isolated test `nowMs`) for live VN day & month windows.
+ * - Rejects VN midnight / month rollover (`409 QUOTA_WINDOW_ROLLED_OVER`) so an attempt reserved on
+ *   Day D NEVER sends uncounted on Day D+1!
+ * - Checks per-scope reservation ownership for THIS `(companyId, idempotencyKey, attemptNo)`:
+ *   - Already reserved -> blocks if `liveLimit <= 0` or `used > liveLimit` (NO double-charge!).
+ *   - Newly introduced limit/scope NOT yet reserved (e.g. `undefined -> 1` at `used=1`, or new
+ *     campaign/company/budget scope) -> blocks if `liveLimit <= 0` or `used >= liveLimit`, else
+ *     ATOMICALLY reserves `+1` / `+costVnd` and marks `quota_charged = TRUE` (so any later pre-send
+ *     abort refunds it cleanly!).
+ * - Also enforces newly introduced/increased `accountCooldownSec` without self-blocking on THIS attempt's own timestamp.
  */
 export async function recheckLiveQuotaLimits(args: {
   companyId: string;
@@ -1727,6 +2110,10 @@ export async function recheckLiveQuotaLimits(args: {
   senderAccountId: string;
   executionMode?: ExecutionMode;
   liveQuota?: ExecutionQuotaRules;
+  idempotencyId?: string;
+  idempotencyKey?: string;
+  attemptNo?: number;
+  startedAtIso?: string;
   dayWindowOverride?: string;
   nowMs?: number;
 }): Promise<{ ok: true } | { ok: false; code: string; message: string; statusCode: number }> {
@@ -1746,38 +2133,427 @@ export async function recheckLiveQuotaLimits(args: {
   const execMode = resolveCurrentExecutionMode(args.executionMode);
   const modePrefix = execMode === 'simulated' ? 'sim::' : '';
   const isTestEnv = Boolean(process.env.VITEST) || process.env.NODE_ENV === 'test';
-  const effectiveNowMs = isTestEnv && typeof (args.nowMs ?? q.nowMs) === 'number' ? (args.nowMs ?? q.nowMs)! : Date.now();
-  const dayWindow = args.dayWindowOverride || vnDayWindowKey(effectiveNowMs);
-  const monthWindow = vnMonthWindowKey(effectiveNowMs);
   const companyScopeKey = `${modePrefix}company`;
   const channelScopeKey = `${modePrefix}${args.channel}`;
   const accScopeKey = `${modePrefix}${args.channel}:${args.senderAccountId}`;
   const accActionScopeKey = q.accountActionKey ? `${modePrefix}${args.channel}:${args.senderAccountId}:${q.accountActionKey}` : '';
   const campScopeKey = q.campaignId ? `${modePrefix}${args.channel}:${q.campaignId}` : '';
   const costVnd = Math.max(0, Math.round(q.estimatedCostVnd || 0));
+  const startedMs = args.startedAtIso ? new Date(args.startedAtIso).getTime() : NaN;
+  const canReserveNewScope = Boolean(args.idempotencyId && args.idempotencyKey && typeof args.attemptNo === 'number');
+  const storageMode = assertStorageAvailable();
 
-  const readUsed = async (
-    scopeType: Exclude<QuotaScopeType, 'cooldown'>,
-    scopeKey: string,
-    windowKey: string,
-  ): Promise<{ used_count: number; used_budget_vnd: number }> => {
-    const snap = await getQuotaCounterSnapshot({
-      companyId: args.companyId,
-      scopeType,
-      scopeKey,
-      windowKey,
-      executionMode: execMode,
-    });
-    return { used_count: snap.used_count, used_budget_vnd: snap.used_budget_vnd };
-  };
+  if (storageMode === 'postgres') {
+    const client = await getPool().connect();
+    try {
+      await client.query('BEGIN');
+      await stampPgEngineCompatVersion(client);
+      const { nowMs: liveNowMs, nowIso: liveNowIso } = await resolvePgNowMs(client, args.nowMs ?? q.nowMs);
+      const liveDayWindow = vnDayWindowKey(liveNowMs);
+      const liveMonthWindow = vnMonthWindowKey(liveNowMs);
 
-  const checkLiveDaily = async (
+      if (args.dayWindowOverride && args.dayWindowOverride !== liveDayWindow) {
+        await client.query('ROLLBACK');
+        return {
+          ok: false,
+          code: 'QUOTA_WINDOW_ROLLED_OVER',
+          message: `Cửa sổ hạn mức ngày VN đã chuyển từ ${args.dayWindowOverride} sang ${liveDayWindow} trước khi gửi (QUOTA_WINDOW_ROLLED_OVER) — chặn gửi không trừ hạn mức ngày mới.`,
+          statusCode: 409,
+        };
+      }
+
+      const existingResMap = new Map<string, string>();
+      if (args.idempotencyKey && typeof args.attemptNo === 'number') {
+        const resQ = await client.query<{ scope_type: string; scope_key: string; window_key: string }>(
+          `SELECT scope_type, scope_key, window_key
+             FROM public.execution_quota_reservations
+            WHERE company_id=$1 AND idempotency_key=$2 AND attempt_no=$3 AND status='reserved'`,
+          [args.companyId, args.idempotencyKey, args.attemptNo],
+        );
+        for (const r of resQ.rows) {
+          existingResMap.set(`${r.scope_type}::${r.scope_key}`, r.window_key);
+        }
+      }
+
+      // Detect rollover on existing daily/monthly reservation windows even when dayWindowOverride was omitted!
+      for (const [sk, wk] of existingResMap.entries()) {
+        if (sk.startsWith('budget::') && wk !== liveMonthWindow) {
+          await client.query('ROLLBACK');
+          return {
+            ok: false,
+            code: 'QUOTA_WINDOW_ROLLED_OVER',
+            message: `Cửa sổ ngân sách tháng đã chuyển từ ${wk} sang ${liveMonthWindow} trước khi gửi (QUOTA_WINDOW_ROLLED_OVER) — chặn thực thi.`,
+            statusCode: 409,
+          };
+        }
+        if (!sk.startsWith('budget::') && wk !== liveDayWindow) {
+          await client.query('ROLLBACK');
+          return {
+            ok: false,
+            code: 'QUOTA_WINDOW_ROLLED_OVER',
+            message: `Cửa sổ hạn mức ngày VN đã chuyển từ ${wk} sang ${liveDayWindow} trước khi gửi (QUOTA_WINDOW_ROLLED_OVER) — chặn thực thi.`,
+            statusCode: 409,
+          };
+        }
+      }
+
+      const newlyPlanned: PlannedReservation[] = [];
+
+      const checkOrPlanPgDaily = async (
+        scopeType: 'company' | 'channel' | 'account' | 'campaign',
+        scopeKey: string,
+        limit: number | undefined,
+        code: string,
+        label: string,
+      ): Promise<{ ok: true } | { ok: false; code: string; message: string; statusCode: number }> => {
+        if (limit === undefined) return { ok: true };
+        if (limit <= 0) {
+          return {
+            ok: false,
+            code,
+            message: `${label} có hạn mức ngày hiện hành giảm xuống ${limit} (${code}) ngay trước lúc gửi — chặn thực thi.`,
+            statusCode: 429,
+          };
+        }
+        await client.query(
+          `INSERT INTO public.execution_quota_counters (company_id, scope_type, scope_key, window_key, used_count, used_budget_vnd, execution_mode)
+           VALUES ($1, $2, $3, $4, 0, 0, $5)
+           ON CONFLICT (company_id, scope_type, scope_key, window_key) DO NOTHING`,
+          [args.companyId, scopeType, scopeKey, liveDayWindow, execMode],
+        );
+        const r = await client.query<{ used_count: number }>(
+          `SELECT used_count FROM public.execution_quota_counters
+            WHERE company_id=$1 AND scope_type=$2 AND scope_key=$3 AND window_key=$4
+            FOR UPDATE`,
+          [args.companyId, scopeType, scopeKey, liveDayWindow],
+        );
+        const used = Number(r.rows[0]?.used_count || 0);
+        const alreadyReserved = existingResMap.get(`${scopeType}::${scopeKey}`) === liveDayWindow;
+        if (alreadyReserved) {
+          if (used > limit) {
+            return {
+              ok: false,
+              code,
+              message: `${label} vượt hạn mức ngày hiện hành sau khi thay đổi cấu hình (${used}/${limit}, ${code}) — chặn thực thi.`,
+              statusCode: 429,
+            };
+          }
+          return { ok: true };
+        }
+        if (used >= limit) {
+          return {
+            ok: false,
+            code,
+            message: `${label} đã chạm hạn mức ngày mới áp dụng (${used}/${limit}, ${code}) — chặn thực thi.`,
+            statusCode: 429,
+          };
+        }
+        if (canReserveNewScope) {
+          newlyPlanned.push({
+            scopeType,
+            scopeKey,
+            windowKey: liveDayWindow,
+            amountCount: 1,
+            amountBudgetVnd: 0,
+          });
+        }
+        return { ok: true };
+      };
+
+      const dailyChecks = [
+        await checkOrPlanPgDaily('company', companyScopeKey, q.companyDailyLimit, 'COMPANY_DAILY_QUOTA_EXCEEDED', 'Doanh nghiệp'),
+        await checkOrPlanPgDaily('channel', channelScopeKey, q.channelDailyLimit, 'CHANNEL_DAILY_QUOTA_EXCEEDED', `Kênh ${args.channel}`),
+        await checkOrPlanPgDaily('account', accScopeKey, q.accountDailyLimit, 'ACCOUNT_DAILY_QUOTA_EXCEEDED', `Tài khoản ${accScopeKey}`),
+        ...(campScopeKey
+          ? [await checkOrPlanPgDaily('campaign', campScopeKey, q.campaignDailyLimit, 'CAMPAIGN_DAILY_QUOTA_EXCEEDED', `Chiến dịch ${campScopeKey}`)]
+          : []),
+      ];
+      for (const c of dailyChecks) {
+        if (!c.ok) {
+          await client.query('ROLLBACK');
+          return c;
+        }
+      }
+
+      if (accActionScopeKey && q.accountActionDailyLimit !== undefined) {
+        if (q.accountActionDailyLimit <= 0) {
+          await client.query('ROLLBACK');
+          return {
+            ok: false,
+            code: 'ACCOUNT_DAILY_QUOTA_EXCEEDED',
+            message: `Hạn mức ngày hiện hành (${q.accountActionKey}) = ${q.accountActionDailyLimit} — chặn thực thi.`,
+            statusCode: 429,
+          };
+        }
+        const parentRes = await client.query<{ used_count: number }>(
+          `SELECT used_count FROM public.execution_quota_counters
+            WHERE company_id=$1 AND scope_type='account' AND scope_key=$2 AND window_key=$3
+            FOR UPDATE`,
+          [args.companyId, accScopeKey, liveDayWindow],
+        );
+        const parentUsed = Number(parentRes.rows[0]?.used_count || 0);
+        let pairedDualSum = 0;
+        if (parentUsed > 0) {
+          const pRes = await client.query<{ total: string | number }>(
+            `SELECT COALESCE(SUM(r_acc.amount_count), 0) AS total
+               FROM public.execution_quota_reservations r_acc
+              WHERE r_acc.company_id=$1 AND r_acc.scope_type='account' AND r_acc.scope_key=$2
+                AND r_acc.window_key=$3 AND r_acc.status='reserved'
+                AND EXISTS (
+                  SELECT 1 FROM public.execution_quota_reservations r_act
+                   WHERE r_act.company_id=r_acc.company_id AND r_act.idempotency_key=r_acc.idempotency_key
+                     AND r_act.attempt_no=r_acc.attempt_no AND r_act.window_key=r_acc.window_key
+                     AND r_act.scope_type='account_action' AND r_act.status='reserved'
+                )`,
+            [args.companyId, accScopeKey, liveDayWindow],
+          );
+          pairedDualSum = Number(pRes.rows[0]?.total || 0);
+        }
+        const legacyCarryover = Math.max(0, parentUsed - pairedDualSum);
+        await client.query(
+          `INSERT INTO public.execution_quota_counters (company_id, scope_type, scope_key, window_key, used_count, used_budget_vnd, execution_mode)
+           VALUES ($1, 'account_action', $2, $3, 0, 0, $4)
+           ON CONFLICT (company_id, scope_type, scope_key, window_key) DO NOTHING`,
+          [args.companyId, accActionScopeKey, liveDayWindow, execMode],
+        );
+        const actRes = await client.query<{ used_count: number }>(
+          `SELECT used_count FROM public.execution_quota_counters
+            WHERE company_id=$1 AND scope_type='account_action' AND scope_key=$2 AND window_key=$3
+            FOR UPDATE`,
+          [args.companyId, accActionScopeKey, liveDayWindow],
+        );
+        const actUsed = Number(actRes.rows[0]?.used_count || 0);
+        const alreadyReserved = existingResMap.get(`account_action::${accActionScopeKey}`) === liveDayWindow;
+        const effectiveUsed = actUsed + legacyCarryover;
+        if (alreadyReserved ? effectiveUsed > q.accountActionDailyLimit : effectiveUsed >= q.accountActionDailyLimit) {
+          await client.query('ROLLBACK');
+          return {
+            ok: false,
+            code: 'ACCOUNT_DAILY_QUOTA_EXCEEDED',
+            message: `Hạn mức ngày hiện hành (${q.accountActionKey}) bị vượt (${effectiveUsed}/${q.accountActionDailyLimit}) — chặn thực thi.`,
+            statusCode: 429,
+          };
+        }
+        if (!alreadyReserved && canReserveNewScope) {
+          newlyPlanned.push({
+            scopeType: 'account_action',
+            scopeKey: accActionScopeKey,
+            windowKey: liveDayWindow,
+            amountCount: 1,
+            amountBudgetVnd: 0,
+          });
+        }
+      }
+
+      if (q.monthlyBudgetVnd !== undefined && costVnd > 0) {
+        if (q.monthlyBudgetVnd <= 0) {
+          await client.query('ROLLBACK');
+          return {
+            ok: false,
+            code: 'MONTHLY_BUDGET_EXCEEDED',
+            message: `Ngân sách tháng hiện hành = ${q.monthlyBudgetVnd} VND — chặn thực thi.`,
+            statusCode: 429,
+          };
+        }
+        await client.query(
+          `INSERT INTO public.execution_quota_counters (company_id, scope_type, scope_key, window_key, used_count, used_budget_vnd, execution_mode)
+           VALUES ($1, 'budget', $2, $3, 0, 0, $4)
+           ON CONFLICT (company_id, scope_type, scope_key, window_key) DO NOTHING`,
+          [args.companyId, companyScopeKey, liveMonthWindow, execMode],
+        );
+        const bRes = await client.query<{ used_budget_vnd: string | number }>(
+          `SELECT used_budget_vnd FROM public.execution_quota_counters
+            WHERE company_id=$1 AND scope_type='budget' AND scope_key=$2 AND window_key=$3
+            FOR UPDATE`,
+          [args.companyId, companyScopeKey, liveMonthWindow],
+        );
+        const usedVnd = Number(bRes.rows[0]?.used_budget_vnd || 0);
+        const alreadyReserved = existingResMap.get(`budget::${companyScopeKey}`) === liveMonthWindow;
+        if (alreadyReserved ? usedVnd > q.monthlyBudgetVnd : usedVnd + costVnd > q.monthlyBudgetVnd) {
+          await client.query('ROLLBACK');
+          return {
+            ok: false,
+            code: 'MONTHLY_BUDGET_EXCEEDED',
+            message: `Chi phí tích lũy vượt ngân sách tháng hiện hành (${alreadyReserved ? usedVnd : usedVnd + costVnd}/${q.monthlyBudgetVnd} VND) — chặn thực thi.`,
+            statusCode: 429,
+          };
+        }
+        if (!alreadyReserved && canReserveNewScope) {
+          newlyPlanned.push({
+            scopeType: 'budget',
+            scopeKey: companyScopeKey,
+            windowKey: liveMonthWindow,
+            amountCount: 1,
+            amountBudgetVnd: costVnd,
+          });
+        }
+      }
+
+      // Live cooldown re-check (catches newly introduced/increased cooldown or concurrent send without self-blocking)
+      let updateCooldownTs = false;
+      if (typeof q.accountCooldownSec === 'number' && q.accountCooldownSec > 0) {
+        await client.query(
+          `INSERT INTO public.execution_quota_counters (company_id, scope_type, scope_key, window_key, used_count, used_budget_vnd, execution_mode)
+           VALUES ($1, 'cooldown', $2, 'global', 0, 0, $3)
+           ON CONFLICT (company_id, scope_type, scope_key, window_key) DO NOTHING`,
+          [args.companyId, accScopeKey, execMode],
+        );
+        const cdRes = await client.query<{ last_executed_at: string | Date | null }>(
+          `SELECT last_executed_at FROM public.execution_quota_counters
+            WHERE company_id=$1 AND scope_type='cooldown' AND scope_key=$2 AND window_key='global'
+            FOR UPDATE`,
+          [args.companyId, accScopeKey],
+        );
+        const lastExec = cdRes.rows[0]?.last_executed_at;
+        if (lastExec) {
+          const lastMs = lastExec instanceof Date ? lastExec.getTime() : new Date(String(lastExec)).getTime();
+          const isOwnTimestamp = Number.isFinite(startedMs) && Math.abs(lastMs - startedMs) <= 100;
+          if (Number.isFinite(lastMs) && !isOwnTimestamp) {
+            const elapsedSec = (liveNowMs - lastMs) / 1000;
+            if (elapsedSec < q.accountCooldownSec) {
+              await client.query('ROLLBACK');
+              const remain = Math.max(1, Math.ceil(q.accountCooldownSec - elapsedSec));
+              return {
+                ok: false,
+                code: 'ACCOUNT_COOLDOWN_ACTIVE',
+                message: `Tài khoản ${accScopeKey} đang trong thời gian giãn cách mới cập nhật (${remain}s còn lại).`,
+                statusCode: 429,
+              };
+            }
+            updateCooldownTs = true;
+          }
+        } else {
+          updateCooldownTs = true;
+        }
+      }
+
+      if (newlyPlanned.length > 0 && canReserveNewScope) {
+        for (const p of newlyPlanned) {
+          await client.query(
+            `UPDATE public.execution_quota_counters
+                SET used_count = used_count + $5,
+                    used_budget_vnd = used_budget_vnd + $6,
+                    last_executed_at = $7,
+                    updated_at = clock_timestamp()
+              WHERE company_id=$1 AND scope_type=$2 AND scope_key=$3 AND window_key=$4`,
+            [args.companyId, p.scopeType, p.scopeKey, p.windowKey, p.amountCount, p.amountBudgetVnd, liveNowIso],
+          );
+          await client.query(
+            `INSERT INTO public.execution_quota_reservations
+              (company_id, idempotency_id, idempotency_key, attempt_no, scope_type, scope_key, window_key, amount_count, amount_budget_vnd, status, execution_mode)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'reserved',$10)
+             ON CONFLICT (company_id, idempotency_key, attempt_no, scope_type, scope_key) DO NOTHING`,
+            [
+              args.companyId,
+              args.idempotencyId!,
+              args.idempotencyKey!,
+              args.attemptNo!,
+              p.scopeType,
+              p.scopeKey,
+              p.windowKey,
+              p.amountCount,
+              p.amountBudgetVnd,
+              execMode,
+            ],
+          );
+        }
+        await client.query(
+          `UPDATE public.execution_idempotency_records
+              SET quota_charged = TRUE,
+                  quota_window_key = COALESCE(NULLIF(quota_window_key, ''), $2),
+                  quota_cost_vnd = GREATEST(quota_cost_vnd, $3),
+                  updated_at = clock_timestamp()
+            WHERE company_id=$1 AND id=$4`,
+          [args.companyId, liveDayWindow, costVnd, args.idempotencyId!],
+        );
+      }
+
+      if (updateCooldownTs) {
+        await client.query(
+          `UPDATE public.execution_quota_counters
+              SET last_executed_at = $3, updated_at = clock_timestamp()
+            WHERE company_id=$1 AND scope_type='cooldown' AND scope_key=$2 AND window_key='global'`,
+          [args.companyId, accScopeKey, liveNowIso],
+        );
+      }
+
+      await client.query('COMMIT');
+      return { ok: true };
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      return {
+        ok: false,
+        code: 'EXECUTION_DB_ERROR',
+        message: `Không xác minh được hạn mức hiện hành trên PostgreSQL (${redactSensitiveString(err instanceof Error ? err.message : String(err))}) — chặn (fail-closed).`,
+        statusCode: 503,
+      };
+    } finally {
+      client.release();
+    }
+  }
+
+  // Isolated unit-test memory path (100% parity with PG path!)
+  const effectiveNowMs = isTestEnv && typeof (args.nowMs ?? q.nowMs) === 'number' ? (args.nowMs ?? q.nowMs)! : Date.now();
+  const liveDayWindow = vnDayWindowKey(effectiveNowMs);
+  const liveMonthWindow = vnMonthWindowKey(effectiveNowMs);
+  const liveNowIso = new Date(effectiveNowMs).toISOString();
+
+  if (args.dayWindowOverride && args.dayWindowOverride !== liveDayWindow) {
+    return {
+      ok: false,
+      code: 'QUOTA_WINDOW_ROLLED_OVER',
+      message: `Cửa sổ hạn mức ngày VN đã chuyển từ ${args.dayWindowOverride} sang ${liveDayWindow} trước khi gửi (QUOTA_WINDOW_ROLLED_OVER) — chặn gửi không trừ hạn mức ngày mới.`,
+      statusCode: 409,
+    };
+  }
+
+  const existingResMap = new Map<string, string>();
+  if (args.idempotencyKey && typeof args.attemptNo === 'number') {
+    for (const r of memoryExecutionControlStore.reservations) {
+      if (
+        r.company_id === args.companyId &&
+        r.idempotency_key === args.idempotencyKey &&
+        r.attempt_no === args.attemptNo &&
+        r.status === 'reserved'
+      ) {
+        existingResMap.set(`${r.scope_type}::${r.scope_key}`, r.window_key);
+      }
+    }
+  }
+  for (const [sk, wk] of existingResMap.entries()) {
+    if (sk.startsWith('budget::') && wk !== liveMonthWindow) {
+      return {
+        ok: false,
+        code: 'QUOTA_WINDOW_ROLLED_OVER',
+        message: `Cửa sổ ngân sách tháng đã chuyển từ ${wk} sang ${liveMonthWindow} (QUOTA_WINDOW_ROLLED_OVER) — chặn thực thi.`,
+        statusCode: 409,
+      };
+    }
+    if (!sk.startsWith('budget::') && wk !== liveDayWindow) {
+      return {
+        ok: false,
+        code: 'QUOTA_WINDOW_ROLLED_OVER',
+        message: `Cửa sổ hạn mức ngày VN đã chuyển từ ${wk} sang ${liveDayWindow} (QUOTA_WINDOW_ROLLED_OVER) — chặn thực thi.`,
+        statusCode: 409,
+      };
+    }
+  }
+
+  const newlyPlanned: PlannedReservation[] = [];
+  const readMemUsed = (scopeType: Exclude<QuotaScopeType, 'cooldown'>, scopeKey: string, windowKey: string) =>
+    memoryExecutionControlStore.quotas.get(memoryExecutionControlStore.quotaKey(args.companyId, scopeType, scopeKey, windowKey)) || {
+      used_count: 0,
+      used_budget_vnd: 0,
+      last_executed_at: null,
+    };
+
+  const checkOrPlanMemDaily = (
     scopeType: 'company' | 'channel' | 'account' | 'campaign',
     scopeKey: string,
     limit: number | undefined,
     code: string,
     label: string,
-  ): Promise<{ ok: true } | { ok: false; code: string; message: string; statusCode: number }> => {
+  ): { ok: true } | { ok: false; code: string; message: string; statusCode: number } => {
     if (limit === undefined) return { ok: true };
     if (limit <= 0) {
       return {
@@ -1787,27 +2563,41 @@ export async function recheckLiveQuotaLimits(args: {
         statusCode: 429,
       };
     }
-    const cur = await readUsed(scopeType, scopeKey, dayWindow);
-    if (cur.used_count > limit) {
+    const cur = readMemUsed(scopeType, scopeKey, liveDayWindow);
+    const alreadyReserved = existingResMap.get(`${scopeType}::${scopeKey}`) === liveDayWindow;
+    if (alreadyReserved) {
+      if (cur.used_count > limit) {
+        return {
+          ok: false,
+          code,
+          message: `${label} vượt hạn mức ngày hiện hành sau khi thay đổi cấu hình (${cur.used_count}/${limit}, ${code}) — chặn thực thi.`,
+          statusCode: 429,
+        };
+      }
+      return { ok: true };
+    }
+    if (cur.used_count >= limit) {
       return {
         ok: false,
         code,
-        message: `${label} vượt hạn mức ngày hiện hành sau khi thay đổi cấu hình (${cur.used_count}/${limit}, ${code}) — chặn thực thi.`,
+        message: `${label} đã chạm hạn mức ngày mới áp dụng (${cur.used_count}/${limit}, ${code}) — chặn thực thi.`,
         statusCode: 429,
       };
+    }
+    if (canReserveNewScope) {
+      newlyPlanned.push({ scopeType, scopeKey, windowKey: liveDayWindow, amountCount: 1, amountBudgetVnd: 0 });
     }
     return { ok: true };
   };
 
-  const checks = [
-    await checkLiveDaily('company', companyScopeKey, q.companyDailyLimit, 'COMPANY_DAILY_QUOTA_EXCEEDED', 'Doanh nghiệp'),
-    await checkLiveDaily('channel', channelScopeKey, q.channelDailyLimit, 'CHANNEL_DAILY_QUOTA_EXCEEDED', `Kênh ${args.channel}`),
-    await checkLiveDaily('account', accScopeKey, q.accountDailyLimit, 'ACCOUNT_DAILY_QUOTA_EXCEEDED', `Tài khoản ${accScopeKey}`),
+  for (const c of [
+    checkOrPlanMemDaily('company', companyScopeKey, q.companyDailyLimit, 'COMPANY_DAILY_QUOTA_EXCEEDED', 'Doanh nghiệp'),
+    checkOrPlanMemDaily('channel', channelScopeKey, q.channelDailyLimit, 'CHANNEL_DAILY_QUOTA_EXCEEDED', `Kênh ${args.channel}`),
+    checkOrPlanMemDaily('account', accScopeKey, q.accountDailyLimit, 'ACCOUNT_DAILY_QUOTA_EXCEEDED', `Tài khoản ${accScopeKey}`),
     ...(campScopeKey
-      ? [await checkLiveDaily('campaign', campScopeKey, q.campaignDailyLimit, 'CAMPAIGN_DAILY_QUOTA_EXCEEDED', `Chiến dịch ${campScopeKey}`)]
+      ? [checkOrPlanMemDaily('campaign', campScopeKey, q.campaignDailyLimit, 'CAMPAIGN_DAILY_QUOTA_EXCEEDED', `Chiến dịch ${campScopeKey}`)]
       : []),
-  ];
-  for (const c of checks) {
+  ]) {
     if (!c.ok) return c;
   }
 
@@ -1820,57 +2610,44 @@ export async function recheckLiveQuotaLimits(args: {
         statusCode: 429,
       };
     }
-    const actUsed = (await readUsed('account_action', accActionScopeKey, dayWindow)).used_count;
-    const parentUsed = (await readUsed('account', accScopeKey, dayWindow)).used_count;
+    const actUsed = readMemUsed('account_action', accActionScopeKey, liveDayWindow).used_count;
+    const parentUsed = readMemUsed('account', accScopeKey, liveDayWindow).used_count;
     let pairedDualSum = 0;
     if (parentUsed > 0) {
-      const storageMode = assertStorageAvailable();
-      if (storageMode === 'postgres') {
-        const pRes = await getPool().query<{ total: string | number }>(
-          `SELECT COALESCE(SUM(r_acc.amount_count), 0) AS total
-             FROM public.execution_quota_reservations r_acc
-            WHERE r_acc.company_id=$1 AND r_acc.scope_type='account' AND r_acc.scope_key=$2
-              AND r_acc.window_key=$3 AND r_acc.status='reserved'
-              AND EXISTS (
-                SELECT 1 FROM public.execution_quota_reservations r_act
-                 WHERE r_act.company_id=r_acc.company_id AND r_act.idempotency_key=r_acc.idempotency_key
-                   AND r_act.attempt_no=r_acc.attempt_no AND r_act.window_key=r_acc.window_key
-                   AND r_act.scope_type='account_action' AND r_act.status='reserved'
-              )`,
-          [args.companyId, accScopeKey, dayWindow],
-        );
-        pairedDualSum = Number(pRes.rows[0]?.total || 0);
-      } else {
-        for (const rAcc of memoryExecutionControlStore.reservations) {
-          if (
-            rAcc.company_id === args.companyId &&
-            rAcc.scope_type === 'account' &&
-            rAcc.scope_key === accScopeKey &&
-            rAcc.window_key === dayWindow &&
-            rAcc.status === 'reserved' &&
-            memoryExecutionControlStore.reservations.some(
-              (rAct) =>
-                rAct.company_id === rAcc.company_id &&
-                rAct.idempotency_key === rAcc.idempotency_key &&
-                rAct.attempt_no === rAcc.attempt_no &&
-                rAct.window_key === rAcc.window_key &&
-                rAct.scope_type === 'account_action' &&
-                rAct.status === 'reserved',
-            )
-          ) {
-            pairedDualSum += rAcc.amount_count;
-          }
+      for (const rAcc of memoryExecutionControlStore.reservations) {
+        if (
+          rAcc.company_id === args.companyId &&
+          rAcc.scope_type === 'account' &&
+          rAcc.scope_key === accScopeKey &&
+          rAcc.window_key === liveDayWindow &&
+          rAcc.status === 'reserved' &&
+          memoryExecutionControlStore.reservations.some(
+            (rAct) =>
+              rAct.company_id === rAcc.company_id &&
+              rAct.idempotency_key === rAcc.idempotency_key &&
+              rAct.attempt_no === rAcc.attempt_no &&
+              rAct.window_key === rAcc.window_key &&
+              rAct.scope_type === 'account_action' &&
+              rAct.status === 'reserved',
+          )
+        ) {
+          pairedDualSum += rAcc.amount_count;
         }
       }
     }
     const legacyCarryover = Math.max(0, parentUsed - pairedDualSum);
-    if (actUsed + legacyCarryover > q.accountActionDailyLimit) {
+    const alreadyReserved = existingResMap.get(`account_action::${accActionScopeKey}`) === liveDayWindow;
+    const effectiveUsed = actUsed + legacyCarryover;
+    if (alreadyReserved ? effectiveUsed > q.accountActionDailyLimit : effectiveUsed >= q.accountActionDailyLimit) {
       return {
         ok: false,
         code: 'ACCOUNT_DAILY_QUOTA_EXCEEDED',
-        message: `Hạn mức ngày hiện hành (${q.accountActionKey}) bị vượt sau khi giảm giới hạn (${actUsed + legacyCarryover}/${q.accountActionDailyLimit}) — chặn thực thi.`,
+        message: `Hạn mức ngày hiện hành (${q.accountActionKey}) bị vượt (${effectiveUsed}/${q.accountActionDailyLimit}) — chặn thực thi.`,
         statusCode: 429,
       };
+    }
+    if (!alreadyReserved && canReserveNewScope) {
+      newlyPlanned.push({ scopeType: 'account_action', scopeKey: accActionScopeKey, windowKey: liveDayWindow, amountCount: 1, amountBudgetVnd: 0 });
     }
   }
 
@@ -1883,14 +2660,76 @@ export async function recheckLiveQuotaLimits(args: {
         statusCode: 429,
       };
     }
-    const bCur = await readUsed('budget', companyScopeKey, monthWindow);
-    if (bCur.used_budget_vnd > q.monthlyBudgetVnd) {
+    const bCur = readMemUsed('budget', companyScopeKey, liveMonthWindow);
+    const alreadyReserved = existingResMap.get(`budget::${companyScopeKey}`) === liveMonthWindow;
+    if (alreadyReserved ? bCur.used_budget_vnd > q.monthlyBudgetVnd : bCur.used_budget_vnd + costVnd > q.monthlyBudgetVnd) {
       return {
         ok: false,
         code: 'MONTHLY_BUDGET_EXCEEDED',
-        message: `Chi phí tích lũy (${bCur.used_budget_vnd} VND) vượt ngân sách tháng hiện hành (${q.monthlyBudgetVnd} VND) — chặn thực thi.`,
+        message: `Chi phí tích lũy vượt ngân sách tháng hiện hành (${alreadyReserved ? bCur.used_budget_vnd : bCur.used_budget_vnd + costVnd}/${q.monthlyBudgetVnd} VND) — chặn thực thi.`,
         statusCode: 429,
       };
+    }
+    if (!alreadyReserved && canReserveNewScope) {
+      newlyPlanned.push({ scopeType: 'budget', scopeKey: companyScopeKey, windowKey: liveMonthWindow, amountCount: 1, amountBudgetVnd: costVnd });
+    }
+  }
+
+  if (typeof q.accountCooldownSec === 'number' && q.accountCooldownSec > 0) {
+    const cdKey = memoryExecutionControlStore.quotaKey(args.companyId, 'cooldown', accScopeKey, 'global');
+    const cdCur = memoryExecutionControlStore.quotas.get(cdKey);
+    if (cdCur?.last_executed_at !== null && cdCur?.last_executed_at !== undefined) {
+      const isOwnTimestamp = Number.isFinite(startedMs) && Math.abs(cdCur.last_executed_at - startedMs) <= 100;
+      if (!isOwnTimestamp) {
+        const elapsedSec = (effectiveNowMs - cdCur.last_executed_at) / 1000;
+        if (elapsedSec < q.accountCooldownSec) {
+          return {
+            ok: false,
+            code: 'ACCOUNT_COOLDOWN_ACTIVE',
+            message: `Tài khoản ${accScopeKey} đang trong thời gian giãn cách mới cập nhật (${Math.max(1, Math.ceil(q.accountCooldownSec - elapsedSec))}s còn lại).`,
+            statusCode: 429,
+          };
+        }
+        cdCur.last_executed_at = effectiveNowMs;
+      }
+    } else {
+      memoryExecutionControlStore.quotas.set(cdKey, { used_count: 0, used_budget_vnd: 0, last_executed_at: effectiveNowMs });
+    }
+  }
+
+  if (newlyPlanned.length > 0 && canReserveNewScope) {
+    for (const p of newlyPlanned) {
+      const k = memoryExecutionControlStore.quotaKey(args.companyId, p.scopeType, p.scopeKey, p.windowKey);
+      const cur = memoryExecutionControlStore.quotas.get(k) || { used_count: 0, used_budget_vnd: 0, last_executed_at: null };
+      memoryExecutionControlStore.quotas.set(k, {
+        used_count: cur.used_count + p.amountCount,
+        used_budget_vnd: cur.used_budget_vnd + p.amountBudgetVnd,
+        last_executed_at: effectiveNowMs,
+      });
+      memoryExecutionControlStore.reservations.push({
+        id: crypto.randomUUID(),
+        company_id: args.companyId,
+        idempotency_id: args.idempotencyId!,
+        idempotency_key: args.idempotencyKey!,
+        attempt_no: args.attemptNo!,
+        scope_type: p.scopeType,
+        scope_key: p.scopeKey,
+        window_key: p.windowKey,
+        amount_count: p.amountCount,
+        amount_budget_vnd: p.amountBudgetVnd,
+        status: 'reserved',
+        refunded_at: null,
+        refund_reason: '',
+        created_at: liveNowIso,
+      });
+    }
+    const liveRec = memoryExecutionControlStore.records.get(
+      memoryExecutionControlStore.recordKey(args.companyId, args.idempotencyKey!),
+    );
+    if (liveRec) {
+      liveRec.quota_charged = true;
+      if (!liveRec.quota_window_key) liveRec.quota_window_key = liveDayWindow;
+      if (costVnd > liveRec.quota_cost_vnd) liveRec.quota_cost_vnd = costVnd;
     }
   }
 
@@ -2352,10 +3191,10 @@ export async function acquireExecutionSlotInPgTx(
         if (!aliasKey) continue;
         await client
           .query(
-            `INSERT INTO public.execution_idempotency_aliases (company_id, alias_key, primary_record_id, alias_kind)
-             VALUES ($1,$2,$3,$4)
+            `INSERT INTO public.execution_idempotency_aliases (company_id, alias_key, primary_record_id, alias_kind, execution_mode)
+             VALUES ($1,$2,$3,$4,$5)
              ON CONFLICT (company_id, alias_key) DO NOTHING`,
-            [params.companyId, aliasKey, rec.id, aliasKind],
+            [params.companyId, aliasKey, rec.id, aliasKind, currentExecMode],
           )
           .catch(() => undefined);
       }
@@ -2389,6 +3228,7 @@ export async function acquireExecutionSlotInPgTx(
         );
         rec = normalizeDbRow(updQ.rows[0]);
       }
+      await recordAttemptHistoryInPgTx(client, rec, null);
       return { acquired: true, outcome: 'ACQUIRED', record: rec, executionToken };
     }
 
@@ -2548,6 +3388,7 @@ export async function acquireExecutionSlotInPgTx(
         [existing.id, staleMsg, nowIso],
       );
       const updated = normalizeDbRow(upd.rows[0]);
+      await updateAttemptHistoryOutcomeInPgTx(client, updated);
       await openIncidentInPgTx(client, {
         rec: updated,
         reasonCode: 'WORKER_LEASE_EXPIRED_UNCERTAIN',
@@ -2560,6 +3401,7 @@ export async function acquireExecutionSlotInPgTx(
         record: updated,
         reason_code: 'RECONCILIATION_REQUIRED',
         message: staleMsg,
+        _persistedStateTransition: true,
       };
     }
     return {
@@ -2717,6 +3559,7 @@ export async function acquireExecutionSlotInPgTx(
         record: existing,
         reason_code: 'RECONCILIATION_REQUIRED',
         message: 'Quyền retry đã hết hạn theo đồng hồ DB sau khi giữ khóa — bắt buộc cấp phép mới.',
+        _persistedStateTransition: true,
       };
     }
 
@@ -2755,7 +3598,10 @@ export async function acquireExecutionSlotInPgTx(
       };
     }
 
-    // Reserve fresh quota against CURRENT post-lock window & CURRENT limits BEFORE consuming grant
+    // I03: Wrap post-check quota reservation + single-use grant consume CAS inside a SAVEPOINT so ANY
+    // post-reserve CAS failure (e.g. grant expired during quota lock wait!) atomically rolls back the
+    // reservation & counter increment with ZERO orphaned rows even inside an outer caller transaction!
+    await client.query(`SAVEPOINT sp_retry_reserve`);
     const qRes = await reserveQuotaInPgTx(client, {
       companyId: params.companyId,
       idempotencyId: existing.id,
@@ -2769,6 +3615,8 @@ export async function acquireExecutionSlotInPgTx(
       nowIso: postGrantClock.nowIso,
     });
     if (!qRes.ok) {
+      await client.query(`ROLLBACK TO SAVEPOINT sp_retry_reserve`);
+      await client.query(`RELEASE SAVEPOINT sp_retry_reserve`);
       return {
         acquired: false,
         outcome: qRes.outcome,
@@ -2794,14 +3642,17 @@ export async function acquireExecutionSlotInPgTx(
         : [grantRow.id, nextAttempt, nextGeneration, params.workerId],
     );
     if (!consumed.rowCount) {
+      await client.query(`ROLLBACK TO SAVEPOINT sp_retry_reserve`);
+      await client.query(`RELEASE SAVEPOINT sp_retry_reserve`);
       return {
         acquired: false,
         outcome: 'RECONCILIATION_REQUIRED',
         record: existing,
         reason_code: 'RECONCILIATION_REQUIRED',
-        message: 'Quyền retry đã được Worker khác sử dụng hoặc vừa hết hạn theo đồng hồ DB.',
+        message: 'Quyền retry đã được Worker khác sử dụng hoặc vừa hết hạn theo đồng hồ DB (đã hủy giữ chỗ hạn mức).',
       };
     }
+    await client.query(`RELEASE SAVEPOINT sp_retry_reserve`);
     consumedGrantId = grantRow.id;
     consumedIncidentId = grantRow.incident_id;
 
@@ -2812,6 +3663,7 @@ export async function acquireExecutionSlotInPgTx(
       [params.companyId, existing.idempotency_key, grantRow.id],
     );
 
+    await recordAttemptHistoryInPgTx(client, existing, null);
     const retryLeaseExpIso = new Date(postGrantClock.nowMs + leaseTtlMs).toISOString();
     // Reset reconciliation & retry authorization flags on the ledger so Attempt N+1 starts clean!
     const upd = await client.query<Record<string, unknown>>(
@@ -2857,6 +3709,7 @@ export async function acquireExecutionSlotInPgTx(
       ],
     );
     const nextRec = normalizeDbRow(upd.rows[0]);
+    await recordAttemptHistoryInPgTx(client, nextRec, consumedGrantId);
     return {
       acquired: true,
       outcome: 'ACQUIRED',
@@ -2906,10 +3759,18 @@ export async function acquireExecutionSlotInPgTx(
     [params.companyId, existing.idempotency_key],
   );
 
+  // I03: Preserve immutable Attempt N snapshot in `execution_attempt_history` BEFORE updating ledger
+  // pointer to the ACTUAL sender_account_id / approval_id / approval_digest of Attempt N+1!
+  await recordAttemptHistoryInPgTx(client, existing, null);
+
   const upd = await client.query<Record<string, unknown>>(
     `UPDATE public.execution_idempotency_records
         SET status='executing',
             schema_compat_version=GREATEST(schema_compat_version, $11),
+            sender_account_id=$12,
+            approval_id=$13,
+            approval_digest=$14,
+            retry_context_json=$15::jsonb,
             execution_token='',
             execution_token_hash=$2,
             execution_generation=$3,
@@ -2938,9 +3799,14 @@ export async function acquireExecutionSlotInPgTx(
       nowIso,
       leaseExpIso,
       ENGINE_SCHEMA_COMPAT_VERSION,
+      params.senderAccountId,
+      isUuidString(params.approvalId) ? params.approvalId : null,
+      String(params.approvalDigest || ''),
+      JSON.stringify(safeRetryCtx),
     ],
   );
   const nextRec = normalizeDbRow(upd.rows[0]);
+  await recordAttemptHistoryInPgTx(client, nextRec, null);
   return { acquired: true, outcome: 'ACQUIRED', record: nextRec, executionToken };
 }
 
@@ -2966,16 +3832,12 @@ export async function acquireExecutionSlot(params: AcquireSlotParams): Promise<A
       try {
         await client.query('BEGIN');
         const out = await acquireExecutionSlotInPgTx(client, params);
-        if (out.acquired) {
+        // I03: ONLY COMMIT when slot was acquired OR an intentional state transition (expired lease/grant)
+        // was persisted; ALL other denied paths ROLLBACK so zero orphaned quota rows can ever commit!
+        if (out.acquired || (!out.acquired && out._persistedStateTransition === true)) {
           await client.query('COMMIT');
-        } else if (
-          out.outcome === 'QUOTA_EXCEEDED' ||
-          out.outcome === 'COOLDOWN_ACTIVE' ||
-          out.outcome === 'BUDGET_EXCEEDED'
-        ) {
-          await client.query('ROLLBACK');
         } else {
-          await client.query('COMMIT');
+          await client.query('ROLLBACK');
         }
         return out;
       } catch (err) {
@@ -3005,7 +3867,17 @@ export async function acquireExecutionSlot(params: AcquireSlotParams): Promise<A
   const legacyB081Key = buildLegacyB081IdempotencyKey(params);
   const legacyB082Key = buildLegacyB082IdempotencyKey(params);
   const canonicalOccurrenceKey = buildCanonicalOccurrenceKey(params);
+  const legacyV3CanonKey = buildLegacyV3CanonicalOccurrenceKey(params);
+  const queryStrippedCanonKey = buildQueryStrippedUrlCanonicalKey(params);
   const logicalOccurrenceKey = buildLogicalOccurrenceKey(params);
+  const quarantineCanonicalCandidates = new Set(
+    [canonicalOccurrenceKey, legacyV3CanonKey, queryStrippedCanonKey].filter(Boolean),
+  );
+  const candidateKeysSet = new Set(
+    [params.expectedIdempotencyKey, idempotencyKey, legacyB082Key, legacyB080Key, legacyB081Key].filter(
+      (v): v is string => Boolean(v && v.trim()),
+    ),
+  );
   const leaseTtlMs = Math.max(5_000, params.leaseTtlMs ?? 120_000);
   const executionToken = `exec_${crypto.randomBytes(20).toString('hex')}`;
   const executionTokenHash = hashExecutionToken(executionToken);
@@ -3018,13 +3890,15 @@ export async function acquireExecutionSlot(params: AcquireSlotParams): Promise<A
   const nowIso = new Date(nowMs).toISOString();
   const leaseExpIso = new Date(nowMs + leaseTtlMs).toISOString();
 
-  // G02: Legacy unknown quarantine check in memory
+  // G02 + I01: Legacy unknown quarantine check in memory (100% parity with PG!)
   if (currentExecMode === 'real') {
     for (const r of memoryExecutionControlStore.records.values()) {
       if (
         r.company_id === params.companyId &&
         r.execution_mode === 'legacy_unknown' &&
-        (r.canonical_occurrence_key === canonicalOccurrenceKey || r.logical_occurrence_key === logicalOccurrenceKey)
+        (quarantineCanonicalCandidates.has(r.canonical_occurrence_key) ||
+          candidateKeysSet.has(r.idempotency_key) ||
+          r.logical_occurrence_key === logicalOccurrenceKey)
       ) {
         return {
           acquired: false,
@@ -3061,19 +3935,45 @@ export async function acquireExecutionSlot(params: AcquireSlotParams): Promise<A
   if (!existing) {
     for (const r of memoryExecutionControlStore.records.values()) {
       if (r.company_id !== params.companyId || r.execution_mode !== currentExecMode || r.legacy_quarantine_reason) continue;
-      const rCanon =
-        r.canonical_occurrence_key ||
-        buildCanonicalOccurrenceKey({
-          companyId: r.company_id,
-          action: r.action,
-          channel: r.channel,
-          senderAccountId: r.sender_account_id,
-          targetId: r.target_id,
-          businessRunKey: r.business_run_key,
-        });
-      if (rCanon === canonicalOccurrenceKey || r.logical_occurrence_key === logicalOccurrenceKey) {
+      let rCanon = r.canonical_occurrence_key;
+      if (!rCanon) {
+        try {
+          rCanon = buildCanonicalOccurrenceKey({
+            companyId: r.company_id,
+            action: r.action,
+            channel: r.channel,
+            senderAccountId: r.sender_account_id,
+            targetId: r.target_id,
+            businessRunKey: r.business_run_key,
+          });
+        } catch {
+          rCanon = '';
+        }
+      }
+      if (rCanon === canonicalOccurrenceKey || rCanon === legacyV3CanonKey || r.logical_occurrence_key === logicalOccurrenceKey) {
         existing = r;
         break;
+      }
+    }
+  }
+
+  // I01: Memory quarantined-row parity lookup (matches query-stripped B08.1 URLs, v3/v4 canonical keys & legacy keys!)
+  if (!existing) {
+    for (const r of memoryExecutionControlStore.records.values()) {
+      if (r.company_id !== params.companyId || !r.legacy_quarantine_reason) continue;
+      if (
+        quarantineCanonicalCandidates.has(r.canonical_occurrence_key) ||
+        candidateKeysSet.has(r.idempotency_key)
+      ) {
+        return {
+          acquired: false,
+          outcome: 'RECONCILIATION_REQUIRED',
+          record: { ...r },
+          reason_code: r.legacy_quarantine_reason.startsWith('AMBIGUOUS_LEGACY_TARGET')
+            ? 'AMBIGUOUS_LEGACY_TARGET_QUARANTINED'
+            : 'LEGACY_ROW_QUARANTINED',
+          message: `Bản ghi kế thừa đang bị cách ly (${r.legacy_quarantine_reason}) — cấm thực thi hoặc dùng kết quả đệm khi chưa đối soát.`,
+        };
       }
     }
   }
@@ -3162,6 +4062,7 @@ export async function acquireExecutionSlot(params: AcquireSlotParams): Promise<A
       memoryExecutionControlStore.recordKey(params.companyId, idempotencyKey),
       rec,
     );
+    recordAttemptHistoryInMemory(rec, null);
     return { acquired: true, outcome: 'ACQUIRED', record: { ...rec }, executionToken };
   }
 
@@ -3434,9 +4335,15 @@ export async function acquireExecutionSlot(params: AcquireSlotParams): Promise<A
         message: qRes.message,
       };
     }
+    recordAttemptHistoryInMemory(existing, null);
     existing.quota_charged = qRes.charged;
     existing.quota_window_key = qRes.dayWindow;
     existing.quota_cost_vnd = qRes.costVnd;
+    // I03: Update current attempt pointer to actual sender/approval/digest while Attempt N stays immutable in attemptHistory!
+    existing.sender_account_id = params.senderAccountId;
+    existing.approval_id = params.approvalId ?? null;
+    existing.approval_digest = String(params.approvalDigest || '');
+    existing.retry_context_json = safeRetryCtx;
   }
 
   existing.status = 'executing';
@@ -3451,6 +4358,7 @@ export async function acquireExecutionSlot(params: AcquireSlotParams): Promise<A
   existing.finished_at = null;
   existing.lease_expires_at = leaseExpIso;
   existing.updated_at = nowIso;
+  recordAttemptHistoryInMemory(existing, consumedGrantId || null);
   return {
     acquired: true,
     outcome: 'ACQUIRED',
@@ -3462,8 +4370,9 @@ export async function acquireExecutionSlot(params: AcquireSlotParams): Promise<A
 }
 
 /**
- * B08.3 (F01, F02, G04): Live pre-send lease fencing check right before calling external adapter.
- * Uses PostgreSQL `clock_timestamp()` (fresh post-lock wall time) and restricts `nowMs` override to tests.
+ * B08.5 (I01, I04): Atomic live pre-send DB guard + active lease check right before calling external adapter.
+ * Evaluates `execution_schema_guard` (table/singleton existence, `rollback_kill_switch`, `min_compatible_engine_version`)
+ * AND live active lease (`clock_timestamp()`) in a SINGLE PostgreSQL query — zero TOCTOU gap, fail-closed on missing guard!
  */
 export async function verifyActiveExecutionLease(args: {
   companyId: string;
@@ -3478,54 +4387,109 @@ export async function verifyActiveExecutionLease(args: {
   const isTestEnv = Boolean(process.env.VITEST) || process.env.NODE_ENV === 'test';
   const tokenHash = hashExecutionToken(args.executionToken);
   if (mode === 'postgres') {
-    // H01: Re-check LIVE DB `rollback_kill_switch` & `min_compatible_engine_version` on already-leased workers!
-    const guardChk = await assertRollbackKillSwitchInactiveWithClient(getPool());
-    if (!guardChk.ok) {
-      return {
-        ok: false,
-        reason_code: guardChk.reason_code,
-        message: guardChk.message,
-      };
-    }
     const nowParam = isTestEnv && typeof args.nowMs === 'number' ? new Date(args.nowMs).toISOString() : null;
-    const res = await getPool().query<{ valid: boolean }>(
-      nowParam
-        ? `SELECT (
-              status='executing'
-              AND is_cancelled=FALSE
-              AND legacy_quarantine_reason=''
-              AND execution_generation=$4
-              AND (execution_token_hash=$3 OR (execution_token_hash='' AND execution_token=$5))
-              AND ($6::text = '' OR worker_id=$6)
-              AND ($7::text = '' OR execution_mode=$7)
-              AND (lease_expires_at IS NULL OR lease_expires_at > $8::timestamptz)
-            ) AS valid
-             FROM public.execution_idempotency_records
-            WHERE company_id=$1 AND idempotency_key=$2 LIMIT 1`
-        : `SELECT (
-              status='executing'
-              AND is_cancelled=FALSE
-              AND legacy_quarantine_reason=''
-              AND execution_generation=$4
-              AND (execution_token_hash=$3 OR (execution_token_hash='' AND execution_token=$5))
-              AND ($6::text = '' OR worker_id=$6)
-              AND ($7::text = '' OR execution_mode=$7)
-              AND (lease_expires_at IS NULL OR lease_expires_at > clock_timestamp())
-            ) AS valid
-             FROM public.execution_idempotency_records
-            WHERE company_id=$1 AND idempotency_key=$2 LIMIT 1`,
-      nowParam
-        ? [args.companyId, args.idempotencyKey, tokenHash, args.executionGeneration, args.executionToken, args.workerId || '', args.executionMode || '', nowParam]
-        : [args.companyId, args.idempotencyKey, tokenHash, args.executionGeneration, args.executionToken, args.workerId || '', args.executionMode || ''],
-    );
-    if (!res.rows[0]?.valid) {
+    try {
+      const res = await getPool().query<{
+        guard_present: number | null;
+        rollback_kill_switch: boolean | null;
+        min_compatible_engine_version: number | null;
+        guard_reason: string | null;
+        lease_valid: boolean | null;
+      }>(
+        nowParam
+          ? `SELECT
+               g.singleton_id AS guard_present,
+               g.rollback_kill_switch,
+               g.min_compatible_engine_version,
+               g.reason AS guard_reason,
+               (
+                 r.id IS NOT NULL
+                 AND r.status='executing'
+                 AND r.is_cancelled=FALSE
+                 AND r.legacy_quarantine_reason=''
+                 AND r.execution_generation=$4
+                 AND (r.execution_token_hash=$3 OR (r.execution_token_hash='' AND r.execution_token=$5))
+                 AND ($6::text = '' OR r.worker_id=$6)
+                 AND ($7::text = '' OR r.execution_mode=$7)
+                 AND (r.lease_expires_at IS NULL OR r.lease_expires_at > $8::timestamptz)
+               ) AS lease_valid
+             FROM (SELECT 1 AS anchor) a
+             LEFT JOIN public.execution_schema_guard g ON g.singleton_id = 1
+             LEFT JOIN public.execution_idempotency_records r
+               ON r.company_id=$1 AND r.idempotency_key=$2
+             LIMIT 1`
+          : `SELECT
+               g.singleton_id AS guard_present,
+               g.rollback_kill_switch,
+               g.min_compatible_engine_version,
+               g.reason AS guard_reason,
+               (
+                 r.id IS NOT NULL
+                 AND r.status='executing'
+                 AND r.is_cancelled=FALSE
+                 AND r.legacy_quarantine_reason=''
+                 AND r.execution_generation=$4
+                 AND (r.execution_token_hash=$3 OR (r.execution_token_hash='' AND r.execution_token=$5))
+                 AND ($6::text = '' OR r.worker_id=$6)
+                 AND ($7::text = '' OR r.execution_mode=$7)
+                 AND (r.lease_expires_at IS NULL OR r.lease_expires_at > clock_timestamp())
+               ) AS lease_valid
+             FROM (SELECT 1 AS anchor) a
+             LEFT JOIN public.execution_schema_guard g ON g.singleton_id = 1
+             LEFT JOIN public.execution_idempotency_records r
+               ON r.company_id=$1 AND r.idempotency_key=$2
+             LIMIT 1`,
+        nowParam
+          ? [args.companyId, args.idempotencyKey, tokenHash, args.executionGeneration, args.executionToken, args.workerId || '', args.executionMode || '', nowParam]
+          : [args.companyId, args.idempotencyKey, tokenHash, args.executionGeneration, args.executionToken, args.workerId || '', args.executionMode || ''],
+      );
+      const row = res.rows[0];
+      if (!row || row.guard_present === null || row.guard_present === undefined) {
+        return {
+          ok: false,
+          reason_code: 'EXECUTION_SCHEMA_GUARD_MISSING',
+          message: 'Thiếu bản ghi đơn nhất execution_schema_guard (singleton_id=1) — chặn gửi (fail-closed).',
+        };
+      }
+      if (Boolean(row.rollback_kill_switch)) {
+        return {
+          ok: false,
+          reason_code: 'EXECUTION_ROLLBACK_KILL_SWITCH_ACTIVE',
+          message: `Chặn thực thi (EXECUTION_ROLLBACK_KILL_SWITCH_ACTIVE): Công tắc dừng rollback DB đang bật${row.guard_reason ? ` (${redactSensitiveString(row.guard_reason)})` : ''}.`,
+        };
+      }
+      const minVer = Number(row.min_compatible_engine_version || 0);
+      if (ENGINE_SCHEMA_COMPAT_VERSION < minVer) {
+        return {
+          ok: false,
+          reason_code: 'EXECUTION_SCHEMA_INCOMPATIBLE_ROLLBACK',
+          message: `Phiên bản engine (v${ENGINE_SCHEMA_COMPAT_VERSION}) thấp hơn yêu cầu tối thiểu của DB (v${minVer}) — chặn thực thi.`,
+        };
+      }
+      if (!row.lease_valid) {
+        return {
+          ok: false,
+          reason_code: 'EXECUTION_LEASE_INVALID_OR_EXPIRED',
+          message: 'Lease thực thi đã hết hạn hoặc bị thu hồi ngay trước khi gọi nhà cung cấp — chặn gửi.',
+        };
+      }
+      return { ok: true };
+    } catch (err) {
+      const code = err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code || '') : '';
+      const msg = err instanceof Error ? err.message : String(err);
+      if (code === '42P01' || /relation "public\.execution_schema_guard" does not exist/i.test(msg)) {
+        return {
+          ok: false,
+          reason_code: 'EXECUTION_SCHEMA_GUARD_MISSING',
+          message: 'Thiếu bảng public.execution_schema_guard — chặn gửi (fail-closed).',
+        };
+      }
       return {
         ok: false,
-        reason_code: 'EXECUTION_LEASE_INVALID_OR_EXPIRED',
-        message: 'Lease thực thi đã hết hạn hoặc bị thu hồi ngay trước khi gọi nhà cung cấp — chặn gửi.',
+        reason_code: 'EXECUTION_DB_ERROR',
+        message: `Không xác minh được lease/guard trên DB (${redactSensitiveString(msg)}) — chặn gửi (fail-closed).`,
       };
     }
-    return { ok: true };
   }
   const cur = memoryExecutionControlStore.records.get(
     memoryExecutionControlStore.recordKey(args.companyId, args.idempotencyKey),
@@ -3623,19 +4587,17 @@ export async function completeExecutionSlotInPgTx(
     return { applied: false, staleWorkerRejected: true, record: updatedExp, incidentId: incId };
   }
 
-  let nextQuotaCharged = cur.quota_charged;
-  if (params.status === 'failed_no_side_effect' && cur.quota_charged) {
-    await refundExecutionAttemptReservationsInPgTx(
-      client,
-      cur.company_id,
-      cur.idempotency_key,
-      cur.attempt_no,
-      params.errorCode || 'failed_no_side_effect',
-    );
-    nextQuotaCharged = false;
-  }
+  // I04: Lock active reservations READ-ONLY BEFORE the conditional lease-expiry CAS!
+  // NEVER refund/mutate reservations before the `failed_no_side_effect` CAS succeeds — if waiting on
+  // reservation locks crosses `lease_expires_at`, CAS returns 0 rows -> transitions to `unknown_result`
+  // + opens incident AND RETAINS quota (ZERO premature refund)!
+  const shouldAttemptRefund = params.status === 'failed_no_side_effect' && cur.quota_charged;
+  const lockedReservations = shouldAttemptRefund
+    ? await lockExecutionAttemptReservationsInPgTx(client, cur.company_id, cur.idempotency_key, cur.attempt_no)
+    : [];
+  const nextQuotaCharged = shouldAttemptRefund ? false : cur.quota_charged;
 
-  // H04: Use live `clock_timestamp()` directly inside SQL conditional UPDATE when not using isolated test nowMs!
+  // H04 + I04: Use live `clock_timestamp()` directly inside SQL conditional UPDATE when not using isolated test nowMs!
   const upd = await client.query<Record<string, unknown>>(
     useTestNow
       ? `UPDATE public.execution_idempotency_records
@@ -3653,6 +4615,7 @@ export async function completeExecutionSlotInPgTx(
           WHERE id=$1
             AND status='executing'
             AND is_cancelled=FALSE
+            AND legacy_quarantine_reason=''
             AND execution_generation=$12
             AND (execution_token_hash=$11 OR (execution_token_hash='' AND execution_token=$13))
             AND (lease_expires_at IS NULL OR lease_expires_at > $10::timestamptz)
@@ -3672,6 +4635,7 @@ export async function completeExecutionSlotInPgTx(
           WHERE id=$1
             AND status='executing'
             AND is_cancelled=FALSE
+            AND legacy_quarantine_reason=''
             AND execution_generation=$11
             AND (execution_token_hash=$10 OR (execution_token_hash='' AND execution_token=$12))
             AND (lease_expires_at IS NULL OR lease_expires_at > clock_timestamp())
@@ -3710,7 +4674,8 @@ export async function completeExecutionSlotInPgTx(
         ],
   );
   if (upd.rows.length === 0) {
-    // Re-check if lease expired right at the SQL clock_timestamp() boundary -> transition to unknown_result + open incident!
+    // Re-check if lease expired right at the SQL clock_timestamp() boundary (including during reservation lock wait!)
+    // -> transition to unknown_result + open incident + RETAIN quota (ZERO refund)!
     const expUpd2 = await client.query<Record<string, unknown>>(
       `UPDATE public.execution_idempotency_records
           SET status='unknown_result',
@@ -3723,12 +4688,13 @@ export async function completeExecutionSlotInPgTx(
         RETURNING *`,
       [
         cur.id,
-        `Worker "${cur.worker_id}" quá hạn lease tại thời điểm chốt kết quả — chuyển unknown_result chờ đối soát.`,
+        `Worker "${cur.worker_id}" quá hạn lease tại thời điểm chốt kết quả — chuyển unknown_result chờ đối soát (giữ nguyên hạn mức).`,
         ENGINE_SCHEMA_COMPAT_VERSION,
       ],
     );
     if (expUpd2.rows[0]) {
       const updatedExp = normalizeDbRow(expUpd2.rows[0]);
+      await updateAttemptHistoryOutcomeInPgTx(client, updatedExp);
       const incId = await openIncidentInPgTx(client, {
         rec: updatedExp,
         reasonCode: 'WORKER_LEASE_EXPIRED_UNCERTAIN',
@@ -3741,6 +4707,16 @@ export async function completeExecutionSlotInPgTx(
     return { applied: false, staleWorkerRejected: true };
   }
   const updated = normalizeDbRow(upd.rows[0]);
+  // I04: ONLY AFTER conditional `failed_no_side_effect` CAS succeeded -> apply atomic refund!
+  if (shouldAttemptRefund && lockedReservations.length > 0) {
+    await applyLockedReservationRefundsInPgTx(
+      client,
+      cur.company_id,
+      lockedReservations,
+      params.errorCode || 'failed_no_side_effect',
+    );
+  }
+  await updateAttemptHistoryOutcomeInPgTx(client, updated);
   let incidentId: string | undefined;
   if (params.status === 'unknown_result' || params.status === 'pending_reconciliation') {
     incidentId = await openIncidentInPgTx(client, {
@@ -3913,6 +4889,7 @@ export async function completeExecutionSlot(params: CompleteSlotParams): Promise
   cur.error_message = safeErrMsg;
   cur.finished_at = nowIso;
   cur.updated_at = nowIso;
+  updateAttemptHistoryOutcomeInMemory(cur);
 
   let incidentId: string | undefined;
   if (params.status === 'unknown_result' || params.status === 'pending_reconciliation') {
@@ -4487,7 +5464,13 @@ export async function runControlledExternalExecution<T>(
     }
     const afterOutbound = outboundCrossed;
 
-    // 4a. Live Emergency Stop
+    // 4a (I04): Run async live domain checks (approval, account, pause, dynamic quota admission) FIRST
+    // so NO async domain await ever runs AFTER the final Emergency Stop & DB guard/lease check!
+    if (!fenceOpts?.skipLiveReverify) {
+      await runLiveReverify(afterOutbound);
+    }
+
+    // 4b. FINAL Live Emergency Stop immediately after all domain awaits
     const emergencyNow = await readLiveEmergency();
     if (emergencyNow === 'active') {
       const msg = afterOutbound
@@ -4510,7 +5493,7 @@ export async function runControlledExternalExecution<T>(
       }
     }
 
-    // 4b. Live DB `rollback_kill_switch` + active DB lease (post-lock clock_timestamp())
+    // 4c. FINAL atomic DB `execution_schema_guard` + active lease (`clock_timestamp()`) — ZERO awaits after this before transport!
     const leaseCheck = await verifyActiveExecutionLease({
       companyId: opts.companyId,
       idempotencyKey: slot.record.idempotency_key,
@@ -4525,15 +5508,14 @@ export async function runControlledExternalExecution<T>(
       const msg = leaseCheck.message || 'Lease thực thi không còn hiệu lực ngay trước khi gửi.';
       if (afterOutbound) {
         await abortUncertainMultiStage(reasonCode, msg, 409);
-      } else if (reasonCode === 'EXECUTION_ROLLBACK_KILL_SWITCH_ACTIVE' || reasonCode === 'EXECUTION_SCHEMA_INCOMPATIBLE_ROLLBACK') {
+      } else if (
+        reasonCode === 'EXECUTION_ROLLBACK_KILL_SWITCH_ACTIVE' ||
+        reasonCode === 'EXECUTION_SCHEMA_INCOMPATIBLE_ROLLBACK' ||
+        reasonCode === 'EXECUTION_SCHEMA_GUARD_MISSING'
+      ) {
         await abortPreSend(reasonCode, msg, 503);
       }
       throw new AppError(msg, 409, reasonCode);
-    }
-
-    // 4c. Live approval / account / pause / non-zero quota re-check after async prep (e.g. token refresh, creator query)!
-    if (!fenceOpts?.skipLiveReverify) {
-      await runLiveReverify(afterOutbound);
     }
   };
 

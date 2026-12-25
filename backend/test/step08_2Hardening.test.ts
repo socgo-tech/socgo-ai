@@ -79,6 +79,8 @@ const MIGRATION_068_PATH = path.resolve(__dirname, '../db/068_idempotency_quota_
 const MIGRATION_069_PATH = path.resolve(__dirname, '../db/069_step08_1_hardening.sql');
 const MIGRATION_070_PATH = path.resolve(__dirname, '../db/070_step08_2_hardening.sql');
 const MIGRATION_071_PATH = path.resolve(__dirname, '../db/071_step08_3_hardening.sql');
+const MIGRATION_072_PATH = path.resolve(__dirname, '../db/072_step08_4_hardening.sql');
+const MIGRATION_073_PATH = path.resolve(__dirname, '../db/073_step08_5_hardening.sql');
 
 const TEST_REAL_ENV_POLICY = {
   env: 'production' as const,
@@ -191,6 +193,12 @@ async function createPglitePoolHarness(pgDir: string, opts?: { stopBefore070?: b
     await pg.exec(fs.readFileSync(MIGRATION_070_PATH, 'utf8'));
     if (fs.existsSync(MIGRATION_071_PATH)) {
       await pg.exec(fs.readFileSync(MIGRATION_071_PATH, 'utf8'));
+    }
+    if (fs.existsSync(MIGRATION_072_PATH)) {
+      await pg.exec(fs.readFileSync(MIGRATION_072_PATH, 'utf8'));
+    }
+    if (fs.existsSync(MIGRATION_073_PATH)) {
+      await pg.exec(fs.readFileSync(MIGRATION_073_PATH, 'utf8'));
     }
   }
   await pg.query(
@@ -1106,13 +1114,14 @@ describe('SOCGO AI CEO 2.0 — Step 08.2/48 Final Hardening (F01–F09)', () => 
       );
       expect(jobRow.rows[0].execution_token || '').not.toMatch(/^exec_/);
 
-      // 2) Simulate ledger swept to `unknown_result` while Worker was still running!
+      // 2) Simulate ledger swept to `unknown_result` while Worker was still running (via real sweeper)!
       await harness.pg.query(
         `UPDATE public.execution_idempotency_records
-            SET status='unknown_result', error_code='SERVER_RESTART_OR_LEASE_EXPIRED'
+            SET lease_expires_at = clock_timestamp() - INTERVAL '2 minutes'
           WHERE idempotency_key=$1`,
         [jobRow.rows[0].idempotency_key],
       );
+      await recoverStaleExecutingSlots(config.defaultCompanyId);
 
       updPostSpy.mockClear();
 

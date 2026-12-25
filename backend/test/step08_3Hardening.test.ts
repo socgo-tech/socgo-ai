@@ -48,6 +48,7 @@ import {
 import { buildDirectorSubject, buildScheduledDelegationSubject } from '../src/policy/policyEngine.js';
 import {
   acquireExecutionSlot,
+  buildCanonicalOccurrenceKey,
   buildLegacyB081IdempotencyKey,
   buildServerIdempotencyKey,
   completeExecutionSlot,
@@ -85,6 +86,8 @@ const MIGRATION_068_PATH = path.resolve(__dirname, '../db/068_idempotency_quota_
 const MIGRATION_069_PATH = path.resolve(__dirname, '../db/069_step08_1_hardening.sql');
 const MIGRATION_070_PATH = path.resolve(__dirname, '../db/070_step08_2_hardening.sql');
 const MIGRATION_071_PATH = path.resolve(__dirname, '../db/071_step08_3_hardening.sql');
+const MIGRATION_072_PATH = path.resolve(__dirname, '../db/072_step08_4_hardening.sql');
+const MIGRATION_073_PATH = path.resolve(__dirname, '../db/073_step08_5_hardening.sql');
 
 const TEST_REAL_ENV_POLICY = {
   env: 'production' as const,
@@ -205,6 +208,12 @@ async function createPglitePoolHarness(
     await pg.exec(fs.readFileSync(MIGRATION_070_PATH, 'utf8'));
     if (opts?.stopAfterMigration !== '070' && fs.existsSync(MIGRATION_071_PATH)) {
       await pg.exec(fs.readFileSync(MIGRATION_071_PATH, 'utf8'));
+      if (fs.existsSync(MIGRATION_072_PATH)) {
+        await pg.exec(fs.readFileSync(MIGRATION_072_PATH, 'utf8'));
+      }
+      if (fs.existsSync(MIGRATION_073_PATH)) {
+        await pg.exec(fs.readFileSync(MIGRATION_073_PATH, 'utf8'));
+      }
     }
   }
   await pg.query(
@@ -600,12 +609,19 @@ describe('SOCGO AI CEO 2.0 — Step 08.3/48 Targeted Safety & Regression Closure
          approval_digest, business_run_key, logical_occurrence_key, canonical_occurrence_key,
          schema_compat_version, status, execution_mode, worker_id, attempt_no)
        VALUES ($1,$2,'facebook.publish_page','facebook','page-leg','103234235617073',
-         'snap_leg',$3,$3,$4,3,'unknown_result','legacy_unknown','old-worker',1)`,
+         'snap_leg',$3,$3,$4,5,'unknown_result','legacy_unknown','old-worker',1)`,
       [
         companyId,
         'idem_legacy_unknown_g02_001',
         legRunKey,
-        `canon:v3:facebook:facebook.publish_page:${legRunKey.toLowerCase()}:103234235617073`,
+        buildCanonicalOccurrenceKey({
+          companyId,
+          action: 'facebook.publish_page',
+          channel: 'facebook',
+          senderAccountId: 'page-leg',
+          targetId: '103234235617073',
+          businessRunKey: legRunKey,
+        }),
       ],
     );
     const legRes = await acquireExecutionSlot({

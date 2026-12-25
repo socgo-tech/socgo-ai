@@ -41,6 +41,7 @@ import { incidentRouter } from './execution/incidentRouter.js';
 import {
   recoverStaleExecutingSlots,
   startExecutionRecoverySweeper,
+  verifyExecutionSchemaReadiness,
 } from './execution/idempotencyEngine.js';
 import { handleGetFullHealth, systemTestsRouter } from './health/healthRouter.js';
 import { startDailySelfTestScheduler } from './health/healthService.js';
@@ -278,6 +279,9 @@ async function bootstrap() {
 
   warnInsecureConfig(logWarn);
   await runMigrations();
+  // Step 08.5 (I01): Fail-closed startup preflight — refuse to accept traffic or start schedulers
+  // if execution_schema_guard, rollback kill switch, engine version, or mandatory ledger/evidence tables are unready!
+  await verifyExecutionSchemaReadiness();
   await recoverStaleExecutingSlots(undefined).catch((err) => {
     logWarn('Khôi phục phiên thực thi đang dở khi khởi động gặp lỗi', {
       error: err instanceof Error ? err.message : String(err),

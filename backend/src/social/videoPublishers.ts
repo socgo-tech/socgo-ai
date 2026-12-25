@@ -484,6 +484,10 @@ async function reverifyVideoLiveBeforeSend(params: {
     senderAccountId: liveAcc.id,
     executionMode: params.slotRecord?.execution_mode === 'simulated' ? 'simulated' : 'real',
     liveQuota,
+    idempotencyId: params.slotRecord?.id,
+    idempotencyKey: params.slotRecord?.idempotency_key,
+    attemptNo: params.slotRecord?.attempt_no,
+    startedAtIso: params.slotRecord?.started_at || undefined,
     dayWindowOverride: params.slotRecord?.quota_window_key || undefined,
     nowMs: params.callerQuota?.nowMs,
   });

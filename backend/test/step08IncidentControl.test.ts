@@ -81,6 +81,8 @@ const MIGRATION_068_PATH = path.resolve(__dirname, '../db/068_idempotency_quota_
 const MIGRATION_069_PATH = path.resolve(__dirname, '../db/069_step08_1_hardening.sql');
 const MIGRATION_070_PATH = path.resolve(__dirname, '../db/070_step08_2_hardening.sql');
 const MIGRATION_071_PATH = path.resolve(__dirname, '../db/071_step08_3_hardening.sql');
+const MIGRATION_072_PATH = path.resolve(__dirname, '../db/072_step08_4_hardening.sql');
+const MIGRATION_073_PATH = path.resolve(__dirname, '../db/073_step08_5_hardening.sql');
 
 /**
  * Creates a real PGlite-backed pg.Pool shim with serialized connection mutex so concurrent
@@ -178,6 +180,12 @@ async function createPglitePoolHarness(pgDir: string) {
   await pg.exec(fs.readFileSync(MIGRATION_069_PATH, 'utf8'));
   await pg.exec(fs.readFileSync(MIGRATION_070_PATH, 'utf8'));
   await pg.exec(fs.readFileSync(MIGRATION_071_PATH, 'utf8'));
+  if (fs.existsSync(MIGRATION_072_PATH)) {
+    await pg.exec(fs.readFileSync(MIGRATION_072_PATH, 'utf8'));
+  }
+  if (fs.existsSync(MIGRATION_073_PATH)) {
+    await pg.exec(fs.readFileSync(MIGRATION_073_PATH, 'utf8'));
+  }
   await pg.query(
     `INSERT INTO public.company_settings (company_id, email_global_paused, zalo_global_paused, emergency_stop)
      VALUES ($1, FALSE, FALSE, FALSE) ON CONFLICT (company_id) DO NOTHING`,

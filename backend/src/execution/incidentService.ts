@@ -296,8 +296,11 @@ export function createServerVerifiedProviderProof(input: {
 }
 
 /**
- * H07: Internal server reconciliation flow backed by an explicit `ProviderVerificationAdapter`.
- * Calls `adapter.lookupExecution(...)` against the exact incident/ledger scope and never mixes client fields.
+ * H07 + I02: Internal server reconciliation flow backed by an explicit `ProviderVerificationAdapter`.
+ * Production enforces `PROVIDER_API_VERIFICATION_AVAILABLE` (currently FALSE — manual director
+ * attestation only) and rejects arbitrary injected adapters with `501 PROVIDER_VERIFICATION_NOT_AVAILABLE`.
+ * Only isolated tests passing explicit `allowTestMockAdapter: true` under VITEST/NODE_ENV==='test'
+ * may exercise the mock contract, tagged as `mock_test_fixture_only`.
  */
 export async function reconcileIncidentWithProviderAdapter(params: {
   companyId: string;
@@ -306,8 +309,18 @@ export async function reconcileIncidentWithProviderAdapter(params: {
   decision: 'confirmed_sent' | 'confirmed_not_sent';
   note: string;
   adapter: ProviderVerificationAdapter;
+  /** Strictly isolated test-only opt-in to exercise mock adapter contract when PROVIDER_API_VERIFICATION_AVAILABLE=false */
+  allowTestMockAdapter?: boolean;
 }): Promise<{ incident: ExecutionIncidentRecord; audit_log: ExecutionIncidentAuditRecord }> {
   assertDirectorActor(params.actor, params.companyId);
+  const isTestEnv = Boolean(process.env.VITEST) || process.env.NODE_ENV === 'test';
+  if (!PROVIDER_API_VERIFICATION_AVAILABLE && !(isTestEnv && params.allowTestMockAdapter === true)) {
+    throw new AppError(
+      'Xác minh tự động từ API nhà cung cấp chưa khả dụng trên máy chủ (PROVIDER_VERIFICATION_NOT_AVAILABLE) — không cho phép tiêm adapter tùy ý ở runtime; vui lòng đối soát thủ công bởi Giám đốc (manual_director_attestation).',
+      501,
+      'PROVIDER_VERIFICATION_NOT_AVAILABLE',
+    );
+  }
   const detail = await getIncidentDetailInternal(params.companyId, params.incidentId);
   const inc = detail.incident;
   const idem = detail.idempotency_record;
@@ -349,7 +362,7 @@ export async function reconcileIncidentWithProviderAdapter(params: {
       externalId: lookup.external_id,
       resultUrl: lookup.result_url,
     },
-    'adapter_verified',
+    PROVIDER_API_VERIFICATION_AVAILABLE ? 'adapter_verified' : 'mock_test_fixture_only',
   );
   return reconcileIncident({
     companyId: params.companyId,
@@ -737,6 +750,7 @@ function validateReconciliationEvidence(
     checked_at: checkedAt,
     verification_source: verificationSource,
     confidence,
+    ...(hasTrustedServerProof ? { provenance_mode: opts!.serverProviderProof!.provenance_mode } : {}),
     summary: effectiveEv.summary || '',
     provider_status: effectiveEv.provider_status || '',
     ...(effExternalId ? { verified_external_id: effExternalId } : {}),
@@ -1689,46 +1703,41 @@ export async function reconcileIncident(params: {
         }
       }
 
-      // H07: Persist immutable append-only evidence record when Migration 072 table exists!
-      const evTableRes = await client.query<{ exists: string | null }>(
-        `SELECT to_regclass('public.execution_reconciliation_evidences')::text AS exists`,
+      // H07 + I02: MANDATORY append-only immutable evidence persistence on PostgreSQL (NEVER silently skip if missing!)
+      await client.query(
+        `INSERT INTO public.execution_reconciliation_evidences
+          (company_id, incident_id, idempotency_id, idempotency_key, canonical_occurrence_key,
+           execution_mode, attempt_no, execution_generation, channel, sender_account_id, target_id,
+           decision, verification_source, evidence_type, provider_check_ref, provider_status,
+           checked_at, verified_external_id, verified_result_url, evidence_payload_json,
+           evidence_digest, actor_id, actor_name)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20::jsonb,$21,$22,$23)`,
+        [
+          params.companyId,
+          cur.id,
+          cur.idempotency_id && isUuidString(cur.idempotency_id) ? cur.idempotency_id : null,
+          cur.idempotency_key,
+          cur.canonical_occurrence_key || '',
+          cur.execution_mode || 'real',
+          cur.attempt_no,
+          ledger ? Number(ledger.execution_generation || 1) : 1,
+          cur.channel,
+          cur.sender_account_id,
+          cur.target_id,
+          params.decision,
+          validatedProof.verificationSource,
+          validatedProof.type,
+          validatedProof.ref,
+          String(validatedProof.json.provider_status || ''),
+          validatedProof.json.checked_at ? String(validatedProof.json.checked_at) : null,
+          safeExtId,
+          safeResUrl,
+          JSON.stringify(validatedProof.json),
+          validatedProof.evidenceDigest,
+          params.actor.id,
+          params.actor.name,
+        ],
       );
-      if (evTableRes.rows[0]?.exists) {
-        await client.query(
-          `INSERT INTO public.execution_reconciliation_evidences
-            (company_id, incident_id, idempotency_id, idempotency_key, canonical_occurrence_key,
-             execution_mode, attempt_no, execution_generation, channel, sender_account_id, target_id,
-             decision, verification_source, evidence_type, provider_check_ref, provider_status,
-             checked_at, verified_external_id, verified_result_url, evidence_payload_json,
-             evidence_digest, actor_id, actor_name)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20::jsonb,$21,$22,$23)`,
-          [
-            params.companyId,
-            cur.id,
-            cur.idempotency_id && isUuidString(cur.idempotency_id) ? cur.idempotency_id : null,
-            cur.idempotency_key,
-            cur.canonical_occurrence_key || '',
-            cur.execution_mode || 'real',
-            cur.attempt_no,
-            ledger ? Number(ledger.execution_generation || 1) : 1,
-            cur.channel,
-            cur.sender_account_id,
-            cur.target_id,
-            params.decision,
-            validatedProof.verificationSource,
-            validatedProof.type,
-            validatedProof.ref,
-            String(validatedProof.json.provider_status || ''),
-            validatedProof.json.checked_at ? String(validatedProof.json.checked_at) : null,
-            safeExtId,
-            safeResUrl,
-            JSON.stringify(validatedProof.json),
-            validatedProof.evidenceDigest,
-            params.actor.id,
-            params.actor.name,
-          ],
-        );
-      }
 
       const audIns = await client.query<Record<string, unknown>>(
         `INSERT INTO public.execution_incident_audit_logs
