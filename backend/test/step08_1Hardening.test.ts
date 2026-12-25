@@ -73,6 +73,7 @@ const MIGRATION_071 = path.resolve(__dirname, '../db/071_step08_3_hardening.sql'
 const MIGRATION_072 = path.resolve(__dirname, '../db/072_step08_4_hardening.sql');
 const MIGRATION_073 = path.resolve(__dirname, '../db/073_step08_5_hardening.sql');
 const MIGRATION_074 = path.resolve(__dirname, '../db/074_step08_6_hardening.sql');
+const MIGRATION_075 = path.resolve(__dirname, '../db/075_step08_7_hardening.sql');
 
 async function createPgliteHarness(pgDir: string) {
   const { PGlite } = await import('@electric-sql/pglite');
@@ -178,6 +179,9 @@ async function createPgliteHarness(pgDir: string) {
   }
   if (fs.existsSync(MIGRATION_074)) {
     await pg.exec(fs.readFileSync(MIGRATION_074, 'utf8'));
+  }
+  if (fs.existsSync(MIGRATION_075)) {
+    await pg.exec(fs.readFileSync(MIGRATION_075, 'utf8'));
   }
   await pg.query(
     `INSERT INTO public.company_settings (company_id, email_global_paused, zalo_global_paused, emergency_stop)

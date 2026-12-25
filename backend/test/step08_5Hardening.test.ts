@@ -76,6 +76,7 @@ const MIGRATION_071_PATH = path.resolve(__dirname, '../db/071_step08_3_hardening
 const MIGRATION_072_PATH = path.resolve(__dirname, '../db/072_step08_4_hardening.sql');
 const MIGRATION_073_PATH = path.resolve(__dirname, '../db/073_step08_5_hardening.sql');
 const MIGRATION_074_PATH = path.resolve(__dirname, '../db/074_step08_6_hardening.sql');
+const MIGRATION_075_PATH = path.resolve(__dirname, '../db/075_step08_7_hardening.sql');
 
 async function createPgliteHarness(
   pgDir: string,
@@ -181,6 +182,9 @@ async function createPgliteHarness(
           await pg.exec(fs.readFileSync(MIGRATION_073_PATH, 'utf8'));
           if (opts?.stopAfterMigration !== '073' && fs.existsSync(MIGRATION_074_PATH)) {
             await pg.exec(fs.readFileSync(MIGRATION_074_PATH, 'utf8'));
+            if (fs.existsSync(MIGRATION_075_PATH)) {
+              await pg.exec(fs.readFileSync(MIGRATION_075_PATH, 'utf8'));
+            }
           }
         }
       }
@@ -540,7 +544,7 @@ describe('Step 08.5/48 Final Bounded Safety Closure Suite (I01–I05)', () => {
     activePg = pg;
     const ready = await verifyExecutionSchemaReadiness(pool as unknown as Pick<PoolClient, 'query'>);
     expect(ready.ok).toBe(true);
-    expect(ready.minCompatibleEngineVersion).toBe(6);
+    expect(ready.minCompatibleEngineVersion).toBe(7);
 
     await pg.query(`DELETE FROM public.execution_schema_guard WHERE singleton_id = 1`);
     await expect(verifyExecutionSchemaReadiness(pool as unknown as Pick<PoolClient, 'query'>)).rejects.toMatchObject({

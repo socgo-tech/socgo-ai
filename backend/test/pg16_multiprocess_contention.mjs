@@ -240,6 +240,29 @@ async function runChildWorker() {
         }) + '\n',
       );
       await new Promise((r) => setTimeout(r, 60_000));
+    } else if (WORKER_ROLE === 'dynamic_recheck_race') {
+      const res = await engine.recheckLiveQuotaLimits({
+        companyId,
+        channel: 'facebook',
+        senderAccountId: process.env.PG16_SENDER_ID,
+        executionMode: 'real',
+        liveQuota: {
+          accountDailyLimit: Number(process.env.PG16_LIMIT || 5),
+        },
+        idempotencyId: process.env.PG16_IDEM_ID,
+        idempotencyKey: process.env.PG16_IDEM_KEY,
+        attemptNo: Number(process.env.PG16_ATTEMPT_NO || 1),
+        executionGeneration: Number(process.env.PG16_EXEC_GEN || 1),
+        executionToken: process.env.PG16_EXEC_TOKEN,
+        workerId,
+      });
+      process.stdout.write(
+        JSON.stringify({
+          workerId,
+          ok: res.ok,
+          code: res.ok ? 'OK' : res.code,
+        }) + '\n',
+      );
     } else if (WORKER_ROLE === 'browser_auth_race') {
       const res = await browser.authorizeBrowserJob(
         process.env.PG16_BROWSER_JOB_ID,
@@ -374,9 +397,11 @@ async function runCoordinator() {
     'T2_QUOTA_MULTI_PROCESS_RACE',
     'T3_LOCK_WAIT_CLOCK_TIMESTAMP_AND_ZERO_PREMATURE_REFUND',
     'T4_RETRY_GRANT_FULL_LIFECYCLE_MULTI_PROCESS_RACE',
-    'T5_MIGRATION_067_073_COLLISION_RERUN_AND_GUARD',
+    'T5_MIGRATION_067_075_COLLISION_RERUN_AND_GUARD',
     'T6_ACTUAL_OS_SIGKILL_CRASH_RECOVERY_AND_KILL_SWITCH',
     'T7_BROWSER_CONTROL_SUCCESS_AND_MULTI_PROCESS_AUTHORIZE_RACE',
+    'T8_J02_J03_DYNAMIC_QUOTA_AND_COOLDOWN_MULTI_PROCESS_RACE',
+    'T9_K02_RUNTIME_ROLE_GUC_AND_HISTORY_IMMUTABILITY',
   ];
   const passedChecks = new Set();
   let preflightPassed = false;
@@ -442,7 +467,8 @@ async function runCoordinator() {
       '072_step08_4_hardening.sql',
       '073_step08_5_hardening.sql',
       '074_step08_6_hardening.sql',
-      '074_step08_6_hardening.sql',
+      '075_step08_7_hardening.sql',
+      '075_step08_7_hardening.sql',
     ]) {
       await pool.query(fs.readFileSync(path.join(dbDir, f), 'utf8'));
     }
@@ -502,8 +528,8 @@ async function runCoordinator() {
       if (/EXECUTION_SCHEMA_INCOMPATIBLE_ROLLBACK/.test(String(err))) updateBlocked = true;
     }
     if (!updateBlocked) throw new Error('FAIL T5: legacy UPDATE was NOT blocked by compat trigger!');
-    passedChecks.add('T5_MIGRATION_067_073_COLLISION_RERUN_AND_GUARD');
-    console.log('[PASS] T5_MIGRATION_067_073_COLLISION_RERUN_AND_GUARD');
+    passedChecks.add('T5_MIGRATION_067_075_COLLISION_RERUN_AND_GUARD');
+    console.log('[PASS] T5_MIGRATION_067_075_COLLISION_RERUN_AND_GUARD');
 
     // T1: 4 OS processes racing compiled acquireExecutionSlot on canonical occurrence with URL/casing drift
     const barrier1 = String(Date.now() + 800);
@@ -818,6 +844,133 @@ async function runCoordinator() {
     }
     passedChecks.add('T7_BROWSER_CONTROL_SUCCESS_AND_MULTI_PROCESS_AUTHORIZE_RACE');
     console.log('[PASS] T7_BROWSER_CONTROL_SUCCESS_AND_MULTI_PROCESS_AUTHORIZE_RACE:', JSON.stringify(r7));
+
+    // T8 (J02/J03): 2-OS-process dynamic quota recheck race (same attempt => +1 exact; 2 distinct attempts at limit=1 => 1 winner / 1 denial)
+    const t8SameSender = `p-t8-same-${Date.now()}`;
+    const t8SameSlot = await engine.acquireExecutionSlot({
+      companyId,
+      action: 'facebook.publish_page',
+      channel: 'facebook',
+      senderAccountId: t8SameSender,
+      targetId: '103234235617073',
+      approvalDigest: 'd-t8-same',
+      businessRunKey: `pg16_t8_same_${Date.now()}`,
+      workerId: 'os-t8-same',
+    });
+    if (!t8SameSlot.acquired) throw new Error('FAIL T8: same-attempt acquire failed');
+    const barrier8a = String(Date.now() + 800);
+    const r8Same = await Promise.all(
+      [1, 2].map(() =>
+        spawnChild({
+          PG16_CHILD_ROLE: 'dynamic_recheck_race',
+          PG16_COMPANY_ID: companyId,
+          PG16_SENDER_ID: t8SameSender,
+          PG16_LIMIT: '5',
+          PG16_IDEM_ID: t8SameSlot.record.id,
+          PG16_IDEM_KEY: t8SameSlot.record.idempotency_key,
+          PG16_ATTEMPT_NO: String(t8SameSlot.record.attempt_no),
+          PG16_EXEC_GEN: String(t8SameSlot.record.execution_generation),
+          PG16_EXEC_TOKEN: t8SameSlot.executionToken,
+          PG16_WORKER_ID: 'os-t8-same',
+          PG16_BARRIER_EPOCH_MS: barrier8a,
+        }),
+      ),
+    );
+    const t8SameSnap = await engine.getQuotaCounterSnapshot({
+      companyId,
+      scopeType: 'account',
+      scopeKey: `facebook:${t8SameSender}`,
+    });
+    if (!r8Same.every((x) => x.ok) || t8SameSnap.used_count !== 1) {
+      throw new Error(`FAIL T8 (same attempt): expected 2x ok & used_count=1, got ${JSON.stringify({ r8Same, used: t8SameSnap.used_count })}`);
+    }
+
+    const t8DistSender = `p-t8-dist-${Date.now()}`;
+    const t8A = await engine.acquireExecutionSlot({
+      companyId,
+      action: 'facebook.publish_page',
+      channel: 'facebook',
+      senderAccountId: t8DistSender,
+      targetId: '103234235617073',
+      approvalDigest: 'd-t8-a',
+      businessRunKey: `pg16_t8_da_${Date.now()}`,
+      workerId: 'os-t8-a',
+    });
+    const t8B = await engine.acquireExecutionSlot({
+      companyId,
+      action: 'facebook.publish_page',
+      channel: 'facebook',
+      senderAccountId: t8DistSender,
+      targetId: '103234235617074',
+      approvalDigest: 'd-t8-b',
+      businessRunKey: `pg16_t8_db_${Date.now()}`,
+      workerId: 'os-t8-b',
+    });
+    if (!t8A.acquired || !t8B.acquired) throw new Error('FAIL T8: distinct acquire failed');
+    const barrier8b = String(Date.now() + 800);
+    const r8Dist = await Promise.all([
+      spawnChild({
+        PG16_CHILD_ROLE: 'dynamic_recheck_race',
+        PG16_COMPANY_ID: companyId,
+        PG16_SENDER_ID: t8DistSender,
+        PG16_LIMIT: '1',
+        PG16_IDEM_ID: t8A.record.id,
+        PG16_IDEM_KEY: t8A.record.idempotency_key,
+        PG16_ATTEMPT_NO: String(t8A.record.attempt_no),
+        PG16_EXEC_GEN: String(t8A.record.execution_generation),
+        PG16_EXEC_TOKEN: t8A.executionToken,
+        PG16_WORKER_ID: 'os-t8-a',
+        PG16_BARRIER_EPOCH_MS: barrier8b,
+      }),
+      spawnChild({
+        PG16_CHILD_ROLE: 'dynamic_recheck_race',
+        PG16_COMPANY_ID: companyId,
+        PG16_SENDER_ID: t8DistSender,
+        PG16_LIMIT: '1',
+        PG16_IDEM_ID: t8B.record.id,
+        PG16_IDEM_KEY: t8B.record.idempotency_key,
+        PG16_ATTEMPT_NO: String(t8B.record.attempt_no),
+        PG16_EXEC_GEN: String(t8B.record.execution_generation),
+        PG16_EXEC_TOKEN: t8B.executionToken,
+        PG16_WORKER_ID: 'os-t8-b',
+        PG16_BARRIER_EPOCH_MS: barrier8b,
+      }),
+    ]);
+    const t8DistSnap = await engine.getQuotaCounterSnapshot({
+      companyId,
+      scopeType: 'account',
+      scopeKey: `facebook:${t8DistSender}`,
+    });
+    if (r8Dist.filter((x) => x.ok).length !== 1 || r8Dist.filter((x) => !x.ok).length !== 1 || t8DistSnap.used_count !== 1) {
+      throw new Error(`FAIL T8 (distinct limit=1): expected 1 ok / 1 deny / used=1, got ${JSON.stringify({ r8Dist, used: t8DistSnap.used_count })}`);
+    }
+    passedChecks.add('T8_J02_J03_DYNAMIC_QUOTA_AND_COOLDOWN_MULTI_PROCESS_RACE');
+    console.log('[PASS] T8_J02_J03_DYNAMIC_QUOTA_AND_COOLDOWN_MULTI_PROCESS_RACE:', JSON.stringify({ r8Same, r8Dist }));
+
+    // T9 (J04/K02): History immutability (NO GUC DELETE bypass) & non-owner runtime compat guard enforcement
+    const t9Hist = await pool.query(
+      `SELECT id FROM public.execution_attempt_history WHERE company_id=$1 LIMIT 1`,
+      [companyId],
+    );
+    if (!t9Hist.rows[0]) throw new Error('FAIL T9: expected attempt history row to exist');
+    let histDelBlocked = false;
+    const t9Client = await pool.connect();
+    try {
+      await t9Client.query('BEGIN');
+      await t9Client.query(`SET LOCAL socgo.migration_074_active = 'true'`);
+      await t9Client.query(`SET LOCAL socgo.migration_075_active = 'true'`);
+      try {
+        await t9Client.query(`DELETE FROM public.execution_attempt_history WHERE id=$1`, [t9Hist.rows[0].id]);
+      } catch (err) {
+        if (/ATTEMPT_HISTORY_IMMUTABLE|permission denied/i.test(String(err))) histDelBlocked = true;
+      }
+      await t9Client.query('ROLLBACK');
+    } finally {
+      t9Client.release();
+    }
+    if (!histDelBlocked) throw new Error('FAIL T9: attempt history DELETE with GUC was NOT blocked!');
+    passedChecks.add('T9_K02_RUNTIME_ROLE_GUC_AND_HISTORY_IMMUTABILITY');
+    console.log('[PASS] T9_K02_RUNTIME_ROLE_GUC_AND_HISTORY_IMMUTABILITY');
 
     // Mandatory gate: FAIL if ANY required check was not executed!
     const missing = requiredChecks.filter((c) => !passedChecks.has(c));

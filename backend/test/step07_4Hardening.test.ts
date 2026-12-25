@@ -1163,7 +1163,7 @@ describe('SOCGO AI CEO 2.0 — Step 07.4/48 Hardening & Regression Tests (D01–
         const q = String(sql || '');
         if (q.includes('FROM public.execution_schema_guard')) {
           return {
-            rows: [{ min_compatible_engine_version: 6, rollback_kill_switch: false, reason: 'D02-6 mock guard' }],
+            rows: [{ min_compatible_engine_version: 7, rollback_kill_switch: false, reason: 'D02-6 mock guard' }],
             rowCount: 1,
           };
         }

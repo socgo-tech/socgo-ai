@@ -84,6 +84,7 @@ const MIGRATION_071_PATH = path.resolve(__dirname, '../db/071_step08_3_hardening
 const MIGRATION_072_PATH = path.resolve(__dirname, '../db/072_step08_4_hardening.sql');
 const MIGRATION_073_PATH = path.resolve(__dirname, '../db/073_step08_5_hardening.sql');
 const MIGRATION_074_PATH = path.resolve(__dirname, '../db/074_step08_6_hardening.sql');
+const MIGRATION_075_PATH = path.resolve(__dirname, '../db/075_step08_7_hardening.sql');
 
 /**
  * Creates a real PGlite-backed pg.Pool shim with serialized connection mutex so concurrent
@@ -189,6 +190,9 @@ async function createPglitePoolHarness(pgDir: string) {
   }
   if (fs.existsSync(MIGRATION_074_PATH)) {
     await pg.exec(fs.readFileSync(MIGRATION_074_PATH, 'utf8'));
+  }
+  if (fs.existsSync(MIGRATION_075_PATH)) {
+    await pg.exec(fs.readFileSync(MIGRATION_075_PATH, 'utf8'));
   }
   await pg.query(
     `INSERT INTO public.company_settings (company_id, email_global_paused, zalo_global_paused, emergency_stop)

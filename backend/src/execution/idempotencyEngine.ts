@@ -38,7 +38,7 @@ export type ExecutionChannel = 'email' | 'zalo' | 'facebook' | 'youtube' | 'tikt
 export type ExecutionMode = 'real' | 'simulated';
 export type LedgerExecutionMode = ExecutionMode | 'legacy_unknown';
 
-export const ENGINE_SCHEMA_COMPAT_VERSION = 6;
+export const ENGINE_SCHEMA_COMPAT_VERSION = 7;
 
 export interface ExecutionSlotLeaseBinding {
   idempotencyId: string;
@@ -2577,10 +2577,50 @@ export async function recheckLiveQuotaLimits(args: {
           }
         }
 
-        // J02: Re-sample DB clock AFTER all locks and INSERT reservation FIRST (`ON CONFLICT DO NOTHING RETURNING id`)
-        // before incrementing counters; THEN execute final conditional ledger CAS -> ROLLBACK entire TX if CAS fails!
-        const { nowIso: postLocksIso } = await resolvePgNowMs(client, args.nowMs ?? q.nowMs);
+        // K01: Re-sample authoritative DB clock AFTER ALL locks and BEFORE any mutation!
+        // Verify that enforced VN daily/monthly windows did NOT roll over during quota counter lock wait.
+        // Cooldown-only scope (window_key='global') without daily/monthly limits or reservations is NOT falsely blocked.
+        const hasDailyWindowConstraint =
+          Boolean(effectiveOrigDayWin) ||
+          q.companyDailyLimit !== undefined ||
+          q.channelDailyLimit !== undefined ||
+          q.accountDailyLimit !== undefined ||
+          q.campaignDailyLimit !== undefined ||
+          q.accountActionDailyLimit !== undefined ||
+          Array.from(existingResMap.keys()).some((k) => !k.startsWith('budget::')) ||
+          newlyPlanned.some((p) => p.scopeType !== 'budget');
+        const hasMonthlyWindowConstraint =
+          (q.monthlyBudgetVnd !== undefined && costVnd > 0) ||
+          Array.from(existingResMap.keys()).some((k) => k.startsWith('budget::')) ||
+          newlyPlanned.some((p) => p.scopeType === 'budget');
+
+        const { nowMs: postLocksMs, nowIso: postLocksIso } = await resolvePgNowMs(client, args.nowMs ?? q.nowMs);
+        const postLocksDayWindow = vnDayWindowKey(postLocksMs);
+        const postLocksMonthWindow = vnMonthWindowKey(postLocksMs);
+
+        if (hasDailyWindowConstraint && postLocksDayWindow !== liveDayWindow) {
+          await client.query('ROLLBACK');
+          return {
+            ok: false,
+            code: 'QUOTA_WINDOW_ROLLED_OVER',
+            message: `Cửa sổ hạn mức ngày VN đã chuyển từ ${liveDayWindow} sang ${postLocksDayWindow} trong lúc chờ khóa hạn mức (QUOTA_WINDOW_ROLLED_OVER) — đã rollback toàn bộ (0 orphan quota, 0 gửi).`,
+            statusCode: 409,
+          };
+        }
+        if (hasMonthlyWindowConstraint && postLocksMonthWindow !== liveMonthWindow) {
+          await client.query('ROLLBACK');
+          return {
+            ok: false,
+            code: 'QUOTA_WINDOW_ROLLED_OVER',
+            message: `Cửa sổ ngân sách tháng VN đã chuyển từ ${liveMonthWindow} sang ${postLocksMonthWindow} trong lúc chờ khóa hạn mức (QUOTA_WINDOW_ROLLED_OVER) — đã rollback toàn bộ (0 orphan quota, 0 gửi).`,
+            statusCode: 409,
+          };
+        }
+
+        // J02: INSERT reservation FIRST (`ON CONFLICT DO NOTHING RETURNING id`) before incrementing counters;
+        // THEN execute final conditional ledger CAS checking BOTH active lease AND VN day/month window -> ROLLBACK entire TX if CAS fails!
         let insertedNewReservations = 0;
+        let insertedNewDailyReservations = 0;
         if (newlyPlanned.length > 0) {
           for (const p of newlyPlanned) {
             const insRes = await client.query<{ id: string }>(
@@ -2604,6 +2644,7 @@ export async function recheckLiveQuotaLimits(args: {
             );
             if (insRes.rowCount === 1) {
               insertedNewReservations += 1;
+              if (p.scopeType !== 'budget') insertedNewDailyReservations += 1;
               await client.query(
                 `UPDATE public.execution_quota_counters
                     SET used_count = used_count + $5,
@@ -2630,13 +2671,13 @@ export async function recheckLiveQuotaLimits(args: {
           );
         }
 
-        // Final conditional ledger CAS verifying lease is STILL active & un-expired AFTER all counter locks!
-        // Uses DB clock_timestamp() in production (and test-only postLocksIso consistently with acquire/verify/complete).
+        // Final conditional ledger CAS verifying lease is STILL active & un-expired AND VN day/month windows
+        // have NOT rolled over even at commit time! Uses DB clock_timestamp() in production.
         const casRes = await client.query<{ id: string }>(
           useTestNow
             ? `UPDATE public.execution_idempotency_records
                   SET quota_charged = CASE WHEN $10 > 0 THEN TRUE ELSE quota_charged END,
-                      quota_window_key = CASE WHEN $10 > 0 THEN COALESCE(NULLIF(quota_window_key, ''), $2) ELSE quota_window_key END,
+                      quota_window_key = CASE WHEN $12 > 0 THEN COALESCE(NULLIF(quota_window_key, ''), $2) ELSE quota_window_key END,
                       quota_cost_vnd = CASE WHEN $10 > 0 THEN GREATEST(quota_cost_vnd, $3) ELSE quota_cost_vnd END,
                       updated_at = clock_timestamp()
                 WHERE company_id=$1 AND id=$4 AND idempotency_key=$5
@@ -2647,7 +2688,7 @@ export async function recheckLiveQuotaLimits(args: {
                 RETURNING id`
             : `UPDATE public.execution_idempotency_records
                   SET quota_charged = CASE WHEN $10 > 0 THEN TRUE ELSE quota_charged END,
-                      quota_window_key = CASE WHEN $10 > 0 THEN COALESCE(NULLIF(quota_window_key, ''), $2) ELSE quota_window_key END,
+                      quota_window_key = CASE WHEN $11 > 0 THEN COALESCE(NULLIF(quota_window_key, ''), $2) ELSE quota_window_key END,
                       quota_cost_vnd = CASE WHEN $10 > 0 THEN GREATEST(quota_cost_vnd, $3) ELSE quota_cost_vnd END,
                       updated_at = clock_timestamp()
                 WHERE company_id=$1 AND id=$4 AND idempotency_key=$5
@@ -2655,6 +2696,8 @@ export async function recheckLiveQuotaLimits(args: {
                   AND attempt_no=$6 AND execution_generation=$7
                   AND (execution_token_hash=$8 OR (execution_token_hash='' AND execution_token=$9))
                   AND (lease_expires_at IS NULL OR lease_expires_at > clock_timestamp())
+                  AND (NOT $12::boolean OR to_char(clock_timestamp() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD') = $2)
+                  AND (NOT $13::boolean OR to_char(clock_timestamp() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM') = $14)
                 RETURNING id`,
           useTestNow
             ? [
@@ -2669,6 +2712,7 @@ export async function recheckLiveQuotaLimits(args: {
                 args.executionToken || '',
                 insertedNewReservations,
                 postLocksIso,
+                insertedNewDailyReservations,
               ]
             : [
                 args.companyId,
@@ -2681,10 +2725,35 @@ export async function recheckLiveQuotaLimits(args: {
                 tokenHash,
                 args.executionToken || '',
                 insertedNewReservations,
+                insertedNewDailyReservations,
+                hasDailyWindowConstraint,
+                hasMonthlyWindowConstraint,
+                liveMonthWindow,
               ],
         );
         if (!casRes.rowCount) {
+          let casRolledOver = false;
+          if (!useTestNow && (hasDailyWindowConstraint || hasMonthlyWindowConstraint)) {
+            const casNow = await resolvePgNowMs(client).catch(() => null);
+            if (casNow) {
+              if (
+                (hasDailyWindowConstraint && vnDayWindowKey(casNow.nowMs) !== liveDayWindow) ||
+                (hasMonthlyWindowConstraint && vnMonthWindowKey(casNow.nowMs) !== liveMonthWindow)
+              ) {
+                casRolledOver = true;
+              }
+            }
+          }
           await client.query('ROLLBACK');
+          if (casRolledOver) {
+            return {
+              ok: false,
+              code: 'QUOTA_WINDOW_ROLLED_OVER',
+              message:
+                'Cửa sổ hạn mức ngày/tháng VN đã chuyển tại thời điểm chốt CAS — đã rollback toàn bộ (0 orphan quota, 0 gửi).',
+              statusCode: 409,
+            };
+          }
           return {
             ok: false,
             code: 'EXECUTION_LEASE_INVALID_OR_EXPIRED',
@@ -4674,6 +4743,7 @@ export async function verifyActiveExecutionLease(args: {
         min_compatible_engine_version: number | null;
         guard_reason: string | null;
         lease_valid: boolean | null;
+        window_valid: boolean | null;
       }>(
         nowParam
           ? `SELECT
@@ -4691,7 +4761,24 @@ export async function verifyActiveExecutionLease(args: {
                  AND ($6::text = '' OR r.worker_id=$6)
                  AND ($7::text = '' OR r.execution_mode=$7)
                  AND (r.lease_expires_at IS NULL OR r.lease_expires_at > $8::timestamptz)
-               ) AS lease_valid
+               ) AS lease_valid,
+               (
+                 r.id IS NULL
+                 OR (
+                   (COALESCE(r.quota_window_key, '') = '' OR r.quota_window_key = to_char($8::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD'))
+                   AND NOT EXISTS (
+                     SELECT 1 FROM public.execution_quota_reservations qr
+                      WHERE qr.company_id = r.company_id
+                        AND qr.idempotency_key = r.idempotency_key
+                        AND qr.attempt_no = r.attempt_no
+                        AND qr.status = 'reserved'
+                        AND (
+                          (qr.scope_type = 'budget' AND qr.window_key <> to_char($8::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM'))
+                          OR (qr.scope_type <> 'budget' AND qr.window_key <> to_char($8::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD'))
+                        )
+                   )
+                 )
+               ) AS window_valid
              FROM (SELECT 1 AS anchor) a
              LEFT JOIN public.execution_schema_guard g ON g.singleton_id = 1
              LEFT JOIN public.execution_idempotency_records r
@@ -4712,7 +4799,24 @@ export async function verifyActiveExecutionLease(args: {
                  AND ($6::text = '' OR r.worker_id=$6)
                  AND ($7::text = '' OR r.execution_mode=$7)
                  AND (r.lease_expires_at IS NULL OR r.lease_expires_at > clock_timestamp())
-               ) AS lease_valid
+               ) AS lease_valid,
+               (
+                 r.id IS NULL
+                 OR (
+                   (COALESCE(r.quota_window_key, '') = '' OR r.quota_window_key = to_char(clock_timestamp() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD'))
+                   AND NOT EXISTS (
+                     SELECT 1 FROM public.execution_quota_reservations qr
+                      WHERE qr.company_id = r.company_id
+                        AND qr.idempotency_key = r.idempotency_key
+                        AND qr.attempt_no = r.attempt_no
+                        AND qr.status = 'reserved'
+                        AND (
+                          (qr.scope_type = 'budget' AND qr.window_key <> to_char(clock_timestamp() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM'))
+                          OR (qr.scope_type <> 'budget' AND qr.window_key <> to_char(clock_timestamp() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD'))
+                        )
+                   )
+                 )
+               ) AS window_valid
              FROM (SELECT 1 AS anchor) a
              LEFT JOIN public.execution_schema_guard g ON g.singleton_id = 1
              LEFT JOIN public.execution_idempotency_records r
@@ -4752,6 +4856,13 @@ export async function verifyActiveExecutionLease(args: {
           message: 'Lease thực thi đã hết hạn hoặc bị thu hồi ngay trước khi gọi nhà cung cấp — chặn gửi.',
         };
       }
+      if (row.window_valid === false) {
+        return {
+          ok: false,
+          reason_code: 'QUOTA_WINDOW_ROLLED_OVER',
+          message: 'Cửa sổ hạn mức ngày/tháng VN đã chuyển ngay trước khi gọi nhà cung cấp — chặn gửi không trừ hạn mức kỳ mới.',
+        };
+      }
       return { ok: true };
     } catch (err) {
       const code = err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code || '') : '';
@@ -4789,6 +4900,31 @@ export async function verifyActiveExecutionLease(args: {
       ok: false,
       reason_code: 'EXECUTION_LEASE_INVALID_OR_EXPIRED',
       message: 'Lease thực thi đã hết hạn hoặc không còn hợp lệ ngay trước lúc gửi.',
+    };
+  }
+  const curDayWin = vnDayWindowKey(nowMs);
+  const curMonthWin = vnMonthWindowKey(nowMs);
+  if (cur.quota_window_key && cur.quota_window_key !== curDayWin) {
+    return {
+      ok: false,
+      reason_code: 'QUOTA_WINDOW_ROLLED_OVER',
+      message: 'Cửa sổ hạn mức ngày VN đã chuyển ngay trước lúc gửi — chặn gửi không trừ hạn mức ngày mới.',
+    };
+  }
+  const hasRolledMemRes = memoryExecutionControlStore.reservations.some(
+    (r) =>
+      r.company_id === args.companyId &&
+      r.idempotency_key === cur.idempotency_key &&
+      r.attempt_no === cur.attempt_no &&
+      r.status === 'reserved' &&
+      ((r.scope_type === 'budget' && r.window_key !== curMonthWin) ||
+        (r.scope_type !== 'budget' && r.window_key !== curDayWin)),
+  );
+  if (hasRolledMemRes) {
+    return {
+      ok: false,
+      reason_code: 'QUOTA_WINDOW_ROLLED_OVER',
+      message: 'Cửa sổ hạn mức ngày/tháng VN của reservation đã chuyển ngay trước lúc gửi — chặn gửi.',
     };
   }
   return { ok: true };
@@ -5342,13 +5478,20 @@ export async function recoverStaleExecutingSlots(
         }
       }
 
-      // Process any pending durable incident outbox items inside the recovery sweep
-      const outboxRows = await client
-        .query<{ id: string; company_id: string; payload_json: Record<string, unknown> }>(
+      // Process any pending durable incident outbox items inside a SAVEPOINT so a missing table/grant
+      // can NEVER silently abort the surrounding PG transaction (`25P02`) on COMMIT!
+      await client.query('SAVEPOINT sp_recovery_outbox');
+      let outboxRows: { rows: Array<{ id: string; company_id: string; payload_json: Record<string, unknown> }> } = { rows: [] };
+      try {
+        outboxRows = await client.query<{ id: string; company_id: string; payload_json: Record<string, unknown> }>(
           `SELECT id, company_id, payload_json FROM public.execution_incident_outbox
             WHERE status='pending' ORDER BY created_at ASC LIMIT 25 FOR UPDATE SKIP LOCKED`,
-        )
-        .catch(() => ({ rows: [] as Array<{ id: string; company_id: string; payload_json: Record<string, unknown> }> }));
+        );
+        await client.query('RELEASE SAVEPOINT sp_recovery_outbox');
+      } catch {
+        await client.query('ROLLBACK TO SAVEPOINT sp_recovery_outbox').catch(() => undefined);
+        outboxRows = { rows: [] };
+      }
       for (const item of outboxRows.rows) {
         const p = item.payload_json || {};
         const ins = await client.query<{ id: string }>(
@@ -5804,6 +5947,8 @@ export async function runControlledExternalExecution<T>(
       const msg = leaseCheck.message || 'Lease thực thi không còn hiệu lực ngay trước khi gửi.';
       if (afterOutbound) {
         await abortUncertainMultiStage(reasonCode, msg, 409);
+      } else if (reasonCode === 'QUOTA_WINDOW_ROLLED_OVER') {
+        await abortPreSend(reasonCode, msg, 409);
       } else if (
         reasonCode === 'EXECUTION_ROLLBACK_KILL_SWITCH_ACTIVE' ||
         reasonCode === 'EXECUTION_SCHEMA_INCOMPATIBLE_ROLLBACK' ||
