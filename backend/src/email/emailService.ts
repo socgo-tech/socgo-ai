@@ -475,7 +475,7 @@ export async function sendAccountEmail(params: {
       ...(params.messageId ? { messageId: params.messageId } : {}),
     },
     emergencyStopStateOverride: isTestEnv ? params.policyContext?.emergencyStopStateOverride : undefined,
-    reverifyBeforeSend: async (slotRec) => {
+    reverifyBeforeSend: async (slotRec, slotAuth) => {
       if (await readLiveEmailPausedFailClosed()) {
         return {
           ok: false,
@@ -495,7 +495,7 @@ export async function sendAccountEmail(params: {
             statusCode: 403,
           };
         }
-        // H06: Enforce ANY mid-flight positive quota drop (e.g. 10 -> 1 when used=2), 0, invalid number, or campaign/company/budget drift!
+        // H06 + J02/J03: Lease-fenced live quota & cooldown admission recheck!
         const liveDailyLimit =
           typeof liveAcc.daily_limit === 'number' ? liveAcc.daily_limit : undefined;
         const liveQuota = mergeStrictQuotaRules(
@@ -506,13 +506,16 @@ export async function sendAccountEmail(params: {
           companyId: accountCompanyId,
           channel: 'email',
           senderAccountId: liveAcc.id,
-          executionMode: slotRec?.execution_mode === 'simulated' ? 'simulated' : 'real',
+          executionMode: slotAuth?.executionMode ?? (slotRec?.execution_mode === 'simulated' ? 'simulated' : 'real'),
           liveQuota,
-          idempotencyId: slotRec?.id,
-          idempotencyKey: slotRec?.idempotency_key,
-          attemptNo: slotRec?.attempt_no,
-          startedAtIso: slotRec?.started_at || undefined,
-          dayWindowOverride: slotRec?.quota_window_key || undefined,
+          idempotencyId: slotAuth?.idempotencyId ?? slotRec?.id,
+          idempotencyKey: slotAuth?.idempotencyKey ?? slotRec?.idempotency_key,
+          attemptNo: slotAuth?.attemptNo ?? slotRec?.attempt_no,
+          executionGeneration: slotAuth?.executionGeneration ?? slotRec?.execution_generation,
+          executionToken: slotAuth?.executionToken,
+          workerId: slotAuth?.workerId ?? slotRec?.worker_id,
+          startedAtIso: slotAuth?.startedAtIso ?? (slotRec?.started_at || undefined),
+          dayWindowOverride: slotAuth?.quotaWindowKey ?? (slotRec?.quota_window_key || undefined),
           nowMs: execCtrl?.quota?.nowMs,
         });
         if (!qCheck.ok) return qCheck;
@@ -522,13 +525,16 @@ export async function sendAccountEmail(params: {
           companyId: accountCompanyId,
           channel: 'email',
           senderAccountId: params.account.id,
-          executionMode: slotRec?.execution_mode === 'simulated' ? 'simulated' : 'real',
+          executionMode: slotAuth?.executionMode ?? (slotRec?.execution_mode === 'simulated' ? 'simulated' : 'real'),
           liveQuota: effectiveQuota,
-          idempotencyId: slotRec?.id,
-          idempotencyKey: slotRec?.idempotency_key,
-          attemptNo: slotRec?.attempt_no,
-          startedAtIso: slotRec?.started_at || undefined,
-          dayWindowOverride: slotRec?.quota_window_key || undefined,
+          idempotencyId: slotAuth?.idempotencyId ?? slotRec?.id,
+          idempotencyKey: slotAuth?.idempotencyKey ?? slotRec?.idempotency_key,
+          attemptNo: slotAuth?.attemptNo ?? slotRec?.attempt_no,
+          executionGeneration: slotAuth?.executionGeneration ?? slotRec?.execution_generation,
+          executionToken: slotAuth?.executionToken,
+          workerId: slotAuth?.workerId ?? slotRec?.worker_id,
+          startedAtIso: slotAuth?.startedAtIso ?? (slotRec?.started_at || undefined),
+          dayWindowOverride: slotAuth?.quotaWindowKey ?? (slotRec?.quota_window_key || undefined),
           nowMs: execCtrl?.quota?.nowMs,
         });
         if (!qCheck.ok) return qCheck;

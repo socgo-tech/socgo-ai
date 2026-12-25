@@ -438,7 +438,12 @@ async function runCoordinator() {
       ],
     );
 
-    for (const f of ['072_step08_4_hardening.sql', '073_step08_5_hardening.sql', '073_step08_5_hardening.sql']) {
+    for (const f of [
+      '072_step08_4_hardening.sql',
+      '073_step08_5_hardening.sql',
+      '074_step08_6_hardening.sql',
+      '074_step08_6_hardening.sql',
+    ]) {
       await pool.query(fs.readFileSync(path.join(dbDir, f), 'utf8'));
     }
     await pool

@@ -41,6 +41,7 @@ import {
   type ExecutionIdempotencyRecord,
   type ExecutionMode,
   type ExecutionQuotaRules,
+  type ExecutionSlotLeaseBinding,
 } from '../execution/idempotencyEngine.js';
 import { decideSideEffect } from '../sandbox/executionGuard.js';
 
@@ -457,6 +458,7 @@ async function reverifyVideoLiveBeforeSend(params: {
   hasApprovedOverride?: boolean;
   callerQuota?: ExecutionQuotaRules;
   slotRecord?: ExecutionIdempotencyRecord;
+  slotAuth?: ExecutionSlotLeaseBinding;
   onLiveAccount?: (liveAcc: SocialAccount) => void;
 }): Promise<{ ok: true } | { ok: false; code: string; message: string; statusCode?: number }> {
   const isTestEnv = Boolean(process.env.VITEST) || process.env.NODE_ENV === 'test';
@@ -472,7 +474,7 @@ async function reverifyVideoLiveBeforeSend(params: {
       statusCode: 409,
     };
   }
-  // H06: Enforce ANY mid-flight positive daily_post_limit drop (10 -> 1 when used=2), 0, invalid number, or budget/campaign drift!
+  // H06 + J02/J03: Lease-fenced live quota & cooldown admission recheck!
   const liveLimit = typeof liveAcc.daily_post_limit === 'number' ? liveAcc.daily_post_limit : undefined;
   const liveQuota = mergeStrictQuotaRules(
     liveLimit !== undefined ? { accountDailyLimit: liveLimit } : undefined,
@@ -482,13 +484,16 @@ async function reverifyVideoLiveBeforeSend(params: {
     companyId: params.companyId,
     channel: params.platform,
     senderAccountId: liveAcc.id,
-    executionMode: params.slotRecord?.execution_mode === 'simulated' ? 'simulated' : 'real',
+    executionMode: params.slotAuth?.executionMode ?? (params.slotRecord?.execution_mode === 'simulated' ? 'simulated' : 'real'),
     liveQuota,
-    idempotencyId: params.slotRecord?.id,
-    idempotencyKey: params.slotRecord?.idempotency_key,
-    attemptNo: params.slotRecord?.attempt_no,
-    startedAtIso: params.slotRecord?.started_at || undefined,
-    dayWindowOverride: params.slotRecord?.quota_window_key || undefined,
+    idempotencyId: params.slotAuth?.idempotencyId ?? params.slotRecord?.id,
+    idempotencyKey: params.slotAuth?.idempotencyKey ?? params.slotRecord?.idempotency_key,
+    attemptNo: params.slotAuth?.attemptNo ?? params.slotRecord?.attempt_no,
+    executionGeneration: params.slotAuth?.executionGeneration ?? params.slotRecord?.execution_generation,
+    executionToken: params.slotAuth?.executionToken,
+    workerId: params.slotAuth?.workerId ?? params.slotRecord?.worker_id,
+    startedAtIso: params.slotAuth?.startedAtIso ?? (params.slotRecord?.started_at || undefined),
+    dayWindowOverride: params.slotAuth?.quotaWindowKey ?? (params.slotRecord?.quota_window_key || undefined),
     nowMs: params.callerQuota?.nowMs,
   });
   if (!qCheck.ok) return qCheck;
@@ -597,7 +602,7 @@ export async function publishYouTube(
     expectedSourceAttemptNo: execCtrl?.expectedSourceAttemptNo,
     executionModeOverride:
       execCtrl?.executionModeOverride ?? (gate.simulated && !execCtrl?.uploadOverride ? 'simulated' : undefined),
-    reverifyBeforeSend: (slotRec) =>
+    reverifyBeforeSend: (slotRec, slotAuth) =>
       reverifyVideoLiveBeforeSend({
         platform: 'youtube',
         companyId: ownerCompanyId,
@@ -609,6 +614,7 @@ export async function publishYouTube(
         hasApprovedOverride: Boolean(policyContext?.approvedRecordOverride),
         callerQuota: execCtrl?.quota,
         slotRecord: slotRec,
+        slotAuth,
         onLiveAccount: (live) => {
           liveAccForYt = live;
         },
@@ -878,7 +884,7 @@ export async function publishTikTok(
     expectedSourceAttemptNo: execCtrl?.expectedSourceAttemptNo,
     executionModeOverride:
       execCtrl?.executionModeOverride ?? (gate.simulated && !execCtrl?.uploadOverride ? 'simulated' : undefined),
-    reverifyBeforeSend: (slotRec) =>
+    reverifyBeforeSend: (slotRec, slotAuth) =>
       reverifyVideoLiveBeforeSend({
         platform: 'tiktok',
         companyId: ownerCompanyId,
@@ -890,6 +896,7 @@ export async function publishTikTok(
         hasApprovedOverride: Boolean(policyContext?.approvedRecordOverride),
         callerQuota: execCtrl?.quota,
         slotRecord: slotRec,
+        slotAuth,
         onLiveAccount: (live) => {
           liveAccForTt = live;
         },

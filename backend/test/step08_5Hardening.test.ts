@@ -75,10 +75,11 @@ const MIGRATION_070_PATH = path.resolve(__dirname, '../db/070_step08_2_hardening
 const MIGRATION_071_PATH = path.resolve(__dirname, '../db/071_step08_3_hardening.sql');
 const MIGRATION_072_PATH = path.resolve(__dirname, '../db/072_step08_4_hardening.sql');
 const MIGRATION_073_PATH = path.resolve(__dirname, '../db/073_step08_5_hardening.sql');
+const MIGRATION_074_PATH = path.resolve(__dirname, '../db/074_step08_6_hardening.sql');
 
 async function createPgliteHarness(
   pgDir: string,
-  opts?: { stopAfterMigration?: '069' | '070' | '071' | '072' },
+  opts?: { stopAfterMigration?: '069' | '070' | '071' | '072' | '073' },
 ) {
   const { PGlite } = await import('@electric-sql/pglite');
   const pg = new PGlite(pgDir);
@@ -178,6 +179,9 @@ async function createPgliteHarness(
         await pg.exec(fs.readFileSync(MIGRATION_072_PATH, 'utf8'));
         if (opts?.stopAfterMigration !== '072' && fs.existsSync(MIGRATION_073_PATH)) {
           await pg.exec(fs.readFileSync(MIGRATION_073_PATH, 'utf8'));
+          if (opts?.stopAfterMigration !== '073' && fs.existsSync(MIGRATION_074_PATH)) {
+            await pg.exec(fs.readFileSync(MIGRATION_074_PATH, 'utf8'));
+          }
         }
       }
     }
@@ -536,7 +540,7 @@ describe('Step 08.5/48 Final Bounded Safety Closure Suite (I01–I05)', () => {
     activePg = pg;
     const ready = await verifyExecutionSchemaReadiness(pool as unknown as Pick<PoolClient, 'query'>);
     expect(ready.ok).toBe(true);
-    expect(ready.minCompatibleEngineVersion).toBe(5);
+    expect(ready.minCompatibleEngineVersion).toBe(6);
 
     await pg.query(`DELETE FROM public.execution_schema_guard WHERE singleton_id = 1`);
     await expect(verifyExecutionSchemaReadiness(pool as unknown as Pick<PoolClient, 'query'>)).rejects.toMatchObject({
@@ -1121,16 +1125,20 @@ describe('Step 08.5/48 Final Bounded Safety Closure Suite (I01–I05)', () => {
         businessRunKey: 'i05:2',
         workerId: 'w2',
         executionModeOverride: 'real',
-        reverifyBeforeSend: async (slotRec) =>
+        quota: { nowMs: day1Ms },
+        reverifyBeforeSend: async (slotRec, slotAuth) =>
           recheckLiveQuotaLimits({
             companyId,
             channel: 'email',
             senderAccountId: 'acc-i05',
             executionMode: 'real',
             liveQuota: { accountDailyLimit: 1, nowMs: day1Ms },
-            idempotencyId: slotRec?.id,
-            idempotencyKey: slotRec?.idempotency_key,
-            attemptNo: slotRec?.attempt_no,
+            idempotencyId: slotAuth?.idempotencyId ?? slotRec?.id,
+            idempotencyKey: slotAuth?.idempotencyKey ?? slotRec?.idempotency_key,
+            attemptNo: slotAuth?.attemptNo ?? slotRec?.attempt_no,
+            executionGeneration: slotAuth?.executionGeneration ?? slotRec?.execution_generation,
+            executionToken: slotAuth?.executionToken,
+            workerId: slotAuth?.workerId ?? slotRec?.worker_id,
             dayWindowOverride: slotRec?.quota_window_key || undefined,
             nowMs: day1Ms,
           }),
@@ -1153,16 +1161,20 @@ describe('Step 08.5/48 Final Bounded Safety Closure Suite (I01–I05)', () => {
       businessRunKey: 'i05:3',
       workerId: 'w3',
       executionModeOverride: 'real',
-      reverifyBeforeSend: async (slotRec) =>
+      quota: { nowMs: day1Ms },
+      reverifyBeforeSend: async (slotRec, slotAuth) =>
         recheckLiveQuotaLimits({
           companyId,
           channel: 'email',
           senderAccountId: 'acc-i05',
           executionMode: 'real',
           liveQuota: { accountDailyLimit: 2, nowMs: day1Ms },
-          idempotencyId: slotRec?.id,
-          idempotencyKey: slotRec?.idempotency_key,
-          attemptNo: slotRec?.attempt_no,
+          idempotencyId: slotAuth?.idempotencyId ?? slotRec?.id,
+          idempotencyKey: slotAuth?.idempotencyKey ?? slotRec?.idempotency_key,
+          attemptNo: slotAuth?.attemptNo ?? slotRec?.attempt_no,
+          executionGeneration: slotAuth?.executionGeneration ?? slotRec?.execution_generation,
+          executionToken: slotAuth?.executionToken,
+          workerId: slotAuth?.workerId ?? slotRec?.worker_id,
           dayWindowOverride: slotRec?.quota_window_key || undefined,
           nowMs: day1Ms,
         }),
@@ -1194,16 +1206,19 @@ describe('Step 08.5/48 Final Bounded Safety Closure Suite (I01–I05)', () => {
         workerId: 'w-roll',
         executionModeOverride: 'real',
         quota: { accountDailyLimit: 5, nowMs: day1Ms },
-        reverifyBeforeSend: async (slotRec) =>
+        reverifyBeforeSend: async (slotRec, slotAuth) =>
           recheckLiveQuotaLimits({
             companyId,
             channel: 'email',
             senderAccountId: 'acc-i05-roll',
             executionMode: 'real',
             liveQuota: { accountDailyLimit: 5, nowMs: day2Ms },
-            idempotencyId: slotRec?.id,
-            idempotencyKey: slotRec?.idempotency_key,
-            attemptNo: slotRec?.attempt_no,
+            idempotencyId: slotAuth?.idempotencyId ?? slotRec?.id,
+            idempotencyKey: slotAuth?.idempotencyKey ?? slotRec?.idempotency_key,
+            attemptNo: slotAuth?.attemptNo ?? slotRec?.attempt_no,
+            executionGeneration: slotAuth?.executionGeneration ?? slotRec?.execution_generation,
+            executionToken: slotAuth?.executionToken,
+            workerId: slotAuth?.workerId ?? slotRec?.worker_id,
             dayWindowOverride: slotRec?.quota_window_key || undefined,
             nowMs: day2Ms,
           }),
@@ -1253,16 +1268,20 @@ describe('Step 08.5/48 Final Bounded Safety Closure Suite (I01–I05)', () => {
         approvalDigest: 'd2',
         businessRunKey: 'pg-i05:2',
         workerId: 'w2',
-        reverifyBeforeSend: async (slotRec) =>
+        quota: { nowMs: day1Ms },
+        reverifyBeforeSend: async (slotRec, slotAuth) =>
           recheckLiveQuotaLimits({
             companyId,
             channel: 'facebook',
             senderAccountId: 'acc-pg-i05',
             executionMode: 'real',
             liveQuota: { accountDailyLimit: 1, nowMs: day1Ms + 10_000 },
-            idempotencyId: slotRec?.id,
-            idempotencyKey: slotRec?.idempotency_key,
-            attemptNo: slotRec?.attempt_no,
+            idempotencyId: slotAuth?.idempotencyId ?? slotRec?.id,
+            idempotencyKey: slotAuth?.idempotencyKey ?? slotRec?.idempotency_key,
+            attemptNo: slotAuth?.attemptNo ?? slotRec?.attempt_no,
+            executionGeneration: slotAuth?.executionGeneration ?? slotRec?.execution_generation,
+            executionToken: slotAuth?.executionToken,
+            workerId: slotAuth?.workerId ?? slotRec?.worker_id,
             startedAtIso: slotRec?.started_at || undefined,
             dayWindowOverride: slotRec?.quota_window_key || undefined,
             nowMs: day1Ms + 10_000,
@@ -1285,16 +1304,20 @@ describe('Step 08.5/48 Final Bounded Safety Closure Suite (I01–I05)', () => {
       approvalDigest: 'd3',
       businessRunKey: 'pg-i05:3',
       workerId: 'w3',
-      reverifyBeforeSend: async (slotRec) =>
+      quota: { nowMs: day1Ms },
+      reverifyBeforeSend: async (slotRec, slotAuth) =>
         recheckLiveQuotaLimits({
           companyId,
           channel: 'facebook',
           senderAccountId: 'acc-pg-i05',
           executionMode: 'real',
           liveQuota: { accountDailyLimit: 2, campaignId: 'camp-i05', campaignDailyLimit: 2, nowMs: day1Ms + 10_000 },
-          idempotencyId: slotRec?.id,
-          idempotencyKey: slotRec?.idempotency_key,
-          attemptNo: slotRec?.attempt_no,
+          idempotencyId: slotAuth?.idempotencyId ?? slotRec?.id,
+          idempotencyKey: slotAuth?.idempotencyKey ?? slotRec?.idempotency_key,
+          attemptNo: slotAuth?.attemptNo ?? slotRec?.attempt_no,
+          executionGeneration: slotAuth?.executionGeneration ?? slotRec?.execution_generation,
+          executionToken: slotAuth?.executionToken,
+          workerId: slotAuth?.workerId ?? slotRec?.worker_id,
           startedAtIso: slotRec?.started_at || undefined,
           dayWindowOverride: slotRec?.quota_window_key || undefined,
           nowMs: day1Ms + 10_000,
@@ -1331,16 +1354,20 @@ describe('Step 08.5/48 Final Bounded Safety Closure Suite (I01–I05)', () => {
         approvalDigest: 'dcd',
         businessRunKey: 'pg-i05:cd',
         workerId: 'wcd',
-        reverifyBeforeSend: async (slotRec) =>
+        quota: { nowMs: day1Ms },
+        reverifyBeforeSend: async (slotRec, slotAuth) =>
           recheckLiveQuotaLimits({
             companyId,
             channel: 'facebook',
             senderAccountId: 'acc-pg-i05',
             executionMode: 'real',
             liveQuota: { accountDailyLimit: 10, accountCooldownSec: 60, nowMs: day1Ms + 15_000 },
-            idempotencyId: slotRec?.id,
-            idempotencyKey: slotRec?.idempotency_key,
-            attemptNo: slotRec?.attempt_no,
+            idempotencyId: slotAuth?.idempotencyId ?? slotRec?.id,
+            idempotencyKey: slotAuth?.idempotencyKey ?? slotRec?.idempotency_key,
+            attemptNo: slotAuth?.attemptNo ?? slotRec?.attempt_no,
+            executionGeneration: slotAuth?.executionGeneration ?? slotRec?.execution_generation,
+            executionToken: slotAuth?.executionToken,
+            workerId: slotAuth?.workerId ?? slotRec?.worker_id,
             startedAtIso: slotRec?.started_at || undefined,
             dayWindowOverride: slotRec?.quota_window_key || undefined,
             nowMs: day1Ms + 15_000,
@@ -1365,16 +1392,19 @@ describe('Step 08.5/48 Final Bounded Safety Closure Suite (I01–I05)', () => {
         businessRunKey: 'pg-i05:roll',
         workerId: 'wroll',
         quota: { accountDailyLimit: 5, nowMs: day1Ms },
-        reverifyBeforeSend: async (slotRec) =>
+        reverifyBeforeSend: async (slotRec, slotAuth) =>
           recheckLiveQuotaLimits({
             companyId,
             channel: 'facebook',
             senderAccountId: 'acc-pg-i05-roll',
             executionMode: 'real',
             liveQuota: { accountDailyLimit: 5, nowMs: day2Ms },
-            idempotencyId: slotRec?.id,
-            idempotencyKey: slotRec?.idempotency_key,
-            attemptNo: slotRec?.attempt_no,
+            idempotencyId: slotAuth?.idempotencyId ?? slotRec?.id,
+            idempotencyKey: slotAuth?.idempotencyKey ?? slotRec?.idempotency_key,
+            attemptNo: slotAuth?.attemptNo ?? slotRec?.attempt_no,
+            executionGeneration: slotAuth?.executionGeneration ?? slotRec?.execution_generation,
+            executionToken: slotAuth?.executionToken,
+            workerId: slotAuth?.workerId ?? slotRec?.worker_id,
             startedAtIso: slotRec?.started_at || undefined,
             dayWindowOverride: slotRec?.quota_window_key || undefined,
             nowMs: day2Ms,

@@ -30,6 +30,7 @@ import {
   type ExecutionIdempotencyRecord,
   type ExecutionMode,
   type ExecutionQuotaRules,
+  type ExecutionSlotLeaseBinding,
 } from '../execution/idempotencyEngine.js';
 import { AppError } from '../utils/errors.js';
 import { decideSideEffect } from '../sandbox/executionGuard.js';
@@ -1675,6 +1676,7 @@ class ZaloPersonalService {
     hasVerifiedAccountOverride?: boolean;
     callerQuota?: ExecutionQuotaRules;
     slotRecord?: ExecutionIdempotencyRecord;
+    slotAuth?: ExecutionSlotLeaseBinding;
   }): Promise<{ ok: true } | { ok: false; code: string; message: string; statusCode?: number }> {
     const isTestEnv = Boolean(process.env.VITEST) || process.env.NODE_ENV === 'test';
     if (await this.readLiveZaloPausedFailClosed()) {
@@ -1718,13 +1720,16 @@ class ZaloPersonalService {
         companyId: params.companyId,
         channel: 'zalo',
         senderAccountId: params.accountId,
-        executionMode: params.slotRecord?.execution_mode === 'simulated' ? 'simulated' : 'real',
+        executionMode: params.slotAuth?.executionMode ?? (params.slotRecord?.execution_mode === 'simulated' ? 'simulated' : 'real'),
         liveQuota,
-        idempotencyId: params.slotRecord?.id,
-        idempotencyKey: params.slotRecord?.idempotency_key,
-        attemptNo: params.slotRecord?.attempt_no,
-        startedAtIso: params.slotRecord?.started_at || undefined,
-        dayWindowOverride: params.slotRecord?.quota_window_key || undefined,
+        idempotencyId: params.slotAuth?.idempotencyId ?? params.slotRecord?.id,
+        idempotencyKey: params.slotAuth?.idempotencyKey ?? params.slotRecord?.idempotency_key,
+        attemptNo: params.slotAuth?.attemptNo ?? params.slotRecord?.attempt_no,
+        executionGeneration: params.slotAuth?.executionGeneration ?? params.slotRecord?.execution_generation,
+        executionToken: params.slotAuth?.executionToken,
+        workerId: params.slotAuth?.workerId ?? params.slotRecord?.worker_id,
+        startedAtIso: params.slotAuth?.startedAtIso ?? (params.slotRecord?.started_at || undefined),
+        dayWindowOverride: params.slotAuth?.quotaWindowKey ?? (params.slotRecord?.quota_window_key || undefined),
         nowMs: params.callerQuota?.nowMs,
       });
       if (!qCheck.ok) return qCheck;
@@ -1733,13 +1738,16 @@ class ZaloPersonalService {
         companyId: params.companyId,
         channel: 'zalo',
         senderAccountId: params.accountId,
-        executionMode: params.slotRecord?.execution_mode === 'simulated' ? 'simulated' : 'real',
+        executionMode: params.slotAuth?.executionMode ?? (params.slotRecord?.execution_mode === 'simulated' ? 'simulated' : 'real'),
         liveQuota: params.callerQuota,
-        idempotencyId: params.slotRecord?.id,
-        idempotencyKey: params.slotRecord?.idempotency_key,
-        attemptNo: params.slotRecord?.attempt_no,
-        startedAtIso: params.slotRecord?.started_at || undefined,
-        dayWindowOverride: params.slotRecord?.quota_window_key || undefined,
+        idempotencyId: params.slotAuth?.idempotencyId ?? params.slotRecord?.id,
+        idempotencyKey: params.slotAuth?.idempotencyKey ?? params.slotRecord?.idempotency_key,
+        attemptNo: params.slotAuth?.attemptNo ?? params.slotRecord?.attempt_no,
+        executionGeneration: params.slotAuth?.executionGeneration ?? params.slotRecord?.execution_generation,
+        executionToken: params.slotAuth?.executionToken,
+        workerId: params.slotAuth?.workerId ?? params.slotRecord?.worker_id,
+        startedAtIso: params.slotAuth?.startedAtIso ?? (params.slotRecord?.started_at || undefined),
+        dayWindowOverride: params.slotAuth?.quotaWindowKey ?? (params.slotRecord?.quota_window_key || undefined),
         nowMs: params.callerQuota?.nowMs,
       });
       if (!qCheck.ok) return qCheck;
@@ -1873,7 +1881,7 @@ class ZaloPersonalService {
         action,
       },
       emergencyStopStateOverride: isTestEnv ? opts.policyContext?.emergencyStopStateOverride : undefined,
-      reverifyBeforeSend: (slotRec) =>
+      reverifyBeforeSend: (slotRec, slotAuth) =>
         this.reverifyZaloLiveBeforeSend({
           accountId,
           companyId,
@@ -1886,6 +1894,7 @@ class ZaloPersonalService {
           hasVerifiedAccountOverride: opts.policyContext?.verifiedAccountOverride !== undefined,
           callerQuota: execCtrl?.quota,
           slotRecord: slotRec,
+          slotAuth,
         }),
       fromCachedResult: (cached) => ({ ok: true as const, res: cached.res ?? cached }),
       toSuccessMeta: (out) => {
@@ -2054,7 +2063,7 @@ class ZaloPersonalService {
       allowAuthorizedRetry: execCtrl?.allowAuthorizedRetry,
       executionModeOverride: gate.simulated && !execCtrl?.adapterOverride ? 'simulated' : undefined,
       emergencyStopStateOverride: isTestEnv ? opts.policyContext?.emergencyStopStateOverride : undefined,
-      reverifyBeforeSend: (slotRec) =>
+      reverifyBeforeSend: (slotRec, slotAuth) =>
         this.reverifyZaloLiveBeforeSend({
           accountId,
           companyId,
@@ -2067,6 +2076,7 @@ class ZaloPersonalService {
           hasVerifiedAccountOverride: opts.policyContext?.verifiedAccountOverride !== undefined,
           callerQuota: execCtrl?.quota,
           slotRecord: slotRec,
+          slotAuth,
         }),
       fromCachedResult: (cached) => ({ ok: true as const, res: cached.res ?? cached }),
       toSuccessMeta: (out) => ({ payload: { ok: true, res: out.res ?? {} } }),
@@ -2254,7 +2264,7 @@ class ZaloPersonalService {
         action: 'zalo.friend_request',
       },
       emergencyStopStateOverride: isTestEnv ? params.policyContext?.emergencyStopStateOverride : undefined,
-      reverifyBeforeSend: (slotRec) =>
+      reverifyBeforeSend: (slotRec, slotAuth) =>
         this.reverifyZaloLiveBeforeSend({
           accountId,
           companyId,
@@ -2267,6 +2277,7 @@ class ZaloPersonalService {
           hasVerifiedAccountOverride: params.policyContext?.verifiedAccountOverride !== undefined,
           callerQuota: execCtrl?.quota,
           slotRecord: slotRec,
+          slotAuth,
         }),
       fromCachedResult: (cached) => ({
         ok: true,

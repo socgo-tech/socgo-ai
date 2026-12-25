@@ -426,7 +426,7 @@ export async function publishToPage(
     expectedSourceAttemptNo: execCtrl?.expectedSourceAttemptNo,
     executionModeOverride: effectiveExecMode,
     // B08.2 (F02): NEVER pass captured `emergencyRes.state` as override! Runner MUST read LIVE emergency state!
-    reverifyBeforeSend: async (slotRec) => {
+    reverifyBeforeSend: async (slotRec, slotAuth) => {
       if (isFacebookWorkerPaused()) {
         return {
           ok: false,
@@ -449,7 +449,7 @@ export async function publishToPage(
           statusCode: 409,
         };
       }
-      // H06: Enforce ANY mid-flight positive daily_post_limit drop (e.g. 10 -> 1 when used=2), 0, invalid number, or budget/campaign drift!
+      // H06 + J02/J03: Lease-fenced live quota & cooldown admission recheck!
       const livePostLimit = typeof liveAcc.daily_post_limit === 'number' ? liveAcc.daily_post_limit : undefined;
       const liveQuota = mergeStrictQuotaRules(
         livePostLimit !== undefined ? { accountDailyLimit: livePostLimit } : undefined,
@@ -459,13 +459,16 @@ export async function publishToPage(
         companyId: ownerCompanyId,
         channel: 'facebook',
         senderAccountId: liveAcc.id,
-        executionMode: slotRec?.execution_mode === 'simulated' ? 'simulated' : 'real',
+        executionMode: slotAuth?.executionMode ?? (slotRec?.execution_mode === 'simulated' ? 'simulated' : 'real'),
         liveQuota,
-        idempotencyId: slotRec?.id,
-        idempotencyKey: slotRec?.idempotency_key,
-        attemptNo: slotRec?.attempt_no,
-        startedAtIso: slotRec?.started_at || undefined,
-        dayWindowOverride: slotRec?.quota_window_key || undefined,
+        idempotencyId: slotAuth?.idempotencyId ?? slotRec?.id,
+        idempotencyKey: slotAuth?.idempotencyKey ?? slotRec?.idempotency_key,
+        attemptNo: slotAuth?.attemptNo ?? slotRec?.attempt_no,
+        executionGeneration: slotAuth?.executionGeneration ?? slotRec?.execution_generation,
+        executionToken: slotAuth?.executionToken,
+        workerId: slotAuth?.workerId ?? slotRec?.worker_id,
+        startedAtIso: slotAuth?.startedAtIso ?? (slotRec?.started_at || undefined),
+        dayWindowOverride: slotAuth?.quotaWindowKey ?? (slotRec?.quota_window_key || undefined),
         nowMs: execCtrl?.quota?.nowMs,
       });
       if (!qCheck.ok) return qCheck;

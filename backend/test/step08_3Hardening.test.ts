@@ -88,6 +88,7 @@ const MIGRATION_070_PATH = path.resolve(__dirname, '../db/070_step08_2_hardening
 const MIGRATION_071_PATH = path.resolve(__dirname, '../db/071_step08_3_hardening.sql');
 const MIGRATION_072_PATH = path.resolve(__dirname, '../db/072_step08_4_hardening.sql');
 const MIGRATION_073_PATH = path.resolve(__dirname, '../db/073_step08_5_hardening.sql');
+const MIGRATION_074_PATH = path.resolve(__dirname, '../db/074_step08_6_hardening.sql');
 
 const TEST_REAL_ENV_POLICY = {
   env: 'production' as const,
@@ -213,6 +214,9 @@ async function createPglitePoolHarness(
       }
       if (fs.existsSync(MIGRATION_073_PATH)) {
         await pg.exec(fs.readFileSync(MIGRATION_073_PATH, 'utf8'));
+      }
+      if (fs.existsSync(MIGRATION_074_PATH)) {
+        await pg.exec(fs.readFileSync(MIGRATION_074_PATH, 'utf8'));
       }
     }
   }
@@ -609,7 +613,7 @@ describe('SOCGO AI CEO 2.0 — Step 08.3/48 Targeted Safety & Regression Closure
          approval_digest, business_run_key, logical_occurrence_key, canonical_occurrence_key,
          schema_compat_version, status, execution_mode, worker_id, attempt_no)
        VALUES ($1,$2,'facebook.publish_page','facebook','page-leg','103234235617073',
-         'snap_leg',$3,$3,$4,5,'unknown_result','legacy_unknown','old-worker',1)`,
+         'snap_leg',$3,$3,$4,6,'unknown_result','legacy_unknown','old-worker',1)`,
       [
         companyId,
         'idem_legacy_unknown_g02_001',
