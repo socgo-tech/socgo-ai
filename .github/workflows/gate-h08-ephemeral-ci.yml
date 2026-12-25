@@ -1,0 +1,239 @@
+name: Gate H08 — Ephemeral PG16 TCP & Docker Sandbox E2E
+
+# Strictly isolated CI verification on feature branch ONLY (NEVER touches `main` or `deploy.yml`!)
+on:
+  push:
+    branches:
+      - feature/ceo-step08-incident-control-idempotency
+  workflow_dispatch:
+
+concurrency:
+  group: gate-h08-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pg16-tcp-gate-h08:
+    name: Real PG16 TCP (T1-T9, K01/K02 Roles, 6 API DB Tests, 3-Pkg Build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ephemeral_pg16_super_pass_ci
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - name: Checkout feature branch
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies & build all 3 packages (backend, worker, frontend)
+        run: |
+          set -euo pipefail
+          cd backend && npm ci && npx tsc --noEmit && npm run build
+          cd ../worker && npm ci && npx tsc --noEmit && npm run build
+          cd ../frontend && npm ci && npx tsc --noEmit && npm run build
+
+      - name: Verify PostgreSQL 16 TCP & bootstrap ephemeral DBs with distinct non-superuser roles
+        env:
+          PGPASSWORD: ephemeral_pg16_super_pass_ci
+        run: |
+          set -euo pipefail
+          psql -h 127.0.0.1 -p 5432 -U postgres -d postgres -c "SELECT version(), current_setting('server_version_num');"
+
+          # Create distinct non-superuser roles (NO superuser, NO createdb, NO createrole, NO inherit escalation)
+          psql -h 127.0.0.1 -p 5432 -U postgres -d postgres <<'SQL'
+            CREATE ROLE socgo_mig_owner LOGIN PASSWORD 'ephemeral_mig_pass_ci' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
+            CREATE ROLE socgo_app_runtime LOGIN PASSWORD 'ephemeral_rt_pass_ci' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
+            CREATE ROLE socgo_direct_probe LOGIN PASSWORD 'ephemeral_probe_pass_ci' NOSUPERUSER NOCREATEDB NOCREATEROLE INHERIT;
+            CREATE ROLE socgo_inherited_grp NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE;
+            GRANT socgo_inherited_grp TO socgo_direct_probe;
+
+            CREATE DATABASE socgo_ephemeral_h08 OWNER socgo_mig_owner;
+            CREATE DATABASE socgo_ephemeral_api OWNER socgo_mig_owner;
+          SQL
+
+          # Enable pgcrypto & create marker table owned by socgo_mig_owner
+          for DB in socgo_ephemeral_h08 socgo_ephemeral_api; do
+            psql -h 127.0.0.1 -p 5432 -U postgres -d "$DB" -c 'CREATE EXTENSION IF NOT EXISTS "pgcrypto";'
+          done
+
+          PGPASSWORD=ephemeral_mig_pass_ci psql -h 127.0.0.1 -p 5432 -U socgo_mig_owner -d socgo_ephemeral_h08 <<'SQL'
+            CREATE TABLE IF NOT EXISTS public.socgo_ephemeral_test_db_marker (
+              singleton_id INT PRIMARY KEY CHECK (singleton_id = 1),
+              marker_token TEXT NOT NULL
+            );
+            INSERT INTO public.socgo_ephemeral_test_db_marker (singleton_id, marker_token)
+            VALUES (1, 'ephemeral-ci-h08-b087b-token')
+            ON CONFLICT (singleton_id) DO UPDATE SET marker_token = EXCLUDED.marker_token;
+          SQL
+
+          # Apply baseline prerequisite migrations 001..066 as non-superuser socgo_mig_owner
+          # (pg16_multiprocess_contention.mjs T5 applies 067..071 -> seeds v4 collision -> applies 072..076!)
+          for f in $(ls backend/db/*.sql | sort); do
+            base=$(basename "$f")
+            num="${base%%_*}"
+            if [[ "$num" =~ ^[0-9]+$ ]] && [ "$((10#$num))" -le 66 ]; then
+              echo "Applying baseline migration: $base"
+              PGPASSWORD=ephemeral_mig_pass_ci psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U socgo_mig_owner -d socgo_ephemeral_h08 -f "$f"
+            fi
+          done
+
+      - name: Run T1-T9 Real PG16 Multi-OS-Process Contention Harness (as non-superuser socgo_mig_owner)
+        env:
+          STAGING_PG16_TEST_URL: postgresql://socgo_mig_owner:ephemeral_mig_pass_ci@127.0.0.1:5432/socgo_ephemeral_h08
+          SOCGO_ALLOW_STAGING_PG16_TEST: "true"
+          SOCGO_PG16_EPHEMERAL_MARKER: ephemeral-ci-h08-b087b-token
+        run: |
+          set -euo pipefail
+          mkdir -p h08-artifacts
+          cd backend
+          node test/pg16_multiprocess_contention.mjs 2>&1 | tee ../h08-artifacts/pg16-t1-t9.log
+
+      - name: Grant least-privilege runtime DML to socgo_app_runtime & run Live PG16 K01/K02 Role Verification
+        env:
+          PGPASSWORD: ephemeral_mig_pass_ci
+          STAGING_PG16_MIG_URL: postgresql://socgo_mig_owner:ephemeral_mig_pass_ci@127.0.0.1:5432/socgo_ephemeral_h08
+          STAGING_PG16_RUNTIME_URL: postgresql://socgo_app_runtime:ephemeral_rt_pass_ci@127.0.0.1:5432/socgo_ephemeral_h08
+          SOCGO_ALLOW_STAGING_PG16_TEST: "true"
+          SOCGO_PG16_EPHEMERAL_MARKER: ephemeral-ci-h08-b087b-token
+        run: |
+          set -euo pipefail
+          psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U socgo_mig_owner -d socgo_ephemeral_h08 <<'SQL'
+            GRANT USAGE ON SCHEMA public TO socgo_app_runtime, socgo_direct_probe;
+            GRANT SELECT ON public.socgo_ephemeral_test_db_marker TO socgo_app_runtime;
+            GRANT SELECT ON public.execution_schema_guard TO socgo_app_runtime;
+            GRANT SELECT ON public.company_settings TO socgo_app_runtime;
+            GRANT SELECT, INSERT, UPDATE ON public.execution_idempotency_records TO socgo_app_runtime;
+            GRANT SELECT, INSERT, UPDATE ON public.execution_idempotency_aliases TO socgo_app_runtime;
+            GRANT SELECT, INSERT, UPDATE ON public.execution_quota_counters TO socgo_app_runtime;
+            GRANT SELECT, INSERT, UPDATE ON public.execution_quota_reservations TO socgo_app_runtime;
+            GRANT SELECT, INSERT, UPDATE ON public.execution_incidents TO socgo_app_runtime;
+            GRANT SELECT, INSERT, UPDATE ON public.execution_retry_grants TO socgo_app_runtime;
+            GRANT SELECT, INSERT, UPDATE (status, external_id, result_url, error_code, error_message, finished_at, updated_at)
+              ON public.execution_attempt_history TO socgo_app_runtime;
+            GRANT SELECT, INSERT ON public.execution_reconciliation_evidences TO socgo_app_runtime;
+            GRANT SELECT, INSERT ON public.execution_incident_audit_logs TO socgo_app_runtime;
+            GRANT SELECT, INSERT, UPDATE ON public.execution_incident_outbox TO socgo_app_runtime;
+            GRANT SELECT, INSERT, UPDATE ON public.audit_logs TO socgo_app_runtime;
+          SQL
+          cd backend
+          node test/pg16_h08_role_and_k01_k02.mjs 2>&1 | tee ../h08-artifacts/pg16-k01-k02-roles.log
+
+      - name: Run 6 API DB Tests (test/api.test.ts) on Real Ephemeral PostgreSQL 16 TCP
+        env:
+          DATABASE_URL: postgresql://socgo_mig_owner:ephemeral_mig_pass_ci@127.0.0.1:5432/socgo_ephemeral_api
+          SOCGO_ENV: sandbox
+          DRY_RUN: "true"
+          DIRECTOR_EMAIL: director@sandbox.local
+          DIRECTOR_PASSWORD: sandbox-only-password
+        run: |
+          set -euo pipefail
+          cd backend
+          npx vitest run test/api.test.ts 2>&1 | tee ../h08-artifacts/pg16-api-tests.log
+
+      - name: Upload PG16 Gate H08 logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: h08-pg16-evidence
+          path: h08-artifacts/
+
+  docker-sandbox-playwright-e2e:
+    name: Docker Sandbox (127.0.0.1:4100) + Playwright E2E + Zero-Egress Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout feature branch
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Start Isolated Docker Sandbox Stack (docker-compose.sandbox.yml)
+        run: |
+          set -euo pipefail
+          mkdir -p .sandbox-data/pgdata .sandbox-data/uploads .sandbox-data/worker-workspace h08-e2e-artifacts
+          docker compose -f docker-compose.sandbox.yml up -d --build
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:4100/api/health; then
+              echo "Sandbox backend healthy on 127.0.0.1:4100!"
+              break
+            fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:4100/api/health | tee h08-e2e-artifacts/sandbox-health.json
+
+      - name: Verify Zero Outbound Internet Egress from Isolated Sandbox Worker (internal network)
+        run: |
+          set -euo pipefail
+          # Prove curl binary exists inside container first (no false-pass from missing binary!)
+          docker exec socgo-sandbox-worker curl --version | head -n 1 | tee h08-e2e-artifacts/zero-egress.log
+          if docker exec socgo-sandbox-worker curl --max-time 3 -fsS https://1.1.1.1 >/dev/null 2>&1; then
+            echo "FAIL: sandbox-worker unexpectedly reached external internet!"
+            exit 1
+          else
+            echo "[PASS] ZERO_EGRESS_VERIFIED: sandbox-worker cannot reach external network (internal: true bridge)." | tee -a h08-e2e-artifacts/zero-egress.log
+          fi
+
+      - name: Build Frontend for Sandbox Loopback & Run Playwright H08 E2E
+        env:
+          VITE_API_URL: http://127.0.0.1:4100/api
+          E2E_BASE_URL: http://127.0.0.1:5185
+          E2E_BACKEND_URL: http://127.0.0.1:4100
+          E2E_USER: director@sandbox.local
+          E2E_PASS: sandbox-only-password
+          E2E_WORKER_TOKEN: sandbox_only_worker_token_0000000000000000
+        run: |
+          set -euo pipefail
+          cd frontend
+          npm ci
+          npm run build
+          npx vite preview --host 127.0.0.1 --port 5185 --strictPort > ../h08-e2e-artifacts/frontend-preview.log 2>&1 &
+          FE_PID=$!
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:5185 >/dev/null; then
+              echo "Frontend preview ready on 127.0.0.1:5185"
+              break
+            fi
+            sleep 1
+          done
+
+          cd ../e2e
+          npm ci
+          npx playwright install --with-deps chromium
+          npx playwright test tests/h08-sandbox.spec.ts --project=desktop-1440 2>&1 | tee ../h08-e2e-artifacts/playwright-h08.log
+          kill $FE_PID || true
+
+      - name: Capture Docker Sandbox Logs & Tear Down Ephemeral Stack
+        if: always()
+        run: |
+          docker compose -f docker-compose.sandbox.yml logs --no-color --tail=200 > h08-e2e-artifacts/docker-sandbox.log || true
+          docker compose -f docker-compose.sandbox.yml down -v || true
+
+      - name: Upload Docker Sandbox & Playwright E2E Artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: h08-docker-playwright-evidence
+          path: |
+            h08-e2e-artifacts/
+            e2e/screenshots-h08/
+            e2e/playwright-report/
