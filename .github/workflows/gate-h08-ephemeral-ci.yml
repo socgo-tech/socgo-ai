@@ -138,6 +138,8 @@ jobs:
           DATABASE_URL: postgresql://socgo_mig_owner:ephemeral_mig_pass_ci@127.0.0.1:5432/socgo_ephemeral_api
           SOCGO_ENV: sandbox
           DRY_RUN: "true"
+          JWT_SECRET: sandbox_only_jwt_secret_00000000000000000000000000000000
+          WORKER_TOKEN: sandbox_only_worker_token_0000000000000000
           DIRECTOR_EMAIL: director@sandbox.local
           DIRECTOR_PASSWORD: sandbox-only-password
         run: |
