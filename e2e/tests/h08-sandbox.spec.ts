@@ -48,8 +48,9 @@ test.describe('SOCGO AI CEO 2.0 — Gate H08 Isolated Docker Sandbox & Playwrigh
     expect(polRes.status()).toBe(200);
     const polJson = await polRes.json();
     const envObj = polJson.data?.environment || {};
-    expect(envObj.env || envObj.mode).toBe('sandbox');
-    expect(Boolean(envObj.dry_run ?? envObj.dryRun ?? true)).toBe(true);
+    expect(envObj.socgo_env || envObj.env || envObj.mode).toBe('sandbox');
+    expect(Boolean(envObj.is_dry_run ?? envObj.dry_run ?? envObj.dryRun)).toBe(true);
+    expect(envObj.allow_real_side_effects).toBe(false);
 
     // 4) Navigate core protected screens (Approvals, Tasks, Settings) and verify clean render
     for (const [slug, route] of [

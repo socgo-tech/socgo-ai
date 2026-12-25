@@ -182,8 +182,8 @@ jobs:
             sleep 2
           done
           curl -fsS http://127.0.0.1:4100/api/health | tee h08-e2e-artifacts/sandbox-health.json
-          # Start sandbox-worker AFTER sandbox-backend is listening so worker registers cleanly
-          docker compose -f docker-compose.sandbox.yml up -d --build sandbox-worker
+          # Start sandbox-worker AFTER sandbox-backend is listening (--no-deps avoids recreating backend!)
+          docker compose -f docker-compose.sandbox.yml up -d --build --no-deps sandbox-worker
           sleep 3
           docker ps --filter "name=socgo-sandbox"
 

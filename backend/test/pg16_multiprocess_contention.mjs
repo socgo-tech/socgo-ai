@@ -63,6 +63,7 @@ const distEnginePath = path.join(DIST_DIR, 'execution', 'idempotencyEngine.js');
 const distIncidentPath = path.join(DIST_DIR, 'execution', 'incidentService.js');
 const distBrowserPath = path.join(DIST_DIR, 'social', 'browserJobs.js');
 const distPolicyBindPath = path.join(DIST_DIR, 'policy', 'approvalBinding.js');
+const distSnapBuildersPath = path.join(DIST_DIR, 'policy', 'executionSnapshotBuilders.js');
 const distPgClientPath = path.join(DIST_DIR, 'db', 'pgClient.js');
 const distConfigPath = path.join(DIST_DIR, 'config.js');
 
@@ -115,15 +116,16 @@ async function importCompiledApp() {
   process.env.DATABASE_URL = PG_URL;
   process.env.SOCGO_ENV = 'production';
   process.env.DRY_RUN = 'false';
-  const [engine, incident, browser, policyBind, pgClientMod, cfgMod] = await Promise.all([
+  const [engine, incident, browser, policyBind, snapBuilders, pgClientMod, cfgMod] = await Promise.all([
     import(pathToFileURL(distEnginePath).href),
     import(pathToFileURL(distIncidentPath).href),
     import(pathToFileURL(distBrowserPath).href),
     import(pathToFileURL(distPolicyBindPath).href),
+    import(pathToFileURL(distSnapBuildersPath).href),
     import(pathToFileURL(distPgClientPath).href),
     import(pathToFileURL(distConfigPath).href),
   ]);
-  return { engine, incident, browser, policyBind, pgClientMod, cfgMod };
+  return { engine, incident, browser, policyBind, snapBuilders, pgClientMod, cfgMod };
 }
 
 const WORKER_ROLE = process.env.PG16_CHILD_ROLE || '';
@@ -323,7 +325,7 @@ function spawnChild(extraEnv) {
   });
 }
 
-async function seedBrowserJobFixture(pool, policyBind, { companyId, suffix, targetGroupId }) {
+async function seedBrowserJobFixture(pool, policyBind, snapBuilders, { companyId, suffix, targetGroupId }) {
   const accountId = crypto.randomUUID();
   const postId = crypto.randomUUID();
   const approvalId = crypto.randomUUID();
@@ -349,7 +351,7 @@ async function seedBrowserJobFixture(pool, policyBind, { companyId, suffix, targ
     [postId, companyId, `PG16-${suffix}`, accountId, caption, caption, approvalId],
   );
 
-  const liveSnapshot = policyBind.buildBrowserPostExecutionSnapshot({
+  const liveSnapshot = snapBuilders.buildBrowserJobExecutionSnapshot({
     accountId,
     targetUrl,
     post: {
@@ -422,7 +424,7 @@ async function runCoordinator() {
       }),
     );
 
-    const { engine, incident, browser, policyBind, pgClientMod, cfgMod } = await importCompiledApp();
+    const { engine, incident, browser, policyBind, snapBuilders, pgClientMod, cfgMod } = await importCompiledApp();
     const companyId = cfgMod.config.defaultCompanyId;
 
     // T5: Historical prerequisite tables + 067 -> 071 -> seed REAL v4-only collision fixture -> 072 -> 073 -> rerun 073!
@@ -649,23 +651,45 @@ async function runCoordinator() {
     passedChecks.add('T3_LOCK_WAIT_CLOCK_TIMESTAMP_AND_ZERO_PREMATURE_REFUND');
     console.log('[PASS] T3_LOCK_WAIT_CLOCK_TIMESTAMP_AND_ZERO_PREMATURE_REFUND:', { t3ChildOut, used_count: t3Quota.used_count });
 
-    // T4: Full compiled reconcileIncident -> authorizeIncidentRetry -> 2-OS-process acquireExecutionSlot race!
+    // T4: Full compiled reconcileIncident -> authorizeIncidentRetry (live DB rebuild!) -> 2-OS-process acquireExecutionSlot race!
     const t4RunKey = `pg16_t4_${Date.now()}`;
+    const t4AccId = crypto.randomUUID();
     const t4ApprId = crypto.randomUUID();
-    const t4Snap = policyBind.buildExecutionSnapshot({
-      action: 'facebook.publish_page',
-      channel: 'facebook',
-      senderAccountId: 'p-t4',
-      targetIds: ['103234235617073'],
-      contentText: `PG16 T4 ${t4RunKey}`,
-    });
-    const t4Digest = policyBind.computeExecutionSnapshotDigest(t4Snap);
     const t4PostId = crypto.randomUUID();
+    const t4Title = `PG16 T4 ${t4RunKey}`;
+    await pool.query(
+      `INSERT INTO public.social_accounts
+        (id, company_id, platform, account_type, name, platform_account_id, connection_mode, enabled, status, daily_post_limit)
+       VALUES ($1,$2,'facebook','page','PG16 T4 Page','103234235617073','api_token',TRUE,'active',10)`,
+      [t4AccId, companyId],
+    );
     await pool.query(
       `INSERT INTO public.approvals (id, company_id, title, content, plan_version, level, status, decided_at)
        VALUES ($1,$2,'T4','T4',1,'red','approved',clock_timestamp())`,
       [t4ApprId, companyId],
     );
+    await pool.query(
+      `INSERT INTO public.social_posts
+        (id, company_id, code, platform, account_id, target_ids, content_type, title, caption,
+         hashtags, media_urls, privacy, status, content_version, approval_id)
+       VALUES ($1,$2,$3,'facebook',$4,'{}'::uuid[],'post',$5,$6,'{}'::text[],'{}'::text[],'public','publishing',1,$7)`,
+      [t4PostId, companyId, `T4-${Date.now()}`, t4AccId, t4Title, t4Title, t4ApprId],
+    );
+    const t4Snap = snapBuilders.buildFacebookPostExecutionSnapshot({
+      accountId: t4AccId,
+      pageId: '103234235617073',
+      post: {
+        id: t4PostId,
+        title: t4Title,
+        caption: t4Title,
+        hashtags: [],
+        content_type: 'post',
+        privacy: 'public',
+        media_urls: [],
+        scheduled_at: null,
+      },
+    });
+    const t4Digest = policyBind.computeExecutionSnapshotDigest(t4Snap);
     await pool.query(
       `INSERT INTO public.approval_execution_snapshots
         (approval_id, company_id, kind, entity_type, entity_id, version, status, snapshot_json,
@@ -677,7 +701,7 @@ async function runCoordinator() {
       companyId,
       action: 'facebook.publish_page',
       channel: 'facebook',
-      senderAccountId: 'p-t4',
+      senderAccountId: t4AccId,
       targetId: '103234235617073',
       approvalId: t4ApprId,
       approvalDigest: t4Digest,
@@ -714,7 +738,6 @@ async function runCoordinator() {
       companyId,
       incidentId: t4Comp.incidentId,
       actor: directorActor,
-      currentSnapshotOverride: t4Snap,
     });
     const barrier4 = String(Date.now() + 800);
     const r4 = await Promise.all(
@@ -722,7 +745,7 @@ async function runCoordinator() {
         spawnChild({
           PG16_CHILD_ROLE: 'retry_grant_race',
           PG16_COMPANY_ID: companyId,
-          PG16_SENDER_ID: 'p-t4',
+          PG16_SENDER_ID: t4AccId,
           PG16_RUN_KEY: t4RunKey,
           PG16_APPROVAL_ID: t4ApprId,
           PG16_APPROVAL_DIGEST: t4Digest,
@@ -793,7 +816,7 @@ async function runCoordinator() {
     console.log('[PASS] T6_ACTUAL_OS_SIGKILL_CRASH_RECOVERY_AND_KILL_SWITCH:', { victimPid: victimReady.pid, recovered: recov.recoveredCount });
 
     // T7: POSITIVE SINGLE-WORKER CONTROL (allowed===true -> finish accepted===true) + 2-OS-PROCESS RACE (EXACTLY 1 allowed, 1 denied!)
-    const t7Control = await seedBrowserJobFixture(pool, policyBind, {
+    const t7Control = await seedBrowserJobFixture(pool, policyBind, snapBuilders, {
       companyId,
       suffix: `ctrl_${Date.now()}`,
       targetGroupId: '103234001',
@@ -819,7 +842,7 @@ async function runCoordinator() {
       throw new Error(`FAIL T7 (positive control finish): expected accepted=true, got ${JSON.stringify(ctrlFin)}`);
     }
 
-    const t7Race = await seedBrowserJobFixture(pool, policyBind, {
+    const t7Race = await seedBrowserJobFixture(pool, policyBind, snapBuilders, {
       companyId,
       suffix: `race_${Date.now()}`,
       targetGroupId: '103234002',
