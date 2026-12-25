@@ -113,6 +113,7 @@ test.describe('SOCGO AI CEO 2.0 — Gate H08 Isolated Docker Sandbox & Playwrigh
     expect([403, 404, 409, 200]).toContain(validWorkerDeny.status());
     const denyBody = await validWorkerDeny.json().catch(() => ({}));
     expect(denyBody.allowed).not.toBe(true);
+    expect(denyBody.data?.allowed).not.toBe(true);
 
     // Verify ZERO uncaught page errors
     expect(pageErrors, `Uncaught page errors: ${pageErrors.join('; ')}`).toEqual([]);

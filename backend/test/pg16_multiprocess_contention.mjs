@@ -332,7 +332,7 @@ async function seedBrowserJobFixture(pool, policyBind, { companyId, suffix, targ
   await pool.query(
     `INSERT INTO public.social_accounts
       (id, company_id, platform, account_type, name, platform_account_id, connection_mode, enabled, status, daily_post_limit)
-     VALUES ($1,$2,'facebook','group','PG16 Group Acc',$3,'browser_pc',TRUE,'active',10)`,
+     VALUES ($1,$2,'facebook','group','PG16 Group Acc',$3,'browser_ready',TRUE,'active',10)`,
     [accountId, companyId, targetGroupId],
   );
   await pool.query(
@@ -345,8 +345,8 @@ async function seedBrowserJobFixture(pool, policyBind, { companyId, suffix, targ
     `INSERT INTO public.social_posts
       (id, company_id, code, platform, account_id, target_ids, content_type, title, caption,
        hashtags, media_urls, privacy, status, content_version, approval_id)
-     VALUES ($1,$2,$3,'facebook',$4,$5::jsonb,'post',$6,$7,'[]'::jsonb,'[]'::jsonb,'public','publishing',1,$8)`,
-    [postId, companyId, `PG16-${suffix}`, accountId, JSON.stringify([targetUrl]), caption, caption, approvalId],
+     VALUES ($1,$2,$3,'facebook',$4,'{}'::uuid[],'post',$5,$6,'{}'::text[],'{}'::text[],'public','publishing',1,$7)`,
+    [postId, companyId, `PG16-${suffix}`, accountId, caption, caption, approvalId],
   );
 
   const liveSnapshot = policyBind.buildBrowserPostExecutionSnapshot({
@@ -365,9 +365,9 @@ async function seedBrowserJobFixture(pool, policyBind, { companyId, suffix, targ
 
   await pool.query(
     `INSERT INTO public.approval_execution_snapshots
-      (approval_id, company_id, entity_type, entity_id, snapshot_version, snapshot_json,
-       snapshot_digest, status, approved_by, approved_at)
-     VALUES ($1,$2,'social_post',$3,1,$4::jsonb,$5,'approved','dir-pg16',clock_timestamp())`,
+      (approval_id, company_id, kind, entity_type, entity_id, version, status, snapshot_json,
+       digest, approved_by_id, approved_by_name, approved_at)
+     VALUES ($1,$2,'execution','social_post',$3,1,'approved',$4::jsonb,$5,'dir-pg16','PG16 CI Director',clock_timestamp())`,
     [approvalId, companyId, postId, JSON.stringify(liveSnapshot), liveDigest],
   );
 
@@ -668,9 +668,9 @@ async function runCoordinator() {
     );
     await pool.query(
       `INSERT INTO public.approval_execution_snapshots
-        (approval_id, company_id, entity_type, entity_id, snapshot_version, snapshot_json,
-         snapshot_digest, status, approved_by, approved_at)
-       VALUES ($1,$2,'social_post',$3,1,$4::jsonb,$5,'approved','dir-pg16',clock_timestamp())`,
+        (approval_id, company_id, kind, entity_type, entity_id, version, status, snapshot_json,
+         digest, approved_by_id, approved_by_name, approved_at)
+       VALUES ($1,$2,'execution','social_post',$3,1,'approved',$4::jsonb,$5,'dir-pg16','PG16 CI Director',clock_timestamp())`,
       [t4ApprId, companyId, t4PostId, JSON.stringify(t4Snap), t4Digest],
     );
     const t4Slot = await engine.acquireExecutionSlot({

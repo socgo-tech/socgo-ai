@@ -170,8 +170,10 @@ jobs:
       - name: Start Isolated Docker Sandbox Stack (docker-compose.sandbox.yml)
         run: |
           set -euo pipefail
-          mkdir -p .sandbox-data/pgdata .sandbox-data/uploads .sandbox-data/worker-workspace h08-e2e-artifacts
-          docker compose -f docker-compose.sandbox.yml up -d --build
+          mkdir -p .sandbox-data/pgdata .sandbox-data/uploads/zalo .sandbox-data/uploads/social .sandbox-data/worker-workspace h08-e2e-artifacts
+          # cap_drop: [ALL] removes CAP_DAC_OVERRIDE in sandbox containers; make ephemeral bind dirs writable
+          chmod -R 0777 .sandbox-data/uploads .sandbox-data/worker-workspace
+          docker compose -f docker-compose.sandbox.yml up -d --build sandbox-postgres sandbox-backend
           for i in $(seq 1 60); do
             if curl -fsS http://127.0.0.1:4100/api/health; then
               echo "Sandbox backend healthy on 127.0.0.1:4100!"
@@ -180,6 +182,10 @@ jobs:
             sleep 2
           done
           curl -fsS http://127.0.0.1:4100/api/health | tee h08-e2e-artifacts/sandbox-health.json
+          # Start sandbox-worker AFTER sandbox-backend is listening so worker registers cleanly
+          docker compose -f docker-compose.sandbox.yml up -d --build sandbox-worker
+          sleep 3
+          docker ps --filter "name=socgo-sandbox"
 
       - name: Verify Zero Outbound Internet Egress from Isolated Sandbox Worker (internal network)
         run: |
